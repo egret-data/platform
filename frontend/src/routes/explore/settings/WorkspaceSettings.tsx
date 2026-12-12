@@ -1,5 +1,7 @@
 import {
   Database,
+  Gauge,
+  Cog,
   Inbox,
   type LucideIcon,
   Mail,
@@ -21,7 +23,7 @@ import { ScrollStrip } from "@/components/ui/scroll-cue";
  *  server's `PAGE_PERMISSIONS`); a section the reader cannot open is left out
  *  of the nav (KI-231). The routes stay the gate: a typed URL still gets the
  *  section's own refusal. */
-type SettingsItem = { to: string; label: string; icon: LucideIcon; perm?: string };
+type SettingsItem = { to: string; label: string; icon: LucideIcon; perm?: string; /** Its sub-pages keep it active. */ prefix?: boolean };
 type SettingsGroup = { heading: string; items: SettingsItem[] };
 
 /** Members, roles, requests, shares, connections and notification
@@ -56,7 +58,13 @@ const GROUPS: SettingsGroup[] = [
     items: [
       { to: "notifications", label: "Notifications", icon: Mail, perm: MANAGE },
       { to: "general", label: "General", icon: Settings2 },
+      { to: "pools", label: "Concurrency pools", icon: Gauge, perm: "dbt:read" },
     ],
+  },
+  {
+    // P4.4: the old Workflows screens, for people who manage the engine.
+    heading: "Advanced",
+    items: [{ to: "advanced/workflow-engine", label: "Workflow engine", icon: Cog, perm: "workflow:manage", prefix: true }],
   },
 ];
 
@@ -88,7 +96,7 @@ function NavItem({ item }: { item: SettingsItem }) {
   return (
     <NavLink
       to={item.to}
-      end
+      end={!item.prefix}
       className={({ isActive }) =>
         `flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors ${focusRing} ${
           isActive ? itemActive : itemIdle
@@ -142,7 +150,7 @@ export default function WorkspaceSettings() {
           <NavLink
             key={item.to}
             to={item.to}
-            end
+            end={!item.prefix}
             className={tabsTriggerClass("underline")}
           >
             {item.label}

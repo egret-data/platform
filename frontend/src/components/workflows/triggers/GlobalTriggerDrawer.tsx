@@ -53,7 +53,7 @@ export default function GlobalTriggerDrawer({
       ctx={{ flowDisabled: page?.flow_disabled ?? false, flowDeleted: page?.flow_deleted ?? false }}
       webhooksEnabled={page?.webhooks_enabled ?? true}
       block={source === undefined ? null : triggerBlock(source, triggerId)}
-      base={`/explore/${ws}/workflows`}
+      base={`/explore/${ws}/settings/advanced/workflow-engine`}
       flowName={flowName}
       pending={pending && !triggers.isError}
       failure={triggers.isError && !page ? `${DETAILS_UNREADABLE}${readError(triggers.error)}` : null}

@@ -375,7 +375,7 @@ test.describe("W7e triggers: tab, switch, enable dialog, webhook, dependsOn, glo
     const ws = (await firstWorkspace(page.request)).slug;
     const api = `/api/ws/${ws}/workflows`;
     const h = await csrf(context);
-    const base = `/explore/${ws}/workflows`;
+    const base = `/explore/${ws}/settings/advanced/workflow-engine`;
 
     // ── 0. The flows and the viewer, through the API ─────────────────────────────────
     const up1 = await postJson(page.request, `${api}/flows`, h, { source: upstream(UP1_ID) });

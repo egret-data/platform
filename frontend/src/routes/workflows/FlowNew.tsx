@@ -95,7 +95,7 @@ export default function FlowNew() {
       // while the POST was in flight goes with it, unsaved (FE-ACTION-3's intent).
       const typed = latestSource.current;
       const state: CarriedDraft | null = typed !== source ? { unsavedSource: typed } : null;
-      navigate(`/explore/${ws}/workflows/flows/${encodeURIComponent(flow.id)}/edit`, { replace: true, state });
+      navigate(`/explore/${ws}/settings/advanced/workflow-engine/flows/${encodeURIComponent(flow.id)}/edit`, { replace: true, state });
     } catch (e) {
       if (e instanceof ApiError && e.status === 403) {
         // The banner says it; the text stays, read-only.
@@ -119,7 +119,7 @@ export default function FlowNew() {
     <div className="flex h-full min-h-0 flex-col">
       <DetailHeader
         className="px-4 pt-4"
-        back={{ to: `/explore/${ws}/workflows/flows`, label: "Flows" }}
+        back={{ to: `/explore/${ws}/settings/advanced/workflow-engine/flows`, label: "Flows" }}
         title="New flow"
         status={dirty && <Badge variant="secondary">Unsaved changes</Badge>}
         description={

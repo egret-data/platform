@@ -42,7 +42,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { DisabledReasons, ReasonButton } from "@/components/workflows/ReasonButton";
-import { changeTargets, type ChangeTarget } from "@/components/workflows/executions/actions";
+import { changeTargets, type ChangeTarget } from "@/components/workflows/executions/changeTargets";
 import { BULK_ACTIONS, bulkEligibility, bulkErrorOf, queryFilterParams, type BulkAction } from "@/components/workflows/executions/bulkModel";
 import { labelsFromRows, rowErrors, type LabelRow } from "@/components/workflows/executions/labelsModel";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";

@@ -121,7 +121,7 @@ export default function ExecutionsList({
   pinnedNamespace?: string;
 }) {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
   const flowPinned = pinnedFlowId !== undefined;
   const namespacePinned = pinnedNamespace !== undefined;
   const embedded = flowPinned || namespacePinned;

@@ -30,7 +30,7 @@ vi.mock("@/components/workflows/namespaces/NamespaceFilesTab", () => ({
 }));
 
 const LAZY = { timeout: 4000 };
-const at = (tab: string) => `/explore/${NS_WS}/workflows/namespaces/company.team/${tab}`;
+const at = (tab: string) => `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/company.team/${tab}`;
 
 function Where() {
   const l = useLocation();
@@ -46,7 +46,7 @@ function renderAt(path: string) {
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route
-              path="/explore/:workspace/workflows/*"
+              path="/explore/:workspace/settings/advanced/workflow-engine/*"
               element={
                 <>
                   <WorkflowsRoutes />

@@ -7,6 +7,8 @@ type Source = { source: "pipeline" | "job" | "backfill" | "ci"; status: "ok" | "
 // Relative to the real clock: the page asks for `since = now - window`, so a fixed date would fall out of the window as days pass.
 export const RUNS_NOW = Date.now();
 const ago = (min: number) => new Date(RUNS_NOW - min * 60_000).toISOString();
+/** A fixed clock for screens whose fixtures name calendar days (the partition grid), so they do not move as days pass. */
+export const FIXED_NOW = Date.parse("2026-12-10T10:00:00Z");
 
 const USER = (id: string, display_name: string) => ({ kind: "user" as const, user: { id, display_name } });
 const PROD = { id: "env-prod", name: "prod", deployment_type: "production" as const };

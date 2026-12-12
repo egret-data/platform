@@ -3,9 +3,9 @@ import { useState } from "react";
 import { NavLink, useLocation, useParams } from "react-router-dom";
 import {
   Activity, ArrowDownToLine, ArrowUpFromLine, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
-  FolderKanban, FolderTree, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
+  FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
   PanelLeftClose, PanelLeftOpen, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
-  Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow, Zap,
+  Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
 } from "lucide-react";
 import {
   Tooltip,
@@ -107,32 +107,19 @@ const EXPLORE_GROUPS: NavGroup[] = [
     ],
   },
   {
-    heading: "Workflows",
-    // Its own group, like Data API and for the same reason: a module with
-    // several sections. Every item carries `feature: "workflows"`, so the
-    // whole group hides without the entitlement (spec §3). Not in
-    // `EXPLORE_MODULES`, which also decides the workspace's landing page.
-    items: [
-      { label: "Flows", icon: Workflow, to: "workflows/flows", feature: "workflows", wsPerm: "workflow:read" },
-      { label: "Executions", icon: History, to: "workflows/executions", feature: "workflows", wsPerm: "workflow:read" },
-      { label: "Namespaces", icon: FolderTree, to: "workflows/namespaces", feature: "workflows", wsPerm: "workflow:read" },
-      { label: "Triggers", icon: Zap, to: "workflows/triggers", feature: "workflows", wsPerm: "workflow:read" },
-    ],
-  },
-  {
     heading: "dbt",
     // Its own group, like Workflows: gated by the `dbt` entitlement, and by
     // `dbt:read` (the project list). The Studio itself needs `dbt:develop`;
     // a reader without it sees the project's read-only page instead.
     // P4: the order follows the prototype. Develop is the dbt Studio that was here
-    // before; Pipelines opens the Workflows screens; Runs is the merged list of every run; Sources and
+    // before; Pipelines is the P4.4 list (the old Workflows screens live in Workspace settings → Advanced); Runs is the merged list of every run; Sources and
     // Destinations have no backend yet, so they are listed disabled with the reason.
     items: [
       { label: "Home", icon: Home, to: "dbt/home", section: "home", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Develop", icon: TerminalSquare, to: "dbt", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Changes", icon: GitPullRequest, to: "dbt/changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
       { label: "Deploy", icon: Rocket, to: "dbt/deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
-      { label: "Pipelines", icon: Workflow, to: "workflows/flows", feature: "workflows", wsPerm: "workflow:read" },
+      { label: "Pipelines", icon: Workflow, to: "dbt/pipelines", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
       { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
       { label: "Runs", icon: History, to: "dbt/runs", section: "runs", feature: "dbt", wsPerm: "dbt:run:read" },

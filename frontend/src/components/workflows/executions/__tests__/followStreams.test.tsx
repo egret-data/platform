@@ -58,9 +58,9 @@ function renderAt(tab: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/workflows/executions/${EXEC}/${tab}`]}>
+      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${tab}`]}>
         <Routes>
-          <Route path="/explore/:workspace/workflows/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,

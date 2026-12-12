@@ -415,7 +415,7 @@ test.describe("W7c topology: editor, execution, Loop, Subflow, measured", () => 
     const ws = (await firstWorkspace(page.request)).slug;
     const api = `/api/ws/${ws}/workflows`;
     const h = await csrf(context);
-    const base = `/explore/${ws}/workflows`;
+    const base = `/explore/${ws}/settings/advanced/workflow-engine`;
 
     // ── 1. The two flows, created through the API (W7a drives the editor) ──
     const child = await postJson(page.request, `${api}/flows`, h, { source: CHILD });

@@ -14,6 +14,7 @@ import { useDbtInbox } from "@/api/generated/dbt/dbt";
 import type { DbtInboxItem, DbtInboxKind } from "@/api/generated/model";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { HomeHealth } from "@/routes/dbt/HomeHealth";
 import { INBOX_KIND_LABEL, statusLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const ALL = "all";
@@ -57,7 +58,7 @@ export default function DbtHome() {
   return (
     <ListPageShell
       title="My work"
-      description="Deployments waiting for you, runs that failed, and change requests you are part of."
+      description="Deployments and backfills waiting for you, runs that failed, and change requests you are part of."
       toolbar={
         items.length > 0 ? (
           <div className="flex items-center gap-2">
@@ -81,6 +82,7 @@ export default function DbtHome() {
         ) : undefined
       }
     >
+      <HomeHealth />
       <ListStates
         isLoading={isLoading}
         isError={isError}
