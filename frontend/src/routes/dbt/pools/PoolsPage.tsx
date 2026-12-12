@@ -40,6 +40,8 @@ export default function PoolsPage() {
   const manage = can(MANAGE);
   const reason = manage ? undefined : `You need the ${MANAGE} permission to change pools.`;
 
+  const notEnabled = q.isError && dbtErrorKind(q.error) === "not_implemented";
+
   if (q.isError && isForbidden(q.error)) return <Forbidden reason={refusalReason(q.error, "You need the dbt:read permission to see pools.")} />;
 
   const confirmDelete = async () => {
@@ -61,6 +63,20 @@ export default function PoolsPage() {
     }
   };
 
+  if (notEnabled) {
+    return (
+      <ListPageShell title="Concurrency pools" description="A pool caps how many runs of the pipelines that use it go at once.">
+        <div data-testid="pools-not-enabled">
+          <EmptyState
+            icon={Gauge}
+            title="Pools are not turned on in this version"
+            description="Concurrency pools are planned for a later release. Until then pipelines run without a shared limit, and there is nothing to create or edit here."
+          />
+        </div>
+      </ListPageShell>
+    );
+  }
+
   return (
     <ListPageShell
       title="Concurrency pools"
@@ -75,7 +91,7 @@ export default function PoolsPage() {
       <ListStates
         isLoading={q.isLoading}
         isError={q.isError}
-        error={dbtErrorKind(q.error) === "not_implemented" ? new Error("Pools are not available on this server yet.") : q.error}
+        error={q.error}
         errorText="Could not load pools."
         hasData={pools.length > 0}
         skeletonCols={6}
