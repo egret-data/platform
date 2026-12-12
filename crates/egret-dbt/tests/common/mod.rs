@@ -256,6 +256,11 @@ async fn seed_roles(db: &Db) {
         "dbt_backfiller".into(),
         vec!["dbt:read", "pipeline:backfill", "dbt:job:run"],
     ));
+    // Backfill without Run: planning and creating must both refuse it.
+    roles.push((
+        "dbt_backfill_no_run".into(),
+        vec!["dbt:read", "pipeline:backfill"],
+    ));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \

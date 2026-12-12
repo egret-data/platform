@@ -60,6 +60,9 @@ pub enum DbtHttpError {
     PartitionNotSupported,
     /// 422: the partition key is malformed, before `start` or in the future.
     PartitionInvalid,
+    /// 422: a backfill's `select_override` is not a selector the runner accepts (empty, over 500
+    /// characters, a character outside the allowed set, or a token starting with `-`).
+    SelectOverrideInvalid,
     /// 409: the partition already has an active run.
     PartitionRunning,
     /// 422: a production full refresh or backfill needs `confirm` to equal the pipeline name.
@@ -275,6 +278,7 @@ impl DbtHttpError {
             Self::PartitionRequired
             | Self::PartitionNotSupported
             | Self::PartitionInvalid
+            | Self::SelectOverrideInvalid
             | Self::ConfirmationRequired
             | Self::InvalidVars
             | Self::RangeTooLarge
@@ -360,6 +364,7 @@ impl DbtHttpError {
             Self::PartitionRequired => codes::PARTITION_REQUIRED,
             Self::PartitionNotSupported => codes::PARTITION_NOT_SUPPORTED,
             Self::PartitionInvalid => codes::PARTITION_INVALID,
+            Self::SelectOverrideInvalid => codes::SELECT_OVERRIDE_INVALID,
             Self::PartitionRunning => codes::PARTITION_RUNNING,
             Self::ConfirmationRequired => codes::CONFIRMATION_REQUIRED,
             Self::InvalidVars => codes::INVALID_VARS,
@@ -503,6 +508,7 @@ impl DbtHttpError {
             Self::PartitionRequired => "the pipeline is partitioned: say which partition",
             Self::PartitionNotSupported => "the pipeline has no partition, so none can be given",
             Self::PartitionInvalid => "the partition key is malformed, before the pipeline start or in the future",
+            Self::SelectOverrideInvalid => "select_override: letters, digits and _ . : + @ * / , - and spaces only (at most 500), none starting with -",
             Self::PartitionRunning => "the partition already has an active run",
             Self::ConfirmationRequired => "type the pipeline name to confirm this action on production",
             Self::InvalidVars => "vars names an input the pipeline does not declare, or is too large",
@@ -674,6 +680,11 @@ mod tests {
                 "partition_not_supported",
             ),
             (DbtHttpError::PartitionInvalid, 422, "partition_invalid"),
+            (
+                DbtHttpError::SelectOverrideInvalid,
+                422,
+                "select_override_invalid",
+            ),
             (DbtHttpError::PartitionRunning, 409, "partition_running"),
             (
                 DbtHttpError::ConfirmationRequired,

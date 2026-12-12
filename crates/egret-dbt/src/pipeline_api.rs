@@ -825,14 +825,16 @@ async fn prepare_backfill(
     let ws = ctx.workspace_id.0;
     st.projects.get(ws, id).await?;
     let repo = PipelineRepo::new(st.projects.db());
+    // The access list first: who is left out of an environment learns nothing about whether
+    // this pipeline lives there.
+    crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
+        .await?;
     let pin = repo
         .envs(ws, id)
         .await?
         .into_iter()
         .find(|p| p.env.id == env)
         .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
-    crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
-        .await?;
     // A selector replaces what the file selects, so it needs what writing the file would.
     if let Some(sel) = &select_override {
         need_to(
@@ -912,7 +914,7 @@ async fn prepare_backfill(
         (status = 403, description = "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
         (status = 409, description = "`pipeline_not_deployed` or `pipeline_invalid`", body = ErrorBody),
-        (status = 422, description = "`range_too_large`, `partition_invalid`, `partition_not_supported` or `max_parallel_exceeds_pool`", body = ErrorBody),
+        (status = 422, description = "`range_too_large`, `partition_invalid`, `partition_not_supported`, `max_parallel_exceeds_pool` or `select_override_invalid`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

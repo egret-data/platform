@@ -1415,6 +1415,197 @@ async fn create_with_a_stale_token_is_409_and_with_nothing_to_build_is_422() {
     assert!(l["items"].as_array().unwrap().is_empty(), "{l}");
 }
 
+/// Plans, and returns the body a create needs for that plan.
+async fn planned(w: &W, who: &User, env: Uuid, body: Value) -> Value {
+    let (s, p) = plan(w, who, env, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut req = body;
+    req["env"] = json!(env);
+    req["plan_token"] = p["plan_token"].clone();
+    req
+}
+
+async fn start(w: &W, who: &User, req: Value) -> (StatusCode, Value) {
+    api(w, who, "POST", "/pipelines/waiter/backfills", req).await
+}
+
+async fn no_backfill_was_made(w: &W) {
+    let (s, l) = api(w, &w.admin, "GET", "/backfills", json!(null)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(l["items"].as_array().unwrap().is_empty(), "{l}");
+}
+
+#[tokio::test]
+async fn create_refuses_a_token_of_somebody_else_of_another_request_or_made_up() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02"});
+    let req = planned(&w, &w.admin, w.staging, body).await;
+    // The plan is the admin's: another person cannot start it.
+    let other = w.fx.member("ws_admin").await;
+    let (s, e) = start(&w, &other, req.clone()).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["code"], "plan_token_invalid");
+    // Same person, another request: a different range, mode or selector.
+    for (k, v) in [
+        ("to", json!("2026-03-01")),
+        ("mode", json!("missing")),
+        ("full_refresh", json!(true)),
+        ("max_parallel", json!(2)),
+        ("select_override", json!("tag:finance")),
+    ] {
+        let mut changed = req.clone();
+        changed[k] = v;
+        let (s, e) = start(&w, &w.admin, changed).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{k} {e}");
+        assert_eq!(e["code"], "plan_mismatch", "{k} {e}");
+    }
+    // A token that is not ours at all.
+    for t in ["", "x", "a.b", "e30.AAAA"] {
+        let mut bad = req.clone();
+        bad["plan_token"] = json!(t);
+        let (s, e) = start(&w, &w.admin, bad).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{t} {e}");
+        assert_eq!(e["code"], "plan_token_invalid", "{t} {e}");
+    }
+    no_backfill_was_made(&w).await;
+}
+
+#[tokio::test]
+async fn create_checks_the_access_list_the_run_permission_and_the_selector_again() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02"});
+    // Planned while the admin was still in: the list changes before the create.
+    let req = planned(&w, &w.admin, w.staging, body.clone()).await;
+    let runner = w.fx.member("dbt_backfiller").await;
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "PUT",
+        &format!("/environments/{}/access", w.staging),
+        json!({"items": [{"principal_kind": "user", "principal_id": runner.id.to_string(),
+                          "can_request": true, "can_approve": false, "can_rollback": false}]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(e["code"], "deploy_not_allowed_in_env");
+    no_backfill_was_made(&w).await;
+    // `pipeline:backfill` without `dbt:job:run`: refused at the plan and at the create.
+    let no_run = w.fx.member("dbt_backfill_no_run").await;
+    let (s, e) = plan(&w, &no_run, w.production, body.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let mut forged = body.clone();
+    forged["env"] = json!(w.production);
+    forged["plan_token"] = json!("whatever");
+    let (s, e) = api(&w, &no_run, "POST", "/pipelines/waiter/backfills", forged).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    // A selector replaces the file's: it needs `pipeline:manage`, and the create asks again,
+    // before it looks at the token.
+    let mut with = body;
+    with["env"] = json!(w.staging);
+    with["plan_token"] = json!("whatever");
+    with["select_override"] = json!("tag:finance");
+    let (s, e) = api(&w, &runner, "POST", "/pipelines/waiter/backfills", with).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    no_backfill_was_made(&w).await;
+}
+
+#[tokio::test]
+async fn select_override_is_bounded_and_plain_at_the_plan_and_at_the_create() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02"});
+    let long = "a".repeat(501);
+    let fine = "a".repeat(500);
+    for (sel, ok) in [
+        (long.as_str(), false),
+        ("", false),
+        ("--vars x", false),
+        ("tag:a; rm", false),
+        (fine.as_str(), true),
+        ("tag:finance+", true),
+    ] {
+        let mut b = body.clone();
+        b["select_override"] = json!(sel);
+        let (s, p) = plan(&w, &w.admin, w.staging, b.clone()).await;
+        if ok {
+            assert_eq!(s, StatusCode::OK, "{sel:.20} {p}");
+            // The same plan creates: the selector is bounded, not forbidden.
+            continue;
+        }
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sel:.20} {p}");
+        assert_eq!(p["code"], "select_override_invalid", "{sel:.20} {p}");
+        b["env"] = json!(w.staging);
+        b["plan_token"] = json!("whatever");
+        let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", b).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{sel:.20} {e}");
+        assert_eq!(e["code"], "select_override_invalid", "{sel:.20} {e}");
+    }
+    no_backfill_was_made(&w).await;
+}
+
+#[tokio::test]
+async fn a_plan_token_starts_one_backfill_the_second_use_overlaps() {
+    let w = built_world().await;
+    raw_in_production(&w).await;
+    let mut body = json!({"from": "2026-03-01", "to": "2026-03-02", "confirm": "waiter"});
+    let (s, p) = plan(&w, &w.admin, w.production, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    body["env"] = json!(w.production);
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) = api(
+        &w,
+        &w.admin,
+        "POST",
+        "/pipelines/waiter/backfills",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    // Nothing ran yet (it waits for approval), so the token still matches the state: only the
+    // overlap rule stops the replay.
+    let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", body).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "backfill_overlap");
+    let (_, l) = api(&w, &w.admin, "GET", "/backfills", json!(null)).await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 1, "{l}");
+}
+
+#[tokio::test]
+async fn the_access_list_answers_before_the_environment_is_looked_up_in_the_pipeline() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02"});
+    // Staging's list leaves the admin out: the answer is 403 for plan and create, whether or
+    // not the pipeline lives there.
+    let runner = w.fx.member("dbt_backfiller").await;
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "PUT",
+        &format!("/environments/{}/access", w.staging),
+        json!({"items": [{"principal_kind": "user", "principal_id": runner.id.to_string(),
+                          "can_request": true, "can_approve": false, "can_rollback": false}]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, e) = plan(&w, &w.admin, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let mut req = body;
+    req["env"] = json!(w.staging);
+    req["plan_token"] = json!("whatever");
+    let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    // An environment that is not in this project at all is a plain 404, not a pipeline refusal.
+    let (s, e) = plan(
+        &w,
+        &w.admin,
+        Uuid::new_v4(),
+        json!({"from": "2026-03-01", "to": "2026-03-02"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{e}");
+}
+
 #[tokio::test]
 async fn a_production_backfill_waits_for_somebody_else_and_runs_after_approval() {
     let w = built_world().await;
