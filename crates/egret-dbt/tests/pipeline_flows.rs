@@ -702,6 +702,36 @@ async fn a_notify_step_emails_when_the_run_ends() {
     );
 }
 
+/// The `detail` of every `dbt.run.notify_failed` audit entry, and nothing else: the Debug of a
+/// whole event carries random UUIDs, which can contain any short digit string by chance.
+fn notify_failed_details(events: Vec<egret_audit::AuditEvent>) -> String {
+    events
+        .into_iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation { action, detail, .. }
+                if action == "dbt.run.notify_failed" =>
+            {
+                Some(detail.to_string())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `text` with every UUID-shaped token (hex and dashes, 32+ chars) removed, so a substring check
+/// on a number cannot trip over a random id.
+fn without_uuids(text: &str) -> String {
+    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .fold(text.to_string(), |acc, tok| {
+            if tok.len() >= 32 {
+                acc.replace(tok, "")
+            } else {
+                acc
+            }
+        })
+}
+
 /// A failed run still tells the `failure` steps, though the run stopped before them; a recipient
 /// that cannot be reached, or who is nobody in this workspace, fails its step only, and is audited
 /// without the address.
@@ -733,8 +763,14 @@ async fn a_notify_step_runs_after_a_failure_and_a_bad_recipient_fails_only_itsel
         ]
     );
     assert_eq!(status(&w, run).await, "error");
-    let audit = format!("{:?}", w.fx.drain_audit().await);
-    assert!(audit.contains("dbt.run.notify_failed"), "{audit}");
+    let events = w.fx.drain_audit().await;
+    // An address is never a UUID, so this one may look at the whole audit.
+    assert!(
+        !format!("{events:?}").contains(&w.broken),
+        "no address anywhere in the audit"
+    );
+    let audit = notify_failed_details(events);
+    assert!(!audit.is_empty(), "a notify_failed audit entry");
     assert!(!audit.contains(&w.broken), "no address in the audit");
     assert!(
         audit.contains("send_failed") && audit.contains("invalid_recipient"),
@@ -826,14 +862,20 @@ async fn a_failed_notification_leaves_a_code_in_the_log_and_never_the_address() 
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    let log = without_uuids(&String::from_utf8(buf.0.lock().unwrap().clone()).unwrap());
     assert!(log.contains("notification failed"), "{log}");
     assert!(
         log.contains("send_failed") && log.contains("invalid_recipient"),
         "{log}"
     );
     assert!(!log.contains(&w.broken) && !log.contains("550"), "{log}");
-    let audit = format!("{:?}", w.fx.drain_audit().await);
+    let events = w.fx.drain_audit().await;
+    // An address is never a UUID, so this one may look at the whole audit.
+    assert!(
+        !format!("{events:?}").contains(&w.broken),
+        "no address anywhere in the audit"
+    );
+    let audit = notify_failed_details(events);
     assert!(
         !audit.contains(&w.broken) && !audit.contains("550"),
         "{audit}"
