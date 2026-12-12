@@ -893,7 +893,11 @@ impl JobRunner {
                 tracing::warn!(error = %e, "dbt run retention failed");
             }
         } else if plan.freshness {
-            if let Err(e) = self.repo.retain_freshness(plan.environment_id, self.keep).await {
+            if let Err(e) = self
+                .repo
+                .retain_freshness(plan.environment_id, self.keep)
+                .await
+            {
                 tracing::warn!(error = %e, "dbt run retention failed");
             }
         }
