@@ -28,6 +28,10 @@ export interface DbtBackfillDto {
   select_override?: string | null;
   full_refresh: boolean;
   max_parallel: number;
+  /**
+     * What was decided when the backfill was created: `total` partitions, of which `skipped`
+     * and `blocked` got no run (runs created = `total - skipped - blocked`).
+     */
   progress: DbtBackfillProgress;
   /**
      * Always on `GET .../backfills/{id}`; on the list only with `include=partitions`.

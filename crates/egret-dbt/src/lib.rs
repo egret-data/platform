@@ -7,6 +7,7 @@
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
 mod argv;
+pub mod backfill;
 mod change_api;
 mod change_inbox;
 mod change_store;

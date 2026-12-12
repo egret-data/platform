@@ -48062,7 +48062,7 @@
           "dbt"
         ],
         "summary": "Start a backfill",
-        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. P4.4 contract: 501 until its PR lands.",
         "operationId": "create_backfill",
         "parameters": [
           {
@@ -48134,7 +48134,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -48164,7 +48164,7 @@
             }
           },
           "422": {
-            "description": "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large` or `max_parallel_exceeds_pool`",
+            "description": "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large`, `max_parallel_exceeds_pool` or `nothing_to_build` (every partition of the range is skipped or blocked: no empty backfill is created)",
             "content": {
               "application/json": {
                 "schema": {
@@ -48212,7 +48212,7 @@
           "dbt"
         ],
         "summary": "Preview a backfill",
-        "description": "Nothing runs. Returns `plan_token`, an HMAC over the request and the state it was computed from, valid 15 minutes. P4.4 contract: 501 until its PR lands.",
+        "description": "Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. Model counts and the estimate need a manifest and are not filled yet (0, `estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.",
         "operationId": "plan_backfill",
         "parameters": [
           {
@@ -48284,7 +48284,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -48304,7 +48304,7 @@
             }
           },
           "409": {
-            "description": "`pipeline_not_deployed`",
+            "description": "`pipeline_not_deployed` or `pipeline_invalid`",
             "content": {
               "application/json": {
                 "schema": {
@@ -48325,16 +48325,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -81047,7 +81037,8 @@
             "format": "int32"
           },
           "progress": {
-            "$ref": "#/components/schemas/DbtBackfillProgress"
+            "$ref": "#/components/schemas/DbtBackfillProgress",
+            "description": "What was decided when the backfill was created: `total` partitions, of which `skipped`\nand `blocked` got no run (runs created = `total - skipped - blocked`)."
           },
           "partitions": {
             "type": [
@@ -81176,6 +81167,28 @@
               "string",
               "null"
             ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanReason",
+                "description": "Why a `skipped` or `blocked` partition got no run; `null` otherwise."
+              }
+            ]
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanBlockedBy",
+                "description": "The `wait_asset` partition a `blocked` one is waiting for."
+              }
+            ]
           }
         }
       },
@@ -81278,8 +81291,7 @@
         "required": [
           "env",
           "from",
-          "to",
-          "mode"
+          "to"
         ],
         "properties": {
           "env": {
@@ -81296,7 +81308,8 @@
             "format": "date"
           },
           "mode": {
-            "$ref": "#/components/schemas/DbtBackfillMode"
+            "$ref": "#/components/schemas/DbtBackfillMode",
+            "description": "Default `all`."
           },
           "select_override": {
             "type": [
@@ -83094,7 +83107,6 @@
           "env",
           "from",
           "to",
-          "mode",
           "plan_token"
         ],
         "properties": {
@@ -83112,7 +83124,8 @@
             "format": "date"
           },
           "mode": {
-            "$ref": "#/components/schemas/DbtBackfillMode"
+            "$ref": "#/components/schemas/DbtBackfillMode",
+            "description": "Default `all`."
           },
           "select_override": {
             "type": [

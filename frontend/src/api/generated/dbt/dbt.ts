@@ -14419,7 +14419,7 @@ export const getDbtCreateBackfillUrl = (workspace: string,
 }
 
 /**
- * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). Audited. P4.4 contract: 501 until its PR lands.
+ * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. P4.4 contract: 501 until its PR lands.
  * @summary Start a backfill
  */
 export const dbtCreateBackfill = async (workspace: string,
@@ -14519,15 +14519,10 @@ export type dbtPlanBackfillResponse500 = {
   status: 500
 }
 
-export type dbtPlanBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPlanBackfillResponseSuccess = (dbtPlanBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtPlanBackfillResponseError = (dbtPlanBackfillResponse401 | dbtPlanBackfillResponse403 | dbtPlanBackfillResponse404 | dbtPlanBackfillResponse409 | dbtPlanBackfillResponse422 | dbtPlanBackfillResponse500 | dbtPlanBackfillResponse501) & {
+export type dbtPlanBackfillResponseError = (dbtPlanBackfillResponse401 | dbtPlanBackfillResponse403 | dbtPlanBackfillResponse404 | dbtPlanBackfillResponse409 | dbtPlanBackfillResponse422 | dbtPlanBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -14544,7 +14539,7 @@ export const getDbtPlanBackfillUrl = (workspace: string,
 }
 
 /**
- * Nothing runs. Returns `plan_token`, an HMAC over the request and the state it was computed from, valid 15 minutes. P4.4 contract: 501 until its PR lands.
+ * Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. Model counts and the estimate need a manifest and are not filled yet (0, `estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.
  * @summary Preview a backfill
  */
 export const dbtPlanBackfill = async (workspace: string,

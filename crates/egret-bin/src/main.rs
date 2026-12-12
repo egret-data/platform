@@ -4246,6 +4246,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         lost_after: std::time::Duration::from_secs(15 * 60),
     });
     let dbt = Some(egret_dbt::DbtState {
+        plan_key: std::sync::Arc::new(
+            <sha2::Sha256 as sha2::Digest>::digest(
+                [
+                    b"egret-dbt-backfill-plan-v1".as_slice(),
+                    config.security.secret_key.as_bytes(),
+                ]
+                .concat(),
+            )
+            .to_vec(),
+        ),
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
         authz: Authorizer::new(db.clone()),
