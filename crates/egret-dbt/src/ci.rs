@@ -1280,15 +1280,21 @@ impl CiRunner {
             return self.set_check(l, name, &o).await;
         }
         // The dialect is the engine of the project's connection, never assumed.
-        let engine: Option<String> = sqlx::query_scalar(
+        let engine: Option<String> = match sqlx::query_scalar(
             "SELECT engine FROM query.databases WHERE workspace_id = $1 AND id = $2",
         )
         .bind(l.workspace_id)
         .bind(l.engine_database_id)
         .fetch_optional(&self.db.pool)
         .await
-        .ok()
-        .flatten();
+        {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::error!(run = %l.id, error = %e, "ci data diff: the engine could not be read");
+                let o = Outcome::new("errored", "the engine of this project could not be read");
+                return self.set_check(l, name, &o).await;
+            }
+        };
         let Some(dialect) = engine.as_deref().and_then(dd::Dialect::from_engine) else {
             let o = Outcome::new("errored", "the engine of this project has no data diff");
             return self.set_check(l, name, &o).await;
