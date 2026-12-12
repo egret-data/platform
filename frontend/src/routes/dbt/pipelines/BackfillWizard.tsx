@@ -30,6 +30,30 @@ const ACTION_MARK = { build: "▶", skip: "=", blocked: "?" } as const;
  * Backfill wizard (UX §1.2, §2.2 screen 5): Range, Dry run, Confirm. Preview has no side effect; Run
  * backfill sends the token the preview returned. Any change in step 1 throws the preview away.
  */
+type DayRun = { first: string; last: string; count: number; reason: string | null; asset: string | null; partition: string | null };
+
+/** Consecutive days with the same action and the same reason as one line, so a year-long range is a few lines. */
+function dayRuns(parts: DbtBackfillPlan["partitions"], action: "blocked" | "skip"): DayRun[] {
+  const out: DayRun[] = [];
+  for (const q of parts) {
+    if (q.action !== action) continue;
+    const asset = q.blocked_by?.asset ?? null;
+    const prev = out[out.length - 1];
+    if (prev && prev.reason === (q.reason ?? null) && prev.asset === asset && addDays(prev.last, 1) === q.key) {
+      prev.last = q.key;
+      prev.count += 1;
+    } else {
+      out.push({ first: q.key, last: q.key, count: 1, reason: q.reason ?? null, asset, partition: q.blocked_by?.partition ?? null });
+    }
+  }
+  return out;
+}
+
+function blockedWhy(g: DayRun): string {
+  if (!g.asset) return "an input is not ready.";
+  return g.count === 1 ? `${g.asset} for ${g.partition} is not ready.` : `${g.asset} is not ready for these days.`;
+}
+
 export function BackfillWizard(p: Props) {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -155,11 +179,15 @@ export function BackfillWizard(p: Props) {
             {nothing ? <Alert><AlertDescription data-testid="plan-nothing">Nothing to run in this range.</AlertDescription></Alert> : null}
             <PartitionGrid cells={cells} testId="plan-grid" label="Dry run by day" />
             <p className="text-xs text-muted-foreground">Models: {plan.models.map((m) => m.name).join(", ")}</p>
-            {plan.partitions.filter((q) => q.action === "blocked").map((q) => (
-              <p key={q.key} className="text-sm" data-testid={`blocked-${q.key}`}>{q.key} is blocked: {q.blocked_by ? `${q.blocked_by.asset} for ${q.blocked_by.partition} is not ready.` : "an input is not ready."}</p>
+            {dayRuns(plan.partitions, "blocked").map((g) => (
+              <p key={g.first} className="text-sm" data-testid={`blocked-${g.first}`}>
+                {g.count === 1 ? g.first : `${g.first} – ${g.last}`} {g.count === 1 ? "is" : "are"} blocked: {blockedWhy(g)}
+              </p>
             ))}
-            {plan.partitions.filter((q) => q.action === "skip").map((q) => (
-              <p key={q.key} className="text-sm text-muted-foreground" data-testid={`skipped-${q.key}`}>{q.key} is skipped: {q.reason === "asset_not_ready" ? "an input is not ready." : "it was already built on this release."}</p>
+            {dayRuns(plan.partitions, "skip").map((g) => (
+              <p key={g.first} className="text-sm text-muted-foreground" data-testid={`skipped-${g.first}`}>
+                {g.count === 1 ? g.first : `${g.first} – ${g.last}`} {g.count === 1 ? "is" : "are"} skipped: {g.reason === "asset_not_ready" ? "an input is not ready." : "already built on this release."}
+              </p>
             ))}
             <div className="flex justify-between gap-2">
               <Button variant="outline" onClick={() => setStep("range")}>Back</Button>

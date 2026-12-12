@@ -74,7 +74,7 @@ test.describe("dbt run now and backfill on the mock API", () => {
         await page.getByTestId("backfill-preview").click();
         await expect(page.getByTestId("plan-summary")).toContainText("9 partitions: 4 to build, 4 skipped, 1 blocked.");
         await page.screenshot({ path: `${SHOTS}/backfill-dry-run-${theme}-${width}.png` });
-        await expect(page.getByTestId("skipped-2026-12-03")).toContainText("is skipped: it was already built on this release.");
+        await expect(page.getByTestId("skipped-2026-12-03")).toContainText("skipped: already built on this release.");
         await page.getByTestId("backfill-wizard").screenshot({ path: `${SHOTS}/backfill-dry-run-dialog-${theme}-${width}.png` });
         await page.getByTestId("backfill-next").click();
         await expect(page.getByTestId("warn-prod_write")).toBeVisible();
