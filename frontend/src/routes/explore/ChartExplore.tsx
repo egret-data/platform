@@ -652,7 +652,7 @@ export default function ChartExplore() {
 
   return (
     // A tool page: full width on the shared left edge (FE-PAGE-6).
-    <PageContainer className="flex h-full min-h-0 gap-0">
+    <PageContainer className="flex h-full min-h-0 flex-col gap-0 max-md:overflow-y-auto md:flex-row">
       {/* Left panel */}
       {/* `scrollbar-gutter: stable` keeps a visible track instead of an overlay scrollbar that
           only appears mid-scroll. On macOS the overlay bar is hidden at rest, so a settings panel
@@ -663,7 +663,7 @@ export default function ChartExplore() {
           the width every control in this panel takes. Written here ONCE so that 352 is a
           CONSEQUENCE of the panel rather than a number repeated at call sites; repeating it is
           what produced the eight different widths this replaces. */}
-      <div className="w-[400px] shrink-0 overflow-y-auto [scrollbar-gutter:stable] border-r p-6 space-y-4">
+      <div className="w-full shrink-0 overflow-y-auto [scrollbar-gutter:stable] border-b p-6 space-y-4 md:w-[400px] md:border-b-0 md:border-r">
         <BackLink to={`/explore/${ws}/charts`}>Charts</BackLink>
 
         <VizSwitcher viz={viz} onChange={changeViz} />
@@ -920,7 +920,7 @@ export default function ChartExplore() {
           definite, which is what lets `flex-1` on the card resolve to real pixels. It keeps
           `overflow-auto` for the short-window case, where the card's own min-height wins
           and this scrolls. */}
-      <div className="flex flex-1 flex-col overflow-auto p-4 space-y-3">
+      <div className="flex flex-1 flex-col overflow-auto p-4 space-y-3 max-md:min-h-[24rem] max-md:shrink-0">
         <h1 className="sr-only">{saveName || "New chart"}</h1>
         <StudioToolbar
           name={saveName} onName={setSaveName}
