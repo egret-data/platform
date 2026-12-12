@@ -330,7 +330,7 @@ async fn run_pipeline(
             &name,
             on_overlap,
             &plan,
-            ctx.principal.user_id.0,
+            crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
             None,
         )
         .await?;
@@ -480,6 +480,14 @@ async fn pause_pipeline(
     if !was.paused {
         audit_pause(&st, &ctx, "dbt.pipeline.pause", &name, env);
     }
+    crate::pipeline_flows::sync_pipeline(
+        &st.pipeline_flows,
+        &st.projects.db(),
+        ctx.workspace_id.0,
+        env,
+        &name,
+    )
+    .await;
     Ok(Json(now))
 }
 
@@ -582,6 +590,14 @@ async fn resume_pipeline(
     if was.paused {
         audit_pause(&st, &ctx, "dbt.pipeline.resume", &name, env);
     }
+    crate::pipeline_flows::sync_pipeline(
+        &st.pipeline_flows,
+        &st.projects.db(),
+        ctx.workspace_id.0,
+        env,
+        &name,
+    )
+    .await;
     Ok(Json(now))
 }
 
@@ -686,7 +702,7 @@ async fn rerun_run(
             &name,
             spec.on_overlap,
             &plan,
-            ctx.principal.user_id.0,
+            crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
             Some(run),
         )
         .await?;

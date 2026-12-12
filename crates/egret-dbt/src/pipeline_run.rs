@@ -206,6 +206,14 @@ pub fn plan(
     })
 }
 
+/// Who a run is recorded as started by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunBy {
+    User(Uuid),
+    /// The hidden flow of a schedule trigger (`triggered_kind = 'schedule'`, no user, no audit).
+    Schedule,
+}
+
 /// Why a run was not created.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -291,7 +299,7 @@ impl PipelineRunRepo {
         name: &str,
         on_overlap: DbtPipelineOverlap,
         plan: &Plan,
-        user: Uuid,
+        by: RunBy,
         retry_of: Option<Uuid>,
     ) -> DbtResult<Result<Uuid, Refused>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
@@ -327,7 +335,7 @@ impl PipelineRunRepo {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
              triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of) \
-             SELECT $1, $2, $3, $4, 'user', $5, e.release_id, \
+             SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
                (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8 \
              FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id",
         )
@@ -335,10 +343,17 @@ impl PipelineRunRepo {
         .bind(env)
         .bind(name)
         .bind(&plan.partition)
-        .bind(user)
+        .bind(match by {
+            RunBy::User(u) => Some(u),
+            RunBy::Schedule => None,
+        })
         .bind(&plan.vars)
         .bind(plan.full_refresh)
         .bind(retry_of)
+        .bind(match by {
+            RunBy::User(_) => "user",
+            RunBy::Schedule => "schedule",
+        })
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;

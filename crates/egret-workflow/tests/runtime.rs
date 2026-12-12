@@ -2756,6 +2756,8 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     want.push(egret_workflow::worker::handlers::sql::TYPE_ID.to_string());
     // P3 BE#3: `io.egret.dbt.RunJob`, always registered (it runs through a port).
     want.push(egret_workflow::worker::handlers::dbt_run_job::TYPE_ID.to_string());
+    // P4.4: `io.egret.dbt.RunPipeline`, the hidden flow of a pipeline schedule; also a port.
+    want.push(egret_workflow::worker::handlers::dbt_run_pipeline::TYPE_ID.to_string());
     want.sort_unstable();
     assert_eq!(reg.type_ids(), want);
     assert_eq!(default_runner, None, "publish has no runner to default to");
@@ -2821,6 +2823,7 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "egret.sql",
             // P3 BE#3: dbt's scheduled run, through a port.
             "io.egret.dbt.RunJob",
+            "io.egret.dbt.RunPipeline",
             // Package #14a Task 1.
             "io.kestra.plugin.core.execution.PurgeExecutions",
             // Package #14a Task 3.
@@ -2862,9 +2865,10 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     // The fourth `+ 1` is `PurgeFlows` (package #14a Task 3).
     // The fifth `+ 1` is `TemplatedTask` (package #14b Task 1).
     // The sixth `+ 1` is `io.egret.dbt.RunJob` (P3 BE#3).
+    // The seventh `+ 1` is `io.egret.dbt.RunPipeline` (P4.4).
     assert_eq!(
         reg.type_ids().len(),
-        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 18
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 18
     );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(

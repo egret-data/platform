@@ -344,6 +344,7 @@ fn mount(
     studio: Option<Studio>,
     exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
     flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+    pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
     ws: Uuid,
 ) -> (
     axum::Router,
@@ -394,6 +395,7 @@ fn mount(
         )
         .for_workspace(ws),
         flows,
+        pipeline_flows,
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: 14,
@@ -429,13 +431,13 @@ impl Fixture {
     }
 
     pub async fn with_studio(studio: Option<Studio>) -> Self {
-        Self::build(studio, None, None).await
+        Self::build(studio, None, None, None).await
     }
 
     /// Job runs go to `exec` (a fake pod in tests).
     #[allow(dead_code)]
     pub async fn with_executor(exec: Arc<dyn egret_dbt::JobExecutor>) -> Self {
-        Self::build(None, Some(exec), None).await
+        Self::build(None, Some(exec), None, None).await
     }
 
     /// As `with_executor`, and the hidden flows of scheduled jobs go to `flows`.
@@ -444,13 +446,23 @@ impl Fixture {
         exec: Arc<dyn egret_dbt::JobExecutor>,
         flows: Arc<dyn egret_dbt_api::ports::JobFlowPort>,
     ) -> Self {
-        Self::build(None, Some(exec), Some(flows)).await
+        Self::build(None, Some(exec), Some(flows), None).await
+    }
+
+    /// As `with_executor`, and the hidden flows of scheduled pipelines go to `flows`.
+    #[allow(dead_code)]
+    pub async fn with_pipeline_flows(
+        exec: Arc<dyn egret_dbt::JobExecutor>,
+        flows: Arc<dyn egret_dbt_api::ports::PipelineFlowPort>,
+    ) -> Self {
+        Self::build(None, Some(exec), None, Some(flows)).await
     }
 
     async fn build(
         studio: Option<Studio>,
         exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
         flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+        pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
     ) -> Self {
         let url = egret_test_db::url()
             .await
@@ -487,6 +499,7 @@ impl Fixture {
             studio,
             exec.clone(),
             flows,
+            pipeline_flows,
             ws.0,
         );
         Self {
@@ -525,6 +538,7 @@ impl Fixture {
             Some(studio),
             None,
             None,
+            None,
             self.ws.0,
         );
         (router, mgr.expect("studio given"))
@@ -543,6 +557,7 @@ impl Fixture {
             &pdp,
             &self.secrets,
             &self.audit_tx,
+            None,
             None,
             None,
             None,
