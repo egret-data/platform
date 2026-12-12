@@ -49,6 +49,16 @@ describe("Sidebar collapse", () => {
     expect(screen.queryByText("SQL Lab")).not.toBeInTheDocument();
   });
 
+  test("collapsed: every icon-only link still has an accessible name", () => {
+    renderSidebar(true);
+    // The label lives in a tooltip that only mounts on hover, so without aria-label a screen
+    // reader announces these as an unnamed link.
+    expect(screen.getByRole("link", { name: "SQL Lab" })).toBeInTheDocument();
+    for (const link of screen.getAllByRole("link")) {
+      expect(link).toHaveAccessibleName();
+    }
+  });
+
   test("toggle button is present in both states", () => {
     const { rerender } = renderSidebar(false);
     expect(

@@ -352,7 +352,7 @@ export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
       return (
         <Tooltip key={label}>
           <TooltipTrigger asChild>
-            <NavLink to={path} end={end} className={cls}>
+            <NavLink to={path} end={end} className={cls} aria-label={label}>
               <Icon className="h-4 w-4 shrink-0" />
             </NavLink>
           </TooltipTrigger>
