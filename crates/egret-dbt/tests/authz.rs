@@ -176,7 +176,6 @@ async fn rerun_is_admin_only_and_answers_503_or_404_without_an_executor() {
     }
 }
 
-
 /// P4.5: a user with no session is refused (401). The admin passes authorisation: Health and
 /// Catalog are real and answer 404 for a project that does not exist; data diff is still a stub and answer 501 (a POST with the empty probe body may
 /// meet a 400 first).

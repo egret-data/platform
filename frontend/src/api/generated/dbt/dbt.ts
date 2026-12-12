@@ -6378,15 +6378,10 @@ export type dbtGetDataDiffResponse500 = {
   status: 500
 }
 
-export type dbtGetDataDiffResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetDataDiffResponseSuccess = (dbtGetDataDiffResponse200) & {
   headers: Headers;
 };
-export type dbtGetDataDiffResponseError = (dbtGetDataDiffResponse401 | dbtGetDataDiffResponse403 | dbtGetDataDiffResponse404 | dbtGetDataDiffResponse409 | dbtGetDataDiffResponse500 | dbtGetDataDiffResponse501) & {
+export type dbtGetDataDiffResponseError = (dbtGetDataDiffResponse401 | dbtGetDataDiffResponse403 | dbtGetDataDiffResponse404 | dbtGetDataDiffResponse409 | dbtGetDataDiffResponse500) & {
   headers: Headers;
 };
 
