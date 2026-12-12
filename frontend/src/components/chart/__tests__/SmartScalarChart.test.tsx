@@ -1,6 +1,12 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { SmartScalarChart } from "../SmartScalarChart";
+import { DELTA_TEXT } from "../SmartScalarChart";
+import { parseColor } from "../echarts/palette";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+const css = readFileSync(path.resolve(__dirname, "../../../index.css"), "utf8");
 
 const cols = [{ name: "mo", type: "varchar" }, { name: "rev", type: "double" }];
 
@@ -74,11 +80,11 @@ describe("SmartScalarChart — Metabase parity", () => {
     );
     const trend = () => container.querySelector("[data-trend]") as HTMLElement;
     // The value fell, so by default it is red.
-    const fell = trend().style.color;
+    const fell = trend().className;
     expect(trend().textContent).toContain("▼");
 
     rerender(<SmartScalarChart columns={cols} rows={rows} dimension="d" metric="m" switchPositiveNegative />);
-    expect(trend().style.color).not.toBe(fell);
+    expect(trend().className).not.toBe(fell);
     // The ARROW still reports what happened — only the reading of it is inverted.
     expect(trend().textContent).toContain("▼");
   });
@@ -526,5 +532,38 @@ describe("SmartScalarChart — the number is sized to its card", () => {
     render(<SmartScalarChart columns={cols} rows={rows} dimension="d" metric="m" unit="month"
       onValueClick={() => {}} />);
     expect(screen.getByRole("button", { name: /24,730\.43.*Show records/ })).toBeInTheDocument();
+  });
+});
+
+/** WCAG relative luminance, written out here rather than imported so the check is independent. */
+function lum([r, g, b]: [number, number, number]) {
+  const c = [r, g, b].map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+const ratio = (a: string, b: string) => {
+  const [hi, lo] = [lum(parseColor(a)!), lum(parseColor(b)!)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+describe("SmartScalarChart delta text contrast", () => {
+  // The chart palette's green (#88BF4D) is 2.2:1 on white, so the delta's TEXT cannot reuse it.
+  // The delta wears the theme's text tokens; read their values and surfaces from index.css.
+  const block = (selector: string) => {
+    const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const start = bare.indexOf(`\n${selector} {`);
+    return bare.slice(start, bare.indexOf("\n}", start));
+  };
+  const token = (selector: string, name: string) =>
+    new RegExp(`${name}:\\s*([^;]+);`).exec(block(selector))![1].trim();
+  it.each(["up", "down"] as const)("%s text reads at 4.5:1 on the light and the dark card", (dir) => {
+    const { token: name } = DELTA_TEXT[dir];
+    expect(ratio(token(":root", name), token(":root", "--card"))).toBeGreaterThanOrEqual(4.5);
+    expect(ratio(token(".dark", name), token(".dark", "--card"))).toBeGreaterThanOrEqual(4.5);
+  });
+  it("paints the delta with those tokens, not an inline palette colour", () => {
+    const { container } = render(<SmartScalarChart columns={cols} rows={[["Jan", 100], ["Feb", 80]]} dimension="mo" metric="rev" />);
+    const trend = container.querySelector("[data-trend]") as HTMLElement;
+    expect(trend.style.color).toBe("");
+    expect(trend.className).toContain(DELTA_TEXT.down.className);
   });
 });

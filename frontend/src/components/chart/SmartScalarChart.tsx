@@ -13,12 +13,20 @@ import {
   type TrendComparison,
 } from "./trend-comparison";
 import { useElementSize } from "./useElementSize";
-import { SERIES_PALETTE } from "./echarts/palette";
 
 interface ResultColumn { name: string; type: string }
 
-const UP = SERIES_PALETTE[1];   // green
-const DOWN = SERIES_PALETTE[3]; // red
+/**
+ * Text colours for the delta line, as theme tokens. The chart palette's green and red
+ * (`SERIES_PALETTE[1]`, `[3]`) are fills: as text on a white card they are 2.2:1 and 2.6:1, under
+ * WCAG's 4.5:1. `--success` and `--destructive` are the app's own text-grade green and red, set
+ * for both themes in index.css (the test reads them there and checks the ratio). The chart
+ * palette itself is unchanged.
+ */
+export const DELTA_TEXT = {
+  up: { token: "--success", className: "text-success" },
+  down: { token: "--destructive", className: "text-destructive" },
+} as const;
 
 /** Metabase's `CHANGE_TYPE_OPTIONS.MISSING` (`SmartScalar/compute.ts:709-715`), verbatim, both
  *  halves. A comparison that resolved to nothing still draws a line — "N/A" where the percentage
@@ -338,8 +346,8 @@ export function SmartScalarChart({
                wrong. Wrapping between the spans instead moves the whole comparison down as a unit,
                and at 309px, where it already fitted, `flex-wrap` changes nothing. */
             <div key={l.id} className="flex flex-wrap items-center justify-center gap-1.5 text-sm">
-              <span data-trend className="flex items-center gap-1 font-medium"
-                style={{ color: l.has ? (good ? UP : bad ? DOWN : undefined) : undefined }}>
+              <span data-trend
+                className={`flex items-center gap-1 font-medium ${l.has ? (good ? DELTA_TEXT.up.className : bad ? DELTA_TEXT.down.className : "") : ""}`.trim()}>
                 {l.has ? (
                   <>
                     {/* ONE TEXT NODE, and that is the whole of the fix.
