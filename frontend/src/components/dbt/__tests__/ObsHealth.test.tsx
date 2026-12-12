@@ -153,9 +153,12 @@ describe("Health", () => {
 });
 
 describe("Home health strip", () => {
-  it("shows the same four cards, each opening Health at its region", async () => {
+  it("shows three cards, each opening Health at its region, and leaves the pipeline count to the pipeline cards", async () => {
     open("home");
     const card = await screen.findByTestId("health-card-freshness", undefined, LONG);
+    expect(screen.getByTestId("health-card-tests")).toBeTruthy();
+    expect(screen.getByTestId("health-card-build")).toBeTruthy();
+    expect(screen.queryByTestId("health-card-pipelines")).toBeNull();
     expect(within(card).getByRole("link", { name: "Freshness" })).toHaveAttribute("href", `/explore/${WS}/dbt/health?section=freshness`);
   });
 

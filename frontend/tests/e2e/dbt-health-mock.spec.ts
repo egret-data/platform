@@ -71,10 +71,11 @@ test.describe("dbt Health on the mock API", () => {
     await expect(page.getByText("Health is not available on this server yet.").first()).toBeVisible();
   });
 
-  test("Home shows the four cards above My work", async ({ page }) => {
+  test("Home shows three health cards beside the pipeline cards, above My work", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, "home");
     await expect(page.getByTestId("health-card-freshness-value")).toHaveText("2 late");
+    await expect(page.getByTestId("health-card-pipelines")).toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.screenshot({ path: `${SHOTS}/home-health-strip.png` });
   });

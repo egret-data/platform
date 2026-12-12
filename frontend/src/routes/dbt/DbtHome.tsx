@@ -91,6 +91,7 @@ export default function DbtHome() {
       {showHealth ? (
         <div className="mb-4" data-testid="home-health-strip">
           <HealthCards
+            hide={["pipelines"]}
             summary={healthSummary.data}
             isLoading={healthSummary.isLoading}
             isError={healthSummary.isError}

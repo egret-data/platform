@@ -42,13 +42,26 @@ function tiles(s: DbtHealthSummary): Tile[] {
 }
 
 /** Four cards, one per morning question. Each opens Health at its own region. Loads and fails on its own. */
-export function HealthCards({ summary, isLoading, isError, errorText }: { summary: DbtHealthSummary | undefined; isLoading: boolean; isError: boolean; errorText?: string }) {
+export function HealthCards({
+  summary,
+  isLoading,
+  isError,
+  errorText,
+  hide = [],
+}: {
+  summary: DbtHealthSummary | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  errorText?: string;
+  /** Card ids to leave out, for a page that already shows them (Home has its own pipeline cards). */
+  hide?: string[];
+}) {
   const ws = useParams().workspace!;
   const to = (section: string) => `/explore/${ws}/dbt/health?section=${section}`;
   if (isLoading) {
     return (
-      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="health-cards-loading">
-        {[0, 1, 2, 3].map((i) => (
+      <ul className={`grid gap-3 sm:grid-cols-2 ${hide.length === 1 ? "lg:grid-cols-3" : "lg:grid-cols-4"}`} data-testid="health-cards-loading">
+        {[0, 1, 2, 3].slice(hide.length).map((i) => (
           <li key={i} className="rounded-lg border bg-card p-4">
             <Skeleton className="h-4 w-20" />
             <Skeleton className="mt-2 h-8 w-24" />
@@ -74,9 +87,10 @@ export function HealthCards({ summary, isLoading, isError, errorText }: { summar
       </p>
     );
   }
+  const shown = tiles(summary).filter((t) => !hide.includes(t.id));
   return (
-    <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="health-cards">
-      {tiles(summary).map((t) => (
+    <ul className={`grid gap-3 sm:grid-cols-2 ${shown.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-4"}`} data-testid="health-cards">
+      {shown.map((t) => (
         <li key={t.id} className="rounded-lg border bg-card p-4" data-testid={`health-card-${t.id}`}>
           <Link to={to(t.section)} className="rounded-sm text-sm font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {t.label}
