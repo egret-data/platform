@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { go, mockApi, noHScroll } from "./dbtMock";
@@ -12,6 +12,13 @@ import { go, mockApi, noHScroll } from "./dbtMock";
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? `${process.env.HOME}/tmp-p45/shots`;
 const PERMS = ["dbt:read", "dbt:run:read", "dbt:environment:read", "dbt:cr:read", "dbt:job:run"];
+
+/** The freshness table and the toast in one frame: a tall window keeps the toast below the table, so it hides no button. */
+async function shootToast(page: Page, name: string) {
+  await page.setViewportSize({ width: 1440, height: 1250 });
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${SHOTS}/${name}.png`, clip: { x: 224, y: 620, width: 1216, height: 630 } });
+}
 
 test.describe("dbt Health on the mock API", () => {
   test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");
@@ -44,6 +51,18 @@ test.describe("dbt Health on the mock API", () => {
     await go(page, "health");
     await page.getByRole("button", { name: "Check raw.orders now" }).click();
     await expect(page.getByTestId("fresh-source.shop.raw.orders").getByText("Fresh")).toBeVisible();
+    await expect(page.getByText("Checking raw.orders. The run shows in Runs.")).toBeVisible();
+    await shootToast(page, "health-check-now-done");
+  });
+
+  test("Check now on a server that is not set up says so in plain words", async ({ page }) => {
+    const server = fresh();
+    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 503, body: { error: "No job executor is configured on this server.", code: "dbt_not_configured" } });
+    await mockApi(page, server);
+    await go(page, "health");
+    await page.getByRole("button", { name: "Check raw.orders now" }).click();
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await shootToast(page, "health-check-now-not-configured");
   });
 
   test("a clean day is one line, not an empty page", async ({ page }) => {

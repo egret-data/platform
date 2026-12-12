@@ -96,6 +96,17 @@ test.describe("dbt run now and backfill on the mock API", () => {
     }
   }
 
+  test("a 422 partition_invalid on the grid says the first day is after the last day", async ({ page }) => {
+    const server = new FakeDbtServer({ permissions: PERMS });
+    server.wsRuns.seed();
+    server.seedPipelineRuns();
+    server.failAlways.set("GET /pipelines/daily_sales/partitions", { status: 422, body: { error: "partition_invalid", code: "partition_invalid" } });
+    await mockApi(page, server);
+    await go(page, DETAIL, "light", 1440, 900);
+    await expect(page.getByTestId("grid-error")).toContainText("The first day is after the last day, so there are no partitions to show.");
+    await page.screenshot({ path: `${SHOTS}/pipeline-grid-partition-invalid.png` });
+  });
+
   test("run now opens the new run, and a reader sees the buttons locked with the reason", async ({ page }) => {
     await mockApi(page, new FakeDbtServer({ permissions: PERMS }));
     await go(page, DETAIL);
