@@ -816,3 +816,39 @@ async fn run_now_and_rerun_without_a_job_executor_are_503_dbt_not_configured() {
         assert!(r.get("501").is_none(), "{path} still declares 501");
     }
 }
+
+/// `dbt.job_executor = none`: starting a backfill says the server is not configured (503
+/// `dbt_not_configured`), not "not implemented" (501). Planning needs no executor and still works,
+/// so the answer comes after the plan was shown, and the operation declares it.
+#[tokio::test]
+async fn create_backfill_without_a_job_executor_is_503_dbt_not_configured() {
+    let w = world_without_executor().await;
+    let base = format!("/projects/{}/pipelines/part/backfills", w.project);
+    let mut body =
+        json!({"env": w.staging, "from": "2026-03-01", "to": "2026-03-02", "mode": "all"});
+    let (s, p) =
+        w.fx.send_json(
+            "POST",
+            &format!("{base}/plan"),
+            Some(&w.admin),
+            true,
+            &body.to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) =
+        w.fx.send_json("POST", &base, Some(&w.admin), true, &body.to_string())
+            .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["code"], "dbt_not_configured", "{b}");
+
+    let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
+    let r = &doc["paths"]["/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills"]
+        ["post"]["responses"];
+    assert!(
+        r.get("503").is_some(),
+        "create_backfill does not declare 503"
+    );
+    assert!(r.get("501").is_none(), "create_backfill still declares 501");
+}
