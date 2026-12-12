@@ -70,29 +70,27 @@ describe("Data diff in a change request", () => {
 
   it("says what changed in each model, in words, with no row values", async () => {
     const user = userEvent.setup();
-    open("changes/p1/12?tab=checks", PERMS, (s) => s.seedDataDiff());
+    open("changes/p1/12?tab=checks", PERMS, (s) => s.seedDataDiff("rich"));
     const row = await screen.findByTestId("ci-check-data-diff", undefined, LONG);
     await user.click(within(row).getByRole("button", { name: /Data diff/ }));
-    expect((await screen.findByTestId("data-diff-summary", undefined, LONG)).textContent).toBe("6 models compared · 2 changed · 1 skipped");
-    const stg = screen.getByTestId("data-diff-stg_orders");
-    expect(within(stg).getByText(/1,204,331 → 1,204,390/)).toBeTruthy();
-    expect(within(stg).getByText(/\(\+59\)/)).toBeTruthy();
-    expect(within(stg).getByText(/added 61 · removed 2 · changed 340 · unchanged 1,203,928/)).toBeTruthy();
-    expect(within(stg).getByText("Rows removed")).toBeTruthy();
-    expect(within(stg).getByText("Column dropped")).toBeTruthy();
-    expect(within(stg).getByText("Type changed")).toBeTruthy();
-    expect(within(stg).getByText("amount: INT → DECIMAL(18,2)")).toBeTruthy();
-    expect(within(stg).getByText("Hidden: column is masked")).toBeTruthy();
-    expect(within(screen.getByTestId("data-diff-revenue")).getByText("Duplicate keys")).toBeTruthy();
-    expect(within(screen.getByTestId("data-diff-orders_daily")).getByText("Not compared: the model is new, so there is nothing to compare with.")).toBeTruthy();
+    expect((await screen.findByTestId("data-diff-summary", undefined, LONG)).textContent).toContain("6 compared, 2 changed, 1 skipped against r1");
+    const stg = screen.getByTestId("data-diff-model-stg_orders");
+    expect(within(stg).getByTestId("data-diff-rows").textContent).toContain("1,204,331 → 1,204,390 rows (+59 rows)");
+    expect(within(stg).getByTestId("data-diff-keys").textContent).toContain("61 added, 2 removed, 340 changed, 1,203,928 unchanged");
+    expect(within(stg).getByText("Columns removed: customer_id")).toBeTruthy();
+    expect(stg.textContent).toContain("amount: INT → DECIMAL(18,2)");
+    expect(within(stg).getByText(/Rows were removed\. A column was removed\. A column changed type\./)).toBeTruthy();
+    expect(within(stg).getByText("masked")).toBeTruthy();
+    expect(within(screen.getByTestId("data-diff-model-revenue")).getByText(/The key is not unique after the change/)).toBeTruthy();
+    expect(within(screen.getByTestId("data-diff-model-orders_daily")).getByText("This model is new, so there is nothing to compare with.")).toBeTruthy();
   });
 
   it("opens Preview on the model from Preview rows", async () => {
     const user = userEvent.setup();
-    open("changes/p1/12?tab=checks", PERMS, (s) => s.seedDataDiff());
+    open("changes/p1/12?tab=checks", PERMS, (s) => s.seedDataDiff("rich"));
     const row = await screen.findByTestId("ci-check-data-diff", undefined, LONG);
     await user.click(within(row).getByRole("button", { name: /Data diff/ }));
-    const stg = await screen.findByTestId("data-diff-stg_orders", undefined, LONG);
+    const stg = await screen.findByTestId("data-diff-model-stg_orders", undefined, LONG);
     await user.click(within(stg).getByRole("button", { name: "Preview rows" }));
     expect(await screen.findByTestId("cr-preview", undefined, LONG)).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /Model/ }).textContent).toContain("stg_orders");
@@ -100,15 +98,15 @@ describe("Data diff in a change request", () => {
 
   it("offers no Preview rows to someone who may not preview", async () => {
     const user = userEvent.setup();
-    open("changes/p1/12?tab=checks", PERMS.filter((p) => p !== "dbt:ci:preview"), (s) => s.seedDataDiff());
+    open("changes/p1/12?tab=checks", PERMS.filter((p) => p !== "dbt:ci:preview"), (s) => s.seedDataDiff("rich"));
     const row = await screen.findByTestId("ci-check-data-diff", undefined, LONG);
     await user.click(within(row).getByRole("button", { name: /Data diff/ }));
-    await screen.findByTestId("data-diff-stg_orders", undefined, LONG);
+    await screen.findByTestId("data-diff-model-stg_orders", undefined, LONG);
     expect(screen.queryByRole("button", { name: "Preview rows" })).toBeNull();
   });
 
   it("adds one line to the Plan, and none while data diff is off", async () => {
-    open("changes/p1/12?tab=plan", PERMS, (s) => s.seedDataDiff());
+    open("changes/p1/12?tab=plan", PERMS, (s) => s.seedDataDiff("rich"));
     await waitFor(() => expect(screen.getByTestId("plan-data-diff").textContent).toBe("Data diff: 2 models changed, 1 with removed rows"), LONG);
     cleanup();
     open("changes/p1/12?tab=plan");

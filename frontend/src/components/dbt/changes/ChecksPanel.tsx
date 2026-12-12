@@ -126,7 +126,7 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
               );
             })}
           </ul>
-          {!active ? <DataDiffPanel ws={ws} projectId={projectId} n={cr.number} run={run} /> : null}
+          {!active ? <DataDiffPanel ws={ws} projectId={projectId} n={cr.number} run={run} onPreviewRows={onPreviewRows} /> : null}
         </>
       )}
     </section>

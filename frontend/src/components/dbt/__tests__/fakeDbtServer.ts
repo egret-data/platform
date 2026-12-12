@@ -198,7 +198,6 @@ export class FakeDbtServer {
   /** Soft findings the real server returns beside a saved alert. */
   alertCreateWarnings: string[] = [];
   /** P4.5 data diff of CR 12; `null` while it is off (the default). `seedDataDiff()` turns it on. */
-  dataDiff: Record<string, any> | null = null;
   /** P4.3 review and merge gate state; `seedReviewGate()` fills it (see `fakeReviewGate.ts`). */
   rg = newReviewGateState();
   seedReviewGate() {
@@ -555,25 +554,6 @@ export class FakeDbtServer {
     this.inbox = [...this.inbox, { kind: "freshness_late", title: "raw.shop.orders is 7 h late", status: "error", waiting_on: null, updated_at: "2026-12-08T07:50:00Z", href: `/explore/${WS}/dbt/catalog/${PROJECT}/${encodeURIComponent("source.shop.raw.orders")}?tab=freshness` }];
   }
 
-  /** Turns data diff on for CR 12: a `data-diff` check on its CI run, the diff itself and the plan summary. */
-  seedDataDiff() {
-    const rows = (before: number | null, after: number | null) => ({ before, after });
-    const m = (o: Record<string, any>) => ({ skip_reason: null, primary_key: ["order_id"], keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 900, ...o });
-    this.dataDiff = {
-      ci_run_id: "run12b", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", status: "passed", baseline: { release_id: "rel1", release_label: "r1" }, compared: 6, changed: 2, skipped: 1,
-      models: [
-        m({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "changed", rows: rows(1204331, 1204390), keys: { added: 61, removed: 2, changed: 340, unchanged: 1203928, duplicate_after: 0 }, columns_removed: ["customer_id"], type_changes: [{ column: "amount", before: "INT", after: "DECIMAL(18,2)" }], columns: [{ name: "status", changed_rows: 340, changed_pct: 0.03, masked: false }, { name: "email", changed_rows: null, changed_pct: null, masked: true }], warnings: ["rows_removed", "column_removed", "type_changed"] }),
-        m({ unique_id: "model.shop.revenue", name: "revenue", result: "changed", rows: rows(900, 900), keys: { added: 0, removed: 0, changed: 12, unchanged: 888, duplicate_after: 3 }, columns: [{ name: "total", changed_rows: 12, changed_pct: 1.33, masked: false }], warnings: ["duplicate_keys"] }),
-        m({ unique_id: "model.shop.orders_weekly", name: "orders_weekly", result: "unchanged", rows: rows(52, 52), keys: { added: 0, removed: 0, changed: 0, unchanged: 52, duplicate_after: 0 } }),
-        m({ unique_id: "model.shop.orders_daily", name: "orders_daily", result: "skipped", skip_reason: "new_model", rows: rows(null, 410), primary_key: null }),
-      ],
-    };
-    const run = this.ciRuns.find((r) => r.id === "run12b");
-    if (run && !run.checks.some((c: any) => c.name === "data-diff")) run.checks.push({ name: "data-diff", status: "passed", started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary: "6 models compared, 2 changed, 1 skipped", log_url: null, counts: null });
-    const plan = this.plans.get(12);
-    if (plan) plan.data_diff_summary = { ci_run_id: "run12b", status: "passed", compared: 6, changed: 2, skipped: 1 };
-  }
-
   /** The P4.2 routes: Git host, change requests, CI runs, plan and preview. `null` when `rel` is none of them. */
   private cr(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
     const need = (perm: string): Reply | null =>
@@ -653,10 +633,6 @@ export class FakeDbtServer {
       if (sub === "reopen") Object.assign(c, { status: "open", closed_at: null });
       return { status: 200, body: this.crDto(c) };
     }
-    if (sub === "data-diff" && method === "GET") {
-      if (!this.dataDiff) return err(404, "data_diff_off", "Data diff is not enabled for this project.");
-      return { status: 200, body: this.dataDiff };
-    }
     if (sub === "plan" && method === "GET") {
       const plan = this.plans.get(n);
       return plan ? { status: 200, body: plan } : err(404, "plan_not_ready", "The plan is not ready: CI has not parsed this commit yet.");
@@ -712,19 +688,40 @@ export class FakeDbtServer {
     return null;
   }
 
-  /** Adds a `data-diff` check to the latest CI run of CR 12: `off`, `ok` (all kinds of models) or `errored`. */
-  seedDataDiff(mode: "off" | "ok" | "errored") {
+  /**
+   * Adds a `data-diff` check to the latest CI run of CR 12: `off`, `ok` (three models: keys, masked column, row filter),
+   * `errored`, or `rich` (six models with removed rows, a dropped column and a type change; also puts a summary on the plan).
+   */
+  seedDataDiff(mode: "off" | "ok" | "errored" | "rich" = "ok") {
     const run = this.ciRuns.find((r) => r.change_request === 12)!;
-    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI" }[mode];
-    const status = mode === "off" ? "skipped" : mode === "ok" ? "passed" : "errored";
+    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", rich: "6 models compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI" }[mode];
+    const status = mode === "off" ? "skipped" : mode === "errored" ? "errored" : "passed";
     run.checks.push({ name: "data-diff", status, started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary, log_url: null, counts: null });
     this.dataDiffMode = mode;
+    const plan = this.plans.get(12);
+    if (mode === "rich" && plan) plan.data_diff_summary = { ci_run_id: run.id, status: "passed", compared: 6, changed: 2, skipped: 1 };
   }
 
-  dataDiffMode: "off" | "ok" | "errored" = "off";
+  dataDiffMode: "off" | "ok" | "errored" | "rich" = "off";
+
+  /** The big data diff of CR 12: six models of every kind, with removed rows, a dropped column and a type change. */
+  private richDataDiff(run: any) {
+    const rows = (before: number | null, after: number | null) => ({ before, after });
+    const m = (o: Record<string, any>) => ({ skip_reason: null, primary_key: ["order_id"], keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 900, ...o });
+    return {
+      ci_run_id: run.id, head_sha: run.head_sha, status: "passed", baseline: { release_id: "rel1", release_label: "r1" }, compared: 6, changed: 2, skipped: 1,
+      models: [
+        m({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "changed", rows: rows(1204331, 1204390), keys: { added: 61, removed: 2, changed: 340, unchanged: 1203928, duplicate_after: 0 }, columns_removed: ["customer_id"], type_changes: [{ column: "amount", before: "INT", after: "DECIMAL(18,2)" }], columns: [{ name: "status", changed_rows: 340, changed_pct: 0.03, masked: false }, { name: "email", changed_rows: null, changed_pct: null, masked: true }], warnings: ["rows_removed", "column_removed", "type_changed"] }),
+        m({ unique_id: "model.shop.revenue", name: "revenue", result: "changed", rows: rows(900, 900), keys: { added: 0, removed: 0, changed: 12, unchanged: 888, duplicate_after: 3 }, columns: [{ name: "total", changed_rows: 12, changed_pct: 1.33, masked: false }], warnings: ["duplicate_keys"] }),
+        m({ unique_id: "model.shop.orders_weekly", name: "orders_weekly", result: "unchanged", rows: rows(52, 52), keys: { added: 0, removed: 0, changed: 0, unchanged: 52, duplicate_after: 0 } }),
+        m({ unique_id: "model.shop.orders_daily", name: "orders_daily", result: "skipped", skip_reason: "new_model", rows: rows(null, 410), primary_key: null }),
+      ],
+    };
+  }
 
   private dataDiffBody(run: any) {
     const base = { ci_run_id: run.id, head_sha: run.head_sha, baseline: { release_id: "rel1", release_label: "r1" } };
+    if (this.dataDiffMode === "rich") return this.richDataDiff(run);
     if (this.dataDiffMode !== "ok") return { ...base, status: this.dataDiffMode === "off" ? "skipped" : "errored", baseline: null, compared: 0, changed: 0, skipped: 0, models: [] };
     const model = (o: Record<string, any>) => ({ skip_reason: null, primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 120, ...o });
     return {

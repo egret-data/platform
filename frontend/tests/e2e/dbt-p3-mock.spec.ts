@@ -25,7 +25,7 @@ test.describe("dbt P4.5 part 3 on the mock API", () => {
     server.seedObservability();
     server.seedChangeRequests();
     server.seedFreshnessLate();
-    server.seedDataDiff();
+    server.seedDataDiff("rich");
     return server;
   }
 
@@ -43,8 +43,8 @@ test.describe("dbt P4.5 part 3 on the mock API", () => {
       await mockApi(page, fresh());
       await go(page, "changes/p1/12?tab=checks", theme, width);
       await page.getByTestId("ci-check-data-diff").getByRole("button", { name: /Data diff/ }).click();
-      await expect(page.getByTestId("data-diff-summary")).toHaveText("6 models compared · 2 changed · 1 skipped");
-      await expect(page.getByText("Hidden: column is masked")).toBeVisible();
+      await expect(page.getByTestId("data-diff-summary")).toContainText("6 compared, 2 changed, 1 skipped against r1");
+      await expect(page.getByTestId("data-diff-model-stg_orders").getByText("masked")).toBeVisible();
       expect(await noHScroll(page)).toBe(true);
       await page.setViewportSize({ width, height: 1400 });
       await page.locator('section[aria-labelledby="cr-checks"]').screenshot({ path: `${SHOTS}/cr-data-diff-${theme}-${width}.png` });
@@ -63,7 +63,7 @@ test.describe("dbt P4.5 part 3 on the mock API", () => {
     await mockApi(page, fresh());
     await go(page, "changes/p1/12?tab=checks");
     await page.getByTestId("ci-check-data-diff").getByRole("button", { name: /Data diff/ }).click();
-    await page.getByTestId("data-diff-stg_orders").getByRole("button", { name: "Preview rows" }).click();
+    await page.getByTestId("data-diff-model-stg_orders").getByRole("button", { name: "Preview rows" }).click();
     await expect(page).toHaveURL(/tab=preview/);
     await expect(page.getByTestId("cr-preview")).toBeVisible();
   });

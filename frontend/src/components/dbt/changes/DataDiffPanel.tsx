@@ -1,4 +1,5 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { useDbtGetDataDiff } from "@/api/generated/dbt/dbt";
 import type { DbtCiRunDto, DbtDataDiffModel } from "@/api/generated/model";
@@ -35,7 +36,7 @@ function Delta({ before, after }: { before: number; after: number }) {
   return <span>{d === 0 ? "no change" : `${d > 0 ? "+" : "−"}${fmt(Math.abs(d))} rows`}</span>;
 }
 
-function ModelDiff({ m }: { m: DbtDataDiffModel }) {
+function ModelDiff({ m, onPreviewRows }: { m: DbtDataDiffModel; onPreviewRows?: (model: string) => void }) {
   const rowFilter = m.rows.before != null && m.columns.length > 0 && m.columns.every((c) => c.masked) && m.keys == null && m.warnings.includes("filtered");
   const noRead = m.rows.before == null && m.rows.after == null && m.result !== "skipped" && m.warnings.includes("filtered");
   const r = RESULT[m.result];
@@ -49,6 +50,11 @@ function ModelDiff({ m }: { m: DbtDataDiffModel }) {
           <span className="text-sm text-muted-foreground" data-testid="data-diff-rows">
             {fmt(m.rows.before)} → {fmt(m.rows.after)} rows (<Delta before={m.rows.before} after={m.rows.after} />)
           </span>
+        ) : null}
+        {onPreviewRows && m.result !== "skipped" ? (
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => onPreviewRows(m.name)}>
+            Preview rows
+          </Button>
         ) : null}
       </div>
       {m.skip_reason ? <p className="text-sm text-muted-foreground">{SKIP_REASON[m.skip_reason] ?? "Skipped."}</p> : null}
@@ -110,9 +116,10 @@ function ModelDiff({ m }: { m: DbtDataDiffModel }) {
 
 /**
  * What the data diff check found: row and key counts per rebuilt model, never values.
+ * "Preview rows" (given by the page for who may preview) opens the Preview tab on that model.
  * Off (or not reported): one hint on how to turn it on; it never blocks a merge from here.
  */
-export function DataDiffPanel({ ws, projectId, n, run }: { ws: string; projectId: string; n: number; run: DbtCiRunDto }) {
+export function DataDiffPanel({ ws, projectId, n, run, onPreviewRows }: { ws: string; projectId: string; n: number; run: DbtCiRunDto; onPreviewRows?: (model: string) => void }) {
   const check = run.checks.find((c) => c.name === "data-diff");
   const off = !check || (check.status === "skipped" && (check.summary ?? "").includes(OFF_MARK));
   const active = check?.status === "queued" || check?.status === "running";
@@ -148,7 +155,7 @@ export function DataDiffPanel({ ws, projectId, n, run }: { ws: string; projectId
           </p>
           <ul className="divide-y rounded-md border">
             {data.models.map((m) => (
-              <ModelDiff key={m.unique_id} m={m} />
+              <ModelDiff key={m.unique_id} m={m} onPreviewRows={onPreviewRows} />
             ))}
           </ul>
         </>
