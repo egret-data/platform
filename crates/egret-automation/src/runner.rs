@@ -1461,6 +1461,7 @@ async fn owner_can_read_dbt(
     let subject = egret_core::authz::Subject {
         user_id: egret_core::UserId(owner),
         group_ids: Vec::new(),
+        impersonator: None,
     };
     let resource = egret_core::authz::Resource::Workspace(egret_core::WorkspaceId(workspace_id));
     for perm in [
