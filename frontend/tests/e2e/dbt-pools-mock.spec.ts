@@ -90,6 +90,22 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     }
   }
 
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 390]) {
+      test(`pools not turned on (501): ${theme} ${width}px`, async ({ page }) => {
+        const server = fresh();
+        server.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } });
+        await mockApi(page, server);
+        await go(page, "settings/pools", theme, width, 700);
+        await expect(page.getByTestId("pools-not-enabled")).toBeVisible();
+        await expect(page.getByTestId("new-pool")).toHaveCount(0);
+        await expect(page.getByRole("table")).toHaveCount(0);
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/pools-not-enabled-${theme}-${width}.png` });
+      });
+    }
+  }
+
   test("sidebar has no Workflows group; the old links land under Advanced and the settings nav lists both", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, "dbt/home", "light", 1440, 900);
