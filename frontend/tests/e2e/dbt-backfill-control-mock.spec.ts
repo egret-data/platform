@@ -91,7 +91,7 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
         await expect(page.getByTestId("approval-note")).toBeVisible();
         await expect(page.getByTestId("bf-approve")).toBeEnabled();
         expect(await noHScroll(page)).toBe(true);
-        await page.screenshot({ path: `${SHOTS}/backfill-approval-${theme}-${width}.png`, fullPage: true });
+        await page.screenshot({ path: `${SHOTS}/backfill-approval-${theme}-${width}.png`, fullPage: width < 1000 });
 
         await page.getByTestId("bf-reject").click();
         await expect(page.getByTestId("bf-reject-confirm")).toBeDisabled();
