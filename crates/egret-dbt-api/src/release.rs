@@ -1,8 +1,7 @@
 //! dbt Studio P4.1: releases, deployments (promote / rollback with approval), promotion policy
 //! and the Home inbox.
 //!
-//! Contract only: every route is declared with its final body and answers 501 `not_implemented`
-//! after its permission check, so the frontend can build against it. A release is immutable; a
+//! The routes are implemented; the shapes below are the contract the frontend client is built from. A release is immutable; a
 //! deployment pins a release to an environment. See `drafts/p4.1-api-contract.md`.
 
 use chrono::{DateTime, Utc};

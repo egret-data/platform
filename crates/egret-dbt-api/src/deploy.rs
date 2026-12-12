@@ -1,9 +1,7 @@
 //! dbt Studio P3: deployment environments, jobs, runs, state and defer.
 //!
-//! Environments and jobs (CRUD, `validate-schedule`) are implemented. The run, log, artifact,
-//! state and defer routes are declared with their final bodies so the frontend can build against
-//! them; they answer 501 `not_implemented` until the runner and state steps land. `null` in
-//! `last_run`, `next_run_at`, `state` and `defer` means "not available yet" until then.
+//! Environments, jobs, runs, logs, artifacts, state and defer are implemented; none answers 501.
+//! `null` in `last_run`, `next_run_at`, `state` and `defer` means there is nothing yet.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -274,7 +272,7 @@ pub struct DbtValidateScheduleResponse {
     pub next_fire_times: Vec<DateTime<Utc>>,
 }
 
-// ── Runs (declared; 501 until the runner lands) ─────────────────────────────
+// ── Runs  ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -417,7 +415,7 @@ pub struct DbtEnvironmentStateDto {
     pub size: i64,
 }
 
-// ── Session defer (declared; 501 until the state step lands) ────────────────
+// ── Session defer  ────────────────
 
 /// Body of `POST .../session/defer`: defer the session's commands to an environment's state, or
 /// `null` to stop deferring.

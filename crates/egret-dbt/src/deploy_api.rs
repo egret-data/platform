@@ -1,5 +1,5 @@
-//! Deployment environments and jobs (dbt Studio P3, BE#1): CRUD, validation, audit, and the
-//! declared-but-501 routes for runs, logs, artifacts, state and defer.
+//! Deployment environments and jobs (dbt Studio P3, BE#1): CRUD, validation, audit, runs, logs,
+//! artifacts, state and defer. None of these answers 501.
 //!
 //! Every route authorises `dbt:read` AND its own permission before it looks at the body.
 //! Environments and jobs are reached through `dbt.projects` on the caller's workspace, so an id

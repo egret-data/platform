@@ -2,8 +2,7 @@
 //!
 //! The shapes below are what `openapi.json` and the generated frontend client are built from.
 //! Health, Catalog and a node's history, tests and lineage are real (P4.5-B). The freshness list,
-//! check and snippet, and data diff, answer 501 `not_implemented` after their permission check
-//! until the following PRs land. The
+//! check and snippet, and data diff are real too: none answers 501. The
 //! `dbt_alert` schedule type lives in `egret-automation-api` (`DbtAlertCondition`). See
 //! `drafts/p4.5-api-contract.md`.
 
