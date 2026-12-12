@@ -63,6 +63,22 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
   }
 
   for (const theme of ["light", "dark"] as const) {
+    test(`paused backfill: Resume stays, Pause is gone: ${theme}`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: PERMS });
+      server.wsRuns.seed();
+      server.seedPipelineRuns();
+      server.backfills.seedRunningBackfill();
+      await mockApi(page, server);
+      await go(page, `backfills/${PROJECT}/bf-1`, theme, 1440);
+      await page.getByTestId("bf-pause").click();
+      await expect(page.getByTestId("bf-resume")).toBeVisible();
+      await expect(page.getByTestId("bf-pause")).toHaveCount(0);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${SHOTS}/backfill-paused-${theme}.png` });
+    });
+  }
+
+  for (const theme of ["light", "dark"] as const) {
     for (const width of [1440, 768]) {
       test(`approve, reject and cancel: ${theme} ${width}px`, async ({ page }) => {
         const server = new FakeDbtServer({ permissions: PERMS });
