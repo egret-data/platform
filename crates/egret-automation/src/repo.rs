@@ -65,6 +65,8 @@ pub struct Schedule {
     pub dataapi_metric: Option<String>,
     pub dataapi_error_code: Option<String>,
     pub dataapi_window_s: Option<i32>,
+    /// `dbt_alert` only (migration 0284): the API's `DbtAlertCondition` as stored.
+    pub dbt_condition: Option<serde_json::Value>,
 
     pub grace_period_s: i32,
     pub working_timeout_s: i32,
@@ -161,6 +163,8 @@ pub struct NewSchedule {
     pub dataapi_metric: Option<String>,
     pub dataapi_error_code: Option<String>,
     pub dataapi_window_s: Option<i32>,
+    /// `dbt_alert` only (migration 0284): the API's `DbtAlertCondition` as stored.
+    pub dbt_condition: Option<serde_json::Value>,
 
     pub grace_period_s: i32,
     pub working_timeout_s: i32,
@@ -182,7 +186,7 @@ pub struct NewSchedule {
 const COLS: &str = "id, workspace_id, type, name, description, active, crontab, timezone, \
      next_run_at, database_id, sql, validator_type, validator_config, last_eval_at, last_state, \
      last_value, chart_id, dashboard_id, report_format, custom_width, custom_height, \
-     dataapi_endpoint_id, dataapi_metric, dataapi_error_code, dataapi_window_s, \
+     dataapi_endpoint_id, dataapi_metric, dataapi_error_code, dataapi_window_s, dbt_condition, \
      grace_period_s, working_timeout_s, log_retention_days, email_subject, message, message_footer, \
      skip_if_empty, folder_id, deleted_at, created_by, updated_at";
 
@@ -367,9 +371,9 @@ impl ScheduleRepo {
               chart_id, dashboard_id, report_format, custom_width, custom_height, \
               dataapi_endpoint_id, dataapi_metric, dataapi_error_code, dataapi_window_s, \
               grace_period_s, working_timeout_s, log_retention_days, email_subject, \
-              message, message_footer, skip_if_empty, created_by, updated_by) \
+              message, message_footer, skip_if_empty, created_by, updated_by, dbt_condition) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,\
-                      $22,$23,$24,$25,$26,$27,$28,$29,$29) \
+                      $22,$23,$24,$25,$26,$27,$28,$29,$29,$30) \
              RETURNING {COLS}"
         )))
         .bind(ws)
@@ -401,6 +405,7 @@ impl ScheduleRepo {
         .bind(&new.message_footer)
         .bind(new.skip_if_empty)
         .bind(actor.map(|u| u.0))
+        .bind(&new.dbt_condition)
         .fetch_one(&mut *tx)
         .await
         .map_err(AutomationError::from_db)?;
@@ -568,7 +573,8 @@ impl ScheduleRepo {
                custom_height=$17, dataapi_endpoint_id=$18, dataapi_metric=$19, \
                dataapi_error_code=$20, dataapi_window_s=$21, grace_period_s=$22, \
                working_timeout_s=$23, log_retention_days=$24, email_subject=$25, message=$26, \
-               message_footer=$27, skip_if_empty=$28, updated_by=$29, updated_at=now() \
+               message_footer=$27, skip_if_empty=$28, updated_by=$29, dbt_condition=$30, \
+               updated_at=now() \
              WHERE id=$1 AND workspace_id=$2 RETURNING {COLS}"
         )))
         .bind(id)
@@ -600,6 +606,7 @@ impl ScheduleRepo {
         .bind(&new.message_footer)
         .bind(new.skip_if_empty)
         .bind(actor.map(|u| u.0))
+        .bind(&new.dbt_condition)
         .fetch_optional(&mut *tx)
         .await
         .map_err(AutomationError::from_db)?;

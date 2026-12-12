@@ -57,6 +57,11 @@ export interface ScheduleDetailDto {
   /** @nullable */
   dataapi_window_s?: number | null;
   dbt_condition?: null | DbtAlertCondition;
+  /**
+     * Soft findings of the last save (P4.5): for a `dbt_alert`, a node or pipeline the pinned
+     * release does not have. Only on the answer to a create or an update; empty otherwise.
+     */
+  warnings?: string[];
   grace_period_s: number;
   working_timeout_s: number;
   log_retention_days: number;

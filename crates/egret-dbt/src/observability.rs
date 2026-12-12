@@ -1,0 +1,1541 @@
+//! P4.5 Health and Catalog: what the handlers of `observability_api` compute.
+//!
+//! The inputs are the manifest of the release an environment pins (what exists) and
+//! `dbt.run_models` / `dbt.node_state` (what happened). Days are UTC days.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use egret_core::http::ApiError;
+use egret_dbt_api::*;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::error::{DbtHttpError, DbtResult};
+use crate::history_store::*;
+use crate::routes::DbtState;
+use crate::run_results::attached;
+
+pub const TIMEZONE: &str = "UTC";
+const FAILURE_PAGE: i64 = 50;
+const CATALOG_PAGE: usize = 50;
+const HISTORY_PAGE: i64 = 50;
+
+fn bad(msg: &str) -> crate::error::DbtApiError {
+    egret_core::Error::InvalidInput(msg.into()).into()
+}
+
+fn domain(e: DbtHttpError) -> crate::error::DbtApiError {
+    ApiError::Domain(e)
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+fn cursor_of(s: &str) -> DbtResult<String> {
+    unhex(s).ok_or_else(|| domain(DbtHttpError::InvalidCursor))
+}
+
+/// The query string of a request, key by key (a key may repeat).
+pub struct Query(Vec<(String, String)>);
+
+impl Query {
+    pub fn parse(raw: Option<String>) -> Self {
+        let raw = raw.unwrap_or_default();
+        Query(
+            url::form_urlencoded::parse(raw.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect(),
+        )
+    }
+    fn one(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, v)| k == key && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+    }
+    fn all(&self, key: &str) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+    fn uuid(&self, key: &str) -> DbtResult<Option<Uuid>> {
+        self.one(key)
+            .map(|v| v.parse().map_err(|_| bad(&format!("invalid {key}"))))
+            .transpose()
+    }
+    fn required_uuid(&self, key: &str) -> DbtResult<Uuid> {
+        self.uuid(key)?
+            .ok_or_else(|| bad(&format!("{key} is required")))
+    }
+    fn days(&self, default: i64) -> DbtResult<i64> {
+        match self.one("days") {
+            None => Ok(default),
+            Some(v) => match v.parse::<i64>() {
+                Ok(n) if (1..=180).contains(&n) => Ok(n),
+                _ => Err(domain(DbtHttpError::DaysOutOfRange)),
+            },
+        }
+    }
+    fn levels(&self, key: &str) -> DbtResult<usize> {
+        match self.one(key) {
+            None => Ok(2),
+            Some(v) => v
+                .parse::<usize>()
+                .map(|n| n.min(10))
+                .map_err(|_| bad(&format!("invalid {key}"))),
+        }
+    }
+}
+
+/// The day asked for (today by default) and whether it is older than the history kept.
+fn day_of(q: &Query, retention_days: i64) -> DbtResult<(NaiveDate, bool)> {
+    let today = Utc::now().date_naive();
+    let day = match q.one("day") {
+        None => today,
+        Some(v) => v
+            .parse::<NaiveDate>()
+            .map_err(|_| domain(DbtHttpError::DayInvalid))?,
+    };
+    if day > today {
+        return Err(domain(DbtHttpError::DayInvalid));
+    }
+    Ok((day, day < today - Duration::days(retention_days)))
+}
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = v.len();
+    Some(if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    })
+}
+
+fn change_pct(now: f64, median: Option<f64>) -> Option<f64> {
+    median
+        .filter(|m| *m > 0.0)
+        .map(|m| ((now - m) / m * 1000.0).round() / 10.0)
+}
+
+fn total(n: i64) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+// ── Health ──────────────────────────────────────────────────────────────────
+
+fn failure_dto(r: FailureRow) -> DbtHealthFailure {
+    DbtHealthFailure {
+        unique_id: r.unique_id,
+        name: r.name,
+        resource_type: resource_type_of(&r.resource_type),
+        kind: match r.rank {
+            1 => DbtHealthFailureKind::BuildError,
+            2 => DbtHealthFailureKind::TestFail,
+            _ => DbtHealthFailureKind::TestWarn,
+        },
+        attached_node: r.attached_node,
+        count_today: total(r.n),
+        last_error_short: r.error_short,
+        last_run_id: r.run_id,
+        failing_since: match (r.failing_since_run_id, r.failing_since_at) {
+            (Some(run_id), Some(at)) => Some(DbtHealthFailingSince {
+                run_id,
+                at,
+                release_id: r.failing_since_release_id,
+            }),
+            _ => None,
+        },
+        pipeline: r.pipeline,
+        // Re-running a failed node is the pipeline machinery of P4.4.
+        rerun: DbtRerunState {
+            can: false,
+            reason: None,
+        },
+    }
+}
+
+fn empty_totals() -> DbtHealthTotals {
+    DbtHealthTotals {
+        runs: 0,
+        failed_runs: 0,
+        models_built: 0,
+        tests_passed: 0,
+        tests_failed: 0,
+        tests_warn: 0,
+    }
+}
+
+pub async fn project_health(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtProjectHealth> {
+    let q = Query::parse(raw);
+    let h = st.jobs.repo.history();
+    let (day, truncated) = day_of(&q, st.jobs.history_days())?;
+    let scope = h.env_scope(ws, project, q.uuid("env")?).await?;
+    let mut out = DbtProjectHealth {
+        env: scope.env.clone(),
+        release_id: scope.release_id,
+        day,
+        timezone: TIMEZONE.into(),
+        truncated_by_retention: truncated,
+        totals: empty_totals(),
+        failures_preview: vec![],
+        failures_total: 0,
+        freshness: vec![],
+        freshness_total: 0,
+        partitions: vec![],
+        slowest: vec![],
+    };
+    if scope.release_id.is_none() {
+        return Ok(out);
+    }
+    // Freshness is the state now, whatever day is asked for.
+    let fresh = freshness_items(st, ws, project, &scope).await?;
+    out.freshness_total = total(fresh.len() as i64);
+    out.freshness = fresh.into_iter().take(20).collect();
+    if truncated {
+        return Ok(out);
+    }
+    let (from, to) = (day_start(day), day_start(day + Duration::days(1)));
+    let env = scope.env.id;
+    let (runs, failed) = h.run_counts(project, env, from, to).await?;
+    let (built, passed, tfail, twarn) = h.node_totals(project, env, from, to).await?;
+    out.totals = DbtHealthTotals {
+        runs: total(runs),
+        failed_runs: total(failed),
+        models_built: total(built),
+        tests_passed: total(passed),
+        tests_failed: total(tfail),
+        tests_warn: total(twarn),
+    };
+    out.failures_preview = h
+        .failures(project, env, from, to, None, 5)
+        .await?
+        .into_iter()
+        .map(failure_dto)
+        .collect();
+    out.failures_total = total(h.failures_total(project, env, from, to).await?);
+    let slow = h.slowest(project, env, from, to, 10).await?;
+    let ids: Vec<String> = slow.iter().map(|s| s.0.clone()).collect();
+    let medians = h.medians(project, env, &ids, from, 14).await?;
+    let mut trends = h.daily_durations(project, env, &ids, day, 14).await?;
+    out.slowest = slow
+        .into_iter()
+        .map(|(unique_id, name, d)| {
+            let med = medians.get(&unique_id).copied();
+            DbtSlowModel {
+                trend: trends.remove(&unique_id).unwrap_or_default(),
+                unique_id,
+                name,
+                duration_s: d,
+                median_14d_s: med,
+                change_pct: change_pct(d, med),
+            }
+        })
+        .collect();
+    Ok(out)
+}
+
+pub async fn health_failures(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtHealthFailurePage> {
+    let q = Query::parse(raw);
+    let h = st.jobs.repo.history();
+    let (day, truncated) = day_of(&q, st.jobs.history_days())?;
+    let after = match q.one("cursor") {
+        None => None,
+        Some(c) => {
+            let s = cursor_of(c)?;
+            let mut it = s.splitn(3, '\u{1f}');
+            let rank = it.next().and_then(|r| r.parse::<i32>().ok());
+            let (name, id) = (it.next(), it.next());
+            match (rank, name, id) {
+                (Some(r), Some(n), Some(i)) => Some((r, n.to_string(), i.to_string())),
+                _ => return Err(domain(DbtHttpError::InvalidCursor)),
+            }
+        }
+    };
+    let scope = h.env_scope(ws, project, q.uuid("env")?).await?;
+    if scope.release_id.is_none() || truncated {
+        return Ok(DbtHealthFailurePage {
+            items: vec![],
+            next_cursor: None,
+            truncated_by_retention: truncated,
+        });
+    }
+    let (from, to) = (day_start(day), day_start(day + Duration::days(1)));
+    let mut rows = h
+        .failures(project, scope.env.id, from, to, after, FAILURE_PAGE + 1)
+        .await?;
+    let more = rows.len() as i64 > FAILURE_PAGE;
+    rows.truncate(FAILURE_PAGE as usize);
+    let next_cursor = more.then(|| {
+        rows.last()
+            .map(|r| hex(&format!("{}\u{1f}{}\u{1f}{}", r.rank, r.name, r.unique_id)))
+    });
+    Ok(DbtHealthFailurePage {
+        items: rows.into_iter().map(failure_dto).collect(),
+        next_cursor: next_cursor.flatten(),
+        truncated_by_retention: false,
+    })
+}
+
+pub async fn health_summary(
+    st: &DbtState,
+    ws: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtHealthSummary> {
+    let q = Query::parse(raw);
+    let h = st.jobs.repo.history();
+    let kind = q.one("env_kind").unwrap_or("production");
+    if !matches!(kind, "production" | "staging") {
+        return Err(bad("env_kind is `production` or `staging`"));
+    }
+    let (day, truncated) = day_of(&q, st.jobs.history_days())?;
+    let envs = h.envs_of_kind(ws, kind).await?;
+    let ids: Vec<Uuid> = envs.iter().map(|e| e.2.env.id).collect();
+    let (from, to) = (day_start(day), day_start(day + Duration::days(1)));
+    let status: HashMap<Uuid, (i64, i64, i64, i64)> = if truncated {
+        HashMap::new()
+    } else {
+        h.day_status(&ids, from, to)
+            .await?
+            .into_iter()
+            .map(|(e, f, w, t, b)| (e, (f, w, t, b)))
+            .collect()
+    };
+    let jobs: HashMap<Uuid, (i64, i64)> = h
+        .job_status(&ids)
+        .await?
+        .into_iter()
+        .map(|(e, t, f)| (e, (t, f)))
+        .collect();
+    let fresh = st.jobs.repo.freshness().counts(&ids).await?;
+    let (mut tf, mut tw, mut tt) = (0, 0, 0);
+    let (mut pt, mut pf) = (0, 0);
+    let (mut fe, mut fw, mut fc) = (0, 0, 0);
+    let mut projects = vec![];
+    for (project_id, name, scope) in envs {
+        let (f, w, t, b) = status.get(&scope.env.id).copied().unwrap_or_default();
+        let (jt, jf) = jobs.get(&scope.env.id).copied().unwrap_or_default();
+        tf += f;
+        tw += w;
+        tt += t;
+        pt += jt;
+        pf += jf;
+        let (e, w2, c) = fresh.get(&scope.env.id).copied().unwrap_or_default();
+        fe += e;
+        fw += w2;
+        fc += c;
+        let health = if b > 0 || jf > 0 {
+            DbtHealthState::Failing
+        } else if f > 0 || w > 0 {
+            DbtHealthState::Degraded
+        } else {
+            DbtHealthState::Ok
+        };
+        projects.push(DbtHealthProjectRow {
+            project_id,
+            name,
+            env: scope.env,
+            health,
+        });
+    }
+    let (today_s, median_14d_s) = if truncated {
+        (0.0, None)
+    } else {
+        let days = h
+            .daily_build_time(&ids, from - Duration::days(14), to)
+            .await?;
+        let today = days
+            .iter()
+            .find(|(d, _)| *d == day)
+            .map(|(_, s)| *s)
+            .unwrap_or(0.0);
+        let prior: Vec<f64> = days
+            .iter()
+            .filter(|(d, _)| *d < day)
+            .map(|(_, s)| *s)
+            .collect();
+        (today, median(prior))
+    };
+    Ok(DbtHealthSummary {
+        env_kind: kind.into(),
+        day,
+        timezone: TIMEZONE.into(),
+        pipelines: DbtHealthPipelines {
+            failing: total(pf),
+            total: total(pt),
+        },
+        tests: DbtHealthTests {
+            failing: total(tf),
+            warn: total(tw),
+            total: total(tt),
+        },
+        freshness: DbtHealthFreshnessCounts {
+            error: total(fe),
+            warn: total(fw),
+            configured: total(fc),
+        },
+        build_time: DbtHealthBuildTime {
+            today_s,
+            median_14d_s,
+            change_pct: change_pct(today_s, median_14d_s),
+        },
+        projects,
+    })
+}
+
+// ── Catalog ─────────────────────────────────────────────────────────────────
+
+/// The manifest a catalog call looks at.
+struct Catalog {
+    scope: EnvScope,
+    release_id: Option<Uuid>,
+    manifest: Option<Value>,
+}
+
+async fn catalog(st: &DbtState, ws: Uuid, project: Uuid, q: &Query) -> DbtResult<Catalog> {
+    let h = st.jobs.repo.history();
+    let env = q.required_uuid("env")?;
+    let scope = h.env_scope(ws, project, Some(env)).await?;
+    let release_id = match q.uuid("release")? {
+        Some(r) => {
+            if !h.release_exists(ws, project, r).await? {
+                return Err(egret_core::Error::NotFound("dbt release".into()).into());
+            }
+            Some(r)
+        }
+        None => scope.release_id,
+    };
+    let manifest = match release_id {
+        None => None,
+        Some(r) => {
+            let bytes = h
+                .manifest(ws, project, r)
+                .await?
+                .ok_or_else(|| domain(DbtHttpError::ManifestUnavailable))?;
+            Some(
+                serde_json::from_slice::<Value>(&bytes)
+                    .map_err(|_| domain(DbtHttpError::ManifestUnavailable))?,
+            )
+        }
+    };
+    Ok(Catalog {
+        scope,
+        release_id,
+        manifest,
+    })
+}
+
+fn str_of<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
+    v.pointer(path)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Every node the catalog shows: models, seeds, snapshots, sources and tests.
+fn manifest_nodes(m: &Value) -> Vec<(&str, &Value)> {
+    let mut out = vec![];
+    for key in ["nodes", "sources"] {
+        if let Some(o) = m.get(key).and_then(Value::as_object) {
+            for (id, n) in o {
+                out.push((id.as_str(), n));
+            }
+        }
+    }
+    out
+}
+
+fn kind_of_id(id: &str) -> Option<DbtResourceType> {
+    match id.split('.').next()? {
+        "model" => Some(DbtResourceType::Model),
+        "seed" => Some(DbtResourceType::Seed),
+        "snapshot" => Some(DbtResourceType::Snapshot),
+        "source" => Some(DbtResourceType::Source),
+        "test" => Some(DbtResourceType::Test),
+        _ => None,
+    }
+}
+
+/// `analytics__r3` is `analytics`: a CI or release schema suffix never reaches the UI.
+fn clean_schema(s: &str) -> String {
+    match s.rfind("__r") {
+        Some(i) if s[i + 3..].chars().all(|c| c.is_ascii_digit()) && s.len() > i + 3 => {
+            s[..i].to_string()
+        }
+        _ => s.to_string(),
+    }
+}
+
+fn owner_of(node: &Value, m: &Value) -> Option<String> {
+    if let Some(o) = node
+        .pointer("/meta/owner")
+        .or_else(|| node.pointer("/config/meta/owner"))
+    {
+        match o {
+            Value::String(s) if !s.is_empty() => return Some(s.clone()),
+            Value::Object(_) => {
+                if let Some(e) = o
+                    .get("email")
+                    .or_else(|| o.get("name"))
+                    .and_then(Value::as_str)
+                {
+                    return Some(e.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let group = node.get("group").and_then(Value::as_str)?;
+    m.get("groups")?
+        .as_object()?
+        .values()
+        .find(|g| g.get("name").and_then(Value::as_str) == Some(group))
+        .and_then(|g| {
+            g.pointer("/owner/email")
+                .or_else(|| g.pointer("/owner/name"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string)
+}
+
+fn layer_of(node: &Value) -> Option<String> {
+    let p = str_of(node, "/original_file_path")?;
+    let parts: Vec<&str> = p.split('/').collect();
+    (parts.first() == Some(&"models") && parts.len() > 2).then(|| parts[1].to_string())
+}
+
+/// Test counts and health inputs per node: what the manifest says (the tests that exist) and
+/// what `node_state` says (how they last went).
+#[derive(Default, Clone, Copy)]
+struct Tests {
+    total: i32,
+    failing: i32,
+    warn: i32,
+}
+
+fn tests_by_node(m: Option<&Value>, states: &[StateRow]) -> HashMap<String, Tests> {
+    let mut out: HashMap<String, Tests> = HashMap::new();
+    if let Some(m) = m {
+        for (id, n) in manifest_nodes(m) {
+            if id.starts_with("test.") {
+                if let Some(a) = attached(n) {
+                    out.entry(a).or_default().total += 1;
+                }
+            }
+        }
+    }
+    for s in states.iter().filter(|s| s.resource_type == "test") {
+        if let Some(a) = &s.attached_node {
+            let t = out.entry(a.clone()).or_default();
+            match s.last_status.as_str() {
+                "fail" | "error" => t.failing += 1,
+                "warn" => t.warn += 1,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn health_of(rt: DbtResourceType, state: Option<&StateRow>, t: Tests) -> DbtNodeHealth {
+    if rt == DbtResourceType::Test {
+        return match state.map(|s| s.last_status.as_str()) {
+            None => DbtNodeHealth::NotRun,
+            Some("fail" | "error") => DbtNodeHealth::TestsFailing,
+            Some("warn") => DbtNodeHealth::TestsWarn,
+            Some(_) => DbtNodeHealth::Ok,
+        };
+    }
+    if let Some(s) = state {
+        if s.last_status == "error" {
+            return DbtNodeHealth::Failing;
+        }
+    }
+    if t.failing > 0 {
+        return DbtNodeHealth::TestsFailing;
+    }
+    if t.warn > 0 {
+        return DbtNodeHealth::TestsWarn;
+    }
+    match (rt, state) {
+        (DbtResourceType::Source, None) => DbtNodeHealth::Unknown,
+        (_, None) => DbtNodeHealth::NotRun,
+        _ => DbtNodeHealth::Ok,
+    }
+}
+
+fn item_of(
+    id: &str,
+    node: &Value,
+    m: &Value,
+    state: Option<&StateRow>,
+    t: Tests,
+    trend: Vec<Option<f64>>,
+) -> Option<DbtCatalogItem> {
+    let rt = kind_of_id(id)?;
+    let name = node.get("name").and_then(Value::as_str)?.to_string();
+    let tags = node
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(DbtCatalogItem {
+        unique_id: id.to_string(),
+        name,
+        resource_type: rt,
+        package: str_of(node, "/package_name")
+            .unwrap_or_default()
+            .to_string(),
+        path: str_of(node, "/path").map(str::to_string),
+        schema: str_of(node, "/schema").map(clean_schema),
+        materialized: str_of(node, "/config/materialized").map(str::to_string),
+        owner: owner_of(node, m),
+        group: str_of(node, "/group").map(str::to_string),
+        tags,
+        layer: layer_of(node),
+        has_contract: node
+            .pointer("/config/contract/enforced")
+            .or_else(|| node.pointer("/contract/enforced"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        access: str_of(node, "/access").map(str::to_string),
+        health: health_of(rt, state, t),
+        last_build: state.map(|s| DbtCatalogLastBuild {
+            status: model_status_of(&s.last_status),
+            at: s.last_finished_at,
+            run_id: s.last_run_id,
+            duration_s: s.duration_s,
+            rows: s.rows,
+        }),
+        tests: DbtCatalogTestCounts {
+            total: t.total,
+            failing: t.failing,
+            warn: t.warn,
+        },
+        // Freshness checks land with PR-C.
+        freshness: DbtFreshnessStatus::NotConfigured,
+        trend_7d: trend,
+    })
+}
+
+/// The freshness a catalog row shows: the stored state; else `unknown` for a source with a rule
+/// nobody has checked; else `not_configured`.
+fn catalog_freshness(
+    id: &str,
+    node: Option<&Value>,
+    map: &HashMap<String, DbtFreshnessStatus>,
+) -> DbtFreshnessStatus {
+    match map.get(id) {
+        Some(s) => *s,
+        None if node.and_then(crate::freshness::source_policy).is_some() => {
+            DbtFreshnessStatus::Unknown
+        }
+        None => DbtFreshnessStatus::NotConfigured,
+    }
+}
+
+pub async fn list_catalog(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtCatalogPage> {
+    let q = Query::parse(raw);
+    let types: Vec<DbtResourceType> = q
+        .all("type")
+        .into_iter()
+        .map(|v| serde_json::from_value(Value::String(v.into())).map_err(|_| bad("invalid type")))
+        .collect::<DbtResult<_>>()?;
+    let statuses: Vec<DbtNodeHealth> = q
+        .all("status")
+        .into_iter()
+        .map(|v| serde_json::from_value(Value::String(v.into())).map_err(|_| bad("invalid status")))
+        .collect::<DbtResult<_>>()?;
+    let limit = match q.one("limit") {
+        None => CATALOG_PAGE,
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| bad("invalid limit"))?
+            .clamp(1, 100),
+    };
+    let after = match q.one("cursor") {
+        None => None,
+        Some(c) => {
+            let s = cursor_of(c)?;
+            let (n, i) = s
+                .split_once('\u{1f}')
+                .ok_or_else(|| domain(DbtHttpError::InvalidCursor))?;
+            Some((n.to_string(), i.to_string()))
+        }
+    };
+    let cat = catalog(st, ws, project, &q).await?;
+    let empty = |cat: &Catalog| DbtCatalogPage {
+        items: vec![],
+        next_cursor: None,
+        release_id: cat.release_id,
+        env: cat.scope.env.clone(),
+    };
+    let Some(m) = &cat.manifest else {
+        return Ok(empty(&cat));
+    };
+    let h = st.jobs.repo.history();
+    let env = cat.scope.env.id;
+    let states = h.states(project, env).await?;
+    let by_id: HashMap<&str, &StateRow> =
+        states.iter().map(|s| (s.unique_id.as_str(), s)).collect();
+    let tests = tests_by_node(Some(m), &states);
+    let fmap = freshness_statuses(st, ws, project, env).await?;
+    let needle = q.one("q").map(str::to_lowercase);
+    let owner = q.one("owner");
+    let layer = q.one("layer");
+    let want_tests = types.contains(&DbtResourceType::Test);
+    let mut rows: Vec<(String, String, &Value)> = vec![];
+    for (id, n) in manifest_nodes(m) {
+        let Some(rt) = kind_of_id(id) else { continue };
+        if rt == DbtResourceType::Test && !want_tests {
+            continue;
+        }
+        if !types.is_empty() && !types.contains(&rt) {
+            continue;
+        }
+        let Some(name) = n.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(nd) = &needle {
+            if !name.to_lowercase().contains(nd) {
+                continue;
+            }
+        }
+        if let Some(o) = owner {
+            if owner_of(n, m).as_deref() != Some(o) {
+                continue;
+            }
+        }
+        if let Some(l) = layer {
+            if layer_of(n).as_deref() != Some(l) {
+                continue;
+            }
+        }
+        rows.push((name.to_string(), id.to_string(), n));
+    }
+    rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let mut items = vec![];
+    let mut next_cursor = None;
+    for (name, id, n) in rows {
+        if let Some((an, ai)) = &after {
+            if (name.as_str(), id.as_str()) <= (an.as_str(), ai.as_str()) {
+                continue;
+            }
+        }
+        let rt = kind_of_id(&id).unwrap_or(DbtResourceType::Model);
+        let health = health_of(
+            rt,
+            by_id.get(id.as_str()).copied(),
+            tests.get(&id).copied().unwrap_or_default(),
+        );
+        if !statuses.is_empty() && !statuses.contains(&health) {
+            continue;
+        }
+        if items.len() == limit {
+            next_cursor = items
+                .last()
+                .map(|i: &DbtCatalogItem| hex(&format!("{}\u{1f}{}", i.name, i.unique_id)));
+            break;
+        }
+        if let Some(it) = item_of(
+            &id,
+            n,
+            m,
+            by_id.get(id.as_str()).copied(),
+            tests.get(&id).copied().unwrap_or_default(),
+            vec![],
+        ) {
+            let mut it = it;
+            it.freshness = catalog_freshness(&id, Some(n), &fmap);
+            items.push(it);
+        }
+    }
+    let ids: Vec<String> = items.iter().map(|i| i.unique_id.clone()).collect();
+    let mut trends = h
+        .daily_durations(project, env, &ids, Utc::now().date_naive(), 7)
+        .await?;
+    for it in &mut items {
+        it.trend_7d = trends.remove(&it.unique_id).unwrap_or_default();
+    }
+    Ok(DbtCatalogPage {
+        items,
+        next_cursor,
+        release_id: cat.release_id,
+        env: cat.scope.env,
+    })
+}
+
+fn string_list(v: Option<&Value>) -> Option<Vec<String>> {
+    match v? {
+        Value::String(s) => Some(vec![s.clone()]),
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+pub async fn catalog_node(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    node: &str,
+    raw: Option<String>,
+) -> DbtResult<DbtCatalogNode> {
+    let q = Query::parse(raw);
+    let cat = catalog(st, ws, project, &q).await?;
+    let h = st.jobs.repo.history();
+    let env = cat.scope.env.id;
+    let states = h.states(project, env).await?;
+    let state = states.iter().find(|s| s.unique_id == node);
+    let tests = tests_by_node(cat.manifest.as_ref(), &states);
+    let fmap = freshness_statuses(st, ws, project, env).await?;
+    let t = tests.get(node).copied().unwrap_or_default();
+    let in_manifest = cat.manifest.as_ref().and_then(|m| {
+        manifest_nodes(m)
+            .into_iter()
+            .find(|(id, _)| *id == node)
+            .map(|(_, n)| (m, n))
+    });
+    let week = h
+        .node_week(project, env, node, Utc::now() - Duration::days(7))
+        .await?;
+    let last_7d = DbtCatalogLast7d {
+        runs: total(week.0),
+        success_pct: (week.0 > 0).then(|| (week.1 as f64 / week.0 as f64 * 1000.0).round() / 10.0),
+        median_duration_s: week.2,
+        last_rows: week.3,
+    };
+    let trend = h
+        .daily_durations(
+            project,
+            env,
+            &[node.to_string()],
+            Utc::now().date_naive(),
+            7,
+        )
+        .await?
+        .remove(node)
+        .unwrap_or_default();
+    let Some((m, n)) = in_manifest else {
+        // Gone from the release but not from the history.
+        let Some(last) = h.latest_row(project, env, node).await? else {
+            return Err(domain(DbtHttpError::NodeNotFound));
+        };
+        let rt = resource_type_of(&last.resource_type);
+        let item = DbtCatalogItem {
+            unique_id: node.to_string(),
+            name: last.name.clone(),
+            resource_type: rt,
+            package: String::new(),
+            path: None,
+            schema: None,
+            materialized: None,
+            owner: None,
+            group: None,
+            tags: vec![],
+            layer: None,
+            has_contract: false,
+            access: None,
+            health: health_of(rt, state, t),
+            last_build: state.map(|s| DbtCatalogLastBuild {
+                status: model_status_of(&s.last_status),
+                at: s.last_finished_at,
+                run_id: s.last_run_id,
+                duration_s: s.duration_s,
+                rows: s.rows,
+            }),
+            tests: DbtCatalogTestCounts {
+                total: t.total,
+                failing: t.failing,
+                warn: t.warn,
+            },
+            freshness: catalog_freshness(node, None, &fmap),
+            trend_7d: trend,
+        };
+        return Ok(DbtCatalogNode {
+            item,
+            description: None,
+            grain: None,
+            unique_key: None,
+            partition: None,
+            original_file_path: None,
+            raw_sql_path: None,
+            columns: vec![],
+            published_table: None,
+            last_7d,
+            in_release: false,
+        });
+    };
+    let mut item =
+        item_of(node, n, m, state, t, trend).ok_or_else(|| domain(DbtHttpError::NodeNotFound))?;
+    item.freshness = catalog_freshness(node, Some(n), &fmap);
+    // Test names per column.
+    let mut col_tests: HashMap<String, Vec<String>> = HashMap::new();
+    for (id, tn) in manifest_nodes(m) {
+        if id.starts_with("test.") && attached(tn).as_deref() == Some(node) {
+            if let Some(c) = str_of(tn, "/column_name") {
+                col_tests.entry(c.to_string()).or_default().push(
+                    str_of(tn, "/test_metadata/name")
+                        .or_else(|| str_of(tn, "/name"))
+                        .unwrap_or("test")
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let columns = n
+        .get("columns")
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .map(|(k, c)| DbtCatalogColumn {
+                    name: k.clone(),
+                    data_type: str_of(c, "/data_type").map(str::to_string),
+                    description: str_of(c, "/description").map(str::to_string),
+                    tests: col_tests.remove(k).unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let published_table = match item.resource_type {
+        DbtResourceType::Test => None,
+        _ => match (str_of(n, "/database"), str_of(n, "/schema")) {
+            (Some(d), Some(s)) => Some(DbtPublishedTable {
+                catalog: d.to_string(),
+                schema: clean_schema(s),
+                table: str_of(n, "/identifier")
+                    .or_else(|| str_of(n, "/alias"))
+                    .unwrap_or(&item.name)
+                    .to_string(),
+            }),
+            _ => None,
+        },
+    };
+    Ok(DbtCatalogNode {
+        description: str_of(n, "/description").map(str::to_string),
+        grain: str_of(n, "/meta/grain")
+            .or_else(|| str_of(n, "/config/meta/grain"))
+            .map(str::to_string),
+        unique_key: string_list(n.pointer("/config/unique_key")),
+        partition: str_of(n, "/config/partition_by").map(str::to_string),
+        original_file_path: str_of(n, "/original_file_path").map(str::to_string),
+        raw_sql_path: str_of(n, "/original_file_path").map(str::to_string),
+        columns,
+        published_table,
+        last_7d,
+        in_release: true,
+        item,
+    })
+}
+
+/// A node exists if the release has it or the history remembers it.
+async fn node_exists(st: &DbtState, cat: &Catalog, project: Uuid, node: &str) -> DbtResult<bool> {
+    if let Some(m) = &cat.manifest {
+        if manifest_nodes(m).iter().any(|(id, _)| *id == node) {
+            return Ok(true);
+        }
+    }
+    st.jobs
+        .repo
+        .history()
+        .node_known(project, cat.scope.env.id, node)
+        .await
+}
+
+/// A scope for the history routes: the release is not needed, so a missing manifest is no error.
+async fn history_scope(st: &DbtState, ws: Uuid, project: Uuid, q: &Query) -> DbtResult<Catalog> {
+    match catalog(st, ws, project, q).await {
+        Err(ApiError::Domain(DbtHttpError::ManifestUnavailable)) => {
+            let scope = st
+                .jobs
+                .repo
+                .history()
+                .env_scope(ws, project, Some(q.required_uuid("env")?))
+                .await?;
+            Ok(Catalog {
+                release_id: scope.release_id,
+                scope,
+                manifest: None,
+            })
+        }
+        other => other,
+    }
+}
+
+pub async fn node_history(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    node: &str,
+    raw: Option<String>,
+) -> DbtResult<DbtNodeHistory> {
+    let q = Query::parse(raw);
+    let days = q.days(30)?;
+    let after = match q.one("cursor") {
+        None => None,
+        Some(c) => {
+            let s = cursor_of(c)?;
+            let (at, id) = s
+                .split_once('|')
+                .ok_or_else(|| domain(DbtHttpError::InvalidCursor))?;
+            Some((
+                DateTime::parse_from_rfc3339(at)
+                    .map_err(|_| domain(DbtHttpError::InvalidCursor))?
+                    .with_timezone(&Utc),
+                id.parse::<Uuid>()
+                    .map_err(|_| domain(DbtHttpError::InvalidCursor))?,
+            ))
+        }
+    };
+    let cat = history_scope(st, ws, project, &q).await?;
+    if !node_exists(st, &cat, project, node).await? {
+        return Err(domain(DbtHttpError::NodeNotFound));
+    }
+    let h = st.jobs.repo.history();
+    let env = cat.scope.env.id;
+    let since = day_start(Utc::now().date_naive() - Duration::days(days - 1));
+    let points = h
+        .node_points(project, env, node, since)
+        .await?
+        .into_iter()
+        .map(|(day, runs, failed, d, rows)| DbtTrendPoint {
+            day,
+            runs: total(runs),
+            failed: total(failed),
+            duration_s: d,
+            rows,
+        })
+        .collect();
+    let mut rows = h
+        .node_runs(project, env, node, since, after, HISTORY_PAGE + 1)
+        .await?;
+    let more = rows.len() as i64 > HISTORY_PAGE;
+    rows.truncate(HISTORY_PAGE as usize);
+    let next_cursor = if more {
+        rows.last()
+            .map(|r| hex(&format!("{}|{}", r.finished_at.to_rfc3339(), r.run_id)))
+    } else {
+        None
+    };
+    let releases = h
+        .node_releases(project, env, node, since)
+        .await?
+        .into_iter()
+        .map(|(release_id, deployed_at)| DbtHistoryRelease {
+            release_id,
+            deployed_at,
+        })
+        .collect();
+    Ok(DbtNodeHistory {
+        points,
+        runs: rows.into_iter().map(HistoryRow::into_dto).collect(),
+        next_cursor,
+        releases,
+    })
+}
+
+pub async fn node_tests(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    node: &str,
+    raw: Option<String>,
+) -> DbtResult<DbtNodeTests> {
+    let q = Query::parse(raw);
+    let days = q.days(30)?;
+    let cat = history_scope(st, ws, project, &q).await?;
+    if !node_exists(st, &cat, project, node).await? {
+        return Err(domain(DbtHttpError::NodeNotFound));
+    }
+    let h = st.jobs.repo.history();
+    let since = day_start(Utc::now().date_naive() - Duration::days(days - 1));
+    let ran = h
+        .tests_of(project, cat.scope.env.id, node, since, 30)
+        .await?;
+    // Group the rows per test, newest first.
+    let mut by_test: BTreeMap<String, Vec<(HistoryRow, bool)>> = BTreeMap::new();
+    for (r, kept) in ran {
+        by_test
+            .entry(r.unique_id.clone())
+            .or_default()
+            .push((r, kept));
+    }
+    let mut items: Vec<DbtNodeTest> = vec![];
+    let mut seen: HashSet<String> = HashSet::new();
+    for (id, rows) in by_test {
+        seen.insert(id.clone());
+        let (first, kept) = &rows[0];
+        let from_manifest = cat
+            .manifest
+            .as_ref()
+            .and_then(|m| manifest_nodes(m).into_iter().find(|(i, _)| *i == id))
+            .map(|(_, n)| n);
+        let severity = first
+            .severity
+            .as_deref()
+            .or_else(|| from_manifest.and_then(|n| str_of(n, "/config/severity")))
+            .map(|s| s.to_lowercase());
+        items.push(DbtNodeTest {
+            unique_id: id,
+            name: first.name.clone(),
+            column_name: first.column_name.clone(),
+            test_type: first
+                .test_type
+                .clone()
+                .unwrap_or_else(|| "singular".to_string()),
+            severity: if severity.as_deref() == Some("warn") {
+                DbtTestSeverity::Warn
+            } else {
+                DbtTestSeverity::Error
+            },
+            compiled_sql_available: *kept,
+            history: rows
+                .iter()
+                .map(|(r, _)| DbtTestHistoryPoint {
+                    run_id: r.run_id,
+                    at: r.finished_at,
+                    status: model_status_of(&r.status),
+                })
+                .collect(),
+            last: Some(rows[0].0.clone().into_dto()),
+        });
+    }
+    // Tests the release has and nothing ran yet.
+    if let Some(m) = &cat.manifest {
+        for (id, n) in manifest_nodes(m) {
+            if id.starts_with("test.") && attached(n).as_deref() == Some(node) && !seen.contains(id)
+            {
+                items.push(DbtNodeTest {
+                    unique_id: id.to_string(),
+                    name: str_of(n, "/name").unwrap_or(id).to_string(),
+                    column_name: str_of(n, "/column_name").map(str::to_string),
+                    test_type: str_of(n, "/test_metadata/name")
+                        .unwrap_or("singular")
+                        .to_string(),
+                    severity: if str_of(n, "/config/severity")
+                        .is_some_and(|s| s.eq_ignore_ascii_case("warn"))
+                    {
+                        DbtTestSeverity::Warn
+                    } else {
+                        DbtTestSeverity::Error
+                    },
+                    last: None,
+                    history: vec![],
+                    compiled_sql_available: false,
+                });
+            }
+        }
+    }
+    items.sort_by(|a, b| (&a.name, &a.unique_id).cmp(&(&b.name, &b.unique_id)));
+    Ok(DbtNodeTests { items })
+}
+
+pub async fn node_freshness(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    node: &str,
+    raw: Option<String>,
+) -> DbtResult<DbtNodeFreshness> {
+    let q = Query::parse(raw);
+    let days = q.days(7)?;
+    let cat = history_scope(st, ws, project, &q).await?;
+    if !node_exists(st, &cat, project, node).await? {
+        return Err(domain(DbtHttpError::NodeNotFound));
+    }
+    let fr = st.jobs.repo.freshness();
+    let env = cat.scope.env.id;
+    let row = fr
+        .states(ws, project, env)
+        .await?
+        .into_iter()
+        .find(|s| s.unique_id == node);
+    let src = cat
+        .manifest
+        .as_ref()
+        .and_then(|m| m.get("sources"))
+        .and_then(|s| s.get(node));
+    let policy = src.and_then(crate::freshness::source_policy);
+    let current = match row {
+        Some(r) => r.into_dto(policy),
+        None => {
+            let name = match src {
+                Some(n) => crate::freshness::source_name(node, Some(n)),
+                None => cat
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| {
+                        manifest_nodes(m)
+                            .into_iter()
+                            .find(|(id, _)| *id == node)
+                            .and_then(|(_, n)| str_of(n, "/name").map(str::to_string))
+                    })
+                    .unwrap_or_else(|| node.rsplit('.').next().unwrap_or(node).to_string()),
+            };
+            DbtFreshnessDto {
+                unique_id: node.to_string(),
+                name,
+                resource_type: if node.starts_with("source.") {
+                    DbtFreshnessResourceType::Source
+                } else {
+                    DbtFreshnessResourceType::Model
+                },
+                // A rule with no check yet is `unknown`; no rule at all is `not_configured`.
+                status: if policy.is_some() {
+                    DbtFreshnessStatus::Unknown
+                } else {
+                    DbtFreshnessStatus::NotConfigured
+                },
+                policy,
+                last_loaded_at: None,
+                lag_s: None,
+                checked_at: None,
+                check_run_id: None,
+                error: None,
+            }
+        }
+    };
+    let points = fr.points(ws, project, env, node, days).await?;
+    Ok(DbtNodeFreshness { current, points })
+}
+
+/// Every source with a rule in the environment's release (or with a stored state), worst first:
+/// error, warn, unknown, fresh; then by name. A rule nobody has checked yet is `unknown`.
+async fn freshness_items(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    scope: &EnvScope,
+) -> DbtResult<Vec<DbtFreshnessDto>> {
+    let h = st.jobs.repo.history();
+    let manifest = match scope.release_id {
+        None => None,
+        Some(r) => h
+            .manifest(ws, project, r)
+            .await?
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
+    };
+    let mut rows = st
+        .jobs
+        .repo
+        .freshness()
+        .states(ws, project, scope.env.id)
+        .await?;
+    let mut out = vec![];
+    if let Some(m) = &manifest {
+        for (id, n, policy) in crate::freshness::manifest_sources(m) {
+            match rows.iter().position(|r| r.unique_id == id) {
+                Some(i) => out.push(rows.swap_remove(i).into_dto(Some(policy))),
+                None => out.push(DbtFreshnessDto {
+                    unique_id: id.to_string(),
+                    name: crate::freshness::source_name(id, Some(n)),
+                    resource_type: DbtFreshnessResourceType::Source,
+                    status: DbtFreshnessStatus::Unknown,
+                    policy: Some(policy),
+                    last_loaded_at: None,
+                    lag_s: None,
+                    checked_at: None,
+                    check_run_id: None,
+                    error: None,
+                }),
+            }
+        }
+    }
+    // A state the release no longer sets a rule for is still shown, without the rule.
+    out.extend(rows.into_iter().map(|r| r.into_dto(None)));
+    out.sort_by(|a, b| {
+        (freshness_rank(a.status), &a.name, &a.unique_id).cmp(&(
+            freshness_rank(b.status),
+            &b.name,
+            &b.unique_id,
+        ))
+    });
+    Ok(out)
+}
+
+fn freshness_rank(s: DbtFreshnessStatus) -> i32 {
+    match s {
+        DbtFreshnessStatus::Error => 0,
+        DbtFreshnessStatus::Warn => 1,
+        DbtFreshnessStatus::Unknown => 2,
+        DbtFreshnessStatus::Fresh => 3,
+        DbtFreshnessStatus::NotConfigured => 4,
+    }
+}
+
+pub async fn list_freshness(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtFreshnessPage> {
+    let q = Query::parse(raw);
+    let want: Vec<DbtFreshnessStatus> = q
+        .all("status")
+        .into_iter()
+        .map(|v| serde_json::from_value(Value::String(v.into())).map_err(|_| bad("invalid status")))
+        .collect::<DbtResult<_>>()?;
+    let after = match q.one("cursor") {
+        None => None,
+        Some(c) => {
+            let s = cursor_of(c)?;
+            let mut it = s.splitn(3, '\u{1f}');
+            match (it.next(), it.next(), it.next()) {
+                (Some(r), Some(n), Some(i)) => Some((
+                    r.parse::<i32>()
+                        .map_err(|_| domain(DbtHttpError::InvalidCursor))?,
+                    n.to_string(),
+                    i.to_string(),
+                )),
+                _ => return Err(domain(DbtHttpError::InvalidCursor)),
+            }
+        }
+    };
+    let scope = st
+        .jobs
+        .repo
+        .history()
+        .env_scope(ws, project, Some(q.required_uuid("env")?))
+        .await?;
+    let mut items: Vec<DbtFreshnessDto> = freshness_items(st, ws, project, &scope)
+        .await?
+        .into_iter()
+        .filter(|d| want.is_empty() || want.contains(&d.status))
+        .filter(|d| {
+            after.as_ref().is_none_or(|(r, n, i)| {
+                (
+                    freshness_rank(d.status),
+                    d.name.as_str(),
+                    d.unique_id.as_str(),
+                ) > (*r, n.as_str(), i.as_str())
+            })
+        })
+        .collect();
+    let more = items.len() > CATALOG_PAGE;
+    items.truncate(CATALOG_PAGE);
+    let next_cursor = more.then(|| {
+        items.last().map(|d| {
+            hex(&format!(
+                "{}\u{1f}{}\u{1f}{}",
+                freshness_rank(d.status),
+                d.name,
+                d.unique_id
+            ))
+        })
+    });
+    Ok(DbtFreshnessPage {
+        items,
+        next_cursor: next_cursor.flatten(),
+    })
+}
+
+/// Status of each node with a stored state, by `unique_id`.
+async fn freshness_statuses(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    env: Uuid,
+) -> DbtResult<HashMap<String, DbtFreshnessStatus>> {
+    Ok(st
+        .jobs
+        .repo
+        .freshness()
+        .states(ws, project, env)
+        .await?
+        .into_iter()
+        .map(|r| (r.unique_id, crate::freshness::status_of(&r.status)))
+        .collect())
+}
+
+pub async fn lineage(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtCatalogLineage> {
+    let q = Query::parse(raw);
+    let node = q
+        .one("node")
+        .ok_or_else(|| bad("node is required"))?
+        .to_string();
+    let (up, down) = (q.levels("up")?, q.levels("down")?);
+    let cat = catalog(st, ws, project, &q).await?;
+    let m = cat
+        .manifest
+        .as_ref()
+        .ok_or_else(|| domain(DbtHttpError::NodeNotFound))?;
+    let graph: HashMap<&str, &Value> = manifest_nodes(m)
+        .into_iter()
+        .filter(|(id, _)| {
+            ["model.", "seed.", "snapshot.", "source."]
+                .iter()
+                .any(|p| id.starts_with(p))
+        })
+        .collect();
+    if !graph.contains_key(node.as_str()) {
+        return Err(domain(DbtHttpError::NodeNotFound));
+    }
+    let parents = |id: &str| -> Vec<&str> {
+        graph
+            .get(id)
+            .and_then(|n| n.pointer("/depends_on/nodes"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|p| graph.contains_key(p))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for id in graph.keys() {
+        for p in parents(id) {
+            children.entry(p).or_default().push(id);
+        }
+    }
+    let mut keep: HashSet<&str> = HashSet::new();
+    let mut edges: HashSet<(&str, &str)> = HashSet::new();
+    keep.insert(node.as_str());
+    let mut walk = |levels: usize, upward: bool| {
+        let mut queue: VecDeque<(&str, usize)> = VecDeque::from([(node.as_str(), 0)]);
+        let mut seen: HashSet<&str> = HashSet::from([node.as_str()]);
+        while let Some((id, d)) = queue.pop_front() {
+            if d == levels {
+                continue;
+            }
+            let next: Vec<&str> = if upward {
+                parents(id)
+            } else {
+                children.get(id).cloned().unwrap_or_default()
+            };
+            for n in next {
+                keep.insert(n);
+                edges.insert(if upward { (n, id) } else { (id, n) });
+                if seen.insert(n) {
+                    queue.push_back((n, d + 1));
+                }
+            }
+        }
+    };
+    walk(up, true);
+    walk(down, false);
+    let mut ids: Vec<&str> = keep.into_iter().collect();
+    ids.sort();
+    let mut edges: Vec<(&str, &str)> = edges.into_iter().collect();
+    edges.sort();
+    let states = st
+        .jobs
+        .repo
+        .history()
+        .states(project, cat.scope.env.id)
+        .await?;
+    let by_id: HashMap<&str, &StateRow> =
+        states.iter().map(|s| (s.unique_id.as_str(), s)).collect();
+    let tests = tests_by_node(Some(m), &states);
+    let mut health = BTreeMap::new();
+    let mut nodes = vec![];
+    for id in ids {
+        let n = graph[id];
+        let rt = kind_of_id(id).unwrap_or(DbtResourceType::Model);
+        health.insert(
+            id.to_string(),
+            health_of(
+                rt,
+                by_id.get(id).copied(),
+                tests.get(id).copied().unwrap_or_default(),
+            ),
+        );
+        nodes.push(DbtLineageNodeDto {
+            unique_id: id.to_string(),
+            name: str_of(n, "/name").unwrap_or(id).to_string(),
+            resource_type: id.split('.').next().unwrap_or("model").to_string(),
+            path: str_of(n, "/path").map(str::to_string),
+            original_file_path: str_of(n, "/original_file_path").map(str::to_string),
+            materialized: str_of(n, "/config/materialized").map(str::to_string),
+        });
+    }
+    Ok(DbtCatalogLineage {
+        lineage: DbtLineageDto {
+            nodes,
+            edges: edges
+                .into_iter()
+                .map(|(from, to)| DbtLineageEdgeDto {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                })
+                .collect(),
+            stale: false,
+        },
+        health,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_schema_suffix_never_reaches_the_ui() {
+        assert_eq!(clean_schema("analytics__r12"), "analytics");
+        assert_eq!(clean_schema("analytics"), "analytics");
+        assert_eq!(clean_schema("a__rx"), "a__rx");
+        assert_eq!(clean_schema("a__r"), "a__r");
+    }
+
+    #[test]
+    fn median_and_change() {
+        assert_eq!(median(vec![3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(vec![1.0, 2.0, 3.0, 4.0]), Some(2.5));
+        assert_eq!(median(vec![]), None);
+        assert_eq!(change_pct(15.0, Some(10.0)), Some(50.0));
+        assert_eq!(change_pct(5.0, Some(0.0)), None);
+    }
+
+    #[test]
+    fn a_cursor_is_hex_of_its_text() {
+        assert_eq!(unhex(&hex("a\u{1f}b")).as_deref(), Some("a\u{1f}b"));
+        assert!(unhex("zz").is_none());
+    }
+}

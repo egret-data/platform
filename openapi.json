@@ -35203,7 +35203,7 @@
           "dbt"
         ],
         "summary": "Health cards for the dbt Home",
-        "description": "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day. P4.5 contract: 501 until its PR lands.",
+        "description": "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day.",
         "operationId": "health_summary",
         "parameters": [
           {
@@ -35286,16 +35286,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38015,7 +38005,7 @@
           "dbt"
         ],
         "summary": "List the nodes of the catalog",
-        "description": "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`. P4.5 contract: 501 until its PR lands.",
+        "description": "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`.",
         "operationId": "list_catalog",
         "parameters": [
           {
@@ -38187,16 +38177,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38215,7 +38195,7 @@
           "dbt"
         ],
         "summary": "Lineage of a release around a node",
-        "description": "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node. P4.5 contract: 501 until its PR lands.",
+        "description": "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node.",
         "operationId": "catalog_lineage",
         "parameters": [
           {
@@ -38347,16 +38327,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38375,7 +38345,7 @@
           "dbt"
         ],
         "summary": "One node of the catalog",
-        "description": "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`. P4.5 contract: 501 until its PR lands.",
+        "description": "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`.",
         "operationId": "get_catalog_node",
         "parameters": [
           {
@@ -38495,16 +38465,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38523,7 +38483,7 @@
           "dbt"
         ],
         "summary": "Freshness of a node",
-        "description": "The current freshness and the lag over the last `days`. P4.5 contract: 501 until its PR lands.",
+        "description": "The current freshness and the lag over the last `days`.",
         "operationId": "get_catalog_node_freshness",
         "parameters": [
           {
@@ -38644,16 +38604,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38672,7 +38622,7 @@
           "dbt"
         ],
         "summary": "Runs and cost of a node",
-        "description": "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days. P4.5 contract: 501 until its PR lands.",
+        "description": "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days.",
         "operationId": "get_catalog_node_history",
         "parameters": [
           {
@@ -38812,16 +38762,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38840,7 +38780,7 @@
           "dbt"
         ],
         "summary": "Tests of a node",
-        "description": "The tests attached to the node with their last result and history. P4.5 contract: 501 until its PR lands.",
+        "description": "The tests attached to the node with their last result and history.",
         "operationId": "get_catalog_node_tests",
         "parameters": [
           {
@@ -38954,16 +38894,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -44091,7 +44021,7 @@
           "dbt"
         ],
         "summary": "Check freshness now",
-        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. P4.5 contract: 501 until its PR lands.",
+        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. A source named without a rule is 409 `freshness_not_configured`; one check at a time per environment.",
         "operationId": "check_freshness",
         "parameters": [
           {
@@ -45063,7 +44993,7 @@
           "dbt"
         ],
         "summary": "Freshness of every source and model with a policy",
-        "description": "Not-fresh first. P4.5 contract: 501 until its PR lands.",
+        "description": "Sources with a freshness rule in the environment's release, worst first (error, warn, unknown, fresh). A rule nobody has checked yet is `unknown`; the state comes from the `sources.json` of runs.",
         "operationId": "list_freshness",
         "parameters": [
           {
@@ -45166,8 +45096,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal error",
+          "404": {
+            "description": "Project or environment not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -45176,8 +45106,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -45203,7 +45133,7 @@
           "dbt"
         ],
         "summary": "YAML snippet for a freshness rule",
-        "description": "Returns where and what to write so Studio can insert it. Writes no file. P4.5 contract: 501 until its PR lands.",
+        "description": "Returns where and what to write so Studio can insert it. Writes no file. Sources only (`loaded_at_field`); `action` is `replace` when the source already has a rule. `path` is the file of the source and `line` is not known.",
         "operationId": "freshness_snippet",
         "parameters": [
           {
@@ -45795,7 +45725,7 @@
           "dbt"
         ],
         "summary": "Health of a project in an environment",
-        "description": "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists. P4.5 contract: 501 until its PR lands.",
+        "description": "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists.",
         "operationId": "project_health",
         "parameters": [
           {
@@ -45896,16 +45826,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -45924,7 +45844,7 @@
           "dbt"
         ],
         "summary": "Failing nodes of a day",
-        "description": "Every failing build, test failure and test warning of the day, one keyset page. P4.5 contract: 501 until its PR lands.",
+        "description": "Every failing build, test failure and test warning of the day, one keyset page.",
         "operationId": "health_failures",
         "parameters": [
           {
@@ -46037,16 +45957,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -90229,7 +90139,8 @@
         "type": "string",
         "enum": [
           "job",
-          "pipeline"
+          "pipeline",
+          "freshness"
         ]
       },
       "DbtRunLogLine": {
@@ -103456,6 +103367,13 @@
                 "$ref": "#/components/schemas/DbtAlertCondition"
               }
             ]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Soft findings of the last save (P4.5): for a `dbt_alert`, a node or pipeline the pinned\nrelease does not have. Only on the answer to a create or an update; empty otherwise."
           },
           "grace_period_s": {
             "type": "integer",

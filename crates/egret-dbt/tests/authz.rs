@@ -176,11 +176,12 @@ async fn rerun_is_admin_only_and_answers_503_or_404_without_an_executor() {
     }
 }
 
-/// P4.5 stubs: a user with no session is refused (401), the admin passes authorisation and
-/// meets the stub's 501 (a POST with the empty probe body may meet a 400 first), and an
-/// unknown workspace id changes nothing: no route reads a table yet.
+
+/// P4.5: a user with no session is refused (401). The admin passes authorisation: Health and
+/// Catalog are real and answer 404 for a project that does not exist; data diff is still a stub and answer 501 (a POST with the empty probe body may
+/// meet a 400 first).
 #[tokio::test]
-async fn p45_routes_answer_501_after_authorisation() {
+async fn p45_routes_authorise_then_answer() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let admin = fx.member("ws_admin").await;
@@ -226,12 +227,22 @@ async fn p45_routes_answer_501_after_authorisation() {
             "anonymous {m} {rest}: {s} {b}"
         );
         let (s, b) = fx.send(m, &rest, Some(&admin), true).await;
-        assert!(
-            s == StatusCode::NOT_IMPLEMENTED || s == StatusCode::BAD_REQUEST,
-            "admin {m} {rest}: {s} {b}"
-        );
-        if s == StatusCode::NOT_IMPLEMENTED {
-            assert_eq!(b["code"], "not_implemented", "{m} {rest}: {b}");
+        if is_p45_stub(&format!("/api/ws/{{workspace}}/dbt{rest}")) {
+            assert!(
+                s == StatusCode::NOT_IMPLEMENTED || s == StatusCode::BAD_REQUEST,
+                "admin {m} {rest}: {s} {b}"
+            );
+            if s == StatusCode::NOT_IMPLEMENTED {
+                assert_eq!(b["code"], "not_implemented", "{m} {rest}: {b}");
+            }
+        } else if rest == "/health/summary" {
+            // Workspace-level: no project to miss, so an admin gets an (empty) summary.
+            assert_eq!(s, StatusCode::OK, "admin {m} {rest}: {s} {b}");
+        } else if m == "POST" && rest.ends_with("/freshness/snippet") {
+            // The probe body is empty: the body is read before the project is looked up.
+            assert_eq!(s, StatusCode::BAD_REQUEST, "admin {m} {rest}: {s} {b}");
+        } else {
+            assert_eq!(s, StatusCode::NOT_FOUND, "admin {m} {rest}: {s} {b}");
         }
     }
 }
@@ -343,13 +354,9 @@ fn is_p44_stub(path: &str) -> bool {
         || path.ends_with("/rerun")
 }
 
-/// P4.5 Health, Catalog, freshness and data diff (contract stage).
+/// P4.5 routes that are still stubs: data diff. Health, Catalog and freshness are real.
 fn is_p45_stub(path: &str) -> bool {
-    path.contains("/health/")
-        || path.ends_with("/health")
-        || path.contains("/catalog")
-        || path.contains("/freshness")
-        || path.ends_with("/data-diff")
+    path.ends_with("/data-diff")
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
@@ -418,6 +425,6 @@ async fn every_documented_operation_is_mounted() {
     }
     assert_eq!(
         checked, 150,
-        "the contract declares 150 operations (110 + 27 P4.4 stubs + 13 P4.5 stubs)"
+        "the contract declares 150 operations (110 + 27 P4.4 stubs + 13 P4.5)"
     );
 }

@@ -22,6 +22,8 @@ use crate::repo::{NewSchedule, Owner, Recipient, Schedule, ScheduleRun};
 /// always sends an explicit value, so the column default would otherwise never
 /// apply.
 const DEFAULT_GRACE_S: i32 = 14400;
+/// A dbt alert checks often: it only reads state dbt already recorded.
+const DEFAULT_DBT_CRONTAB: &str = "*/5 * * * *";
 const DEFAULT_WORKING_TIMEOUT_S: i32 = 3600;
 const DEFAULT_LOG_RETENTION_DAYS: i32 = 90;
 
@@ -56,6 +58,7 @@ pub struct WriteBody<'a> {
     pub dataapi_metric: Option<DataapiMetric>,
     pub dataapi_error_code: Option<&'a str>,
     pub dataapi_window_s: Option<i32>,
+    pub dbt_condition: Option<&'a egret_automation_api::DbtAlertCondition>,
     pub grace_period_s: Option<i32>,
     pub working_timeout_s: Option<i32>,
     pub log_retention_days: Option<i32>,
@@ -90,6 +93,7 @@ impl<'a> From<&'a CreateSchedule> for WriteBody<'a> {
             dataapi_metric: b.dataapi_metric,
             dataapi_error_code: b.dataapi_error_code.as_deref(),
             dataapi_window_s: b.dataapi_window_s,
+            dbt_condition: b.dbt_condition.as_ref(),
             grace_period_s: b.grace_period_s,
             working_timeout_s: b.working_timeout_s,
             log_retention_days: b.log_retention_days,
@@ -127,6 +131,7 @@ pub fn update_body<'a>(b: &'a UpdateSchedule, stored_type: ScheduleType) -> Writ
         dataapi_metric: b.dataapi_metric,
         dataapi_error_code: b.dataapi_error_code.as_deref(),
         dataapi_window_s: b.dataapi_window_s,
+        dbt_condition: b.dbt_condition.as_ref(),
         grace_period_s: b.grace_period_s,
         working_timeout_s: b.working_timeout_s,
         log_retention_days: b.log_retention_days,
@@ -157,7 +162,13 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
         return Err(bad("name is required"));
     }
     // Rejects an unparseable crontab AND an unknown IANA zone.
-    crate::cron::validate(body.crontab, body.timezone)?;
+    // A `dbt_alert` left without a crontab runs every 5 minutes.
+    let crontab = if body.ty == ScheduleType::DbtAlert && body.crontab.trim().is_empty() {
+        DEFAULT_DBT_CRONTAB
+    } else {
+        body.crontab
+    };
+    crate::cron::validate(crontab, body.timezone)?;
     // A subject placeholder is checked HERE, while its author is on the form.
     // Deferring it to send time would turn a typo into a lost notification.
     if let Some(subject) = body.email_subject {
@@ -174,6 +185,12 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
     // — a 400 naming the CONSTRAINT, not the field, exactly what this
     // function exists to avoid.
     let mut dataapi_error_code: Option<String> = None;
+
+    if body.ty != ScheduleType::DbtAlert && body.dbt_condition.is_some() {
+        return Err(AutomationError::dbt_condition_invalid(
+            "dbt_condition is only for a dbt_alert",
+        ));
+    }
 
     match body.ty {
         ScheduleType::Alert => {
@@ -207,9 +224,35 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
         // query, so it takes none of an engine alert's or a report's fields —
         // rejected by name here rather than silently dropped, so a client that
         // sent `sql` by mistake is told, not ignored.
-        // P4.5: the routes answer 501 before this runs; kept exhaustive and safe.
+        // P4.5: a `dbt_alert` measures a dbt environment (the port in `egret-dbt-api`) instead
+        // of running a query, so it takes none of an engine alert's or a report's fields.
         ScheduleType::DbtAlert => {
-            return Err(AutomationError::NotImplemented("dbt_alert".into()));
+            if body.sql.map(str::trim).is_some_and(|s| !s.is_empty()) {
+                return Err(bad("a dbt_alert cannot carry sql"));
+            }
+            if body.database_id.is_some() {
+                return Err(bad("a dbt_alert cannot carry a database_id"));
+            }
+            if body.chart_id.is_some() || body.dashboard_id.is_some() {
+                return Err(bad("a dbt_alert cannot carry a chart_id or dashboard_id"));
+            }
+            if !body.targets.is_empty() {
+                return Err(bad("a dbt_alert cannot carry targets"));
+            }
+            let Some(cond) = body.dbt_condition else {
+                return Err(AutomationError::dbt_condition_required());
+            };
+            validate_dbt_condition(cond).map_err(AutomationError::dbt_condition_invalid)?;
+            // The measured value is the number of open incidents, so only an operator fits.
+            if body
+                .validator_type
+                .is_some_and(|v| v != ValidatorType::Operator)
+            {
+                return Err(bad("a dbt_alert needs validator_type to be operator"));
+            }
+            if let Some(cfg) = body.validator_config {
+                validate_operator_config(Some(cfg)).map_err(|m| bad(&m))?;
+            }
         }
         ScheduleType::DataapiAlert => {
             if body
@@ -285,6 +328,7 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
         validate_recipient(r).map_err(|m| bad(&m))?;
     }
 
+    let is_dbt_alert = body.ty == ScheduleType::DbtAlert;
     let grace = body.grace_period_s.unwrap_or(DEFAULT_GRACE_S);
     let working = body.working_timeout_s.unwrap_or(DEFAULT_WORKING_TIMEOUT_S);
     let retention = body
@@ -327,19 +371,32 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
         name: body.name.trim().to_string(),
         description: body.description.to_string(),
         active: body.active,
-        crontab: body.crontab.to_string(),
+        crontab: crontab.to_string(),
         timezone: body.timezone.to_string(),
         database_id: is_engine_alert.then_some(body.database_id).flatten(),
         sql: is_engine_alert
             .then(|| body.sql.map(str::to_string))
             .flatten(),
-        validator_type: (is_engine_alert || is_dataapi_alert)
-            .then(|| body.validator_type.map(|v| v.as_str().to_string()))
-            .flatten(),
-        validator_config: body
-            .validator_config
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({})),
+        validator_type: if is_dbt_alert {
+            Some(ValidatorType::Operator.as_str().to_string())
+        } else {
+            (is_engine_alert || is_dataapi_alert)
+                .then(|| body.validator_type.map(|v| v.as_str().to_string()))
+                .flatten()
+        },
+        validator_config: body.validator_config.cloned().unwrap_or_else(|| {
+            if is_dbt_alert {
+                serde_json::json!({ "op": ">", "threshold": 0 })
+            } else {
+                serde_json::json!({})
+            }
+        }),
+        dbt_condition: if is_dbt_alert {
+            body.dbt_condition
+                .and_then(|c| serde_json::to_value(c).ok())
+        } else {
+            None
+        },
         // An alert MAY now carry a target: when it fires, the mail attaches a
         // rendering of that chart or dashboard alongside the triggering rows,
         // which is what Superset does behind `ALERTS_ATTACH_REPORTS`. Reports
@@ -390,6 +447,41 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
             .map(|r| (r.kind.as_str().to_string(), r.config.clone()))
             .collect(),
     })
+}
+
+/// What a `dbt_alert` may watch, by kind. `Err` is the message of a 422 `dbt_condition_invalid`.
+pub fn validate_dbt_condition(c: &egret_automation_api::DbtAlertCondition) -> Result<(), String> {
+    use egret_automation_api::{DbtAlertKind as K, DbtAlertScopeKind as S};
+    let value = c.scope.value.as_deref().map(str::trim).unwrap_or("");
+    match c.scope.kind {
+        S::Project if !value.is_empty() => {
+            return Err("scope.value must be empty for a project scope".into())
+        }
+        S::Node | S::Tag | S::Pipeline if value.is_empty() => {
+            return Err("scope.value is required for a node, tag or pipeline scope".into())
+        }
+        _ => {}
+    }
+    if value.chars().count() > 500 {
+        return Err("scope.value is too long".into());
+    }
+    let allowed = match c.kind {
+        K::NodeFailed => &[S::Project, S::Node, S::Tag, S::Pipeline][..],
+        K::FreshnessError | K::FreshnessWarn => &[S::Project, S::Node, S::Tag][..],
+        K::PipelineFailed => &[S::Project, S::Pipeline][..],
+        K::BuildTimeAbove => &[S::Project][..],
+    };
+    if !allowed.contains(&c.scope.kind) {
+        return Err(
+            format!("scope {:?} does not fit this kind of alert", c.scope.kind).to_lowercase(),
+        );
+    }
+    match (c.kind, c.threshold_pct) {
+        (K::BuildTimeAbove, Some(p)) if (10..=1000).contains(&p) => Ok(()),
+        (K::BuildTimeAbove, _) => Err("threshold_pct must be between 10 and 1000".into()),
+        (_, None) => Ok(()),
+        (_, Some(_)) => Err("threshold_pct is only for build_time_above".into()),
+    }
 }
 
 /// `operator` validators carry their comparison in `validator_config`; an
@@ -609,8 +701,11 @@ pub fn detail_dto(
         dataapi_metric: s.dataapi_metric.as_deref().and_then(DataapiMetric::parse),
         dataapi_error_code: s.dataapi_error_code.clone(),
         dataapi_window_s: s.dataapi_window_s,
-        // No column yet (P4.5 contract stage): `dbt_alert` rows cannot exist.
-        dbt_condition: None,
+        dbt_condition: s
+            .dbt_condition
+            .clone()
+            .and_then(|v| serde_json::from_value(v).ok()),
+        warnings: Vec::new(),
         grace_period_s: s.grace_period_s,
         working_timeout_s: s.working_timeout_s,
         log_retention_days: s.log_retention_days,
