@@ -151,66 +151,6 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
     }
 }
 
-/// P4.5 stubs: a user with no session is refused (401), the admin passes authorisation and
-/// meets the stub's 501 (a POST with the empty probe body may meet a 400 first), and an
-/// unknown workspace id changes nothing: no route reads a table yet.
-#[tokio::test]
-async fn p45_routes_answer_501_after_authorisation() {
-    let fx = Fixture::new().await;
-    fx.set_feature(true).await;
-    let admin = fx.member("ws_admin").await;
-    let (id, env) = (Uuid::new_v4(), Uuid::new_v4());
-    let node = "model.shop.orders";
-    for (m, rest) in [
-        ("GET", "/health/summary".to_string()),
-        ("GET", format!("/projects/{id}/health?env={env}")),
-        ("GET", format!("/projects/{id}/health/failures?env={env}")),
-        ("GET", format!("/projects/{id}/catalog?env={env}")),
-        (
-            "GET",
-            format!("/projects/{id}/catalog/nodes/{node}?env={env}"),
-        ),
-        (
-            "GET",
-            format!("/projects/{id}/catalog/nodes/{node}/history?env={env}"),
-        ),
-        (
-            "GET",
-            format!("/projects/{id}/catalog/nodes/{node}/tests?env={env}"),
-        ),
-        (
-            "GET",
-            format!("/projects/{id}/catalog/nodes/{node}/freshness?env={env}"),
-        ),
-        (
-            "GET",
-            format!("/projects/{id}/catalog/lineage?env={env}&node={node}"),
-        ),
-        ("GET", format!("/projects/{id}/freshness?env={env}")),
-        (
-            "POST",
-            format!("/projects/{id}/environments/{env}/freshness/check"),
-        ),
-        ("POST", format!("/projects/{id}/freshness/snippet")),
-        ("GET", format!("/projects/{id}/change-requests/1/data-diff")),
-    ] {
-        let (s, b) = fx.send(m, &rest, None, true).await;
-        // A POST without a session may meet the CSRF guard (403) before the session check.
-        assert!(
-            s == StatusCode::UNAUTHORIZED || (m == "POST" && s == StatusCode::FORBIDDEN),
-            "anonymous {m} {rest}: {s} {b}"
-        );
-        let (s, b) = fx.send(m, &rest, Some(&admin), true).await;
-        assert!(
-            s == StatusCode::NOT_IMPLEMENTED || s == StatusCode::BAD_REQUEST,
-            "admin {m} {rest}: {s} {b}"
-        );
-        if s == StatusCode::NOT_IMPLEMENTED {
-            assert_eq!(b["code"], "not_implemented", "{m} {rest}: {b}");
-        }
-    }
-}
-
 /// P4.5: a user with no session is refused (401). The admin passes authorisation: Health and
 /// Catalog are real and answer 404 for a project that does not exist; freshness (list, check,
 /// snippet) and data diff are still stubs and answer 501 (a POST with the empty probe body may
