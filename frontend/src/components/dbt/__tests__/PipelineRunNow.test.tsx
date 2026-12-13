@@ -13,7 +13,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { FIXED_NOW } from "./fakeWorkspaceRuns";
-import { TODAY } from "./fakeBackfills";
+import { PROD_ENV_ID, TODAY } from "./fakeBackfills";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -55,6 +55,13 @@ const posts = (suffix: string) => server.calls.filter((c) => c.method === "POST"
 const user = () => userEvent.setup({ advanceTimers: () => {} });
 
 describe("Pipeline detail", () => {
+  it("loads the partition grid for the environment id (F-02, #1145)", async () => {
+    setup(DETAIL);
+    await screen.findByRole("heading", { name: "daily_sales" }, LONG);
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/partitions"))).toBe(true), LONG);
+    expect(server.calls.filter((c) => c.path.endsWith("/partitions")).every((c) => c.query.get("env") === PROD_ENV_ID)).toBe(true);
+  });
+
   it("shows the env, release, 30 partitions with words, the pool and the latest runs", async () => {
     setup(DETAIL);
     expect(await screen.findByRole("heading", { name: "daily_sales" }, LONG)).toBeTruthy();
@@ -98,7 +105,7 @@ describe("Run now", () => {
     await waitFor(() => expect(day.value).toBe(TODAY));
     await user().click(screen.getByTestId("run-now-start"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toMatch(/\/runs\/.+\/run-now-1$/), LONG);
-    expect(posts("/environments/production/pipelines/daily_sales/runs")[0].body).toEqual({ partition: TODAY, full_refresh: false });
+    expect(posts(`/environments/${PROD_ENV_ID}/pipelines/daily_sales/runs`)[0].body).toEqual({ partition: TODAY, full_refresh: false });
   });
 
   it("asks to type the pipeline name for a full refresh in production", async () => {

@@ -1,9 +1,10 @@
 import { Link, useParams } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
-import { dbtListPipelines, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { dbtListEnvironments, dbtListPipelines, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineSummary } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { envOfKind } from "./pipelines/pipelineModel";
 
 type Card = { id: string; label: string; hint: string; to: string; pick: (s: DbtPipelineSummary) => number };
 
@@ -26,7 +27,10 @@ export function HomeHealth() {
       queryKey: ["dbt", ws, "pipelines", p.id, "summary"],
       retry: false,
       queryFn: async () => {
-        const r = await dbtListPipelines(ws, p.id, { env: "production", limit: 1 });
+        // `env` is an environment id. A reader who cannot list environments gets none: the server then answers for production.
+        const e = await dbtListEnvironments(ws, p.id).catch(() => null);
+        const prod = e?.status === 200 ? envOfKind(e.data, "production") : undefined;
+        const r = await dbtListPipelines(ws, p.id, { ...(prod ? { env: prod.id } : {}), limit: 1 });
         if (r.status !== 200) throw new ApiError(r.status, "Could not load pipelines.");
         return r.data.summary;
       },

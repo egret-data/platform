@@ -14,6 +14,8 @@ import PoolsPage from "@/routes/dbt/pools/PoolsPage";
 import { LegacyWorkflowsRedirect } from "@/routes/explore/settings/WorkflowEngine";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { RUNS_NOW } from "./fakeWorkspaceRuns";
+import { PROD_ENV_ID, STG_ENV_ID } from "./fakeBackfills";
+import { HomeHealth } from "@/routes/dbt/HomeHealth";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -176,10 +178,51 @@ describe("Pipelines list", () => {
     expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales`);
   });
 
-  it("switches to staging and asks the server for it", async () => {
-    setup(`/explore/${WS}/dbt/pipelines?env=staging`);
+  // F-02 (#1145): the server parses `env` as an environment id (UUID); the name `production` is a 400 `invalid env`.
+  const WITH_ENVS = [...ADMIN, "dbt:environment:read"];
+  const listCalls = () => server.calls.filter((c) => c.method === "GET" && c.path.endsWith("/pipelines"));
+
+  it("asks for the production environment by its id, not its name", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`, WITH_ENVS);
     await screen.findByTestId("pipeline-daily_sales", {}, LONG);
-    expect(server.calls.some((c) => c.path.endsWith("/pipelines") && c.query.get("env") === "staging")).toBe(true);
+    expect(listCalls().map((c) => c.query.get("env"))).toEqual([PROD_ENV_ID]);
+  });
+
+  it("switches to staging and asks the server for its id", async () => {
+    setup(`/explore/${WS}/dbt/pipelines?env=staging`, WITH_ENVS);
+    await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    expect(listCalls().map((c) => c.query.get("env"))).toEqual([STG_ENV_ID]);
+  });
+
+  it("without the right to list environments, production is asked for without `env` (the server's default) and never by name", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`, ADMIN);
+    await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    expect(listCalls().map((c) => c.query.get("env"))).toEqual([null]);
+  });
+
+  it("Pause schedule posts to the environment id", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`, WITH_ENVS);
+    const row = await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    await user().click(within(row).getByTestId("pause-daily_sales"));
+    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path.endsWith(`/environments/${PROD_ENV_ID}/pipelines/daily_sales/pause`))).toHaveLength(1), LONG);
+    expect(screen.queryByTestId("row-error-daily_sales")).toBeNull();
+  });
+
+  it("Home pipeline cards ask for the production environment by id", async () => {
+    server = new FakeDbtServer({ permissions: WITH_ENVS });
+    server.seedPipelineRuns();
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/explore/${WS}`]}>
+          <Routes><Route path="/explore/:workspace" element={<HomeHealth />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(0), LONG);
+    expect(listCalls().every((c) => c.query.get("env") === PROD_ENV_ID)).toBe(true);
+    expect((await screen.findByTestId("home-health", {}, LONG)).textContent).not.toMatch(/Could not load/);
   });
 
   it("each row offers Run, Backfill and Pause schedule; Run and Backfill open the detail page's form", async () => {

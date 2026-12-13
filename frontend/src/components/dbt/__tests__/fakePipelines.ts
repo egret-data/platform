@@ -1,4 +1,5 @@
 import { parse, stringify } from "yaml";
+import { PROD_ENV_ID, STG_ENV_ID } from "./fakeBackfills";
 
 /**
  * The P4.4 pipeline-as-code routes of the in-memory mock: `get`, `validate`, `convert`, `step-types`
@@ -185,8 +186,8 @@ export class FakePipelines {
         name: DAILY_SALES.name, path: "pipelines/daily_sales.yml", ref: "branch:main", sha: "b1c2d3", spec: "spec" in parsed ? parsed.spec : DAILY_SALES,
         source_yaml: this.yaml, has_comments: /^\s*#/m.test(this.yaml), compiled: null, triggers_status: [], pool: { name: "lake_write", slots: 1, used: 1, waiting: 1 },
         envs: [
-          { env: { id: "env-prod", name: "prod", deployment_type: "production" }, release_id: "rel-12", status: "failing", paused: false },
-          { env: { id: "env-stg", name: "stg", deployment_type: "staging" }, release_id: "rel-12", status: "ok", paused: false },
+          { env: { id: PROD_ENV_ID, name: "prod", deployment_type: "production" }, release_id: "rel-12", status: "failing", paused: false },
+          { env: { id: STG_ENV_ID, name: "stg", deployment_type: "staging" }, release_id: "rel-12", status: "ok", paused: false },
         ],
       } };
     }

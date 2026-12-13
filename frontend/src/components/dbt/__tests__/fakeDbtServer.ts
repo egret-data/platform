@@ -12,7 +12,7 @@ import { FakeWorkspaceRuns } from "./fakeWorkspaceRuns";
 import { pipelineRunDtos } from "./fakePipelineRuns";
 import { FakePipelines } from "./fakePipelines";
 import { FakePools } from "./fakePools";
-import { FakeBackfills } from "./fakeBackfills";
+import { FakeBackfills, PIPELINE_ENVS } from "./fakeBackfills";
 import { handleObsWorkspace, handleObservability, newObsState, seedObservability } from "./fakeObservability";
 
 export interface Reply {
@@ -128,6 +128,10 @@ export class FakeDbtServer {
   /** P4.4: puts pipeline runs (ids of `wsRuns.seed()`) behind `GET .../runs/{run}`. */
   seedPipelineRuns() {
     this.runs.unshift(...pipelineRunDtos());
+    // The environments the pipeline screens resolve their `env` id from (a UUID, as on the server).
+    for (const e of PIPELINE_ENVS) {
+      this.environments.push({ id: e.id, project_id: PROJECT, name: e.name, kind: "deployment", deployment_type: e.deployment_type, git_ref: null, target_catalog: "a", target_schema: "m", dbt_version: "1.9.4", env_vars: {}, run_as: null, job_count: 0, state: null, created_by: "u1", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" });
+    }
     // The logs say what the banner says: the first step passed, the second broke on fct_revenue.
     this.runLogs.set("r-failed/0", ["Running with dbt=1.9", "Found 6 models", "1 of 6 OK created view model stg_orders", "6 of 6 OK created view model stg_customers", "Done. PASS=6 WARN=0 ERROR=0 SKIP=0"]);
     this.runLogs.set("r-failed/1", [

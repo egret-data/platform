@@ -104,6 +104,8 @@ pub struct WorkspaceDto {
 ///   need `read`, the Studio session needs `develop`, creating or binding a project needs
 ///   `manage` (`egret-dbt`'s `DBT_READ`, `DBT_DEVELOP`, `DBT_MANAGE`). The UI reads them from
 ///   here, so a key missing from this list shows the page as forbidden to everybody.
+/// - `pipeline:manage`, `pipeline:backfill`: the Run now, Pause, Resume, Cancel, Edit and Backfill
+///   buttons of dbt Pipelines (`egret-dbt`'s `DBT_PIPELINE_MANAGE`, `DBT_PIPELINE_BACKFILL`).
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
 /// of a dependency on each module. `/api/me/workspaces` reports which of these
@@ -131,6 +133,8 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "dbt:cr:create",
     "dbt:ci:run",
     "dbt:ci:preview",
+    "pipeline:manage",
+    "pipeline:backfill",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

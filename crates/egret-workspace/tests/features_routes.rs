@@ -748,6 +748,21 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "admin must hold {dbt}: {every:?}"
         );
     }
+    // F-03 (#1145): the Pipelines buttons (Run now, Backfill, Pause, Resume, Cancel, Edit) read
+    // these two from here. `ws_admin` holds both (migration 0272); a viewer and an editor hold neither.
+    let admin_perms = perms_of(administered.id.0);
+    for key in ["pipeline:manage", "pipeline:backfill"] {
+        assert!(
+            admin_perms.iter().any(|p| p == key),
+            "ws_admin must hold {key}: {admin_perms:?}"
+        );
+        for (who, id) in [("ws_viewer", viewed.id.0), ("ws_editor", edited.id.0)] {
+            assert!(
+                !perms_of(id).iter().any(|p| p == key),
+                "{who} must not hold {key}"
+            );
+        }
+    }
 }
 
 /// The dbt Studio pages gate on these three keys (`Sidebar.tsx`, `SessionGate.tsx`,
@@ -755,7 +770,13 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
 /// that is not listed reads as "not held" for everybody, admins included.
 #[test]
 fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
-    for key in ["dbt:read", "dbt:develop", "dbt:manage"] {
+    for key in [
+        "dbt:read",
+        "dbt:develop",
+        "dbt:manage",
+        "pipeline:manage",
+        "pipeline:backfill",
+    ] {
         assert!(
             egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),
             "PAGE_PERMISSIONS is missing {key}"
