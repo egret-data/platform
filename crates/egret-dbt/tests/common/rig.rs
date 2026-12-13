@@ -72,6 +72,7 @@ impl DbtSessionLauncher for FakeLauncher {
             endpoint,
             pod_ref: format!("pod-{}", spec.session_id),
             volume_ref: format!("vol-{}", spec.volume_key),
+            tls: None,
         })
     }
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
@@ -127,6 +128,7 @@ impl DbtSessionLauncher for FakeLauncher {
             endpoint,
             bearer: "adopted-bearer".into(),
             git_bearer: "adopted-git-bearer".into(),
+            tls: None,
         })
     }
 }

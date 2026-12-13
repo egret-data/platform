@@ -89,11 +89,12 @@ pub(crate) async fn resolve(
     if touch {
         let _ = mgr.touch(session.id).await;
     }
+    let client = rt.client.clone();
     let t = Target {
         session,
         project: p,
         rt,
-        client: mgr.client(),
+        client,
         ws,
         user_email: ctx.principal.email.clone(),
         mgr: mgr.clone(),

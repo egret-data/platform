@@ -383,8 +383,8 @@ pub async fn reclaim_orphans(
     for (id, session) in rows {
         let mut ended = false;
         if let Some(rt) = mgr.runtime(session) {
-            let reply = mgr
-                .client()
+            let reply = rt
+                .client
                 .post(format!("{}/invocations/{id}/cancel", rt.endpoint))
                 .bearer_auth(&rt.bearer)
                 .timeout(Duration::from_secs(10))
@@ -424,14 +424,9 @@ async fn lost(repo: &InvocationRepo, id: Uuid, why: &str) {
         .await;
 }
 
-async fn poll(
-    mgr: &SessionManager,
-    rt: &Runtime,
-    id: Uuid,
-    after: u64,
-) -> Result<Value, Option<u16>> {
-    let resp = mgr
-        .client()
+async fn poll(rt: &Runtime, id: Uuid, after: u64) -> Result<Value, Option<u16>> {
+    let resp = rt
+        .client
         .get(format!("{}/invocations/{id}", rt.endpoint))
         .bearer_auth(&rt.bearer)
         .query(&[("after", after.to_string())])
@@ -461,7 +456,7 @@ async fn watch(repo: InvocationRepo, mgr: Arc<SessionManager>, id: Uuid, session
             .await;
             return;
         };
-        match poll(&mgr, &rt, id, after).await {
+        match poll(&rt, id, after).await {
             Ok(snap) => {
                 failures = 0;
                 if let Some(max) = snap

@@ -29,6 +29,9 @@ pub struct LaunchSpec {
     /// Secret of the git sidecar (#1002): held by egret and the sidecar container only, never
     /// by the session server container.
     pub git_bearer: String,
+    /// The pod's certificate, key and trust bundle when `dbt.pod.tls` is on (#961): the pod then
+    /// serves TLS and requires egret's client certificate. `None` = plain HTTP, as before.
+    pub tls: Option<crate::tls::PodTls>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +42,9 @@ pub struct Launched {
     pub git_endpoint: String,
     pub pod_ref: String,
     pub volume_ref: String,
+    /// Set when the pod serves TLS: the certified host name and the address it is reached on.
+    /// The endpoints above then use `https://<host>:<port>`.
+    pub tls: Option<crate::tls::TlsRoute>,
 }
 
 /// A pod found again after an egret restart: how to reach it again.
@@ -48,6 +54,8 @@ pub struct Adopted {
     pub bearer: String,
     pub git_endpoint: String,
     pub git_bearer: String,
+    /// As `Launched::tls`, read back from the cluster. `None` = a plain-HTTP pod.
+    pub tls: Option<crate::tls::TlsRoute>,
 }
 
 #[async_trait]
@@ -200,6 +208,39 @@ fn safe_key(k: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Dev only: the files a local session server reads its certificate from. The directory is
+/// private to egret's user and the key file is `0600`; they are rewritten at every start.
+fn write_tls_files(
+    data_dir: &std::path::Path,
+    volume_key: &str,
+    t: &crate::tls::PodTls,
+) -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let d = data_dir.join(format!("{volume_key}.tls"));
+    std::fs::create_dir_all(&d).map_err(|e| format!("cannot create tls dir: {e}"))?;
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("cannot protect tls dir: {e}"))?;
+    let put = |name: &str, body: &str| -> Result<std::path::PathBuf, String> {
+        use std::io::Write;
+        let p = d.join(name);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&p)
+            .map_err(|e| format!("cannot write {name}: {e}"))?;
+        f.write_all(body.as_bytes())
+            .map_err(|e| format!("cannot write {name}: {e}"))?;
+        Ok(p)
+    };
+    Ok((
+        put("cert.pem", &t.cert_pem)?,
+        put("key.pem", &t.key_pem)?,
+        put("ca.pem", &t.ca_pem)?,
+    ))
+}
+
 #[async_trait]
 impl DbtSessionLauncher for SubprocessDbtLauncher {
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
@@ -225,6 +266,10 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
         // The sidecar's mirrors, which the server reads (a path in dev, a read-only mount in a pod).
         let mirror =
             std::env::temp_dir().join(format!("egret-gitd-{}.mirror", spec.session_id.simple()));
+        let tls_files = match &spec.tls {
+            Some(t) => Some(write_tls_files(&self.data_dir, &spec.volume_key, t)?),
+            None => None,
+        };
         let mut gcmd = Command::new(program);
         gcmd.args(args)
             .env_clear()
@@ -242,6 +287,11 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some((c, k, a)) = &tls_files {
+            gcmd.env("EGRET_DBT_TLS_CERT", c)
+                .env("EGRET_DBT_TLS_KEY", k)
+                .env("EGRET_DBT_TLS_CA", a);
+        }
         #[cfg(unix)]
         gcmd.process_group(0);
         let gchild = gcmd
@@ -274,6 +324,11 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .stdout(Stdio::null())
             .stderr(stderr)
             .kill_on_drop(true);
+        if let Some((c, k, a)) = &tls_files {
+            cmd.env("EGRET_DBT_TLS_CERT", c)
+                .env("EGRET_DBT_TLS_KEY", k)
+                .env("EGRET_DBT_TLS_CA", a);
+        }
         #[cfg(unix)]
         cmd.process_group(0);
         let child = match cmd.spawn() {
@@ -299,11 +354,28 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
                     .await
                     .is_ok()
                 {
+                    let (endpoint, git_endpoint, tls) = match &spec.tls {
+                        Some(t) => (
+                            crate::tls::url(&t.host, port),
+                            crate::tls::url(&t.host, git_port),
+                            Some(crate::tls::TlsRoute {
+                                host: t.host.clone(),
+                                ip: std::net::Ipv4Addr::LOCALHOST.into(),
+                                not_after: t.not_after,
+                            }),
+                        ),
+                        None => (
+                            format!("http://127.0.0.1:{port}"),
+                            format!("http://127.0.0.1:{git_port}"),
+                            None,
+                        ),
+                    };
                     return Ok(Launched {
-                        endpoint: format!("http://127.0.0.1:{port}"),
-                        git_endpoint: format!("http://127.0.0.1:{git_port}"),
+                        endpoint,
+                        git_endpoint,
                         pod_ref,
                         volume_ref: dir.display().to_string(),
+                        tls,
                     });
                 }
             }
@@ -494,6 +566,7 @@ mod tests {
             volume_key: "ws-proj-user".into(),
             bearer: "tok-123".into(),
             git_bearer: "git-456".into(),
+            tls: None,
         };
         let got = l.launch(&spec).await.expect("launch");
         let wd = dir.join("ws-proj-user");
@@ -555,6 +628,7 @@ mod tests {
             volume_key: "k".into(),
             bearer: "tok-secret-123".into(),
             git_bearer: "git-456".into(),
+            tls: None,
         };
         let err = l.launch(&spec).await.expect_err("the server exits");
         assert!(err.contains("exited at start"), "{err}");
@@ -579,6 +653,7 @@ mod tests {
             volume_key: "k".into(),
             bearer: "t".into(),
             git_bearer: "g".into(),
+            tls: None,
         };
         let err = l.launch(&spec).await.unwrap_err();
         assert!(err.contains("did not listen"), "{err}");
@@ -633,6 +708,7 @@ mod tests {
             volume_key: "k".into(),
             bearer: "t".into(),
             git_bearer: "g".into(),
+            tls: None,
         };
         let got = first.launch(&spec).await.expect("launch");
         let pid: i32 = got.pod_ref.split('|').nth(1).unwrap().parse().unwrap();
