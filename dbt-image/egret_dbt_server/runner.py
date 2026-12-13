@@ -333,7 +333,10 @@ class Runner:
             run_sql = sel if sel is not None else sql
             show += ["--inline", _clean_sql(run_sql)]
         else:
-            show += ["--select", "path:" + _clean_path(path)]
+            # `path:` of a model file also selects the tests that schema.yml declares for it, and
+            # `dbt show` would run them against the model's own (unbuilt) table.
+            show += ["--select", "path:" + _clean_path(path),
+                     "--exclude", "resource_type:test", "resource_type:unit_test"]
         t0 = time.monotonic()
         self.gate.acquire()
         try:

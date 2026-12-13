@@ -208,8 +208,8 @@ def upstream_models(project_dir, path=None, sql=None, relation=None, schema=None
     """Names of the models, seeds and snapshots a file (or inline SQL) reads, directly or not.
 
     `relation` (`catalog.schema.table`) or `schema`, when the engine named what is missing,
-    narrow the answer to the nodes that live there; if nothing matches, every ancestor is
-    returned. Ephemeral models are never built, so they are left out. An empty list means the
+    narrow the answer to the nodes that live there; if nothing matches (the missing table is the
+    previewed model itself, or not a model at all) the answer is empty, never every ancestor. Ephemeral models are never built, so they are left out. An empty list means the
     manifest is missing or the file is not in it."""
     try:
         m, _ = load(project_dir)
@@ -245,5 +245,5 @@ def upstream_models(project_dir, path=None, sql=None, relation=None, schema=None
                 if (relation and (n.get("alias") or n.get("name")) == parts[-1]
                     and (len(parts) < 2 or n.get("schema") == parts[-2]))
                 or (not relation and n.get("schema") == schema)]
-        found = keep or found
+        found = keep
     return sorted({n["name"] for n in found if n.get("name")})

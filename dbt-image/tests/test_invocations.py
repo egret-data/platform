@@ -628,11 +628,27 @@ class PreviewUpstream(Preview):
 
     def test_ephemeral_models_are_never_listed_and_unknown_files_keep_the_old_error(self):
         self.put_manifest()
-        self.fail = "Schema 'x' does not exist"
+        self.fail = "Schema 'dbt_ann' does not exist"
         s, b = self.pv(path="models/a.sql")
-        self.assertEqual(b["missing"], ["raw", "stg"])
+        self.assertEqual(b["missing"], ["raw"])  # `eph` lives there too but is ephemeral
         s, b = self.pv(path="models/nope.sql")
         self.assertEqual((s, b["code"]), (400, "preview_failed"))
+
+    def test_a_path_preview_never_selects_the_tests_of_the_file(self):
+        self.put_manifest()
+        s, b = self.pv(path="models/a.sql")
+        self.assertEqual(s, 200, b)
+        argv = self.calls[-1]
+        self.assertEqual(argv[3:8], ["--select", "path:models/a.sql", "--exclude",
+                                     "resource_type:test", "resource_type:unit_test"])
+
+    def test_a_missing_table_that_is_no_ancestor_is_not_blamed_on_them(self):
+        # The previewed model's own table (a test of it read it) is not an upstream to build.
+        self.put_manifest()
+        self.fail = "Table 'dev.dbt_ann.a' does not exist"
+        s, b = self.pv(path="models/a.sql")
+        self.assertEqual((s, b["code"]), (400, "preview_failed"), b)
+        self.assertNotIn("missing", b)
 
     def test_no_manifest_keeps_the_old_error(self):
         self.fail = "Schema 'x' does not exist"
