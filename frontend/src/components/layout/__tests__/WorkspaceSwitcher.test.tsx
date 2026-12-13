@@ -109,3 +109,15 @@ test.each([
   await waitFor(() => expect(screen.getByTestId("loc")).toHaveTextContent(to));
   expect(screen.getByTestId("loc").textContent).toBe(to);
 });
+
+test.each([
+  ["a viewer (dataset:read)", ["dbt:read", "dataset:read"], "/pipelines/globex/connections"],
+  ["an editor (query:run)", ["dbt:read", "query:run"], "/pipelines/globex/connections"],
+  ["neither key", ["dbt:read"], "/pipelines/globex"],
+])("switching from Connections in Pipelines as %s", async (_n, perms, to) => {
+  renderAt("/pipelines/acme/connections", [WS[0], { ...WS[1], permissions: perms }]);
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText("Workspace"));
+  await user.click(await screen.findByText("Globex"));
+  await waitFor(() => expect(screen.getByTestId("loc").textContent).toBe(to));
+});

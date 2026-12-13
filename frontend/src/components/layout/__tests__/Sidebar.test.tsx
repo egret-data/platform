@@ -869,3 +869,30 @@ describe("Sidebar – Pipelines app", () => {
     expect(current()).toEqual([]);
   });
 });
+
+describe("Sidebar – Pipelines Connections follows the databases list permission", () => {
+  const ME: Me = { user_id: "2", email: "m@example.com", platform_roles: [], permissions: [] };
+  const ws = (permissions: string[]) => () =>
+    Promise.resolve(
+      new Response(JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: ["dbt"], permissions }]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+  it.each([
+    ["a viewer (dataset:read)", ["dbt:read", "dataset:read"]],
+    ["an editor (query:run)", ["dbt:read", "query:run"]],
+    ["both keys", ["dbt:read", "dataset:read", "query:run"]],
+  ])("shows Connections for %s", async (_n, perms) => {
+    renderSidebar("/pipelines/eng", ME, ws(perms));
+    expect(await screen.findByRole("link", { name: "Connections" })).toHaveAttribute("href", "/pipelines/eng/connections");
+  });
+
+  it("hides Connections, and only it, with neither key", async () => {
+    renderSidebar("/pipelines/eng", ME, ws(["dbt:read"]));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Connections" })).not.toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Assets & catalog" })).toBeInTheDocument();
+  });
+});

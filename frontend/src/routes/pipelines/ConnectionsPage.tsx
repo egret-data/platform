@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { isFullConnection, useDatabases } from "@/api/databases";
 import { Forbidden } from "@/routes/Forbidden";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { CONNECTIONS_PERMS } from "@/lib/pipelinesRoutes";
 import { ApiError } from "@/api/client";
 
 function tone(status: string): StatusTone {
@@ -33,10 +34,11 @@ function label(status: string): string {
 export default function ConnectionsPage() {
   const ws = useParams().workspace!;
   const dbs = useDatabases(ws);
-  const canManage = useWorkspacePermission()("workspace:manage_members");
+  const can = useWorkspacePermission();
+  const canManage = can("workspace:manage_members");
   const settings = `/explore/${ws}/settings/engines`;
 
-  if (dbs.isError && (dbs.error as ApiError | null)?.status === 403) {
+  if (!can(CONNECTIONS_PERMS) || (dbs.isError && (dbs.error as ApiError | null)?.status === 403)) {
     return <Forbidden reason="You need permission to read connections in this workspace." />;
   }
 

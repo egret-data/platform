@@ -42,7 +42,11 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
           }
           if (inPipelines) {
             // Same app, same page when the new workspace has it; an id page does not exist there.
-            const { path, kept } = pipelinesPathAfterSwitch(pathname, v);
+            const { path, kept } = pipelinesPathAfterSwitch(
+              pathname,
+              v,
+              (workspaces ?? []).find((w) => w.slug === v)?.permissions,
+            );
             if (!kept) {
               const name = (workspaces ?? []).find((w) => w.slug === v)?.name ?? v;
               toast.info(`That page is not in ${name}: opened Pipelines.`);
