@@ -67,10 +67,12 @@ test.describe("dbt Health on the mock API", () => {
 
   test("Check now on a source without a freshness rule says there is nothing to check", async ({ page }) => {
     const server = fresh();
-    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 409, body: { error: "None of these nodes has a freshness policy.", code: "freshness_not_configured" } });
+    // A source with no policy: the fake server answers 409 freshness_not_configured for it on its own.
+    server.obs.freshness.push({ unique_id: "source.shop.raw.refunds", name: "raw.refunds", resource_type: "source", status: "unknown", policy: null, last_loaded_at: null, lag_s: null, checked_at: null, check_run_id: null, error: null });
     await mockApi(page, server);
     await go(page, "health");
-    await page.getByRole("button", { name: "Check raw.orders now" }).click();
+    await expect(page.getByTestId("fresh-source.shop.raw.refunds").getByText("No policy")).toBeVisible();
+    await page.getByRole("button", { name: "Check raw.refunds now" }).click();
     await expect(page.getByText("This source has no freshness rule, so there is nothing to check.")).toBeVisible();
     await shootToast(page, "health-check-now-no-rule");
   });
