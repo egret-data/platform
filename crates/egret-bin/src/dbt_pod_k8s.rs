@@ -31,10 +31,11 @@ use chrono::{DateTime, Utc};
 use egret_dbt::{Adopted, DbtSessionLauncher, LaunchSpec, Launched, VolumeCleanup};
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
-    EnvVarSource, HTTPGetAction, KeyToPath, LocalObjectReference, PersistentVolumeClaim,
-    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
-    Probe, ResourceRequirements, SeccompProfile, Secret, SecretKeySelector, SecurityContext,
-    Volume, VolumeMount, VolumeResourceRequirements,
+    EnvVarSource, ExecAction, HTTPGetAction, KeyToPath, LocalObjectReference,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
+    PodSecurityContext, PodSpec, Probe, ResourceRequirements, SeccompProfile, Secret,
+    SecretKeySelector, SecretVolumeSource, SecurityContext, Volume, VolumeMount,
+    VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
@@ -176,12 +177,96 @@ pub fn build_secret(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Secret {
         type_: Some("Opaque".to_string()),
         // Two keys, each referenced by one container only: dbt's container never gets the
         // sidecar's token (the one that registers git credentials).
-        string_data: Some(BTreeMap::from([
-            ("EGRET_DBT_TOKEN".to_string(), spec.bearer.clone()),
-            ("EGRET_GIT_TOKEN".to_string(), spec.git_bearer.clone()),
-        ])),
+        string_data: Some({
+            let mut m = BTreeMap::from([
+                ("EGRET_DBT_TOKEN".to_string(), spec.bearer.clone()),
+                ("EGRET_GIT_TOKEN".to_string(), spec.git_bearer.clone()),
+            ]);
+            // mTLS (#961): this pod's certificate, key and the CA bundle, and what egret needs
+            // to reach it again after a restart. Mounted as files (see `tls_volume`), never env.
+            if let Some(t) = &spec.tls {
+                m.insert(TLS_CERT_KEY.to_string(), t.cert_pem.clone());
+                m.insert(TLS_KEY_KEY.to_string(), t.key_pem.clone());
+                m.insert(TLS_CA_KEY.to_string(), t.ca_pem.clone());
+                m.insert(TLS_HOST_KEY.to_string(), t.host.clone());
+                m.insert(TLS_NOT_AFTER_KEY.to_string(), t.not_after.to_rfc3339());
+            }
+            m
+        }),
         ..Default::default()
     }
+}
+
+/// Keys of the session Secret that carry the pod's TLS material.
+const TLS_CERT_KEY: &str = "tls.crt";
+const TLS_KEY_KEY: &str = "tls.key";
+const TLS_CA_KEY: &str = "ca.crt";
+const TLS_HOST_KEY: &str = "EGRET_TLS_HOST";
+const TLS_NOT_AFTER_KEY: &str = "EGRET_TLS_NOT_AFTER";
+/// Where the TLS files are mounted in both containers (read-only).
+const TLS_DIR: &str = "/etc/egret-tls";
+
+/// Only the three TLS files of the Secret, never its tokens: the dbt container must not be
+/// able to read the git sidecar's token through the volume. Mode `0440`: group `1000` (the pod's
+/// `fsGroup`) reads, so the session server (uid 1000) and the sidecar (uid 2000, group 1000)
+/// both can, and nobody else.
+fn tls_volume(secret: &str) -> Volume {
+    let item = |k: &str| KeyToPath {
+        key: k.to_string(),
+        path: k.to_string(),
+        mode: None,
+    };
+    Volume {
+        name: "tls".to_string(),
+        secret: Some(SecretVolumeSource {
+            secret_name: Some(secret.to_string()),
+            items: Some(vec![
+                item(TLS_CERT_KEY),
+                item(TLS_KEY_KEY),
+                item(TLS_CA_KEY),
+            ]),
+            default_mode: Some(0o440),
+            optional: Some(false),
+        }),
+        ..Default::default()
+    }
+}
+
+fn tls_env() -> Vec<EnvVar> {
+    vec![
+        plain("EGRET_DBT_TLS_CERT", &format!("{TLS_DIR}/{TLS_CERT_KEY}")),
+        plain("EGRET_DBT_TLS_KEY", &format!("{TLS_DIR}/{TLS_KEY_KEY}")),
+        plain("EGRET_DBT_TLS_CA", &format!("{TLS_DIR}/{TLS_CA_KEY}")),
+    ]
+}
+
+/// The readiness probe: plain `/healthz` over HTTP, or with TLS on a handshake against the pod's
+/// own CA (the kubelet has no client certificate, so `httpGet` cannot be used).
+fn readiness(port: i32, tls: bool) -> Probe {
+    let mut p = Probe {
+        initial_delay_seconds: Some(1),
+        period_seconds: Some(2),
+        failure_threshold: Some(3),
+        ..Default::default()
+    };
+    if tls {
+        p.exec = Some(ExecAction {
+            command: Some(
+                ["python", "-m", "egret_dbt_server.probe", &port.to_string()]
+                    .map(str::to_string)
+                    .to_vec(),
+            ),
+        });
+        // A python start costs more than an HTTP GET.
+        p.timeout_seconds = Some(5);
+    } else {
+        p.http_get = Some(HTTPGetAction {
+            path: Some("/healthz".to_string()),
+            port: IntOrString::Int(port),
+            ..Default::default()
+        });
+    }
+    p
 }
 
 /// The working-copy claim. Not owned by the Pod; kept across sessions.
@@ -324,7 +409,8 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         // The mirrors the sidecar fetches into; dbt gets it read-only.
         empty_dir("gitd-mirror", "2Gi"),
     ];
-    let mounts = vec![
+    let tls = spec.tls.is_some();
+    let mut mounts = vec![
         mount("workspace", WORKSPACE_DIR, false),
         mount("home", "/home/egret", false),
         mount("tmp", "/tmp", false),
@@ -337,6 +423,11 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         mount("gitd-run", GITD_RUN_DIR, false),
         mount("gitd-mirror", GITD_MIRROR_DIR, false),
     ];
+    if tls {
+        volumes.push(tls_volume(&name));
+        mounts.push(mount("tls", TLS_DIR, true));
+        git_mounts.push(mount("tls", TLS_DIR, true));
+    }
     if let Some(cm) = &cfg.known_hosts_configmap {
         volumes.push(Volume {
             name: "known-hosts".to_string(),
@@ -365,14 +456,20 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             protocol: Some("TCP".to_string()),
             ..Default::default()
         }]),
-        env: Some(vec![
-            plain("EGRET_DBT_PORT", &DBT_PORT.to_string()),
-            plain("EGRET_DBT_HOST", "0.0.0.0"),
-            plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
-            plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
-            plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
-            from_secret(&name, "EGRET_DBT_TOKEN"),
-        ]),
+        env: Some({
+            let mut e = vec![
+                plain("EGRET_DBT_PORT", &DBT_PORT.to_string()),
+                plain("EGRET_DBT_HOST", "0.0.0.0"),
+                plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
+                plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
+                plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
+                from_secret(&name, "EGRET_DBT_TOKEN"),
+            ];
+            if tls {
+                e.extend(tls_env());
+            }
+            e
+        }),
         resources: Some(ResourceRequirements {
             requests: Some(BTreeMap::from([
                 ("cpu".to_string(), Quantity(cfg.cpu_request.clone())),
@@ -384,17 +481,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             ])),
             claims: None,
         }),
-        readiness_probe: Some(Probe {
-            http_get: Some(HTTPGetAction {
-                path: Some("/healthz".to_string()),
-                port: IntOrString::Int(DBT_PORT),
-                ..Default::default()
-            }),
-            initial_delay_seconds: Some(1),
-            period_seconds: Some(2),
-            failure_threshold: Some(3),
-            ..Default::default()
-        }),
+        readiness_probe: Some(readiness(DBT_PORT, tls)),
         security_context: Some(container_security(None)),
         volume_mounts: Some(mounts),
         ..Default::default()
@@ -415,14 +502,20 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             protocol: Some("TCP".to_string()),
             ..Default::default()
         }]),
-        env: Some(vec![
-            plain("EGRET_GITD_PORT", &GITD_PORT.to_string()),
-            plain("EGRET_GITD_HOST", "0.0.0.0"),
-            plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
-            plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
-            plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
-            from_secret(&name, "EGRET_GIT_TOKEN"),
-        ]),
+        env: Some({
+            let mut e = vec![
+                plain("EGRET_GITD_PORT", &GITD_PORT.to_string()),
+                plain("EGRET_GITD_HOST", "0.0.0.0"),
+                plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
+                plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
+                plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
+                from_secret(&name, "EGRET_GIT_TOKEN"),
+            ];
+            if tls {
+                e.extend(tls_env());
+            }
+            e
+        }),
         resources: Some(ResourceRequirements {
             requests: Some(BTreeMap::from([
                 ("cpu".to_string(), Quantity("50m".to_string())),
@@ -434,17 +527,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             ])),
             claims: None,
         }),
-        readiness_probe: Some(Probe {
-            http_get: Some(HTTPGetAction {
-                path: Some("/healthz".to_string()),
-                port: IntOrString::Int(GITD_PORT),
-                ..Default::default()
-            }),
-            initial_delay_seconds: Some(1),
-            period_seconds: Some(2),
-            failure_threshold: Some(3),
-            ..Default::default()
-        }),
+        readiness_probe: Some(readiness(GITD_PORT, tls)),
         security_context: Some(container_security(Some(GITD_UID))),
         volume_mounts: Some(git_mounts),
         ..Default::default()
@@ -683,11 +766,43 @@ fn adopt_from(pod: &Pod, secret: Option<&Secret>) -> Result<Adopted, String> {
     // A pod from before the sidecar has no git token: it cannot serve git, so it is not adopted
     // (the caller stops it and the session starts again with a sidecar).
     let git_bearer = key("EGRET_GIT_TOKEN").ok_or("the session Secret has no git sidecar token")?;
+    // A Secret with a pod certificate marks a TLS pod: reached by its certified name (pinned to
+    // the pod IP by the client), never by IP. One that expires too soon is not adopted: the
+    // caller stops it and the session starts again with a fresh certificate.
+    let (endpoint, git_endpoint, tls) = match key(TLS_HOST_KEY) {
+        None => (
+            format!("http://{ip}:{DBT_PORT}"),
+            format!("http://{ip}:{GITD_PORT}"),
+            None,
+        ),
+        Some(host) => {
+            let not_after = key(TLS_NOT_AFTER_KEY)
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .ok_or("the session Secret has no readable certificate end date")?;
+            if not_after - chrono::Utc::now() < egret_dbt::tls::MIN_REMAINING {
+                return Err("the pod certificate is about to expire".into());
+            }
+            let ip = ip
+                .parse()
+                .map_err(|_| "the pod IP is not an address".to_string())?;
+            (
+                egret_dbt::tls::url(&host, DBT_PORT as u16),
+                egret_dbt::tls::url(&host, GITD_PORT as u16),
+                Some(egret_dbt::tls::TlsRoute {
+                    host,
+                    ip,
+                    not_after,
+                }),
+            )
+        }
+    };
     Ok(Adopted {
-        endpoint: format!("http://{ip}:{DBT_PORT}"),
+        endpoint,
         bearer,
-        git_endpoint: format!("http://{ip}:{GITD_PORT}"),
+        git_endpoint,
         git_bearer,
+        tls,
     })
 }
 
@@ -875,11 +990,34 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
             match self.pods().get(&name).await {
                 Ok(p) => match pod_state(&p) {
                     PodState::Ready(ip) => {
+                        let (endpoint, git_endpoint, tls) = match &spec.tls {
+                            None => (
+                                format!("http://{ip}:{DBT_PORT}"),
+                                format!("http://{ip}:{GITD_PORT}"),
+                                None,
+                            ),
+                            Some(t) => {
+                                let Ok(addr) = ip.parse() else {
+                                    self.delete_pod_and_secret(&name).await;
+                                    return Err("the pod IP is not an address".into());
+                                };
+                                (
+                                    egret_dbt::tls::url(&t.host, DBT_PORT as u16),
+                                    egret_dbt::tls::url(&t.host, GITD_PORT as u16),
+                                    Some(egret_dbt::tls::TlsRoute {
+                                        host: t.host.clone(),
+                                        ip: addr,
+                                        not_after: t.not_after,
+                                    }),
+                                )
+                            }
+                        };
                         return Ok(Launched {
-                            endpoint: format!("http://{ip}:{DBT_PORT}"),
-                            git_endpoint: format!("http://{ip}:{GITD_PORT}"),
+                            endpoint,
+                            git_endpoint,
                             pod_ref: name,
                             volume_ref: pvc_name(&spec.volume_key),
+                            tls,
                         });
                     }
                     PodState::Spawning => {}
@@ -995,6 +1133,7 @@ mod tests {
             ),
             bearer: "s3cret-bearer-value".into(),
             git_bearer: "g1t-bearer-value".into(),
+            tls: None,
         }
     }
 
@@ -1642,5 +1781,167 @@ mod tests {
         // a foreign name is never touched
         let foreign = secret_with("something-else", Some("t"), "2026-12-04T01:00:00Z");
         assert!(orphan_secrets(&[foreign], &[], now, min).is_empty());
+    }
+    // ---- mTLS (#961) ----
+
+    fn tls_spec() -> LaunchSpec {
+        let mut s = spec();
+        let ca = egret_dbt::tls::DbtCa::generate(chrono::Duration::hours(72)).unwrap();
+        s.tls = Some(ca.issue_pod(s.session_id).unwrap());
+        s
+    }
+
+    fn container<'a>(pod: &'a Pod, name: &str) -> &'a Container {
+        pod.spec
+            .as_ref()
+            .unwrap()
+            .containers
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn without_tls_the_pod_is_what_it_was() {
+        let (s, c) = (spec(), cfg());
+        let pod = build_pod(&s, &c);
+        let text = serde_json::to_string(&pod).unwrap();
+        assert!(!text.contains("tls") && !text.contains("egret-tls"));
+        for n in ["dbt", "gitd"] {
+            assert!(container(&pod, n)
+                .readiness_probe
+                .as_ref()
+                .unwrap()
+                .http_get
+                .is_some());
+        }
+        let sec = serde_json::to_string(&build_secret(&s, &c)).unwrap();
+        assert!(!sec.contains("tls.crt") && !sec.contains("EGRET_TLS_HOST"));
+    }
+
+    #[test]
+    fn with_tls_both_containers_mount_only_the_tls_files_and_probe_by_handshake() {
+        let (s, c) = (tls_spec(), cfg());
+        let pod = build_pod(&s, &c);
+        let name = pod_name(&s);
+        let spec = pod.spec.as_ref().unwrap();
+        // The volume projects the three TLS keys, mode 0440, and nothing else of the Secret.
+        let vol = spec
+            .volumes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|v| v.name == "tls")
+            .unwrap();
+        let sv = vol.secret.as_ref().unwrap();
+        assert_eq!(sv.secret_name.as_deref(), Some(name.as_str()));
+        assert_eq!(sv.default_mode, Some(0o440));
+        let keys: Vec<&str> = sv
+            .items
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|i| i.key.as_str())
+            .collect();
+        assert_eq!(keys, ["tls.crt", "tls.key", "ca.crt"]);
+        // Group 1000 reads it: the pod's fsGroup and both containers' group.
+        assert_eq!(spec.security_context.as_ref().unwrap().fs_group, Some(1000));
+        for (n, port, uid) in [("dbt", DBT_PORT, None), ("gitd", GITD_PORT, Some(GITD_UID))] {
+            let ct = container(&pod, n);
+            let m = ct
+                .volume_mounts
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|m| m.name == "tls")
+                .unwrap();
+            assert_eq!(
+                (m.mount_path.as_str(), m.read_only),
+                ("/etc/egret-tls", Some(true))
+            );
+            let env: BTreeMap<_, _> = ct
+                .env
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|e| (e.name.as_str(), e.value.as_deref()))
+                .collect();
+            assert_eq!(env["EGRET_DBT_TLS_CERT"], Some("/etc/egret-tls/tls.crt"));
+            assert_eq!(env["EGRET_DBT_TLS_KEY"], Some("/etc/egret-tls/tls.key"));
+            assert_eq!(env["EGRET_DBT_TLS_CA"], Some("/etc/egret-tls/ca.crt"));
+            let p = ct.readiness_probe.as_ref().unwrap();
+            assert!(
+                p.http_get.is_none(),
+                "the kubelet has no client certificate"
+            );
+            assert_eq!(
+                p.exec.as_ref().unwrap().command.as_ref().unwrap(),
+                &["python", "-m", "egret_dbt_server.probe", &port.to_string()]
+            );
+            let sc = ct.security_context.as_ref().unwrap();
+            assert_eq!(sc.run_as_user, uid);
+            assert_eq!(sc.run_as_group, uid.map(|_| 1000));
+        }
+        // The key is a file only: never in env, never in the pod spec.
+        let t = s.tls.as_ref().unwrap();
+        let text = serde_json::to_string(&pod).unwrap();
+        assert!(!text.contains("PRIVATE KEY") && !text.contains(&t.key_pem));
+    }
+
+    #[test]
+    fn the_secret_carries_the_pod_certificate_and_what_adopt_needs() {
+        let (s, c) = (tls_spec(), cfg());
+        let sec = build_secret(&s, &c);
+        let d = sec.string_data.unwrap();
+        let t = s.tls.as_ref().unwrap();
+        assert_eq!(d["tls.crt"], t.cert_pem);
+        assert_eq!(d["tls.key"], t.key_pem);
+        assert_eq!(d["ca.crt"], t.ca_pem);
+        assert_eq!(d["EGRET_TLS_HOST"], t.host);
+        assert!(chrono::DateTime::parse_from_rfc3339(&d["EGRET_TLS_NOT_AFTER"]).is_ok());
+        // dbt's container still never references the git token, and the tls volume cannot
+        // expose it either (items are listed explicitly).
+        let pod = serde_json::to_string(&build_pod(&s, &c)).unwrap();
+        assert_eq!(
+            pod.matches("EGRET_GIT_TOKEN").count(),
+            2,
+            "gitd env only: name and key"
+        );
+    }
+
+    fn tls_secret(host: &str, not_after: chrono::DateTime<Utc>) -> Secret {
+        let mut s = secret_with(NAME, Some("tok"), "2026-12-04T00:00:00Z");
+        let enc = |v: &str| k8s_openapi::ByteString(v.as_bytes().to_vec());
+        let d = s.data.as_mut().unwrap();
+        d.insert("EGRET_TLS_HOST".into(), enc(host));
+        d.insert("EGRET_TLS_NOT_AFTER".into(), enc(&not_after.to_rfc3339()));
+        s
+    }
+
+    #[test]
+    fn a_tls_pod_is_adopted_by_its_certified_name_and_pinned_to_its_ip() {
+        let host = "dbt-s-0123456789abcdef0123456789abcdef.dbt.egret.internal";
+        let end = Utc::now() + chrono::Duration::hours(10);
+        let a = adopt_from(&pod_ready(NAME, "10.0.0.7"), Some(&tls_secret(host, end))).unwrap();
+        assert_eq!(a.endpoint, format!("https://{host}:8080"));
+        assert_eq!(a.git_endpoint, format!("https://{host}:8081"));
+        let r = a.tls.unwrap();
+        assert_eq!(
+            (r.host.as_str(), r.ip.to_string()),
+            (host, "10.0.0.7".to_string())
+        );
+    }
+
+    #[test]
+    fn a_pod_whose_certificate_is_about_to_end_is_not_adopted() {
+        let host = "dbt-s-0123456789abcdef0123456789abcdef.dbt.egret.internal";
+        let soon = Utc::now() + chrono::Duration::minutes(30);
+        let err =
+            adopt_from(&pod_ready(NAME, "10.0.0.7"), Some(&tls_secret(host, soon))).unwrap_err();
+        assert!(err.contains("expire"), "{err}");
+        // A TLS marker without a readable end date is refused too.
+        let mut s = tls_secret(host, soon);
+        s.data.as_mut().unwrap().remove("EGRET_TLS_NOT_AFTER");
+        assert!(adopt_from(&pod_ready(NAME, "10.0.0.7"), Some(&s)).is_err());
     }
 }

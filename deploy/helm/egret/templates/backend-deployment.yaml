@@ -21,6 +21,10 @@ spec:
     metadata: { labels: { app: egret } }
     spec:
       serviceAccountName: egret
+      {{- if include "egret.dbtTls" . }}
+      # the CA Secret is mounted 0440 and group-readable by the backend's gid (image USER 10001)
+      securityContext: { fsGroup: 10001 }
+      {{- end }}
       containers:
         - name: egret
           image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag | default .Chart.AppVersion }}"
@@ -96,6 +100,15 @@ spec:
             - { name: EGRET_DBT__IDLE_MINUTES, value: "{{ .Values.dbt.pod.idleMinutes }}" }
             - { name: EGRET_DBT__REMOVED_USER_SWEEP_MINUTES, value: "{{ .Values.dbt.pod.removedUserSweepMinutes }}" }
             - { name: EGRET_DBT__POD__PVC_SIZE, value: "{{ .Values.dbt.pod.pvcSize }}" }
+            - { name: EGRET_DBT__POD__TLS__MODE, value: {{ .Values.dbt.pod.tls.mode | quote }} }
+            {{- if include "egret.dbtTls" . }}
+            - { name: EGRET_DBT__POD__TLS__CA_CERT_FILE, value: /etc/egret-dbt-ca/ca.crt }
+            - { name: EGRET_DBT__POD__TLS__CA_KEY_FILE, value: /etc/egret-dbt-ca/ca.key }
+            {{- if .Values.dbt.pod.tls.prevCa }}
+            - { name: EGRET_DBT__POD__TLS__CA_PREV_CERT_FILE, value: /etc/egret-dbt-ca/ca-prev.crt }
+            {{- end }}
+            - { name: EGRET_DBT__POD__TLS__CERT_TTL_HOURS, value: "{{ .Values.dbt.pod.tls.certTtlHours }}" }
+            {{- end }}
             {{- with .Values.dbt.pod.storageClass }}
             - { name: EGRET_DBT__POD__STORAGE_CLASS, value: "{{ . }}" }
             {{- end }}
@@ -198,6 +211,23 @@ spec:
           # contract change and belongs with the streaming work, not here.
           resources:
 {{ toYaml .Values.backend.resources | indent 12 }}
+          {{- if include "egret.dbtTls" . }}
+          volumeMounts:
+            - { name: dbt-ca, mountPath: /etc/egret-dbt-ca, readOnly: true }
+          {{- end }}
+      {{- if include "egret.dbtTls" . }}
+      volumes:
+        - name: dbt-ca
+          secret:
+            secretName: {{ include "egret.dbtCaSecret" . }}
+            defaultMode: 0440
+            items:
+              - { key: ca.crt, path: ca.crt }
+              - { key: ca.key, path: ca.key }
+              {{- if .Values.dbt.pod.tls.prevCa }}
+              - { key: ca-prev.crt, path: ca-prev.crt }
+              {{- end }}
+      {{- end }}
       # Longer than `egret_server::DRAIN_DEADLINE` (55 s) so the PROCESS decides
       # when to stop, not SIGKILL. Kubernetes' default is 30 s, which is below
       # even the per-request deadline (50 s) — leaving it at the default would

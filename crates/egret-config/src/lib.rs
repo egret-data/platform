@@ -768,6 +768,87 @@ pub struct DbtPodConfig {
     /// An existing ConfigMap in `namespace` with a `known_hosts` key, mounted at
     /// `/etc/egret-dbt/known_hosts`. Without it ssh git remotes are refused.
     pub known_hosts_configmap: Option<String>,
+    /// mTLS between egret and the session pods (`EGRET_DBT__POD__TLS__<KEY>`, #961). Applies to
+    /// every launcher, not only `kubernetes`.
+    pub tls: DbtTlsConfig,
+}
+
+/// `[dbt.pod.tls]` — mTLS on the session server and git sidecar ports.
+///
+/// With `mode = "off"` (the default) both talk plain HTTP, as before; the NetworkPolicy and the
+/// bearer tokens are then the only protection. With `auto` or `required` egret signs a short-lived
+/// certificate for each pod with an internal CA and talks to it over TLS 1.3, presenting its own
+/// client certificate; the pod refuses any connection without one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DbtTlsConfig {
+    /// `off` (default), `auto` (a CA made in memory at start: one egret process, dev only) or
+    /// `required` (the CA is read from `ca_cert_file` / `ca_key_file`, shared by every replica;
+    /// egret does not start without it).
+    pub mode: String,
+    /// PEM of the CA certificate (`required`).
+    pub ca_cert_file: String,
+    /// PEM (PKCS#8) of the CA private key (`required`). Held by the egret backend only.
+    pub ca_key_file: String,
+    /// PEM of the previous CA certificate. Still trusted for the pods it signed, never used to
+    /// sign: set it while rotating the CA, remove it after `cert_ttl_hours`.
+    pub ca_prev_cert_file: String,
+    /// Validity of a pod certificate and of the client certificate egret presents to it. A
+    /// session whose certificate has less than an hour left is stopped and starts again with a
+    /// new one when next used.
+    pub cert_ttl_hours: u64,
+}
+
+impl Default for DbtTlsConfig {
+    fn default() -> Self {
+        Self {
+            mode: "off".into(),
+            ca_cert_file: String::new(),
+            ca_key_file: String::new(),
+            ca_prev_cert_file: String::new(),
+            cert_ttl_hours: 72,
+        }
+    }
+}
+
+impl DbtTlsConfig {
+    pub fn enabled(&self) -> bool {
+        self.mode != "off"
+    }
+
+    fn validate(&self, launcher: &str) -> Result<(), String> {
+        match self.mode.as_str() {
+            "off" => return Ok(()),
+            "auto" => {
+                if launcher == "kubernetes" {
+                    return Err(
+                        "dbt.pod.tls.mode = \"auto\" makes a CA per process: replicas \
+                                would not trust each other's pods; use \"required\" with a CA \
+                                file for dbt.launcher = \"kubernetes\""
+                            .into(),
+                    );
+                }
+            }
+            "required" => {
+                if self.ca_cert_file.trim().is_empty() || self.ca_key_file.trim().is_empty() {
+                    return Err(
+                        "dbt.pod.tls.mode = \"required\" needs dbt.pod.tls.ca_cert_file \
+                                and dbt.pod.tls.ca_key_file"
+                            .into(),
+                    );
+                }
+            }
+            other => {
+                return Err(format!(
+                    "dbt.pod.tls.mode {other:?} is not one of \"off\", \"auto\", \"required\""
+                ))
+            }
+        }
+        if !(2..=720).contains(&self.cert_ttl_hours) {
+            return Err("dbt.pod.tls.cert_ttl_hours must be between 2 and 720".into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for DbtPodConfig {
@@ -784,6 +865,7 @@ impl Default for DbtPodConfig {
             storage_class: None,
             pvc_size: "5Gi".into(),
             known_hosts_configmap: None,
+            tls: DbtTlsConfig::default(),
         }
     }
 }
@@ -988,6 +1070,9 @@ impl DbtConfig {
                     "dbt.job_executor = {other:?} is not supported (none, process or kubernetes)"
                 ))
             }
+        }
+        if !matches!(self.launcher.as_str(), "" | "none") {
+            self.pod.tls.validate(&self.launcher)?;
         }
         match self.launcher.as_str() {
             "" | "none" => Ok(()),
@@ -5083,6 +5168,60 @@ values = { allowed-images = [] }
         assert_eq!(d.pod.image, "i:1");
         assert_eq!(d.pod.storage_class.as_deref(), Some("gp3"));
         assert_eq!(d.pod.namespace, "egret-dbt");
+    }
+
+    #[test]
+    fn dbt_pod_tls_is_off_by_default_and_reads_from_toml() {
+        use figment::providers::{Format, Toml};
+        let d = DbtConfig::default();
+        assert_eq!(d.pod.tls.mode, "off");
+        assert!(!d.pod.tls.enabled());
+        assert_eq!(d.pod.tls.cert_ttl_hours, 72);
+        let d: DbtConfig = figment::Figment::from(Toml::string(
+            "launcher = \"kubernetes\"\n[pod]\nimage = \"i:1\"\n[pod.tls]\nmode = \"required\"\n\
+             ca_cert_file = \"/ca/tls.crt\"\nca_key_file = \"/ca/tls.key\"\ncert_ttl_hours = 24\n",
+        ))
+        .extract()
+        .unwrap();
+        assert!(d.pod.tls.enabled());
+        assert_eq!(d.pod.tls.ca_cert_file, "/ca/tls.crt");
+        assert_eq!(d.pod.tls.cert_ttl_hours, 24);
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn dbt_pod_tls_checks() {
+        let mut d = dbt_k8s();
+        d.pod.tls.mode = "maybe".into();
+        assert!(d.validate().unwrap_err().contains("dbt.pod.tls.mode"));
+        // required needs the CA files.
+        d.pod.tls.mode = "required".into();
+        assert!(d.validate().unwrap_err().contains("ca_cert_file"));
+        d.pod.tls.ca_cert_file = "/ca/tls.crt".into();
+        assert!(d.validate().unwrap_err().contains("ca_key_file"));
+        d.pod.tls.ca_key_file = "/ca/tls.key".into();
+        assert!(d.validate().is_ok());
+        d.pod.tls.cert_ttl_hours = 1;
+        assert!(d.validate().unwrap_err().contains("cert_ttl_hours"));
+        d.pod.tls.cert_ttl_hours = 721;
+        assert!(d.validate().is_err());
+        // auto is one process: refused for replicas to share nothing.
+        let mut d = dbt_k8s();
+        d.pod.tls.mode = "auto".into();
+        assert!(d.validate().unwrap_err().contains("required"));
+        // the subprocess launcher (dev) may use auto; so may no launcher at all (nothing to check).
+        let mut sub = DbtConfig {
+            launcher: "subprocess".into(),
+            allow_dev_launcher: true,
+            command: vec!["x".into()],
+            ..DbtConfig::default()
+        };
+        sub.pod.tls.mode = "auto".into();
+        assert!(sub.validate().is_ok());
+        // Off ignores the rest, even junk.
+        let mut off = dbt_k8s();
+        off.pod.tls.cert_ttl_hours = 0;
+        assert!(off.validate().is_ok());
     }
 
     #[test]

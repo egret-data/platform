@@ -157,6 +157,10 @@ export class FakeDbtServer {
    */
   openFailure: { status: number; code: string; message: string } | null = null;
   private openFailed: string | null = null;
+  /** Make every read of the session answer `failed` with this `error` (code first, `session_tls_failed: ...`), until called with `null`. */
+  setSessionFailed(error: string | null) {
+    this.openFailed = error;
+  }
   /** `warning` of a ready session, code first (`default_branch_pending: ...`). */
   warning: string | null = null;
   invocations: Inv[] = [];

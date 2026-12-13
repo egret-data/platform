@@ -68,8 +68,8 @@ class Git:
     def _env(self, tmpdir):
         conf = [
             ("http.followRedirects", "false"),
-            # git and the sidecar (another uid, same group) share the working copy
-            ("safe.directory", "*"),
+            # (`safe.directory` is not set here: git reads it from the global config file only,
+            # never from GIT_CONFIG_COUNT or -c. `run(safe_dir=...)` writes that file.)
             ("core.sharedRepository", "group"),
         ]
         env = {
@@ -90,12 +90,22 @@ class Git:
             env[f"GIT_CONFIG_VALUE_{i}"] = v
         return env
 
-    def run(self, args, cwd=None, ok_codes=(0,), check=True, input_=None, file_transport=False):
-        """Run a local git; the whole process group is killed on timeout. Returns stdout text."""
+    def run(self, args, cwd=None, ok_codes=(0,), check=True, input_=None, file_transport=False,
+            safe_dir=None):
+        """Run a local git; the whole process group is killed on timeout. Returns stdout text.
+
+        `safe_dir` is a repository owned by another uid (the sidecar's mirror) that git would
+        refuse as "dubious ownership". It is trusted, that exact path and nothing else, through a
+        one-line global config in this call's private tmpdir."""
         tmpdir = tempfile.mkdtemp(prefix="egret-git-")
         os.chmod(tmpdir, 0o700)
         try:
             env = self._env(tmpdir)
+            if safe_dir:
+                cfg = os.path.join(tmpdir, "gitconfig")
+                with open(cfg, "w") as f:
+                    f.write("[safe]\n\tdirectory = " + os.path.realpath(safe_dir) + "\n")
+                env["GIT_CONFIG_GLOBAL"] = cfg
             if file_transport:
                 # a path, never a network: the sidecar's mirror
                 env["GIT_ALLOW_PROTOCOL"] = "file"
@@ -151,7 +161,7 @@ class Git:
         spec = (f"+refs/heads/{branch}:refs/remotes/origin/{branch}" if branch
                 else "+refs/heads/*:refs/remotes/origin/*")
         self.run(["fetch", "--no-tags", "--no-recurse-submodules", *(["--prune"] if prune else []),
-                  "--", mirror, spec], file_transport=True)
+                  "--", mirror, spec], file_transport=True, safe_dir=mirror)
 
     @staticmethod
     def clone(branch, dest, remote):
@@ -173,8 +183,9 @@ class Git:
         parent = os.path.dirname(os.path.abspath(dest))
         os.makedirs(parent, exist_ok=True)
         g = Git(dest, parent, branch)
+        mirror = Git._mirror_path(resp)
         g.run(["clone", "--branch", branch, "--no-hardlinks", "--no-recurse-submodules", "--",
-               Git._mirror_path(resp), dest], cwd=parent, file_transport=True)
+               mirror, dest], cwd=parent, file_transport=True, safe_dir=mirror)
         g.run(["remote", "set-url", "origin", url], cwd=dest)
         return True
 

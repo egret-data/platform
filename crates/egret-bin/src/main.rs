@@ -4115,6 +4115,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 std::time::Duration::from_secs(config.dbt.policy_wait_secs + 30),
             );
             m.set_audit(audit_sink.clone());
+            // mTLS to the session pods (#961). `required` with an unreadable CA stops startup:
+            // better than serving sessions in plain text the operator asked to be encrypted.
+            match egret_dbt::tls::DbtCa::from_config(&config.dbt.pod.tls) {
+                Ok(Some(ca)) => {
+                    tracing::info!(mode = %config.dbt.pod.tls.mode, "dbt: mTLS to session pods is on");
+                    m.set_ca(std::sync::Arc::new(ca));
+                }
+                Ok(None) => {}
+                Err(e) => return Err(anyhow::anyhow!("dbt.pod.tls: {e}")),
+            }
             if let Err(e) = m.reconcile().await {
                 tracing::warn!(error = %e, "dbt: session reconcile failed");
             }

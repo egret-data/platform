@@ -1,6 +1,7 @@
 import os
 import sys
 
+from . import tls as tlsmod
 from .server import serve
 
 
@@ -16,6 +17,11 @@ def main():
         return 2
     port = int(os.environ.get("EGRET_DBT_PORT", "8080"))
     ws = os.environ.get("EGRET_DBT_WORKSPACE", "/workspace")
+    try:
+        tls_ctx = tlsmod.context_from_env()
+    except tlsmod.TlsConfigError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     # Same-uid processes (dbt, user macros) must not read this server's environ or memory: the
     # bearer and the git grant handle are in them.
     from .gitd import harden_process
@@ -25,7 +31,7 @@ def main():
     os.environ.pop("EGRET_DBT_TOKEN", None)
     # The working copy is shared with the git sidecar (another uid, same group).
     os.umask(0o002)
-    srv = serve(os.environ.get("EGRET_DBT_HOST", "0.0.0.0"), port, ws, token)
+    srv = serve(os.environ.get("EGRET_DBT_HOST", "0.0.0.0"), port, ws, token, tls_ctx)
     # `EGRET_DBT_PORT=0` + `EGRET_DBT_PORT_FILE`: the server binds a free port itself and reports
     # it (atomically), so egret never sends the bearer to a process that grabbed a reserved port.
     port_file = os.environ.get("EGRET_DBT_PORT_FILE")

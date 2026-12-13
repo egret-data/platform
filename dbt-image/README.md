@@ -19,3 +19,19 @@ One container per (user, project) session. `egret_dbt_server` is a stdlib-only H
   Jinja, absolute and `..` entries are dropped, and an unparsable `dbt_project.yml` means `macros`.
 - Tests: `python3 -m unittest discover -s tests -t .` (needs `git`; no dbt required).
 - Dev without a cluster: `dbt.launcher = "subprocess"` and `dbt.allow_dev_launcher = true` (config validation refuses subprocess otherwise) with `dbt.command = ["env", "PYTHONPATH=/abs/dbt-image", "EGRET_DBT_OVERRIDES=/abs/dbt-image/packages/egret_overrides", "python3", "-m", "egret_dbt_server"]`
+
+## mTLS (#961)
+
+With `EGRET_DBT_TLS_CERT`, `EGRET_DBT_TLS_KEY` and `EGRET_DBT_TLS_CA` set (file paths), the session
+server and the git sidecar serve TLS 1.3 only and require a client certificate signed by that CA;
+the bearer is still checked on top. Setting only some of the three is a start-up error (exit 2).
+With none set the server speaks plain HTTP, as before.
+
+- The CA file must have `basicConstraints CA:TRUE` and `keyUsage keyCertSign`, and the pod and
+  client certificates an authority key identifier: Python 3.13+ verifies strictly.
+- A readiness check cannot use `httpGet` (the kubelet has no client certificate):
+  `python -m egret_dbt_server.probe <port>` completes a TLS handshake against the CA and exits 0
+  when the listener is up.
+- In a pod the key is a file readable by group 1000 (mode 0440). User dbt code in the `dbt`
+  container runs as uid 1000 and can read it; the exposure is limited to impersonating that one
+  session's own server to egret, whose client only talks to that pod's name.

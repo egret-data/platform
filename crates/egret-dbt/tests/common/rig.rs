@@ -23,6 +23,9 @@ pub struct FakeLauncher {
     pub survives: bool,
     /// Where the "pod" listens; defaults to a closed port.
     pub endpoint: Mutex<Option<String>>,
+    /// When set, the "pod" is a TLS server on this local port: the launch returns a TLS route
+    /// (`https://dbt-s-<session>...:port`, pinned to 127.0.0.1), as a real TLS pod would.
+    pub tls_port: Mutex<Option<u16>>,
     /// The bearer of the latest launch.
     pub bearer: Mutex<Option<String>>,
     /// The git sidecar's bearer of the latest launch.
@@ -66,12 +69,26 @@ impl DbtSessionLauncher for FakeLauncher {
             .unwrap()
             .clone()
             .unwrap_or_else(|| "http://127.0.0.1:9".into());
+        let tls_port = *self.tls_port.lock().unwrap();
+        let (endpoint, tls) = match tls_port {
+            Some(port) => {
+                let host = egret_dbt::tls::host_for(spec.session_id);
+                let route = egret_dbt::tls::TlsRoute {
+                    host: host.clone(),
+                    ip: "127.0.0.1".parse().unwrap(),
+                    not_after: chrono::Utc::now() + chrono::Duration::hours(72),
+                };
+                (egret_dbt::tls::url(&host, port), Some(route))
+            }
+            None => (endpoint, None),
+        };
         Ok(Launched {
             // the fake pod answers the sidecar's routes too
             git_endpoint: endpoint.clone(),
             endpoint,
             pod_ref: format!("pod-{}", spec.session_id),
             volume_ref: format!("vol-{}", spec.volume_key),
+            tls,
         })
     }
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
@@ -127,6 +144,7 @@ impl DbtSessionLauncher for FakeLauncher {
             endpoint,
             bearer: "adopted-bearer".into(),
             git_bearer: "adopted-git-bearer".into(),
+            tls: None,
         })
     }
 }

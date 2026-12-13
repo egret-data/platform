@@ -28,6 +28,9 @@ pub use types::*;
 pub mod codes {
     /// 409: the session pod is starting, or the personal-schema grant is being applied.
     pub const SESSION_NOT_READY: &str = "session_not_ready";
+    /// 503: egret could not complete the TLS handshake with the session pod (wrong CA, expired
+    /// certificate, or a pod that does not serve TLS). The session is failed; reopen it.
+    pub const SESSION_TLS_FAILED: &str = "session_tls_failed";
     /// 422: the action would commit or push on the protected default branch.
     pub const PROTECTED_BRANCH: &str = "protected_branch";
     /// 422: the project's engine cannot enforce a personal schema (not a Ranger-compiled profile).

@@ -23,7 +23,12 @@ compile, preview) through **both** replicas, so one of them adopts the pod lazil
 (session pod cannot reach Postgres, Valkey, RustFS, egret's API or the kube API; other pods cannot
 reach the session pod; engine on 8443 and the internet on 443 stay open); deleting the session pod
 (409 `session_not_ready`, then start again); killing the replica that owns a running command (the
-session survives, the command is reclaimed); stop deletes the pod; the idle reaper (TTL 1 min).
+session survives, the command is reclaimed); mTLS (`dbt.pod.tls.mode=required` is the chart default,
+so every check above runs over mTLS): the chart's CA Secret exists in the release namespace only,
+readiness is the exec probe, the TLS volume projects only `tls.crt`/`tls.key`/`ca.crt` at mode 0440
+with fsGroup 1000 and a read-only mount in both containers, the session Secret has no CA key, plain
+http to the pod is refused, and after `rollout restart` of egret the pod is adopted (same pod, files
+answer over mTLS); stop deletes the pod; the idle reaper (TTL 1 min).
 
 Limits: there is no Ranger here. The rows an engine setup would leave (service, engine, catalog,
 database) are inserted by SQL and a loop in `seed` stands in for the Ranger plugin heartbeat

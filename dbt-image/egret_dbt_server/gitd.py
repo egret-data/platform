@@ -54,6 +54,8 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+
+from . import tls as tlsmod
 from urllib.parse import urlparse
 
 from .errors import ApiError
@@ -546,6 +548,10 @@ def _handler(app, routes, token):
     return H
 
 
+class _TcpServer(tlsmod.TLSMixin, ThreadingHTTPServer):
+    pass
+
+
 class _UnixServer(socketserver.ThreadingMixIn, HTTPServer):
     address_family = __import__("socket").AF_UNIX
     daemon_threads = True
@@ -561,14 +567,15 @@ class _UnixServer(socketserver.ThreadingMixIn, HTTPServer):
 
 
 def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None,
-          ops=None, extra_routes=None):
+          ops=None, extra_routes=None, tls_ctx=None):
     """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both.
 
     `extra_routes` are more token-protected TCP routes (the job pod's engine proxy)."""
     app = Gitd(workspace, token, protocols, mirror_root, ops)
     # Egret registers grants (token required); the dbt server runs operations (handle required).
     routes = {("POST", "/grants"): app.register, **(extra_routes or {})}
-    tcp = ThreadingHTTPServer((host, port), _handler(app, routes, token))
+    tcp = _TcpServer((host, port), _handler(app, routes, token))
+    tcp.tls_ctx = tls_ctx
     tcp.daemon_threads = True
     old = os.umask(0o007)  # the socket is reachable by the group (1000) only
     try:
@@ -586,6 +593,11 @@ def main():
         print("EGRET_GIT_TOKEN is missing or too short", file=sys.stderr)
         return 2
     os.environ.pop("EGRET_GIT_TOKEN", None)
+    try:
+        tls_ctx = tlsmod.context_from_env()
+    except tlsmod.TlsConfigError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     harden_process()
     # The mirror is read by the dbt uid through a read-only mount: world-readable, owner-writable.
     os.umask(0o022)
@@ -596,6 +608,7 @@ def main():
         os.environ.get("EGRET_GITD_SOCKET", "/run/egret-gitd/gitd.sock"),
         os.environ.get("EGRET_GITD_HOST", "0.0.0.0"),
         mirror_root=os.environ.get("EGRET_GITD_MIRROR") or None,
+        tls_ctx=tls_ctx,
     )
     port_file = os.environ.get("EGRET_GITD_PORT_FILE")
     if port_file:

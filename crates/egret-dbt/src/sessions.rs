@@ -26,6 +26,10 @@ pub struct Runtime {
     /// session server container never holds this token.
     pub git_endpoint: String,
     pub git_bearer: String,
+    /// The HTTP client for this pod: plain, or (`dbt.pod.tls`) mTLS pinned to this pod's name.
+    pub client: reqwest::Client,
+    /// When the pod's TLS certificate ends; the reaper stops the session before that.
+    pub tls_not_after: Option<chrono::DateTime<chrono::Utc>>,
     /// The pod these belong to. A row that now names another pod (the session was started
     /// again) makes a cached runtime stale.
     pub pod_ref: String,
@@ -50,6 +54,8 @@ pub struct SessionManager {
     /// Where system actions (reaper, reconcile) are audited; set once at wiring.
     audit: OnceLock<egret_audit::AuditSink>,
     client: reqwest::Client,
+    /// The CA pods and egret's client certificates come from, when `dbt.pod.tls` is on.
+    ca: OnceLock<Arc<crate::tls::DbtCa>>,
 }
 
 /// After a failed lazy adopt, the same session is not tried again for this long: its requests
@@ -144,7 +150,39 @@ impl SessionManager {
             adopting: Mutex::new(HashMap::new()),
             audit: OnceLock::new(),
             client: crate::proxy::http_client(),
+            ca: OnceLock::new(),
         })
+    }
+
+    /// Turn on mTLS to the pods (`dbt.pod.tls`): sessions started from now on get a certificate
+    /// signed by this CA. Without it everything stays plain HTTP.
+    pub fn set_ca(&self, ca: Arc<crate::tls::DbtCa>) {
+        let _ = self.ca.set(ca);
+    }
+
+    /// The client for one pod: the shared plain one, or an mTLS one pinned to its route.
+    fn client_for(
+        &self,
+        endpoint: &str,
+        tls: Option<&crate::tls::TlsRoute>,
+    ) -> std::result::Result<reqwest::Client, String> {
+        let Some(route) = tls else {
+            // With TLS on, a plain pod (started before it was switched on) is not reused: the
+            // caller stops it and the session starts again with a certificate.
+            if self.ca.get().is_some() {
+                return Err("the pod does not serve TLS".to_string());
+            }
+            return Ok(self.client.clone());
+        };
+        let ca = self
+            .ca
+            .get()
+            .ok_or_else(|| "the pod serves TLS but dbt.pod.tls is off".to_string())?;
+        let port = url::Url::parse(endpoint)
+            .ok()
+            .and_then(|u| u.port())
+            .ok_or_else(|| "the pod endpoint has no port".to_string())?;
+        ca.client_for(route, port)
     }
 
     /// Audit the actions egret takes on its own (idle stop, restart reconcile) under the system
@@ -240,8 +278,18 @@ impl SessionManager {
         };
         match adopted {
             Ok(a) => {
+                let client = match self.client_for(&a.endpoint, a.tls.as_ref()) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!(session = %id, error = %e, "dbt: adopted pod unreachable securely");
+                        *last_failed = Some(std::time::Instant::now());
+                        return None;
+                    }
+                };
                 *last_failed = None;
                 let rt = Runtime {
+                    tls_not_after: a.tls.as_ref().map(|t| t.not_after),
+                    client,
                     endpoint: a.endpoint,
                     bearer: a.bearer,
                     git_endpoint: a.git_endpoint,
@@ -390,17 +438,37 @@ impl SessionManager {
         let id = rec.dto.id;
         let bearer = random_token();
         let git_bearer = random_token();
+        let tls = match self.ca.get().map(|ca| ca.issue_pod(id)) {
+            None => None,
+            Some(Ok(t)) => Some(t),
+            Some(Err(e)) => {
+                tracing::warn!(session = %id, error = %e, "dbt: cannot issue the pod certificate");
+                return self
+                    .fail(id, None, "cannot issue the pod certificate")
+                    .await;
+            }
+        };
         let spec = LaunchSpec {
             session_id: id,
             volume_key,
             bearer: bearer.clone(),
             git_bearer: git_bearer.clone(),
+            tls,
         };
         let launched = match self.launcher.launch(&spec).await {
             Ok(l) => l,
             Err(e) => return self.fail(id, None, &safe_error(&e, &[&bearer])).await,
         };
         *pod_cell.lock().unwrap() = Some(launched.pod_ref.clone());
+        let client = match self.client_for(&launched.endpoint, launched.tls.as_ref()) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(session = %id, error = %e, "dbt: cannot build the pod client");
+                return self
+                    .fail(id, Some(&launched.pod_ref), "cannot reach the pod securely")
+                    .await;
+            }
+        };
         if self
             .repo
             .set_pod(id, &launched.pod_ref, &launched.volume_ref)
@@ -418,6 +486,8 @@ impl SessionManager {
                 bearer: bearer.clone(),
                 git_endpoint: launched.git_endpoint.clone(),
                 git_bearer: git_bearer.clone(),
+                client,
+                tls_not_after: launched.tls.as_ref().map(|t| t.not_after),
                 pod_ref: launched.pod_ref.clone(),
                 init: Arc::new(tokio::sync::Mutex::new(false)),
                 warning: Arc::new(std::sync::Mutex::new(None)),
@@ -533,6 +603,18 @@ impl SessionManager {
             let _ = self.launcher.stop(&p).await;
         }
         Ok(())
+    }
+
+    /// The TLS handshake with a `ready` session's pod failed: fail the session with
+    /// `session_tls_failed: ...` (the UI reads the prefix), drop the runtime and stop the pod, so
+    /// that "Reopen session" starts a pod with a fresh certificate. No certificate detail in the
+    /// text. Does nothing if the session already left `ready`.
+    pub async fn mark_tls_failed(&self, id: Uuid) -> Result<()> {
+        self.fail_ready(
+            id,
+            "session_tls_failed: the pod did not accept the secure connection",
+        )
+        .await
     }
 
     /// A `ready` session whose working copy cannot be opened as configured: fail it with the
@@ -741,6 +823,33 @@ impl SessionManager {
                 }
             }
         }
+        // Sessions whose pod certificate is about to end: stop them so the next start gets a
+        // fresh one, instead of failing every call once it expires.
+        let soon = now + crate::tls::MIN_REMAINING;
+        let expiring: Vec<Uuid> = self
+            .runtimes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r.tls_not_after.is_some_and(|t| t < soon))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expiring {
+            let Some(rec) = self.repo.get(id).await? else {
+                continue;
+            };
+            match self.stop_record(&rec, None).await {
+                Ok(true) => {
+                    self.audit_system(&rec, "dbt_session:reaper_stop", "tls_cert_expiring")
+                        .await;
+                    n += 1;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, session = %id, "dbt: reaper stop failed")
+                }
+            }
+        }
         Ok(n)
     }
 
@@ -772,23 +881,30 @@ impl SessionManager {
             if survives && rec.dto.state == S::Ready {
                 if let Some(p) = &rec.pod_ref {
                     match self.launcher.adopt(p).await {
-                        Ok(a) => {
-                            self.runtimes.lock().unwrap().insert(
-                                rec.dto.id,
-                                Runtime {
-                                    endpoint: a.endpoint,
-                                    bearer: a.bearer,
-                                    git_endpoint: a.git_endpoint,
-                                    git_bearer: a.git_bearer,
-                                    pod_ref: p.clone(),
-                                    // Not known to be cloned: the first call re-runs /init,
-                                    // which is a no-op on an existing working copy.
-                                    init: Arc::new(tokio::sync::Mutex::new(false)),
-                                    warning: Arc::new(std::sync::Mutex::new(None)),
-                                },
-                            );
-                            continue;
-                        }
+                        Ok(a) => match self.client_for(&a.endpoint, a.tls.as_ref()) {
+                            Err(e) => {
+                                tracing::warn!(session = %rec.dto.id, error = %e, "dbt: pod not adoptable")
+                            }
+                            Ok(client) => {
+                                self.runtimes.lock().unwrap().insert(
+                                    rec.dto.id,
+                                    Runtime {
+                                        tls_not_after: a.tls.as_ref().map(|t| t.not_after),
+                                        client,
+                                        endpoint: a.endpoint,
+                                        bearer: a.bearer,
+                                        git_endpoint: a.git_endpoint,
+                                        git_bearer: a.git_bearer,
+                                        pod_ref: p.clone(),
+                                        // Not known to be cloned: the first call re-runs /init,
+                                        // which is a no-op on an existing working copy.
+                                        init: Arc::new(tokio::sync::Mutex::new(false)),
+                                        warning: Arc::new(std::sync::Mutex::new(None)),
+                                    },
+                                );
+                                continue;
+                            }
+                        },
                         Err(e) => {
                             tracing::warn!(session = %rec.dto.id, error = %e, "dbt: pod not adoptable")
                         }

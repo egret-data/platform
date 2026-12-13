@@ -50050,7 +50050,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50181,7 +50181,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50310,7 +50310,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50446,7 +50446,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50566,7 +50566,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50696,7 +50696,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50845,7 +50845,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50984,7 +50984,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51114,7 +51114,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51235,7 +51235,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51363,7 +51363,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51504,7 +51504,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51633,7 +51633,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51752,7 +51752,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51882,7 +51882,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52023,7 +52023,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52153,7 +52153,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52273,7 +52273,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52533,7 +52533,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52782,7 +52782,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53053,7 +53053,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53174,7 +53174,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53302,7 +53302,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53441,7 +53441,7 @@
             }
           },
           "503": {
-            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)",
             "content": {
               "application/json": {
                 "schema": {

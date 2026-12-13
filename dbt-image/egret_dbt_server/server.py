@@ -14,7 +14,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import fsops, lint, manifest, runner
+from . import fsops, lint, manifest, runner, tls as tlsmod
 from .invocations import Invocations, defer_state_dir
 from .errors import ApiError
 from .gitops import Git, Remote, check_branch
@@ -315,9 +315,15 @@ def make_handler(app):
     return H
 
 
-def serve(host, port, workspace, token):
+class _Server(tlsmod.TLSMixin, ThreadingHTTPServer):
+    pass
+
+
+def serve(host, port, workspace, token, tls_ctx=None):
+    """`tls_ctx` (see `tls.context_from_env`): serve mTLS instead of plain HTTP."""
     app = App(workspace, token)
-    srv = ThreadingHTTPServer((host, port), make_handler(app))
+    srv = _Server((host, port), make_handler(app))
+    srv.tls_ctx = tls_ctx
     srv.daemon_threads = True
     srv.app = app
     return srv

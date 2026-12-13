@@ -92,3 +92,12 @@ two cannot drift. Call with the root context.
     - { protocol: TCP, port: {{ . }} }
     {{- end }}
 {{- end -}}
+
+{{/* "true" (non-empty) when egret signs certificates for dbt session pods */}}
+{{- define "egret.dbtTls" -}}
+{{- if and (eq .Values.dbt.launcher "kubernetes") (ne .Values.dbt.pod.tls.mode "off") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "egret.dbtCaSecret" -}}
+{{- .Values.dbt.pod.tls.caSecret | default "egret-dbt-ca" -}}
+{{- end -}}
