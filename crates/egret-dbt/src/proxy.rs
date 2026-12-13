@@ -121,7 +121,14 @@ pub(crate) async fn resolve(
             )) => {
                 // The project cannot be opened as configured: say so on the session instead
                 // of leaving a `ready` one whose every call fails.
-                let why = format!("{}: {}", e.code(), e.message());
+                let mut why = format!("{}: {}", e.code(), e.message());
+                if matches!(e, DbtHttpError::SubdirectoryNotFound) {
+                    // Which path and which branch were looked for: the first thing to check.
+                    why.push_str(&format!(
+                        " (subdirectory '{}', branch '{}')",
+                        t.project.subdirectory, t.project.default_branch
+                    ));
+                }
                 let _ = mgr.fail_ready(t.session.id, &why).await;
                 return Err(ApiError::Domain(e));
             }

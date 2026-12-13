@@ -649,6 +649,12 @@ async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code
             now["error"].as_str().unwrap_or("").starts_with(code),
             "the session says why: {now}"
         );
+        let why = now["error"].as_str().unwrap_or("");
+        assert!(
+            code != "subdirectory_not_found"
+                || why.contains("subdirectory '") && why.contains("branch '"),
+            "the session names the subdirectory and the branch it looked for: {now}"
+        );
         // The failed session no longer answers file calls; a new start is the way out.
         let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
         assert_eq!(
@@ -656,6 +662,43 @@ async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code
             (StatusCode::CONFLICT, Some("session_not_ready"))
         );
     }
+}
+
+#[tokio::test]
+async fn a_new_default_branch_stops_the_session_and_the_next_one_clones_it() {
+    let (r, pod) = ready_rig().await;
+    pod.reply(
+        "POST /init",
+        200,
+        json!({"cloned": true, "dbt_version": "1.10.0"}),
+    );
+    pod.reply(
+        "POST /init",
+        200,
+        json!({"cloned": true, "dbt_version": "1.10.0"}),
+    );
+    pod.reply("GET /fs/list", 200, json!({"path":"","entries":[]}));
+    let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(pod.calls("/init")[0].body["branch"], "main");
+    let admin = r.fx.member("dbt_secret_manager").await;
+    let (s, b) =
+        r.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}", r.project),
+            Some(&admin),
+            true,
+            r#"{"default_branch":"develop"}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(r.get(&r.dev).await.1["state"], "stopped");
+    r.start(&r.dev).await;
+    assert_eq!(r.settle(&r.dev).await["state"], "ready");
+    let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let inits = pod.calls("/init");
+    assert_eq!(inits.last().unwrap().body["branch"], "develop", "{inits:?}");
 }
 
 #[tokio::test]
