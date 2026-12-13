@@ -134,7 +134,11 @@ export function FailuresRegion({ ws, projectId, envId, day, health }: { ws: stri
     return (
       <p className="flex items-center gap-2 text-sm" data-testid="nothing-failed">
         <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
-        {t.runs === 0 ? "No runs on this day." : `Nothing failed (${t.runs} runs, ${t.tests_passed} tests passed).`}
+        {t.runs === 0
+          ? "No runs on this day."
+          : t.failed_runs > 0
+            ? `${t.failed_runs} of ${t.runs} runs failed, but no model or test failure was recorded for them. Open Runs to see why.`
+            : `Nothing failed (${t.runs} runs, ${t.tests_passed} tests passed).`}
       </p>
     );
   }

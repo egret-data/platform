@@ -140,6 +140,15 @@ describe("Health", () => {
     await vi.waitFor(() => expect(screen.queryByTestId("past-banner")).toBeNull(), LONG);
   });
 
+  it("does not say nothing failed when the header counts failed runs but no node failed", async () => {
+    open("health", undefined, (s) => {
+      s.obs.failures = [];
+    });
+    const line = await screen.findByTestId("nothing-failed", undefined, LONG);
+    expect(line).toHaveTextContent("2 of 42 runs failed, but no model or test failure was recorded");
+    expect(line).not.toHaveTextContent("Nothing failed");
+  });
+
   it("collapses a clean day to one line instead of an empty page", async () => {
     open("health", undefined, (s) => {
       s.obs.noRuns = true;
