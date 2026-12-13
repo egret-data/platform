@@ -395,6 +395,44 @@ async fn bad_input_and_missing_permission_are_refused_and_pages_chain() {
 }
 
 #[tokio::test]
+async fn a_rejected_backfill_is_told_from_a_failed_one_by_raw_status() {
+    let e = Env::new().await;
+    let pool = &e.fx.db.pool;
+    for (status, reason) in [("rejected", Some("not today")), ("cancelled", None)] {
+        sqlx::query(
+            "INSERT INTO dbt.backfills (project_id, environment_id, pipeline, release_id, status, \
+               from_day, to_day, mode, max_parallel, created_by, rejected_by, rejected_reason, \
+               finished_at) \
+             VALUES ($1,$2,'daily',$3,$4,'2026-12-01','2026-12-01','all',1,$5,$6,$7,now())",
+        )
+        .bind(e.project)
+        .bind(e.env)
+        .bind(e.release)
+        .bind(status)
+        .bind(e.admin.id)
+        .bind(reason.map(|_| e.admin.id))
+        .bind(reason)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let page = e.runs_ok("kind=backfill").await;
+    let items = page["items"].as_array().unwrap();
+    let by = |raw: &str| {
+        items
+            .iter()
+            .find(|r| r["raw_status"] == raw)
+            .unwrap()
+            .clone()
+    };
+    let rejected = by("rejected");
+    assert_eq!(rejected["status"], "error");
+    assert_eq!(rejected["error_short"], "not today");
+    let cancelled = by("cancelled");
+    assert_eq!(cancelled["status"], "cancelled");
+}
+
+#[tokio::test]
 async fn backfills_and_ci_runs_are_rows_and_ci_needs_its_own_permission() {
     let e = Env::new().await;
     let pool = &e.fx.db.pool;

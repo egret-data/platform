@@ -12,4 +12,14 @@ export interface DbtBackfillApproval {
   needed: number;
   approved: number;
   rejected_by?: null | DbtUserRef;
+  /**
+     * The reason the rejecter gave; `null` unless the backfill is `rejected`.
+     * @nullable
+     */
+  reject_reason?: string | null;
+  /**
+     * When it was rejected; `null` unless the backfill is `rejected`.
+     * @nullable
+     */
+  rejected_at?: string | null;
 }
