@@ -1,4 +1,4 @@
-import type { Me } from "@/api/hooks";
+import type { Me, WorkspaceSummary } from "@/api/hooks";
 
 /**
  * Who may enter each top-level app, and which app a URL belongs to.
@@ -28,6 +28,27 @@ export const CONTROL_PLANE_PERMS: readonly string[] = [
   "workspace:read",
 ];
 
+/** localStorage key of the last workspace the user was in, in Explore or Pipelines (one key, shared). */
+export const LAST_WORKSPACE_KEY = "egret:last-workspace";
+
+/** The remembered workspace slug, or null when storage is missing or blocked (privacy mode, SSR, tests). */
+export function readLastWorkspace(): string | null {
+  try {
+    return globalThis.localStorage?.getItem(LAST_WORKSPACE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Remember the workspace slug; a missing or blocked storage is not an error. */
+export function writeLastWorkspace(slug: string): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_WORKSPACE_KEY, slug);
+  } catch {
+    /* storage unavailable: nothing to remember */
+  }
+}
+
 export const GOVERNANCE_PERMS: readonly string[] = ["policy:read", "tag:read"];
 
 function isAdminOrHoldsAny(me: Me | null | undefined, perms: readonly string[]): boolean {
@@ -46,11 +67,42 @@ export function canEnterGovernance(me: Me | null | undefined): boolean {
   return isAdminOrHoldsAny(me, GOVERNANCE_PERMS);
 }
 
-export type AppArea = "explore" | "governance" | "control-plane";
+/**
+ * A workspace Pipelines can be opened in: it has the `dbt` feature and the caller reads it. Like
+ * `useWorkspacePermission`, a server that sends no `permissions` is "unknown, show it": an entry is
+ * only hidden on the server's own word. Platform admins get no bypass; entitlements apply to everyone.
+ */
+export function qualifiesForPipelines(w: Pick<WorkspaceSummary, "features" | "permissions">): boolean {
+  return (w.features ?? []).includes("dbt") && (w.permissions === undefined || w.permissions.includes("dbt:read"));
+}
+
+/** Some workspace qualifies. `undefined` (still loading) is no: the entry appears once the list is known. */
+export function canEnterPipelines(workspaces: readonly WorkspaceSummary[] | undefined): boolean {
+  return (workspaces ?? []).some(qualifiesForPipelines);
+}
+
+/**
+ * The workspace the Pipelines entry opens: the current one if it qualifies, else the last one used
+ * (`egret:last-workspace`) if it qualifies, else the first qualifying one by name. `null` when none.
+ */
+export function pipelinesTargetWorkspace(
+  workspaces: readonly WorkspaceSummary[] | undefined,
+  current: string | undefined,
+  last: string | null,
+): string | null {
+  const ok = (workspaces ?? []).filter(qualifiesForPipelines);
+  for (const slug of [current, last ?? undefined]) {
+    if (slug && ok.some((w) => w.slug === slug)) return slug;
+  }
+  return [...ok].sort((a, b) => a.name.localeCompare(b.name))[0]?.slug ?? null;
+}
+
+export type AppArea = "explore" | "governance" | "control-plane" | "pipelines";
 
 /** Segment-exact: `/governance-reports` is not Governance. */
 export function appForPath(pathname: string): AppArea {
   if (pathname === "/governance" || pathname.startsWith("/governance/")) return "governance";
+  if (pathname === "/pipelines" || pathname.startsWith("/pipelines/")) return "pipelines";
   if (pathname === "/control-plane" || pathname.startsWith("/control-plane/")) return "control-plane";
   return "explore";
 }

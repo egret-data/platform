@@ -16,7 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { Sidebar, dbtSection } from "@/components/layout/Sidebar";
+import { Sidebar, pipelinesSection } from "@/components/layout/Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
@@ -50,6 +50,7 @@ function renderSidebar(
           <MemoryRouter initialEntries={[initialPath]}>
             <Routes>
               <Route path="/explore/:workspace/*" element={sidebar} />
+              <Route path="/pipelines/:workspace/*" element={sidebar} />
               <Route path="*" element={sidebar} />
             </Routes>
           </MemoryRouter>
@@ -101,16 +102,10 @@ describe("Sidebar – workspace zones", () => {
       "href",
       "/explore/eng/settings",
     );
-    // P4.4: there is no Workflows group any more; "Pipelines" is the dbt group's own list.
+    // There is no Workflows group, and Pipelines is not an Explore group any more: it is its own app.
     expect(screen.queryByRole("link", { name: "Workflows" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute(
-      "href",
-      "/explore/eng/dbt/pipelines",
-    );
-    // Changes is a real page now; the items with no backend yet stay visible but disabled, never a fake page.
-    expect(screen.getByRole("link", { name: "Changes" })).toHaveAttribute("href", "/explore/eng/dbt/changes");
-    for (const label of ["Sources", "Destinations"]) {
-      expect(screen.getByRole("link", { name: label })).toHaveAttribute("aria-disabled", "true");
+    for (const label of ["Pipelines", "Changes", "Deploy", "Runs", "Develop", "Designs"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
     }
   });
 
@@ -674,15 +669,20 @@ describe("Sidebar – no Workflows group (P4.4)", () => {
   });
 
   test("Pipelines needs the dbt entitlement, not workflows", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "workflows"]));
+    renderSidebar("/pipelines/eng", ADMIN_ME, () => wsResponse(["sql_lab", "workflows"]));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Runs" })).not.toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: "Pipelines" })).not.toBeInTheDocument();
+  });
+
+  test("Explore never shows the Pipelines items, even with dbt", async () => {
+    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "dbt"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
     expect(screen.queryByRole("link", { name: "Pipelines" })).not.toBeInTheDocument();
   });
 
   test("Pipelines shows with dbt and links to the list", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "dbt"]));
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
-    expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute("href", "/explore/eng/dbt/pipelines");
+    renderSidebar("/pipelines/eng", ADMIN_ME, () => wsResponse(["dbt"]));
+    await waitFor(() => expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute("href", "/pipelines/eng"));
   });
 });
 
@@ -771,41 +771,76 @@ describe("Sidebar – workspace feature entitlements", () => {
   });
 });
 
-describe("Sidebar – dbt section lights exactly one item", () => {
-  const current = () =>
-    ["Home", "Develop", "Changes", "Runs", "Deploy", "Project settings"].filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
+describe("Sidebar – Pipelines app", () => {
+  const LABELS = ["Home", "Develop", "Changes", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Settings"];
+  const current = () => LABELS.filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
+
+  it("has three groups in the flow order, each item under /pipelines/:ws", () => {
+    renderSidebar("/pipelines/eng");
+    const headings = screen.getAllByRole("button", { expanded: true }).map((b) => b.textContent);
+    expect(headings.filter((h) => ["Build", "Operate", "Setup"].includes(h ?? ""))).toEqual(["Build", "Operate", "Setup"]);
+    const hrefs = LABELS.map((l) => screen.getByRole("link", { name: l }).getAttribute("href"));
+    expect(hrefs).toEqual([
+      "/pipelines/eng/home",
+      "/pipelines/eng/projects",
+      "/pipelines/eng/changes",
+      "/pipelines/eng/deploy",
+      "/pipelines/eng",
+      "/pipelines/eng/runs",
+      "/pipelines/eng/health",
+      "/pipelines/eng/catalog",
+      "/pipelines/eng/settings",
+    ]);
+    // Order in the DOM: Develop, Changes, Deploy, then Operate.
+    const text = screen.getByTestId("app-sidebar").textContent ?? "";
+    expect(text.indexOf("Develop")).toBeLessThan(text.indexOf("Changes"));
+    expect(text.indexOf("Changes")).toBeLessThan(text.indexOf("Deploy"));
+    expect(text.indexOf("Deploy")).toBeLessThan(text.indexOf("Operate"));
+    expect(text.indexOf("Operate")).toBeLessThan(text.indexOf("Setup"));
+  });
+
+  it("lists Designs disabled with its reason, never a link", () => {
+    renderSidebar("/pipelines/eng");
+    const designs = screen.getByText("Designs").closest("[aria-disabled]");
+    expect(designs).toHaveAttribute("aria-disabled", "true");
+  });
 
   it.each([
-    ["/explore/eng/dbt", ["Develop"]],
-    ["/explore/eng/dbt/p1/studio", ["Develop"]],
-    ["/explore/eng/dbt/home", ["Home"]],
-    ["/explore/eng/dbt/deploy", ["Deploy"]],
-    ["/explore/eng/dbt/changes", ["Changes"]],
-    ["/explore/eng/dbt/runs", ["Runs"]],
-    ["/explore/eng/dbt/changes/p1/12", ["Changes"]],
-    ["/explore/eng/dbt/deploy/p1/deployments/d1", ["Deploy"]],
-    ["/explore/eng/dbt/settings", ["Project settings"]],
-    ["/explore/eng/dbt/p1", ["Project settings"]],
+    ["/pipelines/eng", ["Pipelines"]],
+    ["/pipelines/eng/home", ["Home"]],
+    ["/pipelines/eng/projects", ["Develop"]],
+    ["/pipelines/eng/projects/p1/studio", ["Develop"]],
+    ["/pipelines/eng/deploy", ["Deploy"]],
+    ["/pipelines/eng/changes", ["Changes"]],
+    ["/pipelines/eng/changes/p1/12", ["Changes"]],
+    ["/pipelines/eng/deploy/p1/deployments/d1", ["Deploy"]],
+    ["/pipelines/eng/runs", ["Runs"]],
+    ["/pipelines/eng/runs/p1/r1", ["Runs"]],
+    ["/pipelines/eng/health", ["Health"]],
+    ["/pipelines/eng/catalog/p1/model.shop.orders", ["Assets & catalog"]],
+    ["/pipelines/eng/settings", ["Settings"]],
+    ["/pipelines/eng/p1/nightly", ["Pipelines"]],
+    ["/pipelines/eng/p1/nightly/edit", ["Pipelines"]],
+    ["/pipelines/eng/backfills/p1/b1", ["Pipelines"]],
   ])("%s lights %j", (path, expected) => {
     renderSidebar(path);
     expect(current()).toEqual(expected);
   });
 
   it("matches the section from the path alone", () => {
-    expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
-    // A run opened from the workspace Runs list lights Runs.
-    expect(dbtSection("/explore/eng/dbt/runs/p1/r1", "/explore/eng")).toBe("runs");
-    expect(dbtSection("/explore/eng/dbt/changes/p1/3", "/explore/eng")).toBe("changes");
-    expect(dbtSection("/explore/eng/dbt/runs", "/explore/eng")).toBe("runs");
-    expect(dbtSection("/explore/eng/dbt/health", "/explore/eng")).toBe("health");
-    expect(dbtSection("/explore/eng/dbt/catalog/p1/model.shop.orders", "/explore/eng")).toBe("catalog");
-    expect(dbtSection("/explore/eng/datasets", "/explore/eng")).toBeNull();
+    const base = "/pipelines/eng";
+    expect(pipelinesSection(`${base}/runs/p1/r1`, base)).toBe("runs");
+    expect(pipelinesSection(`${base}/projects/p1`, base)).toBe("develop");
+    expect(pipelinesSection(`${base}/p1/nightly`, base)).toBe("pipelines");
+    expect(pipelinesSection("/explore/eng/datasets", base)).toBeNull();
+    expect(pipelinesSection("/pipelines/engineering", base)).toBeNull();
   });
 
-  it("lights nothing on a dbt path no route serves", () => {
-    expect(dbtSection("/explore/eng/dbt/p1/deployments/d1", "/explore/eng")).toBeNull();
-    expect(dbtSection("/explore/eng/dbt/p1/nope", "/explore/eng")).toBeNull();
-    renderSidebar("/explore/eng/dbt/p1/deployments/d1");
+  it("lights nothing on a path no route serves", () => {
+    const base = "/pipelines/eng";
+    expect(pipelinesSection(`${base}/p1/nightly/nope`, base)).toBeNull();
+    expect(pipelinesSection(`${base}/p1`, base)).toBeNull();
+    renderSidebar("/pipelines/eng/p1");
     expect(current()).toEqual([]);
   });
 });

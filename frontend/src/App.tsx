@@ -17,14 +17,14 @@ import {
   RequireGlobalAdmin,
   RequireGovernanceAccess,
   RequirePermission,
-  RequireWorkspace,
 } from "@/auth/guards";
 import { AppShell } from "@/components/layout/AppShell";
+import { WorkspaceAreaShell } from "@/components/layout/WorkspaceAreaShell";
 import { LoginPage } from "@/auth/LoginPage";
 import { NoWorkspaceYet } from "@/auth/NoWorkspaceYet";
 import { NotFound } from "@/routes/NotFound";
 import { useAuth } from "@/auth/useAuth";
-import { canEnterControlPlane, canEnterGovernance } from "@/auth/appAccess";
+import { canEnterControlPlane, canEnterGovernance, pipelinesTargetWorkspace, readLastWorkspace } from "@/auth/appAccess";
 import { useMyWorkspaces } from "@/api/hooks";
 import { queryClient } from "@/api/queryClient";
 import { RequireFeature } from "@/components/explore/RequireFeature";
@@ -55,7 +55,9 @@ const DataRoutes = lazy(() => import("@/routes/governance/data/DataRoutes"));
  * console) stay out of the entry chunk. `npm run test:bundle:dbt`
  * (`scripts/assert-dbt-lazy.mjs`) checks that.
  */
-const DbtRoutes = lazy(() => import("@/routes/dbt/DbtRoutes"));
+const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"));
+/** `/explore/:ws/dbt/*` and `/explore/:ws/pipelines/*` -> `/pipelines/:ws/*`, for two releases. Only the pure path map: no dbt page code. */
+const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
 /** Workspace settings → Concurrency pools (P4.4), and Advanced → Workflow engine (the old Workflows area, moved). Lazy for the same reason. */
 const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
 const WorkflowEngine = lazy(() => import("@/routes/explore/settings/WorkflowEngine"));
@@ -237,6 +239,7 @@ import PermissionsPage from "@/routes/control-plane/access/PermissionsPage";
 import AccessExplorer from "@/routes/control-plane/access/AccessExplorer";
 import AccessOverview from "@/routes/control-plane/access/AccessOverview";
 import WhoCanAccess from "@/routes/control-plane/access/WhoCanAccess";
+import { pipelinesPath } from "@/lib/pipelinesRoutes";
 import { LegacyGovernanceRedirect, RetiredPermPageRedirect } from "@/routes/governance/LegacyGovernanceRedirect";
 import PolicyRedirect from "@/routes/governance/engines/PolicyRedirect";
 
@@ -257,6 +260,32 @@ function HomeRedirect() {
   return <NoWorkspaceYet email={me?.email ?? ""} />;
 }
 
+/** `/pipelines` without a workspace: the one the Header entry would open (current, last used, first by name). */
+function PipelinesIndexRedirect() {
+  const { me, isLoading } = useAuth();
+  const { data, isLoading: wsLoading } = useMyWorkspaces(!!me);
+  if (isLoading || wsLoading) return <StandaloneLoading />;
+  const target = pipelinesTargetWorkspace(data, undefined, readLastWorkspace());
+  return <Navigate to={target ? pipelinesPath(target) : "/"} replace />;
+}
+
+/**
+ * Pipelines (dbt Studio, Pipelines, Runs, Deploy...) is an app of its own, next to Explore, Governance and
+ * Control Plane, but still inside one workspace. Same frame as Explore; the feature gate is the
+ * `dbt` entitlement, the pages carry their own `dbt:*` permission refusals.
+ */
+function PipelinesArea() {
+  return (
+    <WorkspaceAreaShell>
+      <RequireFeature feature="dbt">
+        <LazyRouteArea area="Pipelines" fallback={<DbtFallback />}>
+          <PipelinesRoutes />
+        </LazyRouteArea>
+      </RequireFeature>
+    </WorkspaceAreaShell>
+  );
+}
+
 function ExploreRoutes() {
   // Picks the first explore module (in nav order) this workspace has switched
   // on, falling back to Workspace settings when every module is off — so the
@@ -269,8 +298,7 @@ function ExploreRoutes() {
   const { workspace } = useParams();
   const redirectTo = exploreRedirectTo(workspace, defaultPath);
   return (
-    <RequireWorkspace>
-      <AppShell>
+    <WorkspaceAreaShell>
         <Routes>
           <Route index element={<Navigate to={redirectTo} replace />} />
           <Route path="sql-lab" element={<RequireFeature feature="sql_lab"><SqlLab /></RequireFeature>} />
@@ -407,14 +435,22 @@ function ExploreRoutes() {
               </LazyRouteArea>
             }
           />
+          {/* Pipelines left Explore (it is its own app now, `PipelinesArea`). Both old prefixes
+              redirect; `LegacyDbtRedirect` is outside the dbt chunk. */}
           <Route
             path="dbt/*"
             element={
-              <RequireFeature feature="dbt">
-                <LazyRouteArea area="dbt Studio" fallback={<DbtFallback />}>
-                  <DbtRoutes />
-                </LazyRouteArea>
-              </RequireFeature>
+              <LazyRouteArea area="Pipelines" fallback={<DbtFallback />}>
+                <LegacyDbtRedirect prefix="dbt" />
+              </LazyRouteArea>
+            }
+          />
+          <Route
+            path="pipelines/*"
+            element={
+              <LazyRouteArea area="Pipelines" fallback={<DbtFallback />}>
+                <LegacyDbtRedirect prefix="pipelines" />
+              </LazyRouteArea>
             }
           />
           <Route path="settings" element={<WorkspaceSettings />}>
@@ -449,8 +485,7 @@ function ExploreRoutes() {
           </Route>
           <Route path="*" element={<Navigate to={redirectTo} replace />} />
         </Routes>
-      </AppShell>
-    </RequireWorkspace>
+    </WorkspaceAreaShell>
   );
 }
 
@@ -763,6 +798,8 @@ export default function App() {
               <Route path="/embed/print/:kind/:id" element={<PrintObject />} />
               <Route path="/" element={<RequireAuth><HomeRedirect /></RequireAuth>} />
               <Route path="/explore/:workspace/*" element={<RequireAuth><ExploreRoutes /></RequireAuth>} />
+              <Route path="/pipelines/:workspace/*" element={<RequireAuth><PipelinesArea /></RequireAuth>} />
+              <Route path="/pipelines" element={<RequireAuth><PipelinesIndexRedirect /></RequireAuth>} />
               <Route path="/governance/*" element={<RequireAuth><GovernanceRoutes /></RequireAuth>} />
               <Route path="/control-plane/*" element={<RequireAuth><ControlPlaneRoutes /></RequireAuth>} />
               {/* Old Control Plane URLs of the pages that moved to Governance. Mounted

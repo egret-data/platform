@@ -52,7 +52,7 @@ export function RunNowPopover(p: Props) {
     onSuccess: (run) => {
       void qc.invalidateQueries({ queryKey: ["dbt", p.ws, "pipelines"] });
       setOpen(false);
-      navigate(`/explore/${p.ws}/dbt/runs/${p.projectId}/${run.id}`);
+      navigate(`/pipelines/${p.ws}/runs/${p.projectId}/${run.id}`);
     },
   });
 
@@ -119,7 +119,7 @@ export function RunNowPopover(p: Props) {
             <p className="text-sm text-destructive" role="alert" data-testid="run-now-error">
               {pipelineErrorText(err, "Could not start the run.")}{" "}
               {(code === "pipeline_overlap_skipped" || code === "partition_running") && running ? (
-                <Link className="underline underline-offset-2" to={`/explore/${p.ws}/dbt/runs/${p.projectId}/${running}`}>Open it</Link>
+                <Link className="underline underline-offset-2" to={`/pipelines/${p.ws}/runs/${p.projectId}/${running}`}>Open it</Link>
               ) : null}
             </p>
           ) : null}

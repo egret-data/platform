@@ -18,7 +18,7 @@ export default function WorkflowEngine() {
       <Alert className="mb-4" data-testid="workflow-engine-banner">
         <AlertDescription>
           Pipelines are managed from Data processing. Flows owned by releases are read-only here.{" "}
-          <Link to={`/explore/${ws}/dbt/pipelines`} className="underline underline-offset-2">
+          <Link to={`/pipelines/${ws}`} className="underline underline-offset-2">
             Open Pipelines
           </Link>
         </AlertDescription>

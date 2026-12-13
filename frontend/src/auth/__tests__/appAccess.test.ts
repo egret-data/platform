@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { Me } from "@/api/hooks";
+import type { Me, WorkspaceSummary } from "@/api/hooks";
 import {
   appForPath,
   canEnterControlPlane,
   canEnterGovernance,
+  canEnterPipelines,
+  pipelinesTargetWorkspace,
+  qualifiesForPipelines,
   CONTROL_PLANE_PERMS,
   GOVERNANCE_PERMS,
 } from "@/auth/appAccess";
@@ -102,7 +105,49 @@ describe("appForPath", () => {
     ["/explore/eng/sql-lab", "explore"],
     ["/", "explore"],
     ["/governance-reports", "explore"],
+    ["/pipelines", "pipelines"],
+    ["/pipelines/acme", "pipelines"],
+    ["/pipelines/acme/runs/p1/r1", "pipelines"],
+    ["/pipelines-report", "explore"],
   ])("%s belongs to %s", (pathname, app) => {
     expect(appForPath(pathname)).toBe(app);
+  });
+});
+
+const ws = (slug: string, features: string[], permissions?: string[], name = slug): WorkspaceSummary => ({
+  id: slug,
+  slug,
+  name,
+  features,
+  permissions,
+});
+
+describe("Pipelines access", () => {
+  it.each([
+    ["dbt and dbt:read", ["dbt"], ["dbt:read"], true],
+    ["dbt, other perms only", ["dbt"], ["data_api_endpoint:read"], false],
+    ["dbt:read but no dbt feature", ["sql_lab"], ["dbt:read"], false],
+    ["dbt, server sends no permissions", ["dbt"], undefined, true],
+    ["no features", [], ["dbt:read"], false],
+  ])("%s", (_name, features, permissions, want) => {
+    expect(qualifiesForPipelines(ws("a", features, permissions))).toBe(want);
+  });
+
+  it("canEnterPipelines: any workspace qualifies; still loading is no", () => {
+    expect(canEnterPipelines(undefined)).toBe(false);
+    expect(canEnterPipelines([])).toBe(false);
+    expect(canEnterPipelines([ws("a", ["sql_lab"], ["dbt:read"]), ws("b", ["dbt"], ["dbt:read"])])).toBe(true);
+  });
+
+  describe("pipelinesTargetWorkspace", () => {
+    const list = [
+      ws("zeta", ["dbt"], ["dbt:read"], "Zeta"),
+      ws("acme", ["dbt"], ["dbt:read"], "Acme"),
+      ws("nodbt", ["sql_lab"], ["dbt:read"], "AAA"),
+    ];
+    it("current workspace first", () => expect(pipelinesTargetWorkspace(list, "zeta", "acme")).toBe("zeta"));
+    it("then the last used one", () => expect(pipelinesTargetWorkspace(list, "nodbt", "zeta")).toBe("zeta"));
+    it("then the first by name", () => expect(pipelinesTargetWorkspace(list, undefined, "nodbt")).toBe("acme"));
+    it("none qualifies", () => expect(pipelinesTargetWorkspace([ws("x", [], [])], "x", null)).toBeNull());
   });
 });

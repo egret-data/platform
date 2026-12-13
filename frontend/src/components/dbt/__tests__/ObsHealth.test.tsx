@@ -209,7 +209,7 @@ describe("Home health strip", () => {
     expect(screen.getByTestId("health-card-tests")).toBeTruthy();
     expect(screen.getByTestId("health-card-build")).toBeTruthy();
     expect(screen.queryByTestId("health-card-pipelines")).toBeNull();
-    expect(within(card).getByRole("link", { name: "Freshness" })).toHaveAttribute("href", `/explore/${WS}/dbt/health?section=freshness`);
+    expect(within(card).getByRole("link", { name: "Freshness" })).toHaveAttribute("href", `/pipelines/${WS}/health?section=freshness`);
   });
 
   it("leaves the strip out for a reader without dbt:run:read", async () => {

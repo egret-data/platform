@@ -54,7 +54,7 @@ function RunName({ ws, r, showProject }: { ws: string; r: DbtRunRowDto; showProj
   const cls = "rounded-sm text-sm font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const label = r.kind === "backfill" ? `Backfill ${r.name}` : r.kind === "ci" ? `${r.name} checks` : r.name;
   const n = crNumber(r);
-  const to = r.kind === "ci" && n !== null ? crPath(ws, r.project_id, n) : r.kind === "job" || r.kind === "pipeline" ? `/explore/${ws}/dbt/runs/${r.project_id}/${r.id}` : null;
+  const to = r.kind === "ci" && n !== null ? crPath(ws, r.project_id, n) : r.kind === "job" || r.kind === "pipeline" ? `/pipelines/${ws}/runs/${r.project_id}/${r.id}` : null;
   return (
     <>
       {to ? <Link to={to} state={{ search }} className={cls}>{label}</Link> : <span className="text-sm font-medium">{label}</span>}

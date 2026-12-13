@@ -109,7 +109,7 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
   test("sidebar has no Workflows group; the old links land under Advanced and the settings nav lists both", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, "dbt/home", "light", 1440, 900);
-    await expect(page.getByRole("link", { name: "Pipelines" })).toHaveAttribute("href", `/explore/${WS}/dbt/pipelines`);
+    await expect(page.getByTestId("app-sidebar").getByRole("link", { name: "Pipelines", exact: true })).toHaveAttribute("href", `/pipelines/${WS}`);
     await expect(page.getByRole("button", { name: /^Workflows$/ })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Executions" })).toHaveCount(0);
 

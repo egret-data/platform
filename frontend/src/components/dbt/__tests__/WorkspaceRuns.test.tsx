@@ -92,7 +92,7 @@ describe("Runs page", () => {
     await userEvent.click(screen.getByRole("switch", { name: /Include CI/ }));
     const ci = await screen.findByTestId("run-row-ci1", undefined, LONG);
     expect(last().query.getAll("kind")).toEqual(["pipeline", "job", "backfill", "ci"]);
-    expect(within(ci).getByRole("link", { name: "CR #31 checks" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/changes/p1/31`);
+    expect(within(ci).getByRole("link", { name: "CR #31 checks" }).getAttribute("href")).toBe(`/pipelines/${WS}/changes/p1/31`);
     expect(screen.getByTestId("where").textContent).toContain("ci=1");
   });
 

@@ -68,7 +68,7 @@ export default function CatalogNodePage() {
     },
   });
 
-  const back = { to: `/explore/${ws}/dbt/catalog${env ? `?env=${encodeURIComponent(env.id)}` : ""}`, label: "Catalog" };
+  const back = { to: `/pipelines/${ws}/catalog${env ? `?env=${encodeURIComponent(env.id)}` : ""}`, label: "Catalog" };
   if (q.isError && isForbidden(q.error)) return <Forbidden reason={refusalReason(q.error, "You need the dbt:read permission to see the catalog.")} />;
 
   if (q.isLoading || envLoading) {
@@ -124,7 +124,7 @@ export default function CatalogNodePage() {
             <AlertMeButton ws={ws} projectId={projectId} envId={envId} preset={{ kind: n.resource_type === "source" ? "freshness_error" : "node_failed", node: { uniqueId: n.unique_id, name: n.name }, owner: n.owner }} ariaLabel={`Alert me about ${n.name}`} />
             {n.resource_type !== "source" ? (
               <Button variant="outline" size="sm" asChild>
-                <Link to={`/explore/${ws}/dbt/${projectId}/studio`}>Open in Studio</Link>
+                <Link to={`/pipelines/${ws}/projects/${projectId}/studio`}>Open in Studio</Link>
               </Button>
             ) : null}
           </>

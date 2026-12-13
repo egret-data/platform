@@ -84,7 +84,7 @@ export default function BackfillPage() {
       <PageContainer>
         <Alert variant="destructive"><AlertDescription data-testid="backfill-error">
           {gone ? "Backfill not found." : pipelineErrorText(q.error, "Could not load the backfill.")}{" "}
-          {gone ? <Link className="underline underline-offset-2" to={`/explore/${ws}/dbt/runs`}>Back to runs</Link> : <Button variant="link" className="h-auto p-0" onClick={() => void q.refetch()}>Retry</Button>}
+          {gone ? <Link className="underline underline-offset-2" to={`/pipelines/${ws}/runs`}>Back to runs</Link> : <Button variant="link" className="h-auto p-0" onClick={() => void q.refetch()}>Retry</Button>}
         </AlertDescription></Alert>
       </PageContainer>
     );
@@ -103,7 +103,7 @@ export default function BackfillPage() {
   const waitingApproval = b.status === "awaiting_approval";
   const queuedOnly = b.progress.queued === b.progress.total && b.status === "queued";
   const busy = act.isPending;
-  const pipelineLink = `/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(b.pipeline)}`;
+  const pipelineLink = `/pipelines/${ws}/${projectId}/${encodeURIComponent(b.pipeline)}`;
   const failed = b.progress.failed;
   // The server counts no cancelled days: what is left of the range when a cancelled backfill stopped.
   const p0 = b.progress;
@@ -116,7 +116,7 @@ export default function BackfillPage() {
   return (
     <PageContainer>
       <DetailHeader
-        back={{ to: `/explore/${ws}/dbt/runs`, label: "Runs" }}
+        back={{ to: `/pipelines/${ws}/runs`, label: "Runs" }}
         title={`Backfill ${b.pipeline}`}
         status={<StatusBadge tone={BACKFILL_TONE[b.status]}>{BACKFILL_LABEL[b.status]}</StatusBadge>}
         description={<span className="font-mono text-xs">Backfill {b.id}</span>}
@@ -190,7 +190,7 @@ export default function BackfillPage() {
             {partitionReasonText(part) ? <p className="text-muted-foreground" data-testid="bf-part-reason">{partitionReasonText(part)}</p> : null}
             {part.finished_at ? <p className="text-muted-foreground">Finished <RelativeTime iso={part.finished_at} />{part.duration_s ? `, ${Math.round(part.duration_s / 60)} min` : ""}</p> : null}
             <div className="mt-2 flex gap-2">
-              {part.run_id ? <Button asChild variant="outline" size="sm"><Link to={`/explore/${ws}/dbt/runs/${projectId}/${part.run_id}`}>Open run</Link></Button> : null}
+              {part.run_id ? <Button asChild variant="outline" size="sm"><Link to={`/pipelines/${ws}/runs/${projectId}/${part.run_id}`}>Open run</Link></Button> : null}
               {part.status === "error" || part.status === "success" || part.status === "cancelled" ? (
                 <span title={why}><Button variant="outline" size="sm" disabled={!perm || busy || waitingApproval} onClick={() => act.mutate({ kind: "rerun", key: part.key })} data-testid="bf-rerun-one">Rerun this day</Button></span>
               ) : null}

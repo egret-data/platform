@@ -154,7 +154,7 @@ export default function HealthPage() {
             <AlertDescription>{errorText(projectsErr, "Could not load projects.")}</AlertDescription>
           </Alert>
         ) : (
-          <EmptyState icon={HeartPulse} variant="dashed" title="No dbt project yet" description="Health shows what runs in a project's environments." action={<Button asChild><Link to={`/explore/${ws}/dbt/new`}>Create a project</Link></Button>} />
+          <EmptyState icon={HeartPulse} variant="dashed" title="No dbt project yet" description="Health shows what runs in a project's environments." action={<Button asChild><Link to={`/pipelines/${ws}/projects/new`}>Create a project</Link></Button>} />
         )
       ) : health.isError ? (
         <Alert variant="destructive" data-testid="health-error">
@@ -175,7 +175,7 @@ export default function HealthPage() {
           description="Health appears after a release runs in an environment."
           action={
             <Button asChild>
-              <Link to={`/explore/${ws}/dbt/deploy`}>Open Deploy</Link>
+              <Link to={`/pipelines/${ws}/deploy`}>Open Deploy</Link>
             </Button>
           }
         />

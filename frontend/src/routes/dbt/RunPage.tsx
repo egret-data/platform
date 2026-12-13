@@ -52,11 +52,16 @@ export default function RunPage() {
   const cancel = useDbtCancelRun();
   const pipelineRun = !!run && isPipelineRun(run);
   // Opened from the workspace Runs list: the sidebar says Runs, and Back keeps the filters you had there.
-  const fromRuns = !!useMatch("/explore/:workspace/dbt/runs/:projectId/:runId/*");
+  // Under `/pipelines` the run lives at `runs/:projectId/:runId`; the old `/explore/.../dbt/runs/...` shape matches too (a test mounts it).
+  const inPipelines = useMatch("/pipelines/:workspace/*") !== null;
+  const legacyRuns = useMatch("/explore/:workspace/dbt/runs/:projectId/:runId/*") !== null;
+  const pipelinesRuns = useMatch("/pipelines/:workspace/runs/:projectId/:runId/*") !== null;
+  const fromRuns = legacyRuns || pipelinesRuns;
+  const areaBase = inPipelines ? `/pipelines/${ws}` : `/explore/${ws}/dbt`;
   const loc = useLocation();
   const listSearch = (loc.state as { search?: string } | null)?.search ?? "";
-  const runBase = fromRuns ? `/explore/${ws}/dbt/runs/${projectId}` : `/explore/${ws}/dbt/${projectId}/runs`;
-  const back = pipelineRun || fromRuns ? { to: `/explore/${ws}/dbt/runs${listSearch}`, label: "Runs" } : { to: "../..?tab=runs", label: "Runs" };
+  const runBase = inPipelines || fromRuns ? `${areaBase}/runs/${projectId}` : `${areaBase}/${projectId}/runs`;
+  const back = pipelineRun || fromRuns ? { to: `${areaBase}/runs${listSearch}`, label: "Runs" } : { to: "../..?tab=runs", label: "Runs" };
 
   async function onCancel(r: DbtRunDto) {
     try {
@@ -114,7 +119,7 @@ export default function RunPage() {
           <>
             {pipelineRun && run.pipeline && can("dbt:read") ? (
               <Button asChild variant="outline" size="sm">
-                <Link to={`/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(run.pipeline)}/edit`}>Open pipeline</Link>
+                <Link to={`/pipelines/${ws}/${projectId}/${encodeURIComponent(run.pipeline)}/edit`}>Open pipeline</Link>
               </Button>
             ) : null}
             {active && can("dbt:job:run") ? (
@@ -159,7 +164,7 @@ export default function RunPage() {
         {pipelineRun || fromRuns ? (
           <Link to={back.to} className="underline underline-offset-2">Back to runs</Link>
         ) : (
-          <Link to="../..?tab=jobs" relative="path" className="underline underline-offset-2">
+          <Link to={`/pipelines/${ws}/projects/${projectId}?tab=jobs`} className="underline underline-offset-2">
             Back to jobs
           </Link>
         )}

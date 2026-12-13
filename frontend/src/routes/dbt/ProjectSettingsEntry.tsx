@@ -18,7 +18,7 @@ export default function ProjectSettingsEntry() {
   const ws = useParams().workspace!;
   const scope = useProjectScope(ws);
   if (scope.projects.length === 1) {
-    return <Navigate to={`/explore/${ws}/dbt/${scope.projects[0].id}?tab=environments`} replace />;
+    return <Navigate to={`/pipelines/${ws}/projects/${scope.projects[0].id}?tab=environments`} replace />;
   }
   return (
     <ListPageShell title="Project settings" description="Choose a project to edit its environments, jobs and promotion policy.">
@@ -43,7 +43,7 @@ export default function ProjectSettingsEntry() {
               {scope.projects.map((p) => (
                 <TableRow key={p.id}>
                   <TableCell>
-                    <EntityLink to={`/explore/${ws}/dbt/${p.id}?tab=environments`}>{p.name}</EntityLink>
+                    <EntityLink to={`/pipelines/${ws}/projects/${p.id}?tab=environments`}>{p.name}</EntityLink>
                   </TableCell>
                   <TableCell className="font-mono text-xs">{p.default_branch}</TableCell>
                 </TableRow>

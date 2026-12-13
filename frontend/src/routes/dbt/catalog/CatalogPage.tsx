@@ -166,7 +166,7 @@ export default function CatalogPage() {
           <AlertDescription>{(projectsErr as unknown as Error | null)?.message || "Could not load projects."}</AlertDescription>
         </Alert>
       ) : !project ? (
-        <EmptyState icon={Library} variant="dashed" title="No dbt project yet" description="The catalog lists what a project's releases run." action={<Button asChild><Link to={`/explore/${ws}/dbt/new`}>Create a project</Link></Button>} />
+        <EmptyState icon={Library} variant="dashed" title="No dbt project yet" description="The catalog lists what a project's releases run." action={<Button asChild><Link to={`/pipelines/${ws}/projects/new`}>Create a project</Link></Button>} />
       ) : list.isError ? (
         <Alert variant="destructive" data-testid="catalog-error">
           <AlertDescription className="flex items-center justify-between gap-3">
@@ -177,7 +177,7 @@ export default function CatalogPage() {
           </AlertDescription>
         </Alert>
       ) : noRelease ? (
-        <EmptyState icon={Library} variant="dashed" title={`No release in ${list.data?.pages[0]?.env.name ?? "this environment"} yet`} description="The catalog appears after a release is deployed to the environment." action={<Button asChild><Link to={`/explore/${ws}/dbt/deploy`}>Open Deploy</Link></Button>} />
+        <EmptyState icon={Library} variant="dashed" title={`No release in ${list.data?.pages[0]?.env.name ?? "this environment"} yet`} description="The catalog appears after a release is deployed to the environment." action={<Button asChild><Link to={`/pipelines/${ws}/deploy`}>Open Deploy</Link></Button>} />
       ) : items.length === 0 ? (
         <EmptyState icon={Library} variant="dashed" title={filtered ? "Nothing matches these filters" : "This release has no nodes"} description={filtered ? "Change or clear a filter." : "Add a model to the project and deploy it."} />
       ) : (

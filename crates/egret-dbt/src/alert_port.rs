@@ -254,7 +254,7 @@ impl DbtAlerts {
             .map(|(id, run, since, finished)| DbtAlertIncident {
                 title: format!("{id} failed"),
                 key: id,
-                path: format!("/{}/runs/{run}", t.project),
+                path: format!("/runs/{}/{run}", t.project),
                 since: since.or(Some(finished)),
             })
             .collect())
@@ -337,7 +337,7 @@ impl DbtAlerts {
             .map(|(name, run, at)| DbtAlertIncident {
                 title: format!("pipeline {name} failed"),
                 key: name,
-                path: format!("/{}/runs/{run}", t.project),
+                path: format!("/runs/{}/{run}", t.project),
                 since: Some(at),
             })
             .collect())
@@ -403,7 +403,7 @@ impl DbtAlerts {
                 (current / median - 1.0) * 100.0,
                 median
             ),
-            path: format!("/{}", t.project),
+            path: format!("/projects/{}", t.project),
             since: Some(now),
         }])
     }

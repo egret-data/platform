@@ -1,0 +1,97 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { mapLegacyDbtPath, pipelinesPath, pipelinesPathAfterSwitch } from "@/lib/pipelinesRoutes";
+
+describe("pipelinesPath", () => {
+  it.each([
+    ["acme", "", "/pipelines/acme"],
+    ["acme", "runs/p1/r1", "/pipelines/acme/runs/p1/r1"],
+  ])("%s + %s", (ws, rest, want) => expect(pipelinesPath(ws, rest)).toBe(want));
+});
+
+// Every route of the old `dbt/*` table (routes/dbt/DbtRoutes.tsx) plus the paths nobody served.
+const DBT: [string, string | null][] = [
+  ["", "projects"],
+  ["new", "projects/new"],
+  ["home", "home"],
+  ["health", "health"],
+  ["catalog", "catalog"],
+  ["catalog/p1/model.x", "catalog/p1/model.x"],
+  ["deploy", "deploy"],
+  ["deploy/p1/deployments/d1", "deploy/p1/deployments/d1"],
+  ["runs", "runs"],
+  ["runs/p1/r1", "runs/p1/r1"],
+  ["runs/p1/r1/docs", "runs/p1/r1/docs"],
+  ["runs/p1/r1/results", "runs/p1/r1/results"],
+  ["pipelines", ""],
+  ["backfills/p1/b1", "backfills/p1/b1"],
+  ["changes", "changes"],
+  ["changes/p1/4", "changes/p1/4"],
+  ["settings", "settings/projects"],
+  ["p1", "projects/p1"],
+  ["p1/runs/r1", "runs/p1/r1"],
+  ["p1/runs/r1/docs", "runs/p1/r1/docs"],
+  ["p1/runs/r1/results", "runs/p1/r1/results"],
+  ["p1/pipelines/nightly", "p1/nightly"],
+  ["p1/pipelines/nightly/edit", "p1/nightly/edit"],
+  ["p1/docs", "projects/p1/docs"],
+  ["p1/settings", "projects/p1/settings"],
+  ["p1/studio", "projects/p1/studio"],
+  // Nobody served these.
+  ["p1/unknown", null],
+  ["changes/p1", null],
+  ["pipelines/x", null],
+  ["settings/pools", null],
+  ["p1/runs", null],
+  ["p1/pipelines/nightly/extra/seg", null],
+];
+
+describe("mapLegacyDbtPath", () => {
+  it.each(DBT)("dbt/%s -> %s", (rest, want) => expect(mapLegacyDbtPath(rest, "dbt")).toBe(want));
+  it("dbt is the default prefix", () => expect(mapLegacyDbtPath("health")).toBe("health"));
+
+  it.each([
+    ["", ""],
+    ["home", "home"],
+    ["projects/p1", "projects/p1"],
+    ["p1/nightly/edit", "p1/nightly/edit"],
+    ["runs/p1/r1/docs", "runs/p1/r1/docs"],
+  ])("pipelines/%s keeps its suffix", (rest, want) => expect(mapLegacyDbtPath(rest, "pipelines")).toBe(want));
+});
+
+describe("pipelinesPathAfterSwitch", () => {
+  it.each([
+    ["/pipelines/acme", "/pipelines/globex", true],
+    ["/pipelines/acme/home", "/pipelines/globex/home", true],
+    ["/pipelines/acme/projects", "/pipelines/globex/projects", true],
+    ["/pipelines/acme/settings/projects", "/pipelines/globex/settings/projects", true],
+    // No such route in Pipelines (Pools is still under Explore settings; Designs/Connections have no page).
+    ["/pipelines/acme/settings/pools", "/pipelines/globex", false],
+    ["/pipelines/acme/designs", "/pipelines/globex", false],
+    ["/pipelines/acme/connections", "/pipelines/globex", false],
+    ["/pipelines/acme/health/", "/pipelines/globex/health", true],
+    ["/pipelines/acme/runs/p1/r1", "/pipelines/globex", false],
+    ["/pipelines/acme/p1/nightly", "/pipelines/globex", false],
+    ["/pipelines/acme/projects/p1", "/pipelines/globex", false],
+    ["/pipelines/acme/changes/p1/4", "/pipelines/globex", false],
+    ["/pipelines/acme/deploy/p1/deployments/d1", "/pipelines/globex", false],
+  ])("%s -> %s (kept=%s)", (from, path, kept) => {
+    expect(pipelinesPathAfterSwitch(from, "globex")).toEqual({ path, kept });
+  });
+});
+
+describe("pipelinesPathAfterSwitch against the real route table", () => {
+  const src = readFileSync(resolve(__dirname, "../../routes/pipelines/PipelinesRoutes.tsx"), "utf8");
+  const literal = [...src.matchAll(/<Route\s+path="([^"]+)"/g)]
+    .map((m) => m[1])
+    .filter((p) => !p.includes(":") && !p.includes("*") && p !== "projects/new");
+
+  it("finds the static routes", () => expect(literal).toContain("health"));
+  it.each(literal)("keeps %s across a switch (it is a real route)", (rest) => {
+    expect(pipelinesPathAfterSwitch(`/pipelines/acme/${rest}`, "globex")).toEqual({
+      path: `/pipelines/globex/${rest}`,
+      kept: true,
+    });
+  });
+});

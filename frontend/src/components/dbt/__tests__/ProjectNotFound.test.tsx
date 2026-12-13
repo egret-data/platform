@@ -44,7 +44,7 @@ describe("a project that cannot be opened", () => {
     expect(await screen.findByRole("heading", { name: "Project not found" })).toBeInTheDocument();
     expect(screen.queryByText("Bad Request")).toBeNull();
     expect(screen.queryByText("Not Found")).toBeNull();
-    expect(screen.getByRole("link", { name: /dbt projects/i })).toHaveAttribute("href", `/explore/${WS}/dbt`);
+    expect(screen.getByRole("link", { name: /dbt projects/i })).toHaveAttribute("href", `/pipelines/${WS}/projects`);
   });
 
   it("still shows the server's words for other failures", async () => {

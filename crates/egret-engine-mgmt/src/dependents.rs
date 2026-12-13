@@ -69,7 +69,8 @@ impl EngineDependentKind {
 pub struct EngineDependentDto {
     pub workspace_id: Uuid,
     pub workspace_name: String,
-    /// For links: the UI routes a workspace as `/explore/{slug}/…`.
+    /// For links: the UI routes a workspace as `/explore/{slug}/…` (datasets, endpoints, alerts) and as
+    /// `/pipelines/{slug}/…` (a `DbtProject`, whose pages moved out of Explore).
     pub workspace_slug: String,
     pub kind: EngineDependentKind,
     pub count: i64,

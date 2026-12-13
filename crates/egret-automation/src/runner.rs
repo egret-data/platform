@@ -564,7 +564,7 @@ impl AutomationRunner {
         let title = format!("[{}] {summary}", m.environment);
         let base = self.browser_url.trim_end_matches('/');
         let slug = self.workspace_slug(s.workspace_id).await;
-        let href = |path: &str| format!("{base}/explore/{slug}/dbt{path}");
+        let href = |path: &str| format!("{base}/pipelines/{slug}{path}");
         let mut body = format!("{title}\n");
         if !resolved {
             for i in m.incidents.iter().take(MAX_INCIDENTS_IN_MESSAGE) {

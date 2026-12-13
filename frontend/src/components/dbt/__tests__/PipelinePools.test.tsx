@@ -63,7 +63,7 @@ describe("Concurrency pools", () => {
     setup(POOLS);
     const row = await screen.findByTestId("pool-lake_write", {}, LONG);
     expect(within(row).getByTestId("used-prod-lake_write").textContent).toBe("1/2");
-    expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/p1/pipelines/daily_sales`);
+    expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/pipelines/${WS}/p1/daily_sales`);
     expect(screen.getByTestId("pool-warehouse_heavy")).toBeTruthy();
   });
 
@@ -175,7 +175,7 @@ describe("Pipelines list", () => {
     expect(within(row).getByText(/Schedule|0 2 \* \* \*/)).toBeTruthy();
     expect(within(row).getByLabelText("Last 14 days").children).toHaveLength(14);
     expect(within(screen.getByTestId("pipeline-events_hourly")).getByText("Not partitioned")).toBeTruthy();
-    expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales`);
+    expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/pipelines/${WS}/${PROJECT}/daily_sales`);
   });
 
   // F-02 (#1145): the server parses `env` as an environment id (UUID); the name `production` is a 400 `invalid env`.
@@ -228,8 +228,8 @@ describe("Pipelines list", () => {
   it("each row offers Run, Backfill and Pause schedule; Run and Backfill open the detail page's form", async () => {
     setup(`/explore/${WS}/dbt/pipelines`, [...ADMIN, "dbt:job:run", "pipeline:backfill"]);
     const row = await screen.findByTestId("pipeline-daily_sales", {}, LONG);
-    expect(within(row).getByTestId("run-daily_sales").getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales?action=run`);
-    expect(within(row).getByTestId("backfill-daily_sales").getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales?action=backfill`);
+    expect(within(row).getByTestId("run-daily_sales").getAttribute("href")).toBe(`/pipelines/${WS}/${PROJECT}/daily_sales?action=run`);
+    expect(within(row).getByTestId("backfill-daily_sales").getAttribute("href")).toBe(`/pipelines/${WS}/${PROJECT}/daily_sales?action=backfill`);
     await user().click(within(row).getByTestId("pause-daily_sales"));
     await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pause"))).toHaveLength(1), LONG);
   });

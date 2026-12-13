@@ -56,7 +56,7 @@ export function FailedBanner({ ws, projectId, run, runBase }: { ws: string; proj
       toast.success(from === "failed" ? "Rerun started from the failed model" : "Rerun started from the beginning");
       // The Runs list shows the new run when you go back to it.
       await qc.invalidateQueries({ queryKey: ["dbt", ws, "runs"] });
-      if (next.status === 202) nav(`${runBase ?? `/explore/${ws}/dbt/${projectId}/runs`}/${next.data.id}`, { state: loc.state });
+      if (next.status === 202) nav(`${runBase ?? `/pipelines/${ws}/runs/${projectId}`}/${next.data.id}`, { state: loc.state });
     } catch (err) {
       if (dbtErrorKind(err) === "retry_unavailable") {
         setNeedStart(true);

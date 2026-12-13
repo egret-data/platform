@@ -90,7 +90,7 @@ export function shiftDay(day: string, by: number): string {
 export const isDay = (s: string | null | undefined): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 /** The run link of a project: the job-run page that exists today. */
-export const runPath = (ws: string, projectId: string, runId: string) => `/explore/${ws}/dbt/${projectId}/runs/${runId}`;
+export const runPath = (ws: string, projectId: string, runId: string) => `/pipelines/${ws}/runs/${projectId}/${runId}`;
 
 /** The catalog page of a node; `unique_id` holds dots and may hold slashes, so it is encoded. */
 export function catalogPath(ws: string, projectId: string, node: string, opts: { env?: string; tab?: string } = {}): string {
@@ -98,7 +98,7 @@ export function catalogPath(ws: string, projectId: string, node: string, opts: {
   if (opts.env) q.set("env", opts.env);
   if (opts.tab) q.set("tab", opts.tab);
   const qs = q.toString();
-  return `/explore/${ws}/dbt/catalog/${projectId}/${encodeURIComponent(node)}${qs ? `?${qs}` : ""}`;
+  return `/pipelines/${ws}/catalog/${projectId}/${encodeURIComponent(node)}${qs ? `?${qs}` : ""}`;
 }
 
 /** Nodes the catalog has a page for; a test is shown inside the model it guards. */

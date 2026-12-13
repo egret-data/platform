@@ -100,6 +100,6 @@ test.describe("dbt Catalog on the mock API", () => {
   test("the sidebar lights Catalog on a node page", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, node());
-    await expect(page.getByRole("link", { name: "Catalog", exact: true }).first()).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("link", { name: "Assets & catalog", exact: true }).first()).toHaveAttribute("aria-current", "page");
   });
 });

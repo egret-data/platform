@@ -1,7 +1,10 @@
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { toast } from "sonner";
 import { UserPlus } from "lucide-react";
 import { useMyWorkspaces } from "@/api/hooks";
+import { appForPath, qualifiesForPipelines } from "@/auth/appAccess";
+import { pipelinesPathAfterSwitch } from "@/lib/pipelinesRoutes";
 import { cn } from "@/lib/utils";
 import RequestAccessDialog from "@/components/access/RequestAccessDialog";
 import {
@@ -23,6 +26,10 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
   const { workspace } = useParams();
   const { data: workspaces } = useMyWorkspaces(true);
   const [requestOpen, setRequestOpen] = useState(false);
+  const { pathname } = useLocation();
+  const inPipelines = appForPath(pathname) === "pipelines";
+  // Pipelines lists only the workspaces it can open (dbt feature + dbt:read).
+  const choices = (workspaces ?? []).filter((w) => !inPipelines || qualifiesForPipelines(w) || w.slug === workspace);
 
   return (
     <>
@@ -33,6 +40,16 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
             setRequestOpen(true);
             return;
           }
+          if (inPipelines) {
+            // Same app, same page when the new workspace has it; an id page does not exist there.
+            const { path, kept } = pipelinesPathAfterSwitch(pathname, v);
+            if (!kept) {
+              const name = (workspaces ?? []).find((w) => w.slug === v)?.name ?? v;
+              toast.info(`That page is not in ${name}: opened Pipelines.`);
+            }
+            navigate(path);
+            return;
+          }
           navigate(`/explore/${v}`);
         }}
       >
@@ -40,7 +57,7 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
           <SelectValue placeholder="Select a workspace" />
         </SelectTrigger>
         <SelectContent>
-          {(workspaces ?? []).map((w) => (
+          {choices.map((w) => (
             <SelectItem key={w.id} value={w.slug}>{w.name}</SelectItem>
           ))}
           <SelectSeparator />

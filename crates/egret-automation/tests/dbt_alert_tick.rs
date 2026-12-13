@@ -111,7 +111,7 @@ impl DbtAlertPort for FakeDbt {
                 .map(|i| DbtAlertIncident {
                     key: format!("model.shop.m{i}"),
                     title: format!("model.shop.m{i} failed"),
-                    path: format!("/p1/runs/r{i}"),
+                    path: format!("/runs/p1/r{i}"),
                     since: None,
                 })
                 .collect(),
@@ -304,7 +304,7 @@ async fn open_incidents_fire_a_webhook_with_absolute_links(pool: sqlx::PgPool) {
     assert!(body.contains("\"state\":\"success\""), "{body}");
     assert!(
         body.contains(&format!(
-            "https://egret.internal/explore/{}/dbt/p1/runs/r0",
+            "https://egret.internal/pipelines/{}/runs/p1/r0",
             fx.slug
         )),
         "the incident links are absolute: {body}"

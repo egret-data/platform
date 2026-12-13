@@ -144,7 +144,7 @@ export default function PoolsPage() {
                         <ul className="flex flex-wrap gap-x-2">
                           {p.pipelines.map((r) => (
                             <li key={`${r.project_id}/${r.name}`}>
-                              <Link to={`/explore/${ws}/dbt/${r.project_id}/pipelines/${r.name}`} className="underline-offset-2 hover:underline">
+                              <Link to={`/pipelines/${ws}/${r.project_id}/${r.name}`} className="underline-offset-2 hover:underline">
                                 {r.name}
                               </Link>
                             </li>

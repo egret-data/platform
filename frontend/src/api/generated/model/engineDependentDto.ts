@@ -13,7 +13,10 @@ import type { EngineDependentKind } from './engineDependentKind';
 export interface EngineDependentDto {
   workspaceId: string;
   workspaceName: string;
-  /** For links: the UI routes a workspace as `/explore/{slug}/…`. */
+  /**
+     * For links: the UI routes a workspace as `/explore/{slug}/…` (datasets, endpoints, alerts) and as
+     * `/pipelines/{slug}/…` (a `DbtProject`, whose pages moved out of Explore).
+     */
   workspaceSlug: string;
   kind: EngineDependentKind;
   count: number;
