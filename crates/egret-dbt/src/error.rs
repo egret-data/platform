@@ -1041,6 +1041,46 @@ mod tests {
                 422,
                 "git_clone_failed",
             ),
+            (
+                DbtHttpError::design(
+                    StatusCode::NOT_FOUND,
+                    egret_dbt_api::codes::DESIGN_NOT_FOUND,
+                    "no such design",
+                    serde_json::json!({}),
+                ),
+                404,
+                "design_not_found",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::CONFLICT,
+                    egret_dbt_api::codes::DESIGN_STALE,
+                    "stale",
+                    serde_json::json!({ "current_revision": 2 }),
+                ),
+                409,
+                "design_stale",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::FORBIDDEN,
+                    egret_dbt_api::codes::DESIGN_SELF_APPROVAL,
+                    "no",
+                    serde_json::json!({}),
+                ),
+                403,
+                "design_self_approval",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    egret_dbt_api::codes::DESIGN_DEADLINE_INVALID,
+                    "bad date",
+                    serde_json::json!({ "field": "deadline" }),
+                ),
+                422,
+                "design_deadline_invalid",
+            ),
         ];
         for (e, status, code) in all {
             assert_eq!(e.status().as_u16(), status);

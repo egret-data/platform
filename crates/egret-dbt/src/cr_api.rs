@@ -472,34 +472,29 @@ pub async fn update(
     if let Some(target) = link {
         let new_id = target.as_ref().map(|d| d.id);
         if cur.design_id != new_id {
+            // The link, its two timeline events and the design's history entries commit together.
+            let mut tx = st
+                .projects
+                .db()
+                .pool
+                .begin()
+                .await
+                .map_err(crate::design_store::internal)?;
             sqlx::query("UPDATE dbt.change_requests SET design_id = $2 WHERE id = $1")
                 .bind(cur.id)
                 .bind(new_id)
-                .execute(&st.projects.db().pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(crate::design_store::internal)?;
             if let (Some(old), Some(name)) = (cur.design_id, cur.design_name.as_deref()) {
-                st.changes
-                    .add_event(
-                        cur.id,
-                        "design_unlinked",
-                        Some(v.user),
-                        &serde_json::json!({ "design": name }),
-                    )
-                    .await?;
-                crate::design_api::note_link(st, old, v.user, false, n).await?;
+                cr_design_event(&mut tx, cur.id, "design_unlinked", v.user, name).await?;
+                crate::design_api::note_link(&mut tx, old, v.user, false, n).await?;
             }
             if let Some(d) = &target {
-                st.changes
-                    .add_event(
-                        cur.id,
-                        "design_linked",
-                        Some(v.user),
-                        &serde_json::json!({ "design": d.name }),
-                    )
-                    .await?;
-                crate::design_api::note_link(st, d.id, v.user, true, n).await?;
+                cr_design_event(&mut tx, cur.id, "design_linked", v.user, &d.name).await?;
+                crate::design_api::note_link(&mut tx, d.id, v.user, true, n).await?;
             }
+            tx.commit().await.map_err(crate::design_store::internal)?;
             audit(
                 st,
                 ctx,
@@ -692,3 +687,26 @@ pub fn spawn_cr_reconciler(st: DbtState, every: Duration) {
 
 #[allow(dead_code)]
 fn _status_code_is_used(_: StatusCode) {}
+
+/// A `design_linked` / `design_unlinked` entry on the change request's timeline, inside the
+/// caller's transaction.
+async fn cr_design_event(
+    tx: &mut sqlx::PgConnection,
+    cr: uuid::Uuid,
+    kind: &str,
+    actor: uuid::Uuid,
+    design: &str,
+) -> DbtResult<()> {
+    sqlx::query(
+        "INSERT INTO dbt.change_request_events (project_id, cr_id, kind, actor, data) \
+         SELECT project_id, id, $2, $3, $4 FROM dbt.change_requests WHERE id = $1",
+    )
+    .bind(cr)
+    .bind(kind)
+    .bind(actor)
+    .bind(serde_json::json!({ "design": design }))
+    .execute(tx)
+    .await
+    .map_err(crate::design_store::internal)?;
+    Ok(())
+}

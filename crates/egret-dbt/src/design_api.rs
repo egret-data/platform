@@ -24,7 +24,7 @@ use crate::design_store::get as load;
 use crate::design_store::*;
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::routes::DbtState;
-use crate::{DBT_DESIGN_APPROVE, DBT_DESIGN_READ, DBT_DESIGN_WRITE, DBT_MANAGE};
+use crate::{DBT_CR_READ, DBT_DESIGN_APPROVE, DBT_DESIGN_READ, DBT_DESIGN_WRITE, DBT_MANAGE};
 
 const P: &str = "/ws/{workspace}/dbt/projects/{id}/designs";
 const MAX_TITLE: usize = 200;
@@ -131,7 +131,11 @@ fn bad(msg: &str) -> DbtApiError {
 fn json_body<T>(r: Result<Json<T>, JsonRejection>) -> DbtResult<T> {
     r.map(|Json(v)| v).map_err(|e| {
         let text = e.body_text();
-        if text.contains("deadline") {
+        // axum prefixes the failing field path: "…into the target type: deadline: <why>".
+        if text
+            .split_once("target type: ")
+            .is_some_and(|(_, rest)| rest.starts_with("deadline:"))
+        {
             invalid(
                 codes::DESIGN_DEADLINE_INVALID,
                 "the deadline is not a date (YYYY-MM-DD)",
@@ -164,6 +168,7 @@ async fn who(st: &DbtState, ctx: &WorkspaceContext) -> Who {
         manage: has(DBT_MANAGE).await,
         write: has(DBT_DESIGN_WRITE).await,
         approve: has(DBT_DESIGN_APPROVE).await,
+        cr_read: has(DBT_CR_READ).await,
     }
 }
 
@@ -402,7 +407,7 @@ async fn page(
     let mut cache = Default::default();
     let mut items = Vec::with_capacity(rows.len());
     for r in &rows {
-        let asks = gate_asks(st, ws, r.project_id, &mut cache).await;
+        let asks = gate_asks(st, ws, r.project_id, &mut cache).await?;
         items.push(list_item(r, &w, &names, asks));
     }
     let counts_sql = format!(
@@ -506,8 +511,12 @@ async fn detail(
         r.project_id,
         &mut Default::default(),
     )
-    .await;
-    let crs = cr_refs(st, &r, asks).await?;
+    .await?;
+    let crs = if w.cr_read {
+        cr_refs(st, &r, asks).await?
+    } else {
+        Vec::new()
+    };
     let design = list_item(&r, &w, &names, asks);
     Ok(DbtDesignDetailDto {
         design,
@@ -597,7 +606,7 @@ async fn rev_sha(tx: &mut Tx<'_>, design: Uuid, rev: i32) -> DbtResult<String> {
 
 /// Records that a change request linked or unlinked the design (its history).
 pub(crate) async fn note_link(
-    st: &DbtState,
+    tx: &mut sqlx::PgConnection,
     design: Uuid,
     actor: Uuid,
     linked: bool,
@@ -611,7 +620,7 @@ pub(crate) async fn note_link(
     .bind(actor)
     .bind(if linked { "linked_cr" } else { "unlinked_cr" })
     .bind(serde_json::json!({ "number": number }))
-    .execute(&st.projects.db().pool)
+    .execute(tx)
     .await
     .map_err(internal)?;
     Ok(())
@@ -1471,7 +1480,7 @@ fn page_args(raw: Option<&str>) -> DbtResult<(i64, Option<(DateTime<Utc>, Uuid)>
 }
 
 const COMMENT_COLS: &str = "SELECT c.id, c.kind, c.author, \
-    COALESCE(NULLIF(u.name, ''), u.email::text) AS author_name, c.event, c.body_md, c.revision, \
+    COALESCE(NULLIF(u.name, ''), u.id::text) AS author_name, c.event, c.body_md, c.revision, \
     c.content_sha, c.data, c.created_at \
     FROM dbt.design_comments c LEFT JOIN users u ON u.id = c.author WHERE c.design_id = $1";
 
@@ -1693,7 +1702,7 @@ fn yaml(s: &str) -> String {
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/designs/{name}/export",
     summary = "Export a design as a file",
-    description = "The file text for `docs/designs/<name>.md`: YAML front matter (`title`, `state`, `owners` as display names, `deadline`, `pipelines`, `revision`) and the current body. `content_sha` is the sha256 of `content_md`. Studio commits it to `path`; the API never writes to the repository.",
+    description = "The file text for `docs/designs/<name>.md`: YAML front matter (`title`, `state`, `owners` as display names, `deadline`, `pipelines`, `revision`) and the current body. `file_sha` is the sha256 of `content_md` (front matter and body); it differs from the `content_sha` of the design detail, which hashes the normalized body only. Studio commits it to `path`; the API never writes to the repository.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1751,7 +1760,7 @@ async fn export_design(
     text.push_str(&body.body_md);
     Ok(Json(DbtDesignExportDto {
         path: path_of(&d.name),
-        content_sha: sha_of(&text),
+        file_sha: sha_of(&text),
         content_md: text,
         state: state_of(&d.state),
     }))

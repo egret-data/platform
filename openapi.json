@@ -44119,7 +44119,7 @@
           "dbt"
         ],
         "summary": "Export a design as a file",
-        "description": "The file text for `docs/designs/<name>.md`: YAML front matter (`title`, `state`, `owners` as display names, `deadline`, `pipelines`, `revision`) and the current body. `content_sha` is the sha256 of `content_md`. Studio commits it to `path`; the API never writes to the repository.",
+        "description": "The file text for `docs/designs/<name>.md`: YAML front matter (`title`, `state`, `owners` as display names, `deadline`, `pipelines`, `revision`) and the current body. `file_sha` is the sha256 of `content_md` (front matter and body); it differs from the `content_sha` of the design detail, which hashes the normalized body only. Studio commits it to `path`; the API never writes to the repository.",
         "operationId": "export_design",
         "parameters": [
           {
@@ -86400,7 +86400,7 @@
               "boolean",
               "null"
             ],
-            "description": "The design requirement of the merge gate; `null` when the project policy does not ask for\nan approved design."
+            "description": "Whether the merge gate's design requirement is met by this design (it is `approved`).\n`null` unless the project policy has the design gate enabled with `require: approved`;\nwith `require: changed` the gate does not read the design's state."
           }
         }
       },
@@ -86534,7 +86534,7 @@
         "required": [
           "path",
           "content_md",
-          "content_sha",
+          "file_sha",
           "state"
         ],
         "properties": {
@@ -86544,8 +86544,9 @@
           "content_md": {
             "type": "string"
           },
-          "content_sha": {
-            "type": "string"
+          "file_sha": {
+            "type": "string",
+            "description": "sha256 of `content_md` (front matter and body). Not the `content_sha` of the design detail,\nwhich hashes the normalized body only."
           },
           "state": {
             "$ref": "#/components/schemas/DbtDesignState"

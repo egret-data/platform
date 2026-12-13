@@ -105,7 +105,7 @@ pub(crate) struct DesignRow {
     pub lc_status: Option<String>,
 }
 
-const NAME: &str = "COALESCE(NULLIF({a}.name, ''), {a}.email::text)";
+const NAME: &str = "COALESCE(NULLIF({a}.name, ''), {a}.id::text)";
 
 fn name_of(alias: &str) -> String {
     NAME.replace("{a}", alias)
@@ -180,7 +180,7 @@ pub(crate) async fn names(st: &DbtState, ids: &[Uuid]) -> DbtResult<HashMap<Uuid
         return Ok(HashMap::new());
     }
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, COALESCE(NULLIF(name, ''), email::text) FROM users WHERE id = ANY($1)",
+        "SELECT id, COALESCE(NULLIF(name, ''), id::text) FROM users WHERE id = ANY($1)",
     )
     .bind(ids)
     .fetch_all(&st.projects.db().pool)
@@ -195,16 +195,15 @@ pub(crate) async fn gate_asks(
     ws: Uuid,
     project: Uuid,
     cache: &mut HashMap<Uuid, bool>,
-) -> bool {
+) -> DbtResult<bool> {
     if let Some(b) = cache.get(&project) {
-        return *b;
+        return Ok(*b);
     }
-    let b = crate::gate_ops::policy_state(st, ws, project)
-        .await
-        .map(|p| p.effective.design_gate.enabled && p.effective.design_gate.require == "approved")
-        .unwrap_or(false);
+    // A policy that cannot be loaded is an error, never a quiet "not asked".
+    let p = crate::gate_ops::policy_state(st, ws, project).await?;
+    let b = p.effective.design_gate.enabled && p.effective.design_gate.require == "approved";
     cache.insert(project, b);
-    b
+    Ok(b)
 }
 
 /// Who is asking, and what they hold.
@@ -214,6 +213,8 @@ pub(crate) struct Who {
     pub manage: bool,
     pub write: bool,
     pub approve: bool,
+    /// `dbt:cr:read`: without it the change requests that link a design stay out of the answer.
+    pub cr_read: bool,
 }
 
 impl Who {
@@ -259,8 +260,8 @@ pub(crate) fn list_item(
         author: user_ref(r.created_by, r.author_name.clone()),
         deadline: r.deadline,
         pipelines: r.pipelines.clone(),
-        change_request_count: r.cr_count,
-        latest_change_request: r.lc_number.map(|n| DbtDesignCrRef {
+        change_request_count: if who.cr_read { r.cr_count } else { 0 },
+        latest_change_request: r.lc_number.filter(|_| who.cr_read).map(|n| DbtDesignCrRef {
             number: n,
             title: r.lc_title.clone().unwrap_or_default(),
             status: cr_status_of(r.lc_status.as_deref().unwrap_or("open")),
@@ -335,7 +336,7 @@ pub(crate) async fn by_pipeline(
         approved_at: Option<DateTime<Utc>>,
     }
     let rows: Vec<PipeRow> = sqlx::query_as(
-        "SELECT DISTINCT ON (pl) pl AS pipeline, d.name, d.title, d.state, d.project_id,                 d.approved_revision, d.approved_by,                 COALESCE(NULLIF(u.name, ''), u.email::text) AS approved_by_name, d.approved_at          FROM dbt.designs d CROSS JOIN LATERAL unnest(d.pipelines) AS pl          LEFT JOIN users u ON u.id = d.approved_by          WHERE d.project_id = $1          ORDER BY pl, CASE d.state WHEN 'approved' THEN 0 WHEN 'in_review' THEN 1                                    WHEN 'draft' THEN 2 ELSE 3 END, d.updated_at DESC, d.id DESC",
+        "SELECT DISTINCT ON (pl) pl AS pipeline, d.name, d.title, d.state, d.project_id,                 d.approved_revision, d.approved_by,                 COALESCE(NULLIF(u.name, ''), u.id::text) AS approved_by_name, d.approved_at          FROM dbt.designs d CROSS JOIN LATERAL unnest(d.pipelines) AS pl          LEFT JOIN users u ON u.id = d.approved_by          WHERE d.project_id = $1          ORDER BY pl, CASE d.state WHEN 'approved' THEN 0 WHEN 'in_review' THEN 1                                    WHEN 'draft' THEN 2 ELSE 3 END, d.updated_at DESC, d.id DESC",
     )
     .bind(project)
     .fetch_all(&st.projects.db().pool)

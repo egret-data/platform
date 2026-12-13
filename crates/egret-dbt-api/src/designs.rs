@@ -77,8 +77,9 @@ pub struct DbtDesignCrRef {
     pub number: i32,
     pub title: String,
     pub status: DbtChangeRequestStatus,
-    /// The design requirement of the merge gate; `null` when the project policy does not ask for
-    /// an approved design.
+    /// Whether the merge gate's design requirement is met by this design (it is `approved`).
+    /// `null` unless the project policy has the design gate enabled with `require: approved`;
+    /// with `require: changed` the gate does not read the design's state.
     #[schema(required = true)]
     pub gate_met: Option<bool>,
 }
@@ -233,7 +234,9 @@ pub struct DbtDesignHistoryPage {
 pub struct DbtDesignExportDto {
     pub path: String,
     pub content_md: String,
-    pub content_sha: String,
+    /// sha256 of `content_md` (front matter and body). Not the `content_sha` of the design detail,
+    /// which hashes the normalized body only.
+    pub file_sha: String,
     pub state: DbtDesignState,
 }
 

@@ -1075,7 +1075,7 @@ async fn export_is_the_file_with_front_matter() {
     assert!(md.contains("  - \"daily\"\n  - \"weekly\"\n"));
     assert!(md.contains("revision: 1\n---\n\n## Goal"), "{md}");
     assert!(md.ends_with(GOOD));
-    assert_eq!(e["content_sha"], hex::encode(Sha256::digest(md.as_bytes())));
+    assert_eq!(e["file_sha"], hex::encode(Sha256::digest(md.as_bytes())));
     let (s, _) = c.get(&c.url("nope", "/export"), &c.admin).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
@@ -1381,4 +1381,84 @@ async fn pipelines_show_their_design_and_stage() {
     assert_eq!(m["daily"]["stage"], "deployed");
     assert_eq!(m["plain"]["stage"], "deployed");
     assert_ne!(m["idea"]["stage"], "failing", "never failing without env");
+}
+
+// ── QA follow-ups ───────────────────────────────────────────────────────────
+
+/// An owner with no display name is shown by user id, never by email, in the export, the
+/// owners of the detail and the history.
+#[tokio::test]
+async fn people_without_a_name_show_as_their_id_never_their_email() {
+    let c = setup().await;
+    let owner = c.fx.member("ws_editor").await;
+    sqlx::query("UPDATE users SET name = '' WHERE id = $1")
+        .bind(owner.id)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let email: String = sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
+        .bind(owner.id)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = c
+        .create(&c.author, "anon", json!({"owners": [owner.id]}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (_, e) = c.get(&c.url("anon", "/export"), &c.admin).await;
+    let md = e["content_md"].as_str().unwrap();
+    assert!(md.contains(&owner.id.to_string()), "{md}");
+    assert!(!md.contains(&email), "{md}");
+    let (_, d) = c.get(&c.url("anon", ""), &c.admin).await;
+    assert!(!d.to_string().contains(&email), "{d}");
+    let (_, h) = c.get(&c.url("anon", "/history"), &c.admin).await;
+    assert!(!h.to_string().contains(&email), "{h}");
+}
+
+/// Only a failure on the `deadline` field is a `design_deadline_invalid`; any other bad field
+/// is a plain bad request.
+#[tokio::test]
+async fn a_bad_body_is_a_deadline_error_only_when_the_deadline_is_bad() {
+    let c = setup().await;
+    let (s, e) = c
+        .call(
+            "POST",
+            &c.base(),
+            &c.author,
+            json!({"name": "x1", "title": 5, "deadline": "2027-01-01"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+    assert_ne!(e["code"], "design_deadline_invalid", "{e}");
+    let (s, e) = c
+        .call(
+            "POST",
+            &c.base(),
+            &c.author,
+            json!({"name": "x2", "title": "t", "deadline": "not-a-date"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["code"], "design_deadline_invalid");
+}
+
+/// Change requests that link a design stay out of the answer for someone without `dbt:cr:read`.
+#[tokio::test]
+async fn a_viewer_without_cr_read_does_not_see_the_linked_change_requests() {
+    let c = setup().await;
+    c.make(&c.author, "sales").await;
+    let n = c.open_cr(&c.author, "feat-a").await;
+    let (s, b) = c.link(&c.author, n, json!("sales")).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let reader = role(&c.fx, &["dbt:read", "dbt:design:read"]).await;
+    let (s, d) = c.get(&c.url("sales", ""), &reader).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["change_requests"], json!([]), "{d}");
+    assert_eq!(d["change_request_count"], 0);
+    assert_eq!(d["latest_change_request"], Value::Null);
+    let (_, l) = c.get(&c.base(), &reader).await;
+    assert_eq!(l["items"][0]["change_request_count"], 0, "{l}");
+    // A viewer who can read change requests still sees them.
+    let (_, d) = c.get(&c.url("sales", ""), &c.admin).await;
+    assert_eq!(d["change_requests"][0]["number"], n);
 }
