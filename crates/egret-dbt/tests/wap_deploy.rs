@@ -343,6 +343,34 @@ async fn the_happy_path_runs_every_phase_in_order_and_pins_after_publish() {
     assert_eq!(refs, 2);
 }
 
+/// A deployment opened while the project was on another engine is stopped before a grant is
+/// asked for or anything is written.
+#[tokio::test]
+async fn a_deployment_opened_before_the_engine_became_starrocks_stops_before_any_grant() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    sqlx::query(
+        "UPDATE query.databases SET engine = 'starrocks' \
+         WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    c.run(dep, None, false, false, &[]).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "granting");
+    assert_eq!(d["timeline"]["error"], "wap_unsupported_engine");
+    let log = c.log.all();
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("protect:") || l.starts_with("write:")),
+        "{log:?}"
+    );
+    assert_eq!(c.env_release(env).await, None);
+}
+
 #[tokio::test]
 async fn a_grant_that_never_takes_effect_fails_before_anything_is_written() {
     let c = setup().await;

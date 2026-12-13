@@ -325,8 +325,11 @@ impl StarRocksEngineSql {
                 ))
             })
             .collect();
-        // An external catalog has no such view of its own: no list is no materialized view.
-        let mvs = self
+        // `default_catalog` always has the view, so an error there is a real failure: a
+        // materialized view mistaken for a table would fail the drop later with a worse message.
+        // An external catalog has no such view of its own: no list is no materialized view, and
+        // that is logged rather than hidden.
+        let mvs = match self
             .run(
                 t,
                 catalog,
@@ -339,13 +342,22 @@ impl StarRocksEngineSql {
                 self.limit,
             )
             .await
-            .map(|r| {
-                r.rows
-                    .iter()
-                    .filter_map(|x| x.first().and_then(Value::as_str).map(str::to_string))
-                    .collect::<std::collections::HashSet<_>>()
-            })
-            .unwrap_or_default();
+        {
+            Ok(r) => r
+                .rows
+                .iter()
+                .filter_map(|x| x.first().and_then(Value::as_str).map(str::to_string))
+                .collect::<std::collections::HashSet<_>>(),
+            Err(e) if catalog == INTERNAL_CATALOG => return Err(e),
+            Err(e) => {
+                tracing::warn!(
+                    catalog,
+                    schema,
+                    "no materialized view list for an external catalog: {e}"
+                );
+                Default::default()
+            }
+        };
         let tables = mark_materialized(tables, &mvs);
         self.run(
             t,
@@ -803,11 +815,14 @@ mod tests {
         .await
         .unwrap_err();
         assert!(t.elapsed() < Duration::from_secs(15), "{e}");
-        let id: Vec<(u64, String)> = c
-            .query("SELECT @@query_timeout, 'x'")
-            .await
-            .unwrap_or_default();
-        assert!(id.is_empty() || id[0].0 == 2, "{id:?}");
+        // The session is still usable after the server ended the statement, and it carries the
+        // limit the caller asked for.
+        let timeout: Vec<u64> = c.query("SELECT @@query_timeout").await.unwrap();
+        assert_eq!(timeout, vec![2]);
+        assert!(
+            e.to_lowercase().contains("timeout") || e.to_lowercase().contains("time"),
+            "the error says why: {e}"
+        );
         let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
         let t = std::time::Instant::now();
         let r = StarRocksEngineSql::in_session(
