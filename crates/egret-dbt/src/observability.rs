@@ -616,7 +616,9 @@ fn run_error_short(error: &str) -> Option<String> {
             }
             continue;
         }
-        if pending == Next::MaskUnlessNumber && !w.chars().all(|c| c.is_ascii_digit()) {
+        if pending == Next::MaskUnlessNumber
+            && !(w.len() <= 6 && w.chars().all(|c| c.is_ascii_digit()))
+        {
             if !message_word(w) {
                 words.push((mask_value(w, Mode::Word).0, glued));
             } else {
@@ -643,8 +645,10 @@ fn run_error_short(error: &str) -> Option<String> {
                 "pass" | "pw" | "sessionid"
             );
             if weak && label == Label::Always {
-                if name.chars().all(|c| !c.is_ascii_lowercase())
-                    || (!value.is_empty() && value.chars().all(|c| c.is_ascii_digit()))
+                // Only a short plain number (up to 6 digits) is a count; the case of the name says nothing.
+                if !value.is_empty()
+                    && value.len() <= 6
+                    && value.chars().all(|c| c.is_ascii_digit())
                 {
                     label = Label::No;
                 } else if value.is_empty() {
@@ -2218,6 +2222,13 @@ mod tests {
             ("pass=hunter2 tests", "pass=*** tests"),
             ("pass: hunter2 tests", "pass: *** tests"),
             ("session_id: abc12 expired", "session_id: *** expired"),
+            // The case of the name does not exempt a value; a long number is not a count.
+            ("PW=hunter2", "PW=***"),
+            ("PASS=hunter2", "PASS=***"),
+            ("SESSION_ID=abc123def", "SESSION_ID=***"),
+            ("pw=12345678", "pw=***"),
+            ("pass: 12345678 bad", "pass: *** bad"),
+            ("PASS=3 WARN=0 ERROR=1", "PASS=3 WARN=0 ERROR=1"),
         ]);
     }
 
