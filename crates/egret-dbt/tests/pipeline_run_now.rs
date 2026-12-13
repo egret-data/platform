@@ -689,6 +689,7 @@ fn one_step() -> egret_dbt::pipeline_run::Plan {
             label: None,
             command: "build".into(),
             params: None,
+            continue_on_failure: false,
         }],
     }
 }

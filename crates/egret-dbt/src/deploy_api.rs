@@ -1083,22 +1083,23 @@ mod environments {
             env_vars,
             run_as_principal,
         };
-        let mut updated = r
-            .update_environment(ws, project, env, &new)
+        // Only a real change is written (and audited).
+        let engine_runtime = req.engine_runtime.filter(|on| *on != cur.engine_runtime);
+        if engine_runtime.is_some() {
+            changed.push("engine_runtime");
+        }
+        let updated = r
+            .update_environment(ws, project, env, &new, engine_runtime)
             .await
             .map_err(write_err)?;
-        if let Some(on) = req.engine_runtime {
-            if on != cur.engine_runtime {
-                updated = r.set_engine_runtime(ws, project, env, on).await?;
-                changed.push("engine_runtime");
-            }
-        }
         audit(
             st,
             ctx,
             "dbt_environment:update",
             env,
-            serde_json::json!({"project_id": project, "changed": changed}),
+            serde_json::json!({"project_id": project, "changed": changed,
+                "engine_runtime": engine_runtime.map(|to| serde_json::json!({
+                    "from": cur.engine_runtime, "to": to}))}),
         );
         if run_as_changed {
             audit(

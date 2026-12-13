@@ -9,7 +9,7 @@ use egret_core::http::ApiError;
 use egret_core::Error;
 use egret_dbt_api::{
     DbtDeploymentType, DbtInputType, DbtPipelineOverlap, DbtPipelineSpec, DbtRunPipelineRequest,
-    DbtStepType,
+    DbtStepOnFailure, DbtStepType,
 };
 use egret_metastore::Db;
 use serde_json::Value;
@@ -60,6 +60,8 @@ pub struct PlannedStep {
     /// "timeout_s"}` on a `wait_asset` step (`partition` is the key to wait for, `""` when the
     /// pipeline is not partitioned).
     pub params: Option<Value>,
+    /// `on_failure: continue`: the step failing does not make the run's error.
+    pub continue_on_failure: bool,
 }
 
 /// What a request becomes once it is checked against the file.
@@ -205,6 +207,7 @@ pub fn plan_with(
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: format!("wait_asset {asset}"),
                 params: Some(serde_json::json!({
                     "asset": asset, "partition": key, "timeout_s": timeout_s
@@ -234,6 +237,7 @@ pub fn plan_with(
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: "notify email".into(),
                 params: Some(serde_json::json!({
                     "channel": "email", "to": to, "when": when,
@@ -275,6 +279,7 @@ pub fn plan_with(
             step_id: step.id.clone(),
             step_type: type_name(step.step_type),
             label: step.label.clone(),
+            continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
             command,
             params: (!step.publish_assets.is_empty())
                 .then(|| serde_json::json!({ "publish": step.publish_assets })),
@@ -499,8 +504,8 @@ impl PipelineRunRepo {
         .map_err(internal)?;
         for (i, s) in plan.steps.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label, params) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label, params, \
+                 continue_on_failure) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
             )
             .bind(id)
             .bind(i as i32)
@@ -509,6 +514,7 @@ impl PipelineRunRepo {
             .bind(&s.step_type)
             .bind(&s.label)
             .bind(&s.params)
+            .bind(s.continue_on_failure)
             .execute(&mut *tx)
             .await
             .map_err(internal)?;

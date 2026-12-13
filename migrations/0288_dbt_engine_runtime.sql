@@ -7,7 +7,7 @@
 --   JobRunner never claims, heartbeats or reaps an `engine` run; the workflow execution owns it.
 -- * `dbt.job_runs.workflow_execution_id`: the execution that drives an `engine` run.
 -- * `dbt.job_run_steps.{attempt,outputs,error}`: what a RunStep task reports (attempt of the
---   engine's task retry, its output map, the one-line failure).
+--   engine's task retry, its output map, the one-line failure) and `continue_on_failure`.
 ALTER TABLE dbt.environments
     ADD COLUMN engine_runtime boolean NOT NULL DEFAULT false;
 
@@ -24,4 +24,6 @@ CREATE INDEX dbt_job_runs_engine_active
 ALTER TABLE dbt.job_run_steps
     ADD COLUMN attempt integer NOT NULL DEFAULT 1 CHECK (attempt >= 1),
     ADD COLUMN outputs jsonb,
-    ADD COLUMN error text;
+    ADD COLUMN error text,
+    -- the step's `on_failure: continue`: its failure does not name the run's failure.
+    ADD COLUMN continue_on_failure boolean NOT NULL DEFAULT false;

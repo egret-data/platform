@@ -1037,15 +1037,52 @@ impl RunRepo {
         .map_err(internal)
     }
 
-    /// The first step of `run` that ended in error or timed out: `(status, one-line failure)`.
+    /// The first step of `run` that ended in error or timed out (one marked `on_failure: continue`
+    /// is skipped: the run went on past it): `(status, one-line failure)`.
     pub async fn first_failed_step(&self, run: Uuid) -> Result<Option<(String, Option<String>)>> {
         sqlx::query_as(
             "SELECT status, error FROM dbt.job_run_steps \
-              WHERE run_id = $1 AND status IN ('error','timed_out') ORDER BY idx LIMIT 1",
+              WHERE run_id = $1 AND status IN ('error','timed_out') AND NOT continue_on_failure \
+              ORDER BY idx LIMIT 1",
         )
         .bind(run)
         .fetch_optional(&self.db.pool)
         .await
+        .map_err(internal)
+    }
+
+    /// The workflow execution that drives an engine run.
+    pub async fn engine_execution(&self, run: Uuid) -> Result<Option<Uuid>> {
+        sqlx::query_scalar("SELECT workflow_execution_id FROM dbt.job_runs WHERE id = $1")
+            .bind(run)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map(Option::flatten)
+            .map_err(internal)
+    }
+
+    /// The state of the execution that drives `run`, when there is one.
+    pub async fn engine_execution_state(&self, run: Uuid) -> Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT x.state FROM dbt.job_runs r JOIN workflow.executions x \
+               ON x.id = r.workflow_execution_id WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The engine's budget for a step ran out: the steps of `run` still running timed out.
+    pub async fn steps_timed_out(&self, run: Uuid) -> Result<u64> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status='timed_out', error='the step timed out', \
+             finished_at=now() WHERE run_id=$1 AND status='running'",
+        )
+        .bind(run)
+        .execute(&self.db.pool)
+        .await
+        .map(|r| r.rows_affected())
         .map_err(internal)
     }
 

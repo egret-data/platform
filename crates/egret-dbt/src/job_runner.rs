@@ -701,8 +701,10 @@ impl JobRunner {
     /// Cancel a queued run (no pod is ever made) or a running one (kill the step, then clean
     /// up). `Ok(false)` when the run had already finished.
     pub async fn cancel(&self, run: Uuid) -> Result<bool> {
-        let pod = self.repo.pod_of(run).await?;
+        // The flag first, the pod after: a driver that sets its pod and then looks at the flag
+        // either sees the flag or is seen here.
         self.repo.request_cancel(run).await?;
+        let pod = self.repo.pod_of(run).await?;
         let ended = self.repo.finish(run, DbtRunStatus::Cancelled, None).await?;
         if !ended {
             return Ok(false);

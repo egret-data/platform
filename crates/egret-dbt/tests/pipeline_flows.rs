@@ -18,11 +18,18 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Exec {
     commands: Mutex<Vec<String>>,
+    /// How long `start` takes (a pod being made).
+    start_delay: Mutex<Duration>,
+    /// Woken by `cancel`: what stopping the command does to a `slow` step.
+    stop: tokio::sync::Notify,
+    abandoned: Mutex<u32>,
 }
 
 #[async_trait::async_trait]
 impl JobExecutor for Exec {
     async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
+        let delay = *self.start_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         Ok(Started {
             pod_ref: format!("pod-{}", run.id),
             git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
@@ -41,23 +48,37 @@ impl JobExecutor for Exec {
         if command.contains("boom") {
             return StepEnd::Failed("model orders failed".into());
         }
+        if command.contains("bust") {
+            return StepEnd::Failed("model customers failed".into());
+        }
         if command.contains("slow") {
-            tokio::time::sleep(timeout.min(Duration::from_secs(30))).await;
-            return StepEnd::TimedOut;
+            return tokio::select! {
+                _ = tokio::time::sleep(timeout.min(Duration::from_secs(30))) => StepEnd::TimedOut,
+                _ = self.stop.notified() => StepEnd::Cancelled,
+            };
         }
         StepEnd::Success
     }
     async fn artifact(&self, _pod: &str, _name: &str) -> Option<Vec<u8>> {
         None
     }
-    async fn abandon(&self, _run: &RunPlanRow) {}
-    async fn cancel(&self, _pod: &str) {}
+    async fn abandon(&self, _run: &RunPlanRow) {
+        *self.abandoned.lock().unwrap() += 1;
+    }
+    async fn cancel(&self, _pod: &str) {
+        self.stop.notify_one();
+    }
     async fn stop(&self, _pod: &str) {}
     async fn pods(&self) -> Vec<String> {
         Vec::new()
     }
 }
 
+/// One `slow` step the test stops by hand (a timeout or a cancel).
+const SLOWRUN: &str =
+    "name: slowrun\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: slow\n";
+/// `a` fails but the pipeline goes on (`on_failure: continue`); `b` is what fails the run.
+const TOLERANT: &str = "name: tolerant\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: bust\n";
 const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \"0 2 * * *\"\n    timezone: UTC\n  - kind: schedule\n    cron: \"0 14 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
@@ -120,6 +141,7 @@ struct W {
     ops: String,
     oncall: String,
     broken: String,
+    exec: Arc<Exec>,
 }
 
 async fn world() -> (W, Arc<Rec>) {
@@ -168,6 +190,8 @@ async fn world() -> (W, Arc<Rec>) {
         &sha,
         &[
             ("nightly.yml", NIGHTLY),
+            ("slowrun.yml", SLOWRUN),
+            ("tolerant.yml", TOLERANT),
             ("manual.yml", MANUAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
@@ -206,6 +230,7 @@ async fn world() -> (W, Arc<Rec>) {
         ops,
         oncall,
         broken,
+        exec: exec.clone(),
     };
     w.staging = w.env("staging", "staging", true).await;
     w.production = w.env("prod", "production", true).await;
@@ -2830,4 +2855,192 @@ async fn the_switch_compiles_the_flow_to_the_engine_and_the_api_reads_and_writes
         !rec.last(w.production, "nightly").unwrap().engine_runtime,
         "only that environment"
     );
+}
+
+async fn running(w: &W, ex: Uuid) {
+    sqlx::query("UPDATE workflow.executions SET state='RUNNING' WHERE id=$1")
+        .bind(ex)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+/// Waits until the fake pod has been asked to run `what`.
+async fn ran(w: &W, what: &str) {
+    for _ in 0..200 {
+        if w.exec
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains(what))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{what} never ran");
+}
+
+async fn step_row(w: &W, run: Uuid, step: &str) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, error FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2")
+        .bind(run)
+        .bind(step)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_pod_is_starting_starts_no_command_and_removes_the_pod() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    *w.exec.start_delay.lock().unwrap() = Duration::from_millis(1200);
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    // The pod is being made; the API cancels the run.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(w.fx.state.jobs.cancel(run).await.unwrap());
+    let res = step.await.unwrap().unwrap();
+    assert_eq!(res.status, "cancelled", "{res:?}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "no command started: {:?}",
+        w.exec.commands.lock().unwrap()
+    );
+    assert_eq!(
+        *w.exec.abandoned.lock().unwrap(),
+        1,
+        "the pod made late was removed"
+    );
+    let pod: Option<String> = sqlx::query_scalar("SELECT pod_ref FROM dbt.job_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(pod, None);
+    assert_eq!(status(&w, run).await, "cancelled");
+    assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
+}
+
+#[tokio::test]
+async fn a_step_whose_budget_runs_out_is_timed_out_and_so_is_the_run() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    running(&w, ex).await;
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    // What the worker does when the task's `timeout:` expires: `cancel_step` (the execution is
+    // still RUNNING, see `engine_runtime_flow`), then the execution FAILS and `FinishRun` runs.
+    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(
+        step_row(&w, run, "a").await,
+        ("timed_out".into(), Some("the step timed out".into()))
+    );
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    let (st, why): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM dbt.job_runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (st.as_str(), why.as_deref()),
+        ("timed_out", Some("the step timed out"))
+    );
+}
+
+#[tokio::test]
+async fn a_kill_cancels_the_step_and_the_run_not_timed_out() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    running(&w, ex).await;
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    // The kill route moved the execution to KILLING before the worker cancels the step.
+    sqlx::query("UPDATE workflow.executions SET state='KILLING' WHERE id=$1")
+        .bind(ex)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_step_that_may_fail_does_not_name_the_failure_of_the_run() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let (run, ex) = engine_run(&w, w.staging, "tolerant").await;
+    for s in ["a", "b"] {
+        let res = port
+            .run_step(&step_req(&w, w.staging, run, ex, s, 1))
+            .await
+            .unwrap();
+        assert_eq!(res.status, "error", "{res:?}");
+    }
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    let (st, why): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM dbt.job_runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (st.as_str(), why.as_deref()),
+        ("error", Some("model customers failed"))
+    );
+}
+
+#[tokio::test]
+async fn a_step_of_another_execution_is_refused() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let (run, _ex) = engine_run(&w, w.staging, "nightly").await;
+    let other = execution_of(
+        &w,
+        w.staging,
+        "elsewhere",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert!(port
+        .run_step(&step_req(&w, w.staging, run, other, "a", 1))
+        .await
+        .is_err());
+    assert!(w.exec.commands.lock().unwrap().is_empty());
 }

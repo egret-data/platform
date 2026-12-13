@@ -44,6 +44,10 @@ impl JobRunner {
         if plan.workspace_id != req.workspace {
             return Err(egret_core::Error::Forbidden);
         }
+        // The run is driven by one execution: a step asked for by another is not its step.
+        if self.repo.engine_execution(req.run).await? != Some(req.execution) {
+            return Err(egret_core::Error::Forbidden);
+        }
         let Some((idx, command, step_type, params)) =
             self.repo.step_by_id(req.run, &req.step).await?
         else {
@@ -54,12 +58,7 @@ impl JobRunner {
             );
         };
         // A run settled already (killed, swept) takes no more steps.
-        if self
-            .repo
-            .progress_of(req.workspace, req.run)
-            .await?
-            .is_some_and(|(s, _)| !matches!(s.as_str(), "queued" | "running"))
-        {
+        if self.stopped(req.workspace, req.run).await {
             return result("cancelled", None, json!({}));
         }
         // `notify` steps are settled when the run ends (`notify_steps`), not run.
@@ -89,6 +88,10 @@ impl JobRunner {
                 None => Ok(()),
             };
             let (status, why) = match end {
+                // A cancel that came while it waited.
+                Ok(()) if self.stopped(req.workspace, req.run).await => {
+                    (DbtRunStatus::Cancelled, None)
+                }
                 Ok(()) => (DbtRunStatus::Success, None),
                 Err((s, why)) => (s, why),
             };
@@ -139,6 +142,13 @@ impl JobRunner {
                         self.repo
                             .set_pod(req.run, Some(&s.pod_ref), Some(&s.git_sha))
                             .await?;
+                        // A cancel that came while the pod was starting found no pod to stop
+                        // (`JobRunner::cancel`): remove it here, as `drive` does.
+                        if self.stopped(req.workspace, req.run).await {
+                            exec.abandon(&plan).await;
+                            let _ = self.repo.set_pod(req.run, None, None).await;
+                            return self.engine_step_cancelled(req, idx).await;
+                        }
                         self.system_audit(
                             Some(plan.workspace_id),
                             "dbt.run.start",
@@ -204,6 +214,11 @@ impl JobRunner {
             }
         };
         let token = ident.token.clone();
+        // The last look before the command starts: the setup above (state, token, profile) takes
+        // time too, and a cancel in it has no command to stop.
+        if self.stopped(req.workspace, req.run).await {
+            return self.engine_step_cancelled(req, idx).await;
+        }
         let progress = Arc::new(std::sync::Mutex::new(crate::run_progress::Tally::default()));
         let (tx, drain) = self.spawn_drain(req.run, idx, token.clone(), progress);
         let end = exec
@@ -229,6 +244,8 @@ impl JobRunner {
             StepEnd::TimedOut => (DbtRunStatus::TimedOut, Some("the step timed out".into())),
             StepEnd::Cancelled => (DbtRunStatus::Cancelled, None),
         };
+        // The engine's budget for the step ran out: `engine_cancel_step` has already written it
+        // `timed_out`, and this write (a no-op then) must not say otherwise.
         let outputs = json!({ "step": req.step, "attempt": req.attempt });
         let _ = self
             .repo
@@ -250,8 +267,34 @@ impl JobRunner {
         result("error", Some(why), json!({}))
     }
 
-    /// The engine stopped a step (a kill or the task's timeout): stop its command in the pod.
+    /// Whether the run takes no more work: a cancel was asked for, or it is settled.
+    async fn stopped(&self, ws: Uuid, run: Uuid) -> bool {
+        if self.repo.cancel_requested(run).await.unwrap_or(false) {
+            return true;
+        }
+        matches!(
+            self.repo.progress_of(ws, run).await,
+            Ok(Some((s, _))) if !matches!(s.as_str(), "queued" | "running")
+        )
+    }
+
+    async fn engine_step_cancelled(&self, req: &StepRequest, idx: i32) -> Result<StepResult> {
+        let _ = self
+            .repo
+            .step_attempt_end(req.run, idx, DbtRunStatus::Cancelled, None, None)
+            .await;
+        result("cancelled", None, json!({}))
+    }
+
+    /// The engine stopped a step: its budget ran out (`timeout:` on the task) or the execution
+    /// was killed. Either way stop its command in the pod. A budget that ran out is told from a
+    /// kill by the run: nobody asked it to cancel and its execution is still `RUNNING`. Then the
+    /// step is `timed_out` (and so the run, see `engine_finish`), not `cancelled`.
     pub async fn engine_cancel_step(&self, run: Uuid) -> Result<()> {
+        let asked = self.repo.cancel_requested(run).await.unwrap_or(false);
+        if !asked && self.repo.engine_execution_state(run).await?.as_deref() == Some("RUNNING") {
+            self.repo.steps_timed_out(run).await?;
+        }
         if let (Some(exec), Some(pod)) = (&self.exec, self.repo.pod_of(run).await?) {
             exec.cancel(&pod).await;
         }

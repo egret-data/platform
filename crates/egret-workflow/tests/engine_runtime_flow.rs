@@ -33,6 +33,10 @@ struct Fake {
     cancels: Mutex<Vec<Uuid>>,
     /// Woken by `cancel_step`: what stopping the dbt command does to a running `run_step`.
     stop: tokio::sync::Notify,
+    /// Where `cancel_step` looks up the execution's state (set once the execution exists).
+    probe: std::sync::OnceLock<(sqlx::PgPool, Uuid)>,
+    /// The execution's state at the time of the `cancel_step` call.
+    state_at_cancel: Mutex<Option<String>>,
     run: Uuid,
 }
 
@@ -47,6 +51,8 @@ impl Fake {
             hang: Default::default(),
             cancels: Default::default(),
             stop: Default::default(),
+            probe: Default::default(),
+            state_at_cancel: Default::default(),
             run,
         })
     }
@@ -86,6 +92,15 @@ impl DbtEngineRunPort for Fake {
         })
     }
     async fn cancel_step(&self, _: Uuid, run: Uuid) -> egret_core::Result<()> {
+        if let Some((pool, ex)) = self.probe.get() {
+            let st: String =
+                sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id=$1")
+                    .bind(ex)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            *self.state_at_cancel.lock().unwrap() = Some(st);
+        }
         self.cancels.lock().unwrap().push(run);
         self.stop.notify_one();
         Ok(())
@@ -349,5 +364,49 @@ async fn a_kill_cancels_the_running_step_and_starts_no_next_one(pool: sqlx::PgPo
     assert!(
         !calls.iter().any(|c| c.starts_with("step b")),
         "the next step never started: {calls:?}"
+    );
+}
+
+/// The engine's own budget (`timeout: PT1S` on the task) calls `cancel_step` on a step that hangs,
+/// while the execution is still RUNNING: that is how the dbt side tells a timeout from a kill.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_steps_timeout_calls_cancel_step_while_the_execution_is_still_running(
+    pool: sqlx::PgPool,
+) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = egret_metastore::Db { pool: pool.clone() };
+    let (ws, _) = common::seed_workspace(&db).await;
+    let fake = Fake::new(None, &[]);
+    fake.hang.lock().unwrap().push("a".into());
+    let mut sp = spec(ws, Uuid::new_v4(), true);
+    sp.steps[0].timeout_s = Some(1);
+    let src = egret_workflow::managed::pipeline_source(&sp);
+    let h = Arc::new(Handlers {
+        start: StartRun::with_port(fake.clone()),
+        step: RunStep::with_port(fake.clone()),
+        finish: FinishRun::with_port(fake.clone()),
+    });
+    let ex = egret_workflow::worker::start_execution(&pool, ws, None, &src, json!({}))
+        .await
+        .expect("start execution");
+    fake.probe.set((pool.clone(), ex)).ok();
+    for _ in 0..160 {
+        egret_workflow::worker::tick(&pool, 64, &*h)
+            .await
+            .expect("tick");
+        if !fake.cancels.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        *fake.cancels.lock().unwrap(),
+        [fake.run],
+        "the budget's expiry reached the dbt side"
+    );
+    assert_eq!(
+        fake.state_at_cancel.lock().unwrap().as_deref(),
+        Some("RUNNING"),
+        "a timeout is cancelled while the execution is running (a kill is KILLING)"
     );
 }

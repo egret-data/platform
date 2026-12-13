@@ -326,11 +326,16 @@ impl DeployRepo {
         project: Uuid,
         env: Uuid,
         e: &NewEnvironment,
+        engine_runtime: Option<bool>,
     ) -> std::result::Result<DbtEnvironmentDto, EnvWriteError> {
+        // One statement: the switch (when asked) changes with the rest of the environment or not
+        // at all. It sends the scheduled pipelines of `env` to the Workflows engine (or back);
+        // the hidden flows follow on the next reconcile and runs in flight finish where they began.
         let n = sqlx::query(
             "UPDATE dbt.environments e SET name=$4, deployment_type=$5, git_ref=$6, \
              target_catalog=$7, target_schema=$8, dbt_version=$9, env_vars=$10, \
-             run_as_principal=$11, updated_at=now() \
+             run_as_principal=$11, engine_runtime=COALESCE($12, e.engine_runtime), \
+             updated_at=now() \
              FROM dbt.projects p WHERE p.id = e.project_id AND p.workspace_id = $1 \
              AND p.id = $2 AND e.id = $3",
         )
@@ -345,6 +350,7 @@ impl DeployRepo {
         .bind(&e.dbt_version)
         .bind(serde_json::to_value(&e.env_vars).unwrap_or_default())
         .bind(&e.run_as_principal)
+        .bind(engine_runtime)
         .execute(&self.db.pool)
         .await
         .map_err(env_write_error)?
@@ -353,34 +359,6 @@ impl DeployRepo {
             return Err(Error::NotFound("dbt environment".into()).into());
         }
         Ok(self.get_environment(ws, project, env).await?)
-    }
-
-    /// Switch the scheduled pipelines of `env` to the Workflows engine (or back). The hidden
-    /// flows follow on the next reconcile; runs already in flight finish where they started.
-    pub async fn set_engine_runtime(
-        &self,
-        ws: Uuid,
-        project: Uuid,
-        env: Uuid,
-        on: bool,
-    ) -> Result<DbtEnvironmentDto> {
-        let n = sqlx::query(
-            "UPDATE dbt.environments e SET engine_runtime=$4, updated_at=now() \
-             FROM dbt.projects p WHERE p.id = e.project_id AND p.workspace_id = $1 \
-             AND p.id = $2 AND e.id = $3",
-        )
-        .bind(ws)
-        .bind(project)
-        .bind(env)
-        .bind(on)
-        .execute(&self.db.pool)
-        .await
-        .map_err(|e| Error::Internal(e.into()))?
-        .rows_affected();
-        if n == 0 {
-            return Err(Error::NotFound("dbt environment".into()));
-        }
-        self.get_environment(ws, project, env).await
     }
 
     /// Jobs that run in `env` or defer to it. A deletion is refused while there are any.
