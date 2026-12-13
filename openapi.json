@@ -92827,7 +92827,7 @@
           },
           "workspaceSlug": {
             "type": "string",
-            "description": "For links: the UI routes a workspace as `/explore/{slug}/…`."
+            "description": "For links: the UI routes a workspace as `/explore/{slug}/…` (datasets, endpoints, alerts) and as\n`/pipelines/{slug}/…` (a `DbtProject`, whose pages moved out of Explore)."
           },
           "kind": {
             "$ref": "#/components/schemas/EngineDependentKind"
