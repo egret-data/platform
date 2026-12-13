@@ -33,12 +33,14 @@ function label(status: string): string {
  */
 export default function ConnectionsPage() {
   const ws = useParams().workspace!;
-  const dbs = useDatabases(ws);
   const can = useWorkspacePermission();
+  // No request without the permission the list needs: it would only answer 403.
+  const allowed = can(CONNECTIONS_PERMS);
+  const dbs = useDatabases(ws, { enabled: allowed });
   const canManage = can("workspace:manage_members");
   const settings = `/explore/${ws}/settings/engines`;
 
-  if (!can(CONNECTIONS_PERMS) || (dbs.isError && (dbs.error as ApiError | null)?.status === 403)) {
+  if (!allowed || (dbs.isError && (dbs.error as ApiError | null)?.status === 403)) {
     return <Forbidden reason="You need permission to read connections in this workspace." />;
   }
 

@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { useDefaultExplorePath, useWorkspaceFeatures } from "@/hooks/useWorkspaceFeatures";
+import { useDefaultExplorePath, useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -81,5 +81,23 @@ describe("useDefaultExplorePath", () => {
       wrapper: wrap(() => wsResponse([])),
     });
     await waitFor(() => expect(result.current).toBe("settings"));
+  });
+});
+
+describe("useWorkspacePermission with a list", () => {
+  const ws = (permissions: string[]) => () =>
+    Promise.resolve(
+      new Response(JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: [], permissions }]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+  test("a list is any-of, and an EMPTY list is never held (unlike undefined)", async () => {
+    const { result } = renderHook(() => useWorkspacePermission(), { wrapper: wrap(ws(["dataset:read"])) });
+    await waitFor(() => expect(result.current(["query:run"])).toBe(false));
+    expect(result.current(["query:run", "dataset:read"])).toBe(true);
+    expect(result.current([])).toBe(false);
+    expect(result.current(undefined)).toBe(true);
   });
 });

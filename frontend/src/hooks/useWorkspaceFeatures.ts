@@ -84,7 +84,8 @@ export function exploreRedirectTo(workspace: string | undefined, defaultPath: st
  * `permissions`, every permission reads as held, so an entry is only ever
  * hidden on the server's own word that it would refuse. A `perm` of
  * `undefined` (an entry with no gate) is always held. A list means any one of them (the server lets a
- * route through on either).
+ * route through on either). An EMPTY list is never held: "any of nothing" is false, unlike `undefined`
+ * (no gate). Pass `undefined`, not `[]`, for an entry with no gate.
  */
 export function useWorkspacePermission(): (perm: string | readonly string[] | undefined) => boolean {
   const { workspace } = useParams();
