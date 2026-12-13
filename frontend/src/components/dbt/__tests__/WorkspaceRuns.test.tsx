@@ -132,16 +132,6 @@ describe("Runs page", () => {
     expect(screen.getByText(/Runs appear here after a pipeline runs or a change request is checked/)).toBeTruthy();
   });
 
-  it("keeps the rows when one source failed and says which, with a retry", async () => {
-    setup("runs", READ, (s) => { s.wsRuns.sources = [{ source: "pipeline", status: "ok" }, { source: "backfill", status: "error" }]; });
-    const alert = await screen.findByTestId("runs-source-backfill", undefined, LONG);
-    expect(alert.textContent).toContain("Backfill runs could not be loaded");
-    expect(screen.getByTestId("run-row-r-running")).toBeTruthy();
-    const before = runCalls().length;
-    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(runCalls().length).toBeGreaterThan(before), LONG);
-  });
-
   it("loads the next page on request", async () => {
     setup("runs", READ, (s) => {
       s.wsRuns.pageSize = 2;

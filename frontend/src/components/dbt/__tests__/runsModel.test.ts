@@ -28,15 +28,11 @@ describe("filters", () => {
 });
 
 describe("row text", () => {
-  it("calls a queued run that waits Waiting", () => {
-    expect(rowStatus(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } })).label).toBe("Waiting");
+  it("calls a queued run Queued, even if the row carries a waiting object the server never sends", () => {
+    expect(rowStatus(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } })).label).toBe("Queued");
     expect(rowStatus(run({ status: "queued" })).label).toBe("Queued");
     expect(rowStatus(run({ status: "error" }))).toEqual({ label: "Failed", tone: "destructive" });
-  });
-
-  it("explains a wait by pool and by asset", () => {
-    expect(detailText(run({ status: "queued", waiting: { kind: "pool", name: "lake_write", position: 2, since: "x" } }))?.text).toBe("Waiting for pool lake_write, position 2");
-    expect(detailText(run({ status: "queued", waiting: { kind: "asset", name: "raw_sales", partition: "2026-12-08", since: "x" } }))?.text).toBe("Waiting for asset raw_sales (Dec 8)");
+    expect(detailText(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } }))).toBeNull();
   });
 
   it("shows progress, the failing model and a backfill's partitions", () => {

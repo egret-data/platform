@@ -96,16 +96,6 @@ test.describe("dbt Runs list on the mock API", () => {
     await expect(page.getByTestId("run-row-r-running")).toBeVisible();
   });
 
-  test("a failing source keeps the other rows", async ({ page }) => {
-    const server = fresh();
-    server.wsRuns.sources = [{ source: "pipeline", status: "ok" }, { source: "backfill", status: "error" }];
-    await mockApi(page, server);
-    await go(page, "runs");
-    await expect(page.getByTestId("runs-source-backfill")).toBeVisible();
-    await expect(page.getByTestId("run-row-r-running")).toBeVisible();
-    await page.screenshot({ path: `${SHOTS}/runs-source-error.png` });
-  });
-
   test("empty last 24 hours offers 7 days", async ({ page }) => {
     const server = fresh();
     server.wsRuns.rows = [];

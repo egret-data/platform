@@ -66,7 +66,12 @@ export class FakeWorkspaceRuns {
     const statuses = query.getAll("status");
     const projects = query.getAll("project");
     const since = query.get("since");
-    const sources = this.sources.map((x) => (x.source === "ci" && !perms.includes("dbt:cr:read") ? { ...x, status: "forbidden" as const } : x));
+    const mayCi = perms.includes("dbt:cr:read");
+    const firstPage = !query.get("cursor");
+    // Like ws_runs.rs: `sources` names CI only when CI rows were asked for, left out for lack of dbt:cr:read, or counted as `hidden` (first page, no kind=ci).
+    const hasHidden = firstPage && !wantKinds.includes("ci");
+    const ciListed = kinds.includes("ci") || hasHidden;
+    const sources = this.sources.filter((x) => x.source !== "ci" || ciListed).map((x) => (x.source === "ci" && !mayCi ? { ...x, status: "forbidden" as const } : x));
     let items = this.rows.filter((r) => wantKinds.includes(r.kind) && (r.kind !== "ci" || perms.includes("dbt:cr:read")));
     const envs = query.getAll("env");
     if (envs.length) items = items.filter((r) => !!r.env && envs.includes(r.env.name));
@@ -83,6 +88,6 @@ export class FakeWorkspaceRuns {
     const start = Number(query.get("cursor") ?? 0);
     const page = items.slice(start, start + limit);
     const next = start + limit < items.length ? String(start + limit) : null;
-    return { status: 200, body: { items: page, next_cursor: next, sources, hidden: start === 0 && !wantKinds.includes("ci") ? { ci: this.hiddenCi } : null } };
+    return { status: 200, body: { items: page, next_cursor: next, sources, hidden: hasHidden ? { ci: mayCi ? this.hiddenCi : null } : null } };
   }
 }
