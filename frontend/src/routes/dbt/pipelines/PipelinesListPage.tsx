@@ -13,11 +13,11 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { dbtListPipelines, dbtPausePipeline, dbtResumePipeline, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { dbtGetPipeline, dbtListEnvironments, dbtListPipelines, dbtPausePipeline, dbtResumePipeline, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineListItem, DbtPipelineStatus } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
-import { PARTITION_CLASS, PARTITION_LABEL } from "./pipelineModel";
+import { PARTITION_CLASS, PARTITION_LABEL, envOfKind } from "./pipelineModel";
 
 const ALL = "all";
 const STATUS: Record<DbtPipelineStatus, { label: string; tone: StatusTone }> = {
@@ -45,10 +45,30 @@ export default function PipelinesListPage() {
   const can = useWorkspacePermission();
   const qc = useQueryClient();
   const [rowError, setRowError] = useState<{ key: string; text: string } | null>(null);
+  /** The id of this project's environment of the chosen kind; undefined when the reader cannot list environments. */
+  const envIdOf = async (projectId: string): Promise<string | undefined> => {
+    const envs = await qc.fetchQuery({
+      queryKey: ["dbt", ws, "pipelines", projectId, "environments"],
+      staleTime: 60_000,
+      retry: false,
+      queryFn: async () => {
+        const r = await dbtListEnvironments(ws, projectId).catch(() => null);
+        return r?.status === 200 ? r.data : [];
+      },
+    });
+    return envOfKind(envs, env)?.id;
+  };
   const pause = useMutation({
     mutationFn: async (v: { projectId: string; name: string; paused: boolean }) => {
       const fn = v.paused ? dbtResumePipeline : dbtPausePipeline;
-      const r = await fn(ws, v.projectId, env, v.name, {});
+      // Without the right to list environments, the pipeline's own detail (dbt:read) names its environments.
+      let envId = await envIdOf(v.projectId);
+      if (!envId) {
+        const d = await dbtGetPipeline(ws, v.projectId, v.name).catch(() => null);
+        envId = d?.status === 200 ? envOfKind(d.data.envs.map((e) => e.env), env)?.id : undefined;
+      }
+      if (!envId) throw new ApiError(409, "Could not find this environment.");
+      const r = await fn(ws, v.projectId, envId, v.name, {});
       if (r.status !== 200) throw new ApiError(r.status, "Could not change the schedule.");
     },
     onMutate: () => setRowError(null),
@@ -65,7 +85,10 @@ export default function PipelinesListPage() {
       queryKey: ["dbt", ws, "pipelines", p.id, "list", env],
       retry: false,
       queryFn: async () => {
-        const r = await dbtListPipelines(ws, p.id, { env, limit: 100 });
+        // `env` is an environment id. Without the permission to list environments, production still works (the server's default).
+        const id = await envIdOf(p.id);
+        if (!id && env === "staging") throw new ApiError(403, "Could not find the staging environment.");
+        const r = await dbtListPipelines(ws, p.id, { ...(id ? { env: id } : {}), limit: 100 });
         if (r.status !== 200) throw new ApiError(r.status, "Could not load pipelines.");
         return r.data;
       },

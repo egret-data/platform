@@ -19,10 +19,17 @@ const MODELS = [
   { unique_id: "model.shop.fct_revenue", name: "fct_revenue" },
   { unique_id: "model.shop.mart_daily_sales", name: "mart_daily_sales" },
 ];
+/** Environment ids are UUIDs, as on the server: the pipeline routes parse `env` as one and answer 400 `invalid env` otherwise (F-02, #1145). */
+export const PROD_ENV_ID = "2b6f0c1e-7d3a-4c58-9a41-5e0d8f7a1b01";
+export const STG_ENV_ID = "9c4e1a7b-3f20-4d6e-8b15-0a6c2d9e4f02";
 const ENVS = {
-  production: { id: "env-prod", name: "prod", deployment_type: "production" },
-  staging: { id: "env-stg", name: "stg", deployment_type: "staging" },
+  production: { id: PROD_ENV_ID, name: "prod", deployment_type: "production" },
+  staging: { id: STG_ENV_ID, name: "stg", deployment_type: "staging" },
 } as const;
+export const PIPELINE_ENVS = Object.values(ENVS);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const kindOf = (id: string | null): "production" | "staging" | null => (id === STG_ENV_ID ? "staging" : id === PROD_ENV_ID ? "production" : null);
+const badEnv = (): PReply => err(400, "bad_request", "invalid env");
 
 type PStatus = "ready" | "running" | "queued" | "failed" | "missing" | "waiting_asset";
 type BStatus = "awaiting_approval" | "queued" | "running" | "paused" | "succeeded" | "partially_failed" | "failed" | "cancelled" | "rejected";
@@ -92,11 +99,20 @@ export class FakeBackfills {
 
   handle(method: string, rel: string, query: URLSearchParams, b: Record<string, any>, perms: string[]): PReply | null {
     const need = (p: string): PReply | null => (perms.includes(p) ? null : err(403, "forbidden", `You need the ${p} permission.`));
-    if (rel === "/pipelines" && method === "GET") return need("dbt:read") ?? { status: 200, body: this.list(query.get("env") ?? "production") };
+    if (rel === "/pipelines" && method === "GET") {
+      const d = need("dbt:read");
+      if (d) return d;
+      const e = query.get("env");
+      if (e !== null && !UUID.test(e)) return badEnv();
+      return { status: 200, body: this.list(kindOf(e) ?? "production") };
+    }
     const part = /^\/pipelines\/([^/]+)\/partitions$/.exec(rel);
     if (part && method === "GET") {
       const d = need("dbt:run:read");
       if (d) return d;
+      const pe = query.get("env");
+      if (pe === null) return err(400, "bad_request", "env is required");
+      if (!UUID.test(pe)) return badEnv();
       if (part[1] !== PIPELINE) return err(404, "pipeline_not_found", "No such pipeline.");
       const to = query.get("to") ?? TODAY;
       const from = query.get("from") ?? keyOf(day(to) - 13 * DAY);
@@ -104,12 +120,13 @@ export class FakeBackfills {
       return { status: 200, body: { items: range(from, to).map((k) => this.cell(k)), range: { from, to }, pipeline: { name: PIPELINE, partition: { kind: "daily", timezone: "Asia/Ho_Chi_Minh", start: START } } } };
     }
     const run = /^\/environments\/([^/]+)\/pipelines\/([^/]+)\/runs$/.exec(rel);
-    if (run && method === "POST") return this.runNow(run[1], run[2], b, perms);
+    if (run && method === "POST") return !UUID.test(run[1]) ? badEnv() : this.runNow(run[1], run[2], b, perms);
     const pf = /^\/environments\/([^/]+)\/pipelines\/([^/]+)\/(pause|resume)$/.exec(rel);
     if (pf && method === "POST") {
+      if (!UUID.test(pf[1])) return badEnv();
       const d = need("pipeline:manage");
       if (d) return d;
-      this.paused[pf[1]] = pf[3] === "pause";
+      this.paused[kindOf(pf[1]) ?? "production"] = pf[3] === "pause";
       return { status: 200, body: { paused: pf[3] === "pause", paused_by: { id: "u1", display_name: "You" }, paused_at: iso(0) } };
     }
     const plan = /^\/pipelines\/([^/]+)\/backfills\/plan$/.exec(rel);
@@ -170,7 +187,8 @@ export class FakeBackfills {
     }], next_cursor: null, summary: { failing: this.paused[env] ? 0 : 1, running: 0, paused: this.paused[env] ? 1 : 0, missing_partitions_7d: range(keyOf(day(TODAY) - 6 * DAY), TODAY).filter((k) => this.cell(k).status === "missing").length, backfills_running: this.backfills.filter((x) => x.status === "running").length } };
   }
 
-  private runNow(env: string, name: string, b: Record<string, any>, perms: string[]): PReply {
+  private runNow(envId: string, name: string, b: Record<string, any>, perms: string[]): PReply {
+    const env = kindOf(envId) ?? "production";
     if (!perms.includes("pipeline:manage")) return err(403, "forbidden", "You need the pipeline:manage permission.");
     if (name !== PIPELINE && name !== "events_hourly") return err(404, "pipeline_not_found", "No such pipeline.");
     const partitioned = name === PIPELINE;
@@ -182,7 +200,7 @@ export class FakeBackfills {
     if (partitioned && this.states.get(b.partition) === "running") return err(409, "partition_running", "That partition is already running.", { run_id: "r-running" });
     const id = `run-now-${this.nextRun++}`;
     const dto = {
-      id, job_id: null, kind: "pipeline", pipeline: name, partition: b.partition ?? null, environment_id: ENVS[env as "production"]?.id ?? "env-prod", env: ENVS[env as "production"] ?? ENVS.production,
+      id, job_id: null, kind: "pipeline", pipeline: name, partition: b.partition ?? null, environment_id: ENVS[env].id, env: ENVS[env],
       status: "queued", git_sha: "9f3c2a1d0e", release_id: "rel-12", triggered_by: { kind: "user" }, trigger: { kind: "user", user: { id: "u1", display_name: "You" } },
       queued_at: new Date(FIXED_NOW).toISOString(), started_at: null, finished_at: null, error: null, overlap_skipped: false, steps: [], artifacts: [], waiting: null,
       inputs: { vars: b.vars ?? {}, full_refresh: !!b.full_refresh, partition: b.partition ?? null }, models: null, run_as: "svc_dbt_shop", failed: null, failing_since: null, rerun: null, retry_of: null, backfill_id: null,
@@ -193,13 +211,15 @@ export class FakeBackfills {
   }
 
   private plan(name: string, b: Record<string, any>, perms: string[]): PReply {
+    if (!UUID.test(String(b.env ?? ""))) return badEnv();
+    const kind = kindOf(b.env);
     if (!perms.includes("pipeline:backfill")) return err(403, "forbidden", "You need the pipeline:backfill permission.");
     if (name !== PIPELINE) return err(422, "partition_not_supported", "This pipeline has no partitions.");
     if (day(b.to) < day(b.from)) return err(400, "validation", "The end day is before the start day.");
     if ((day(b.to) - day(b.from)) / DAY >= 366) return err(422, "range_too_large", "A backfill covers at most 366 days.");
     if (b.from < START) return err(422, "partition_invalid", `The pipeline starts on ${START}.`);
     if (this.selectorBroken || b.select_override === "tag:nothing") return err(422, "selector_invalid", "That selector matches no models in release #12.");
-    const prod = b.env === "production";
+    const prod = kind === "production";
     const keys = range(b.from, b.to);
     const parts = keys.map((key) => {
       const st = this.cell(key).status;
@@ -225,15 +245,17 @@ export class FakeBackfills {
   }
 
   private create(name: string, b: Record<string, any>, perms: string[]): PReply {
+    if (!UUID.test(String(b.env ?? ""))) return badEnv();
+    const kind = kindOf(b.env);
     if (!perms.includes("pipeline:backfill")) return err(403, "forbidden", "You need the pipeline:backfill permission.");
     if (b.plan_token !== this.token) return err(422, "plan_token_invalid", "This preview is not valid. Preview again.");
     if (this.stale) return err(409, "plan_stale", "The partitions changed since the preview. Preview again.");
-    if (b.env === "production" && b.confirm !== name) return err(422, "confirmation_required", "Type the pipeline name to confirm.");
-    if (this.backfills.some((x) => ["queued", "running", "paused", "awaiting_approval"].includes(x.status) && x.env.deployment_type === b.env && !(b.to < x.range.from || b.from > x.range.to))) return err(409, "backfill_overlap", "A backfill of this pipeline already covers part of that range.");
+    if (kind === "production" && b.confirm !== name) return err(422, "confirmation_required", "Type the pipeline name to confirm.");
+    if (this.backfills.some((x) => ["queued", "running", "paused", "awaiting_approval"].includes(x.status) && x.env.deployment_type === kind && !(b.to < x.range.from || b.from > x.range.to))) return err(409, "backfill_overlap", "A backfill of this pipeline already covers part of that range.");
     const p = this.plan(name, { ...b, max_parallel: b.max_parallel }, perms);
     const todo = (p.body as any).partitions as { key: string; action: string }[];
     if (!todo.some((t) => t.action === "build")) return err(422, "nothing_to_build", "Every partition of the range is skipped or blocked.");
-    const prod = b.env === "production";
+    const prod = kind === "production";
     const parts: BPart[] = todo.map((t) => ({ key: t.key, status: t.action === "build" ? "queued" : t.action === "skip" ? "skipped" : "blocked", run_id: null, started_at: null, finished_at: null, duration_s: null, error_short: null }));
     const needs = (p.body as any).needs_approval;
     const x = this.make({ id: `bf-${100 + this.nextBackfill++}`, env: prod ? "production" : "staging", from: b.from, to: b.to, mode: b.mode, status: needs ? "awaiting_approval" : "queued", partitions: parts, maxParallel: b.max_parallel ?? 1, by: "You", select: b.select_override, full: b.full_refresh });

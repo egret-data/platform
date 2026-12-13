@@ -13,7 +13,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { FIXED_NOW } from "./fakeWorkspaceRuns";
-import { TODAY } from "./fakeBackfills";
+import { PROD_ENV_ID, TODAY } from "./fakeBackfills";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -76,7 +76,7 @@ describe("Backfill wizard", () => {
     expect(sum.textContent).toContain("about 21 min at 1 at a time");
     expect(within(screen.getByTestId("plan-grid")).getByTestId("cell-2026-12-02").getAttribute("data-status")).toBe("Blocked, input not ready");
     expect(screen.getByTestId("blocked-2026-12-02").textContent).toContain("raw_orders for 2026-12-02 is not ready");
-    expect(posts("/backfills/plan")[0].body).toMatchObject({ env: "production", from: "2026-12-02", to: TODAY, mode: "missing", max_parallel: 1 });
+    expect(posts("/backfills/plan")[0].body).toMatchObject({ env: PROD_ENV_ID, from: "2026-12-02", to: TODAY, mode: "missing", max_parallel: 1 });
     const skipped = screen.getAllByTestId(/^skipped-/).map((e) => e.textContent);
     expect(skipped.every((t) => t?.includes("skipped: already built on this release."))).toBe(true);
     expect(skipped.join(" ")).toContain("2026-12-03");
@@ -157,7 +157,7 @@ describe("Backfill wizard", () => {
     expect(run.textContent).toBe("Request backfill");
     await user().click(run);
     await waitFor(() => expect(screen.getByTestId("where").textContent).toMatch(/\/backfills\/.+\/bf-101$/), LONG);
-    expect(posts("/backfills")[1].body).toMatchObject({ env: "production", confirm: "daily_sales" });
+    expect(posts("/backfills")[1].body).toMatchObject({ env: PROD_ENV_ID, confirm: "daily_sales" });
     expect(await screen.findByTestId("approval-note", undefined, LONG)).toBeTruthy();
   });
 

@@ -174,9 +174,7 @@ describe("Runs list links and environment filter", () => {
   });
 
   it("filters by environment name when one project is in view", async () => {
-    setup("runs", [...READ, "dbt:environment:read"], (s) => {
-      s.environments.push({ id: "env-prod", project_id: PROJECT, name: "prod", kind: "deployment", deployment_type: "production", git_ref: null, target_catalog: "a", target_schema: "m", dbt_version: "1.9.4", env_vars: {}, run_as: null, job_count: 0, state: null, created_by: "u1", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" });
-    });
+    setup("runs", [...READ, "dbt:environment:read"]); // seedPipelineRuns() brings prod and stg
     await screen.findByTestId("run-row-r-waiting", undefined, LONG);
     await userEvent.click(await screen.findByRole("combobox", { name: "Environment" }, LONG));
     await userEvent.click(await screen.findByRole("option", { name: "prod" }));

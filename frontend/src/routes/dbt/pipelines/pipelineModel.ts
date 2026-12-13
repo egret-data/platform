@@ -40,7 +40,11 @@ export const canPause = (s: DbtBackfillStatus) => s === "queued" || s === "runni
 export const canCancel = (s: DbtBackfillStatus) => isLiveBackfill(s);
 
 export const prodEnv = (deploymentType: string | undefined) => deploymentType === "production";
-export const envKey = (e: { deployment_type: string }) => (e.deployment_type === "production" ? "production" : "staging");
+/** The id the pipeline API takes as `env` (a UUID, never the name). */
+export const envKey = (e: { id: string }) => e.id;
+/** The environment of a project that a Production / Staging toggle means; undefined when the reader cannot list environments. */
+export const envOfKind = <T extends { deployment_type: string }>(envs: readonly T[], kind: "production" | "staging"): T | undefined =>
+  envs.find((e) => e.deployment_type === kind);
 
 export const MAX_RANGE_DAYS = 366;
 export const DAY_MS = 86_400_000;

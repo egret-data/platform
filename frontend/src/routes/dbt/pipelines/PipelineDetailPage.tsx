@@ -64,14 +64,14 @@ export default function PipelineDetailPage() {
   const envs = detail?.envs ?? [];
   const envParam = params.get("env");
   const current = envs.find((e) => e.env.name === envParam) ?? envs.find((e) => e.env.deployment_type === "production") ?? envs[0];
-  const envId = current ? envKey(current.env) : "production";
+  const envId = current ? envKey(current.env) : "";
   const tz = detail?.spec.partition?.timezone ?? "UTC";
   const today = todayIn(tz);
   const partitioned = !!detail?.spec.partition;
 
   const gridQ = useQuery({
     queryKey: ["dbt", ws, "pipelines", projectId, name, "partitions", envId, today],
-    enabled: !!detail && partitioned,
+    enabled: !!detail && partitioned && !!envId,
     retry: false,
     refetchInterval: (q) => (q.state.data?.some((c) => c.status === "running" || c.status === "queued") ? 5000 : false),
     queryFn: async () => {
