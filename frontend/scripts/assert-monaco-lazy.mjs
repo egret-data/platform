@@ -29,7 +29,7 @@
  * upgrade renames them, this fails loudly instead of going quiet.
  *
  * MONACO-YAML (W7a Task 4, spec §5.2, FE-ROUTE-2). The flow editor's YAML language service is
- * lazier still than Monaco: `components/workflows/editor/monacoYaml.ts` is reached only through an
+ * lazier still than Monaco: `lib/monacoYaml.ts` is reached only through an
  * `import()` in `CodeTab.tsx`, after Monaco has loaded, and its worker is a separate file that
  * `src/lib/monaco.ts` constructs only for the label `yaml`. So both are checked against TWO chunks:
  * the entry, and the Workflows area's chunk (found by a literal of `CodeTab.tsx`), which the flow
@@ -77,7 +77,7 @@ for (const marker of MARKERS) {
 
 /** `[what, marker]`: `monaco-yaml` and its worker. */
 const YAML_MARKERS = [
-  ["monaco-yaml (src/components/workflows/editor/monacoYaml.ts)", "monaco-yaml/yaml.worker"],
+  ["monaco-yaml (src/lib/monacoYaml.ts)", "monaco-yaml/yaml.worker"],
   ["monaco-yaml's worker (monaco-yaml/yaml.worker?worker in src/lib/monaco.ts)", "Matches multiple schemas when only one must validate."],
 ];
 /** `VALIDATE_OWNER` in `CodeTab.tsx`: marks the chunk the Workflows area loads. */
@@ -94,7 +94,7 @@ for (const [what, marker] of YAML_MARKERS) {
   if (entrySource.includes(marker)) {
     console.error(
       `✗ ${what} is in the entry chunk (${entry}).\n` +
-        `  Look for a static import of "monaco-yaml" or of components/workflows/editor/monacoYaml.ts.`,
+        `  Look for a static import of "monaco-yaml" or of lib/monacoYaml.ts.`,
     );
     failed = true;
   }

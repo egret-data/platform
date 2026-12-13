@@ -14,7 +14,7 @@ import { useMe } from "@/api/hooks";
 import { apiFetch } from "@/api/client";
 import { getDbtGetRunQueryKey, getDbtRunArtifactUrl, useDbtCancelRun, useDbtGetRun, useDbtListJobs } from "@/api/generated/dbt/dbt";
 import type { DbtRunDto, DbtRunStepDto } from "@/api/generated/model";
-import { formatBytes } from "@/components/workflows/executions/files/fileModel";
+import { formatBytes } from "@/lib/formatBytes";
 import { LogLines } from "@/components/dbt/studio/LogViewer";
 import { useRunStepLogs } from "@/components/dbt/studio/useInvocationLogs";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";

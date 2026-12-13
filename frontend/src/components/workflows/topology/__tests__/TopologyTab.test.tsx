@@ -20,7 +20,7 @@ vi.mock("@/api/generated/workflow/workflow", async (importOriginal) => ({
   workflowGetFlowGraph: (...a: unknown[]) => saved(...a),
 }));
 vi.mock("@/components/monaco/MonacoEditor", () => import("@/routes/workflows/__tests__/monacoStub"));
-vi.mock("@/components/workflows/editor/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
+vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 
 const LOG = "io.kestra.plugin.core.log.Log";
 const SUBFLOW = "io.kestra.plugin.core.flow.Subflow";

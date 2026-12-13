@@ -17,7 +17,7 @@ beforeEach(() => {
 });
 
 /** A fresh module per test: the instance is module state, as in the app. */
-const load = () => import("@/components/workflows/editor/monacoYaml");
+const load = () => import("@/lib/monacoYaml");
 
 describe("configureFlowYaml", () => {
   it("configures monaco-yaml once, for the flow models, with the served schema", async () => {
@@ -95,7 +95,7 @@ describe("the versions the worker adapter and the Vite alias were written for", 
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const installed = (pkg: string) =>
-      (JSON.parse(readFileSync(resolve(__dirname, `../../../../../node_modules/${pkg}/package.json`), "utf8")) as { version: string }).version;
+      (JSON.parse(readFileSync(resolve(__dirname, `../../../node_modules/${pkg}/package.json`), "utf8")) as { version: string }).version;
     const expected = {
       "monaco-editor": "0.56.0",
       "@monaco-editor/react": "4.7.0",
@@ -107,8 +107,16 @@ describe("the versions the worker adapter and the Vite alias were written for", 
       actual,
       "A Monaco package changed version. Re-check in a browser that the flow editor's YAML worker starts " +
         "(completion after `type: `, no \"Missing requestHandler\" in the console): the createWebWorker " +
-        "adapter in components/workflows/editor/monacoYaml.ts and the editor.worker alias in vite.config.ts " +
+        "adapter in lib/monacoYaml.ts and the editor.worker alias in vite.config.ts " +
         "were written for these versions. Then update this list.",
     ).toEqual(expected);
+  });
+});
+
+describe("FLOW_MODEL_GLOB", () => {
+  it("is the flow editor's glob", async () => {
+    const { FLOW_MODEL_GLOB } = await load();
+    const flow = await import("@/components/workflows/editor/flowModel");
+    expect(FLOW_MODEL_GLOB).toBe(flow.FLOW_MODEL_GLOB);
   });
 });

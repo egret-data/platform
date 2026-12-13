@@ -3,7 +3,6 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FileRow } from "@/components/workflows/executions/files/FileRow";
-import { formatBytes } from "@/components/workflows/executions/files/fileModel";
 import { EXEC, FileServer, uri, WS } from "./fileServer";
 
 /**
@@ -23,16 +22,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("formatBytes", () => {
-  it("writes bytes, then binary units with one decimal", () => {
-    expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(1023)).toBe("1023 B");
-    expect(formatBytes(1024)).toBe("1.0 KiB");
-    expect(formatBytes(1536)).toBe("1.5 KiB");
-    expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MiB");
-    expect(formatBytes(3 * 1024 ** 3)).toBe("3.0 GiB");
-  });
-});
 
 describe("FileRow", () => {
   it("shows the name, the size read from file/metas, Preview, and Download as a link to the file route", async () => {

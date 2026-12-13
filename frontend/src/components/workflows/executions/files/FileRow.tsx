@@ -4,7 +4,8 @@ import { useWorkflowExecutionFileMetas } from "@/api/generated/workflow/workflow
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DownloadLink, FilePreviewDrawer } from "@/components/workflows/executions/files/FilePreviewDrawer";
-import { fileName, formatBytes, isNotFound, NO_LONGER_AVAILABLE } from "@/components/workflows/executions/files/fileModel";
+import { formatBytes } from "@/lib/formatBytes";
+import { fileName, isNotFound, NO_LONGER_AVAILABLE } from "@/components/workflows/executions/files/fileModel";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
 /**

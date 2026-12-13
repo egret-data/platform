@@ -68,5 +68,5 @@ export function setupDbtMonaco(monaco: Monaco): void {
   });
   registerDbtAssist(monaco);
   // The YAML language service is its own chunk: loaded now, used when a .yml opens.
-  void import("@/components/workflows/editor/monacoYaml").then((m) => m.ensureYaml(monaco));
+  void import("@/lib/monacoYaml").then((m) => m.ensureYaml(monaco));
 }

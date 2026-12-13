@@ -155,7 +155,7 @@ vi.mock("@/components/monaco/MonacoEditor", () => ({
 }));
 
 const configureFlowYaml = vi.fn();
-vi.mock("@/components/workflows/editor/monacoYaml", () => ({
+vi.mock("@/lib/monacoYaml", () => ({
   configureFlowYaml: (...a: unknown[]) => configureFlowYaml(...a),
 }));
 
