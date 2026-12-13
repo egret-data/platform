@@ -43,6 +43,7 @@ sha2.workspace = true
 hmac = "0.12"
 reqwest.workspace = true
 bytes.workspace = true
+mysql_async.workspace = true
 croner.workspace = true
 chrono-tz.workspace = true
 egret-config.workspace = true

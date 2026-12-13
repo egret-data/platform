@@ -4237,7 +4237,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // jobs, as the environment's run-as account. Without an executor there is nothing to build
     // with, and a deployment of a WAP environment waits in `granting`.
     let wap = dbt_exec.clone().map(|exec| egret_dbt::WapWiring {
-        sql: std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
+        sql: std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
             dbt_tokens.clone(),
         )),
@@ -4316,7 +4316,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
         release_hook: Default::default(),
-        engine_sql: Some(std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
+        engine_sql: Some(std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
             dbt_tokens_ci.clone(),
         ))),
@@ -4375,7 +4375,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     std::time::Duration::from_secs(30 * 60),
                 )
                 .with_engine_sql(std::sync::Arc::new(
-                    egret_dbt::TrinoEngineSql::new(
+                    egret_dbt::AdaptiveEngineSql::new(
                         egret_dbt::EngineDirectory::new(db.clone()),
                         dbt_tokens_ci.clone(),
                     ),
@@ -4384,7 +4384,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             let _ = d.release_hook.set(runner.clone());
             let cleaner = egret_dbt::CiCleaner::new(
                 db.clone(),
-                std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
+                std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
                     egret_dbt::EngineDirectory::new(db.clone()),
                     dbt_tokens_ci,
                 )),

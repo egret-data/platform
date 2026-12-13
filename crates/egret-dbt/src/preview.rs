@@ -427,15 +427,16 @@ pub async fn preview(
         audit(true);
         return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
     }
-    // The engine can be edited after the project was made: Trino SQL only goes to Trino.
+    // The engine can be edited after the project was made: SQL only goes to an engine with an executor.
     if let Err(why) =
-        crate::engine_sql::require_runnable_engine(st.ci.pool(), ws, p.engine_database_id).await
+        crate::engine_sql::require_supported_engine(st.ci.pool(), ws, p.engine_database_id).await
     {
         return Err(egret_core::Error::InvalidInput(why).into());
     }
+    let dialect = sql.dialect(ws, p.engine_database_id).await;
     let q = format!(
-        "SELECT * FROM \"{catalog}\".\"{schema}\".\"{}\" LIMIT {}",
-        req.model,
+        "SELECT * FROM {} LIMIT {}",
+        dialect.table(&catalog, &schema, &req.model),
         limit + 1
     );
     let out = run_select(

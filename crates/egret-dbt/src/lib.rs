@@ -29,6 +29,7 @@ mod deploy_store;
 mod deploy_validate;
 mod engine;
 mod engine_sql;
+mod engine_sql_starrocks;
 mod env_access;
 pub mod freshness;
 mod freshness_ops;
@@ -107,7 +108,11 @@ pub use ci_guard::{
     CiSchemaRequest, RangerCiGuard,
 };
 pub use ci_status::StatusOutbox;
-pub use engine_sql::{engine_gate, require_runnable_engine, EngineSql, Selected, TrinoEngineSql};
+pub use engine_sql::{
+    engine_gate, require_runnable_engine, require_supported_engine, EngineSql, Selected,
+    TrinoEngineSql,
+};
+pub use engine_sql_starrocks::{AdaptiveEngineSql, StarRocksEngineSql};
 pub use wap_adopt::{
     adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
 };

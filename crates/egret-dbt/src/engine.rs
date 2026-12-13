@@ -135,6 +135,20 @@ impl EngineDirectory {
         &self.db.pool
     }
 
+    /// Which adapter the project's engine needs. A database of another workspace answers "not found".
+    pub async fn adapter(&self, workspace: Uuid, database: Uuid) -> Result<Adapter> {
+        let kind: Option<String> = sqlx::query_scalar(
+            "SELECT engine FROM query.databases WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(database)
+        .bind(workspace)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(|e| Error::Internal(e.into()))?;
+        kind.map(|k| Adapter::of(&k))
+            .ok_or_else(|| Error::NotFound("the project's engine was not found".into()))
+    }
+
     /// The `engine` object the session server expects. `workspace` scopes the lookup: a database
     /// of another workspace answers "not found".
     pub async fn profile(

@@ -141,9 +141,9 @@ impl CiCleaner {
         let (Some(catalog), Some(run_as)) = (t.catalog.clone(), t.run_as.clone()) else {
             return self.fail(&t, "the CI environment is gone").await;
         };
-        // Only Trino has an executor; the connection's engine can be edited after the project
+        // Only Trino and StarRocks have an executor; the connection's engine can be edited after the project
         // was made, so it is read here and never assumed.
-        if let Err(why) = crate::engine_sql::require_runnable_engine(
+        if let Err(why) = crate::engine_sql::require_supported_engine(
             &self.db.pool,
             t.workspace_id,
             t.engine_database_id,

@@ -24,6 +24,7 @@ use crate::engine_sql::EngineSql;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Trino,
+    /// Chosen from the project's engine kind (`query.databases.engine`).
     StarRocks,
 }
 
@@ -39,16 +40,10 @@ impl Dialect {
     }
 
     /// The dialect the CI runner can actually run against the project's engine, or why not.
-    /// Only Trino has an executor (`TrinoEngineSql`); StarRocks SQL must never go over the Trino
-    /// protocol, so a StarRocks project is refused here, before any statement is sent.
+    /// Trino and StarRocks each have an executor (`AdaptiveEngineSql` picks it from the same
+    /// engine kind); any other engine is refused here, before any statement is sent.
     pub fn runnable(kind: &str) -> Result<Self, &'static str> {
-        match Self::from_engine(kind) {
-            Some(Dialect::Trino) => Ok(Dialect::Trino),
-            Some(Dialect::StarRocks) => {
-                Err("data diff is not available for StarRocks projects yet")
-            }
-            None => Err("the engine of this project has no data diff"),
-        }
+        Self::from_engine(kind).ok_or("the engine of this project has no data diff")
     }
 }
 
@@ -236,7 +231,8 @@ impl Dialect {
         }
     }
 
-    fn table(self, catalog: &str, schema: &str, table: &str) -> String {
+    /// `<catalog>.<schema>.<table>`, each part quoted the way the engine wants.
+    pub fn table(self, catalog: &str, schema: &str, table: &str) -> String {
         format!("{}.{}.{}", self.q(catalog), self.q(schema), self.q(table))
     }
 
@@ -1157,12 +1153,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_trino_project_can_run_a_data_diff_for_now() {
+    fn only_trino_and_starrocks_projects_can_run_a_data_diff() {
         assert_eq!(Dialect::runnable("trino"), Ok(Dialect::Trino));
-        assert_eq!(
-            Dialect::runnable("starrocks"),
-            Err("data diff is not available for StarRocks projects yet")
-        );
+        assert_eq!(Dialect::runnable("starrocks"), Ok(Dialect::StarRocks));
         assert_eq!(
             Dialect::runnable("postgres"),
             Err("the engine of this project has no data diff")

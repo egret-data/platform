@@ -1,0 +1,728 @@
+//! StarRocks side of [`EngineSql`] (G7b): the statements egret itself sends for CI schema drop,
+//! data diff, model preview and WAP housekeeping, over the MySQL protocol.
+//!
+//! The identity is the one of G7a: a short-lived JWT of the run-as service account
+//! (`mint_service`, lifetime = this call's time limit) presented through the vendored
+//! `mysql_async` OpenID client plugin. The login is always TLS: the token is sent as a cleartext
+//! "password", so a connection that could not be encrypted is never opened.
+//!
+//! What differs from Trino: a catalog is selected with `SET CATALOG`, a schema is a *database*,
+//! and an external (Iceberg) database cannot be dropped while it still has tables, so a CI schema
+//! is emptied table by table (views and materialized views by their own statement) and then
+//! dropped. Only a schema egret names (`ci_<project8>_<n>`, `<schema>__r<n>`) is ever touched.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use mysql_async::consts::ColumnType;
+use mysql_async::prelude::Queryable;
+use mysql_async::{Opts, OptsBuilder, PathOrBuf, SslOpts, Value as My};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::ci_guard::{is_ci_schema_name, is_wap_schema_name};
+use crate::data_diff::Dialect;
+use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory, EngineIdentity};
+use crate::engine_sql::{plain, EngineSql, Selected, TrinoEngineSql};
+use crate::wap_adopt::{WapSql, WapTarget};
+
+/// The internal catalog: `DROP … FORCE` is only spelled there.
+const INTERNAL_CATALOG: &str = "default_catalog";
+
+/// `` `name` `` with backticks doubled.
+pub(crate) fn bt(ident: &str) -> String {
+    format!("`{}`", ident.replace('`', "``"))
+}
+
+/// The statements that remove `schema` from `catalog`, given what it holds as
+/// `(table_name, table_type)` as `information_schema.tables` reports it. Names come from the
+/// engine, so each is quoted; the schema and catalog are checked by the caller.
+pub(crate) fn drop_schema_statements(
+    catalog: &str,
+    schema: &str,
+    tables: &[(String, String)],
+) -> Vec<String> {
+    let force = if catalog == INTERNAL_CATALOG {
+        " FORCE"
+    } else {
+        ""
+    };
+    let mut out: Vec<String> = tables
+        .iter()
+        .map(|(name, kind)| {
+            let full = format!("{}.{}.{}", bt(catalog), bt(schema), bt(name));
+            match kind.to_ascii_uppercase().as_str() {
+                "VIEW" => format!("DROP VIEW IF EXISTS {full}"),
+                "MATERIALIZED VIEW" => format!("DROP MATERIALIZED VIEW IF EXISTS {full}"),
+                _ => format!("DROP TABLE IF EXISTS {full}{force}"),
+            }
+        })
+        .collect();
+    out.push(format!(
+        "DROP DATABASE IF EXISTS {}.{}{force}",
+        bt(catalog),
+        bt(schema)
+    ));
+    out
+}
+
+/// Connection options from the `engine` object of [`EngineDirectory::profile`]. TLS is always on:
+/// pinned to `tls_cert` when the connection registers one, system roots otherwise, and no
+/// verification only when the registered connection says `verify: false`.
+pub(crate) fn opts_from_profile(p: &Value) -> Result<Opts, String> {
+    let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("");
+    let (host, user, token) = (s("host"), s("user"), s("token"));
+    let port = p.get("port").and_then(Value::as_u64).unwrap_or(0);
+    if host.is_empty() || user.is_empty() || token.is_empty() || !(1..=65535).contains(&port) {
+        return Err("the StarRocks connection is incomplete".into());
+    }
+    let mut ssl = SslOpts::default();
+    if let Some(pem) = p.get("tls_cert").and_then(Value::as_str) {
+        ssl = ssl
+            .with_root_certs(vec![PathOrBuf::from(pem.as_bytes().to_vec())])
+            // The pinned FE certificate is the trust root; the in-cluster name rarely matches it.
+            .with_danger_skip_domain_validation(true);
+    }
+    if p.get("verify").and_then(Value::as_bool) == Some(false) {
+        ssl = ssl.with_danger_accept_invalid_certs(true);
+    }
+    Ok(OptsBuilder::default()
+        .ip_or_hostname(host.to_string())
+        .tcp_port(port as u16)
+        .user(Some(user.to_string()))
+        .pass(Some(token.to_string()))
+        .enable_cleartext_plugin(true)
+        .prefer_socket(false)
+        .ssl_opts(Some(ssl))
+        // Both set, so the driver does not run its own `SELECT @@max_allowed_packet,@@wait_timeout`.
+        .max_allowed_packet(Some(64 * 1024 * 1024))
+        .wait_timeout(Some(600))
+        .into())
+}
+
+fn cell(v: My, ty: ColumnType) -> Value {
+    use ColumnType::*;
+    match v {
+        My::NULL => Value::Null,
+        My::Bytes(b) => {
+            let t = String::from_utf8_lossy(&b).into_owned();
+            match ty {
+                MYSQL_TYPE_TINY | MYSQL_TYPE_SHORT | MYSQL_TYPE_LONG | MYSQL_TYPE_INT24
+                | MYSQL_TYPE_LONGLONG | MYSQL_TYPE_YEAR => t
+                    .parse::<i64>()
+                    .map(Value::from)
+                    .or_else(|_| t.parse::<u64>().map(Value::from))
+                    .unwrap_or(Value::String(t)),
+                MYSQL_TYPE_FLOAT | MYSQL_TYPE_DOUBLE => t
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(Value::Number)
+                    .unwrap_or(Value::String(t)),
+                // Decimals, dates, strings, JSON: text, so no digit is lost.
+                _ => Value::String(t),
+            }
+        }
+        My::Int(i) => Value::from(i),
+        My::UInt(u) => Value::from(u),
+        My::Float(f) => serde_json::Number::from_f64(f as f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        My::Double(f) => serde_json::Number::from_f64(f)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        other => Value::String(other.as_sql(true).trim_matches('\'').to_string()),
+    }
+}
+
+fn type_name(ty: ColumnType) -> String {
+    format!("{ty:?}")
+        .trim_start_matches("MYSQL_TYPE_")
+        .to_ascii_lowercase()
+}
+
+/// The first line of an engine message, bounded, with the token removed.
+fn short(msg: &str, token: &str) -> String {
+    let m = if token.is_empty() {
+        msg.to_string()
+    } else {
+        msg.replace(token, "***")
+    };
+    m.lines().next().unwrap_or("").chars().take(300).collect()
+}
+
+/// StarRocks over its MySQL port.
+pub struct StarRocksEngineSql {
+    engines: EngineDirectory,
+    tokens: Arc<dyn DbtEngineTokens>,
+    limit: Duration,
+}
+
+impl StarRocksEngineSql {
+    pub fn new(engines: EngineDirectory, tokens: Arc<dyn DbtEngineTokens>) -> Self {
+        Self {
+            engines,
+            tokens,
+            limit: Duration::from_secs(120),
+        }
+    }
+
+    async fn identity(
+        &self,
+        t: (Uuid, Uuid),
+        catalog: &str,
+        run_as: &str,
+    ) -> Result<(Opts, EngineIdentity), String> {
+        let ident = self
+            .tokens
+            .mint_service(run_as, self.limit.as_secs())
+            .await
+            .map_err(|_| "the run-as principal cannot be used".to_string())?;
+        let p = self
+            .engines
+            .profile(t.0, t.1, catalog, "", &ident)
+            .await
+            .map_err(|_| "the engine was not found".to_string())?;
+        if p.get("adapter").and_then(Value::as_str) != Some("starrocks") {
+            return Err("the engine is not StarRocks".into());
+        }
+        Ok((opts_from_profile(&p)?, ident))
+    }
+
+    /// Runs `statements` in order on one connection with `catalog` selected, and returns the rows
+    /// of the last one (at most `max_rows`).
+    async fn run(
+        &self,
+        t: (Uuid, Uuid),
+        catalog: &str,
+        run_as: &str,
+        statements: Vec<String>,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        let (opts, ident) = self.identity(t, catalog, run_as).await?;
+        let token = ident.token.clone();
+        let work = async {
+            let mut conn = mysql_async::Conn::new(opts)
+                .await
+                .map_err(|e| format!("engine unreachable: {}", short(&e.to_string(), &token)))?;
+            let r = Self::in_session(&mut conn, catalog, statements, max_rows, &token).await;
+            let _ = conn.disconnect().await;
+            r
+        };
+        tokio::time::timeout(self.limit, work)
+            .await
+            .map_err(|_| "the engine did not finish the statement in time".to_string())?
+    }
+
+    async fn in_session(
+        conn: &mut mysql_async::Conn,
+        catalog: &str,
+        statements: Vec<String>,
+        max_rows: usize,
+        token: &str,
+    ) -> Result<Selected, String> {
+        let fail = |e: mysql_async::Error| short(&e.to_string(), token);
+        conn.query_drop(format!("SET CATALOG {}", bt(catalog)))
+            .await
+            .map_err(fail)?;
+        let mut last = Selected::default();
+        for sql in statements {
+            let mut res = conn.query_iter(sql).await.map_err(fail)?;
+            let columns: Vec<(String, String)> = res
+                .columns_ref()
+                .iter()
+                .map(|c| (c.name_str().to_string(), type_name(c.column_type())))
+                .collect();
+            let types: Vec<ColumnType> =
+                res.columns_ref().iter().map(|c| c.column_type()).collect();
+            let mut out = Selected {
+                columns,
+                ..Selected::default()
+            };
+            while let Some(row) = res.next().await.map_err(fail)? {
+                if out.rows.len() >= max_rows {
+                    // Enough: the connection is closed by the caller, which ends the statement.
+                    out.truncated = true;
+                    break;
+                }
+                out.rows.push(
+                    row.unwrap()
+                        .into_iter()
+                        .zip(types.iter())
+                        .map(|(v, ty)| cell(v, *ty))
+                        .collect(),
+                );
+            }
+            if out.truncated {
+                return Ok(out);
+            }
+            last = out;
+        }
+        Ok(last)
+    }
+
+    async fn drop_database(
+        &self,
+        t: (Uuid, Uuid),
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+    ) -> Result<(), String> {
+        let list = format!(
+            "SELECT table_name, table_type FROM information_schema.tables \
+             WHERE table_schema = '{schema}'"
+        );
+        let held = self
+            .run(t, catalog, run_as, vec![list], 100_000)
+            .await?
+            .rows;
+        let tables: Vec<(String, String)> = held
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.first()?.as_str()?.to_string(),
+                    r.get(1)?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        self.run(
+            t,
+            catalog,
+            run_as,
+            drop_schema_statements(catalog, schema, &tables),
+            0,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+#[async_trait::async_trait]
+impl EngineSql for StarRocksEngineSql {
+    async fn dialect(&self, _w: Uuid, _d: Uuid) -> Dialect {
+        Dialect::StarRocks
+    }
+
+    async fn drop_schema(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+    ) -> Result<(), String> {
+        if !is_ci_schema_name(schema) || !plain(catalog) {
+            return Err("refusing to drop a schema egret did not name".into());
+        }
+        self.drop_database((workspace, database), catalog, schema, run_as)
+            .await
+    }
+
+    async fn select(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        if !is_ci_schema_name(schema) || !plain(catalog) {
+            return Err("refusing to read a schema egret did not name".into());
+        }
+        if sql.trim_end().trim_end_matches(';').contains(';') {
+            // StarRocks runs every statement of one submission.
+            return Err("refusing a statement with a separator".into());
+        }
+        self.run(
+            (workspace, database),
+            catalog,
+            run_as,
+            vec![sql.to_string()],
+            max_rows,
+        )
+        .await
+    }
+}
+
+#[async_trait::async_trait]
+impl WapSql for StarRocksEngineSql {
+    async fn dialect(&self, _t: &WapTarget) -> Dialect {
+        Dialect::StarRocks
+    }
+
+    async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
+        if !plain(&t.catalog) || sql.trim_end().trim_end_matches(';').contains(';') {
+            return Err("refusing a statement egret did not build".into());
+        }
+        self.run(
+            (t.workspace, t.database),
+            &t.catalog,
+            &t.run_as,
+            vec![sql.to_string()],
+            0,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        if !plain(&t.catalog) || !plain(schema) {
+            return Err("refusing to read a schema egret did not name".into());
+        }
+        let sql = format!(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}'"
+        );
+        let r = self
+            .run(
+                (t.workspace, t.database),
+                &t.catalog,
+                &t.run_as,
+                vec![sql],
+                10_000,
+            )
+            .await?;
+        Ok(r.rows
+            .iter()
+            .filter_map(|row| row.first().and_then(Value::as_str).map(str::to_lowercase))
+            .collect())
+    }
+
+    async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
+        if !plain(&t.catalog) || !is_wap_schema_name(schema) {
+            return Err("refusing to drop a schema egret did not name".into());
+        }
+        self.drop_database((t.workspace, t.database), &t.catalog, schema, &t.run_as)
+            .await
+    }
+}
+
+/// Picks Trino or StarRocks per call from the engine of the project's database.
+pub struct AdaptiveEngineSql {
+    engines: EngineDirectory,
+    trino: TrinoEngineSql,
+    starrocks: StarRocksEngineSql,
+}
+
+impl AdaptiveEngineSql {
+    pub fn new(engines: EngineDirectory, tokens: Arc<dyn DbtEngineTokens>) -> Self {
+        Self {
+            trino: TrinoEngineSql::new(engines.clone(), tokens.clone()),
+            starrocks: StarRocksEngineSql::new(engines.clone(), tokens),
+            engines,
+        }
+    }
+
+    async fn adapter(&self, w: Uuid, d: Uuid) -> Result<Adapter, String> {
+        self.engines
+            .adapter(w, d)
+            .await
+            .map_err(|_| "the engine was not found".to_string())
+    }
+}
+
+#[async_trait::async_trait]
+impl EngineSql for AdaptiveEngineSql {
+    async fn dialect(&self, w: Uuid, d: Uuid) -> Dialect {
+        match self.adapter(w, d).await {
+            Ok(Adapter::StarRocks) => Dialect::StarRocks,
+            _ => Dialect::Trino,
+        }
+    }
+
+    async fn drop_schema(
+        &self,
+        w: Uuid,
+        d: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+    ) -> Result<(), String> {
+        match self.adapter(w, d).await? {
+            Adapter::StarRocks => {
+                self.starrocks
+                    .drop_schema(w, d, catalog, schema, run_as)
+                    .await
+            }
+            Adapter::Trino => self.trino.drop_schema(w, d, catalog, schema, run_as).await,
+        }
+    }
+
+    async fn select(
+        &self,
+        w: Uuid,
+        d: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        match self.adapter(w, d).await? {
+            Adapter::StarRocks => {
+                self.starrocks
+                    .select(w, d, catalog, schema, run_as, sql, max_rows)
+                    .await
+            }
+            Adapter::Trino => {
+                self.trino
+                    .select(w, d, catalog, schema, run_as, sql, max_rows)
+                    .await
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl WapSql for AdaptiveEngineSql {
+    async fn dialect(&self, t: &WapTarget) -> Dialect {
+        EngineSql::dialect(self, t.workspace, t.database).await
+    }
+
+    async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.execute(t, sql).await,
+            Adapter::Trino => self.trino.execute(t, sql).await,
+        }
+    }
+
+    async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.tables_in(t, schema).await,
+            Adapter::Trino => self.trino.tables_in(t, schema).await,
+        }
+    }
+
+    async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.drop_wap_schema(t, schema).await,
+            Adapter::Trino => self.trino.drop_wap_schema(t, schema).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn profile() -> Value {
+        json!({"adapter": "starrocks", "host": "fe.example", "port": 9030, "user": "svc_dbt_w_prod",
+               "token": "JWT.TOKEN.X", "verify": true, "tls_cert": null})
+    }
+
+    #[test]
+    fn an_identifier_is_backticked_and_a_backtick_is_doubled() {
+        assert_eq!(bt("ci_ab12cd34_7"), "`ci_ab12cd34_7`");
+        assert_eq!(bt("a`b"), "`a``b`");
+        assert_eq!(bt("x`; DROP DATABASE y; --"), "`x``; DROP DATABASE y; --`");
+    }
+
+    #[test]
+    fn a_schema_is_emptied_by_kind_then_dropped() {
+        let held = vec![
+            ("orders".to_string(), "BASE TABLE".to_string()),
+            ("v_orders".to_string(), "VIEW".to_string()),
+            ("mv".to_string(), "MATERIALIZED VIEW".to_string()),
+            ("we`ird".to_string(), "BASE TABLE".to_string()),
+        ];
+        let got = drop_schema_statements("lake", "ci_ab12cd34_7", &held);
+        assert_eq!(
+            got,
+            vec![
+                "DROP TABLE IF EXISTS `lake`.`ci_ab12cd34_7`.`orders`",
+                "DROP VIEW IF EXISTS `lake`.`ci_ab12cd34_7`.`v_orders`",
+                "DROP MATERIALIZED VIEW IF EXISTS `lake`.`ci_ab12cd34_7`.`mv`",
+                "DROP TABLE IF EXISTS `lake`.`ci_ab12cd34_7`.`we``ird`",
+                "DROP DATABASE IF EXISTS `lake`.`ci_ab12cd34_7`",
+            ]
+        );
+    }
+
+    #[test]
+    fn force_is_spelled_only_on_the_internal_catalog() {
+        let got = drop_schema_statements(
+            "default_catalog",
+            "ci_ab12cd34_7",
+            &[("t".to_string(), "BASE TABLE".to_string())],
+        );
+        assert_eq!(
+            got[0],
+            "DROP TABLE IF EXISTS `default_catalog`.`ci_ab12cd34_7`.`t` FORCE"
+        );
+        assert_eq!(
+            got[1],
+            "DROP DATABASE IF EXISTS `default_catalog`.`ci_ab12cd34_7` FORCE"
+        );
+    }
+
+    #[test]
+    fn the_connection_is_tls_with_the_token_as_the_openid_password() {
+        let o = opts_from_profile(&profile()).unwrap();
+        assert_eq!(o.user(), Some("svc_dbt_w_prod"));
+        assert_eq!(o.pass(), Some("JWT.TOKEN.X"));
+        assert_eq!(o.tcp_port(), 9030);
+        assert!(o.ssl_opts().is_some(), "never a plaintext login");
+    }
+
+    #[test]
+    fn a_pinned_certificate_is_a_root_and_verify_false_is_the_only_way_out() {
+        let mut p = profile();
+        p["tls_cert"] = json!("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+        let o = opts_from_profile(&p).unwrap();
+        assert_eq!(o.ssl_opts().unwrap().root_certs().len(), 1);
+        assert!(!o.ssl_opts().unwrap().accept_invalid_certs());
+        p["verify"] = json!(false);
+        let o = opts_from_profile(&p).unwrap();
+        assert!(o.ssl_opts().unwrap().accept_invalid_certs());
+    }
+
+    #[test]
+    fn an_incomplete_profile_is_refused() {
+        for k in ["host", "user", "token"] {
+            let mut p = profile();
+            p[k] = json!("");
+            assert!(opts_from_profile(&p).is_err(), "{k}");
+        }
+        let mut p = profile();
+        p["port"] = json!(0);
+        assert!(opts_from_profile(&p).is_err());
+    }
+
+    #[test]
+    fn a_message_loses_the_token_and_all_but_its_first_line() {
+        let m = "Access denied for JWT.TOKEN.X\nsecond line";
+        assert_eq!(short(m, "JWT.TOKEN.X"), "Access denied for ***");
+        assert!(short(&"x".repeat(900), "t").len() <= 300);
+    }
+
+    #[test]
+    fn cells_keep_numbers_numeric_and_decimals_exact() {
+        use ColumnType::*;
+        assert_eq!(
+            cell(My::Bytes(b"42".to_vec()), MYSQL_TYPE_LONGLONG),
+            json!(42)
+        );
+        assert_eq!(
+            cell(My::Bytes(b"1.5".to_vec()), MYSQL_TYPE_DOUBLE),
+            json!(1.5)
+        );
+        assert_eq!(
+            cell(
+                My::Bytes(b"12345678901234567890.123456789".to_vec()),
+                MYSQL_TYPE_NEWDECIMAL
+            ),
+            json!("12345678901234567890.123456789")
+        );
+        assert_eq!(cell(My::NULL, MYSQL_TYPE_VAR_STRING), Value::Null);
+        assert_eq!(
+            cell(My::Bytes(b"2026-12-13".to_vec()), MYSQL_TYPE_DATE),
+            json!("2026-12-13")
+        );
+        assert_eq!(type_name(MYSQL_TYPE_LONGLONG), "longlong");
+    }
+
+    #[test]
+    fn the_dialect_quotes_a_preview_target_with_backticks() {
+        assert_eq!(
+            Dialect::StarRocks.table("lake", "ci_ab12cd34_7", "orders"),
+            "`lake`.`ci_ab12cd34_7`.`orders`"
+        );
+        assert_eq!(
+            Dialect::Trino.table("lake", "s", "o"),
+            "\"lake\".\"s\".\"o\""
+        );
+    }
+
+    /// Against a real StarRocks (root, plain MySQL: the JWT login itself is covered by the G7a
+    /// spike). `docker run -p 127.0.0.1:19030:9030 starrocks/allin1-ubuntu:4.1.6`, then
+    /// `EGRET_TEST_STARROCKS=127.0.0.1:19030 cargo test -p egret-dbt --lib -- --ignored starrocks_live`.
+    #[tokio::test]
+    #[ignore = "needs a StarRocks container (EGRET_TEST_STARROCKS=host:port)"]
+    async fn starrocks_live_select_caps_rows_and_a_schema_is_emptied_and_dropped() {
+        let addr = std::env::var("EGRET_TEST_STARROCKS").expect("EGRET_TEST_STARROCKS");
+        let (h, p) = addr.split_once(':').unwrap();
+        let opts: Opts = OptsBuilder::default()
+            .ip_or_hostname(h.to_string())
+            .tcp_port(p.parse().unwrap())
+            .user(Some("root".to_string()))
+            .prefer_socket(false)
+            .max_allowed_packet(Some(1 << 24))
+            .wait_timeout(Some(600))
+            .into();
+        let mut c = mysql_async::Conn::new(opts).await.unwrap();
+        let schema = "ci_ab12cd34_7";
+        for q in [
+            format!("DROP DATABASE IF EXISTS `{schema}` FORCE"),
+            format!("CREATE DATABASE `{schema}`"),
+            format!(
+                "CREATE TABLE `{schema}`.`orders` (id BIGINT, amount DECIMAL(10,2), note VARCHAR(20)) \
+                 DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1')"
+            ),
+            format!("INSERT INTO `{schema}`.`orders` VALUES (1, 1.50, 'a'), (2, 2.25, NULL), (3, 3.00, 'c')"),
+            format!("CREATE VIEW `{schema}`.`v_orders` AS SELECT * FROM `{schema}`.`orders`"),
+        ] {
+            c.query_drop(q).await.unwrap();
+        }
+        let sel = format!(
+            "SELECT * FROM {} ORDER BY id LIMIT 4",
+            Dialect::StarRocks.table(INTERNAL_CATALOG, schema, "orders")
+        );
+        let all =
+            StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, vec![sel.clone()], 10, "")
+                .await
+                .unwrap();
+        assert_eq!(all.rows.len(), 3);
+        assert!(!all.truncated);
+        assert_eq!(all.columns[0], ("id".to_string(), "longlong".to_string()));
+        assert_eq!(all.rows[0][0], json!(1));
+        assert_eq!(all.rows[0][1], json!("1.50"));
+        assert_eq!(all.rows[1][2], Value::Null);
+        let capped = StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, vec![sel], 2, "")
+            .await
+            .unwrap();
+        assert_eq!((capped.rows.len(), capped.truncated), (2, true));
+        // Empty it by kind, then drop.
+        let held = StarRocksEngineSql::in_session(
+            &mut c,
+            INTERNAL_CATALOG,
+            vec![format!(
+                "SELECT table_name, table_type FROM information_schema.tables \
+                 WHERE table_schema = '{schema}'"
+            )],
+            1000,
+            "",
+        )
+        .await
+        .unwrap();
+        let tables: Vec<(String, String)> = held
+            .rows
+            .iter()
+            .map(|r| (r[0].as_str().unwrap().into(), r[1].as_str().unwrap().into()))
+            .collect();
+        assert_eq!(tables.len(), 2, "{tables:?}");
+        let stmts = drop_schema_statements(INTERNAL_CATALOG, schema, &tables);
+        let mut c = mysql_async::Conn::new(
+            OptsBuilder::default()
+                .ip_or_hostname(h.to_string())
+                .tcp_port(p.parse().unwrap())
+                .user(Some("root".to_string()))
+                .prefer_socket(false)
+                .max_allowed_packet(Some(1 << 24))
+                .wait_timeout(Some(600)),
+        )
+        .await
+        .unwrap();
+        StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, stmts, 0, "")
+            .await
+            .unwrap();
+        let left: Vec<String> = c
+            .query(format!(
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = '{schema}'"
+            ))
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
