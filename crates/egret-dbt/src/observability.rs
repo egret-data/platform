@@ -324,22 +324,33 @@ enum Label {
     Cond,
 }
 
-/// The name is a sensitive label when the whole word, or its last `_`/`-` part, is `password`,
-/// `passwd`, `pwd`, `passphrase`, `secret`, `token`, `apikey`, `authorization` or `key`
-/// (`db_password`, `x-api-key`, `aws_secret_access_key`, `private_key`), but not a prefix
-/// (`token_count`). `key` alone, and `primary_key`-like names, are `Cond`, unless the word before
+/// The name is a sensitive label when the whole word, or its last `_`/`-`/`.` part, is `pwd`,
+/// `authorization` or `key`, or ends in `password`, `passwd`, `passphrase`, `secret`, `token` or
+/// `apikey` (`db_password`, `db.password`, `sslpassword`, `x-api-key`, `aws_secret_access_key`,
+/// `private_key`), but not when the label is only a prefix (`token_count`, `passwords`). `key` alone, and `primary_key`-like names, are `Cond`, unless the word before
 /// it makes it a credential (`api key`, `secret key`, `private key`).
 fn label_of(name: &str, prev: &str) -> Label {
     let n = name
         .trim_matches(|c: char| !c.is_ascii_alphanumeric())
         .to_ascii_lowercase();
-    let segs: Vec<&str> = n.split(['_', '-']).filter(|x| !x.is_empty()).collect();
+    let segs: Vec<&str> = n.split(['_', '-', '.']).filter(|x| !x.is_empty()).collect();
     let Some(last) = segs.last() else {
         return Label::No;
     };
+    // `sslpassword`, `dbtoken`: a name that ends in the label word is the label.
+    const ENDS: [&str; 6] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+    ];
+    if ENDS.iter().any(|e| last.ends_with(e)) {
+        return Label::Always;
+    }
     match *last {
-        "password" | "passwd" | "pwd" | "passphrase" | "secret" | "token" | "apikey"
-        | "authorization" => Label::Always,
+        "pwd" | "authorization" => Label::Always,
         "key" => {
             const CREDENTIAL: [&str; 8] = [
                 "api",
@@ -439,9 +450,24 @@ fn keylike(word: &str) -> bool {
     w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic())
 }
 
+/// The word after `Basic` looks like the base64 of `user:password`: at least 8 characters of the
+/// base64 alphabet that are not an ordinary word (a digit, `+`, `/`, `=` or a capital after the first
+/// letter). `Basic SQL error` and `Basic authentication is required` are messages, not credentials.
+fn base64ish(word: &str) -> bool {
+    let w =
+        word.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | ';' | ')' | '(' | '…'));
+    w.chars().count() >= 8
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        && (w
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, '+' | '/' | '='))
+            || w.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+}
+
 /// The first line of a run's error for the Health page: no paths (see `short_error`) and no value
 /// that looks like a credential, at most 200 characters. Rules, per word:
-/// - `Bearer`/`Basic`: the next word is hidden.
+/// - `Bearer`, and `Basic` followed by a base64 value (see `base64ish`): the next word is hidden.
 /// - a sensitive label (see `label_of`) followed by `=` or `:`: the value is hidden, in the same
 ///   word or, when it is empty, in the next one. A value in quotes is hidden up to the closing
 ///   quote, spaces included. The bare label (`password hunter2`, `api key abc`) hides the next
@@ -496,7 +522,7 @@ fn run_error_short(error: &str) -> Option<String> {
             words.push("***".into());
             continue;
         }
-        if low == "bearer" || low == "basic" {
+        if low == "bearer" || (low == "basic" && base64ish(ahead)) {
             next = Next::Mask;
             words.push(w.to_string());
             continue;
@@ -512,6 +538,12 @@ fn run_error_short(error: &str) -> Option<String> {
                         Next::MaskIfKeylike
                     };
                     words.push(w.to_string());
+                } else if label == Label::Always
+                    && matches!(value.to_ascii_lowercase().as_str(), "bearer" | "basic")
+                {
+                    // `Authorization:Bearer abc`: the scheme is kept, the credential after it is not.
+                    next = Next::Mask;
+                    words.push(w.to_string());
                 } else if label == Label::Always || keylike(value) {
                     quote = open_quote(value);
                     words.push(format!("{name}{delim}***"));
@@ -520,7 +552,7 @@ fn run_error_short(error: &str) -> Option<String> {
                 }
                 continue;
             }
-        } else if label_of(w, &before) == Label::Always {
+        } else if !w.contains('.') && label_of(w, &before) == Label::Always {
             next = Next::Mask;
             words.push(w.to_string());
             continue;
@@ -1948,6 +1980,44 @@ mod tests {
             ("secret is required", Some("secret is required")),
             ("Bearer token abc", Some("Bearer token ***")),
             ("token: expired", Some("token: expired")),
+            // A dotted or prefixed name ends in the label.
+            ("db.password=hunter2 x", Some("db.password=*** x")),
+            ("db.password: hunter2", Some("db.password: ***")),
+            ("sslpassword=hunter2", Some("sslpassword=***")),
+            ("sslpassword: hunter2 x", Some("sslpassword: *** x")),
+            ("ssl.key.password=hunter2", Some("ssl.key.password=***")),
+            // The scheme may follow the colon with or without a space.
+            (
+                "Authorization:Bearer abc.def",
+                Some("Authorization:Bearer ***"),
+            ),
+            ("Authorization:Bearer abc", Some("Authorization:Bearer ***")),
+            (
+                "Authorization: Bearer abc",
+                Some("Authorization: Bearer ***"),
+            ),
+            (
+                "authorization=Basic dXNlcjpwYXNz",
+                Some("authorization=Basic ***"),
+            ),
+            (
+                "Authorization: Basic SQL error",
+                Some("Authorization: Basic *** error"),
+            ),
+            // `Basic` alone is a credential only when a base64 value follows.
+            ("Basic SQL error", Some("Basic SQL error")),
+            (
+                "Basic authentication is required",
+                Some("Basic authentication is required"),
+            ),
+            (
+                "Basic Credentials rejected",
+                Some("Basic Credentials rejected"),
+            ),
+            ("Basic dXNlcjpwYXNzd29yZA== bad", Some("Basic *** bad")),
+            // Names that merely contain a label are kept.
+            ("monkey: banana", Some("monkey: banana")),
+            ("passwords differ", Some("passwords differ")),
         ];
         for &(input, want) in cases {
             assert_eq!(run_error_short(input).as_deref(), want, "{input:?}");
