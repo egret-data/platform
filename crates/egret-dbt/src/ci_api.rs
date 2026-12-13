@@ -60,7 +60,9 @@ pub async fn list(
     let mut items = Vec::new();
     for r in rows {
         let checks = st.ci.checks(r.id).await?;
-        items.push(run_dto(&p, r, checks));
+        let mut dto = run_dto(&p, r, checks);
+        crate::data_diff::fit_check(st, ctx, dto.id, &mut dto.checks).await?;
+        items.push(dto);
     }
     Ok(DbtCiRunPage {
         items,
@@ -83,7 +85,9 @@ pub async fn get(
         .await?
         .ok_or_else(|| Error::NotFound("CI run".into()))?;
     let checks = st.ci.checks(r.id).await?;
-    Ok(run_dto(&prefix(ctx, raw_ws), r, checks))
+    let mut dto = run_dto(&prefix(ctx, raw_ws), r, checks);
+    crate::data_diff::fit_check(st, ctx, dto.id, &mut dto.checks).await?;
+    Ok(dto)
 }
 
 pub async fn create(
@@ -106,7 +110,9 @@ pub async fn create(
         serde_json::json!({"project_id": project, "number": n, "head_sha": r.head_sha}),
     );
     let checks = st.ci.checks(r.id).await?;
-    Ok(run_dto(&prefix(ctx, raw_ws), r, checks))
+    let mut dto = run_dto(&prefix(ctx, raw_ws), r, checks);
+    crate::data_diff::fit_check(st, ctx, dto.id, &mut dto.checks).await?;
+    Ok(dto)
 }
 
 pub async fn cancel(

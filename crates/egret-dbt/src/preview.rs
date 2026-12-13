@@ -58,7 +58,7 @@ pub async fn plan(
     let bytes = bytes.ok_or(ApiError::Domain(DbtHttpError::PlanNotReady))?;
     let mut dto: DbtPlanDto =
         serde_json::from_slice(&bytes).map_err(|_| ApiError::Domain(DbtHttpError::PlanNotReady))?;
-    dto.data_diff_summary = crate::data_diff::summary(st, cr.id, &cr.head_sha).await?;
+    dto.data_diff_summary = crate::data_diff::summary(st, ctx, cr.id, &cr.head_sha).await?;
     Ok(dto)
 }
 
