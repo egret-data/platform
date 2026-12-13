@@ -94,7 +94,7 @@ export function BackfillWizard(p: Props) {
     onSuccess: (b) => {
       void qc.invalidateQueries({ queryKey: ["dbt", p.ws, "backfills"] });
       p.onOpenChange(false);
-      navigate(`/explore/${p.ws}/dbt/backfills/${p.projectId}/${b.id}`);
+      navigate(`/pipelines/${p.ws}/backfills/${p.projectId}/${b.id}`);
     },
   });
 

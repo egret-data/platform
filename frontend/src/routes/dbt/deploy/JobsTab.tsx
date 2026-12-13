@@ -54,7 +54,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
       await qc.invalidateQueries({ queryKey: runsListKey(ws, projectId) });
       await qc.invalidateQueries({ queryKey: getDbtListJobsQueryKey(ws, projectId) });
       // Reading a run needs dbt:run:read: without it, say it was queued and stay here.
-      if (can("dbt:run:read") && res.status === 202) navigate(`runs/${res.data.id}`);
+      if (can("dbt:run:read") && res.status === 202) navigate(`/pipelines/${ws}/runs/${projectId}/${res.data.id}`);
       else toast.success(`${job.name} queued`);
     } catch (err) {
       toast.error(dbtErrorMessage(err, "Could not start the job."));

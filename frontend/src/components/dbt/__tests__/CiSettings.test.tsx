@@ -13,6 +13,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, WS } from "./fakeDbtServer";
 
 const LONG = { timeout: 6000 };
@@ -52,6 +53,7 @@ function setup(path: string, permissions: string[], tweak?: (s: FakeDbtServer) =
           <Where />
           <Routes>
             <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+            <Route path="/pipelines/:workspace/*" element={<RequireFeature feature="dbt"><PipelinesRoutes /></RequireFeature>} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
@@ -151,7 +153,7 @@ describe("ci_not_configured on a change request", () => {
     const box = await screen.findByTestId("ci-not-configured");
     expect(box.textContent).toMatch(/CI is not set up/);
     await userEvent.click(within(box).getByTestId("open-ci-settings"));
-    expect((await screen.findByTestId("where")).textContent).toBe(`/explore/${WS}/dbt/p1?tab=ci`);
+    expect((await screen.findByTestId("where")).textContent).toBe(`/pipelines/${WS}/projects/p1?tab=ci`);
     expect(await screen.findByTestId("ci-settings", undefined, LONG)).toBeTruthy();
   });
 

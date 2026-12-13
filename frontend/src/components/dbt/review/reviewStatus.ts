@@ -81,4 +81,4 @@ export function gateProgress(gate: Pick<DbtMergeGate, "requirements">): { met: n
 export const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "");
 
 /** The project page opened on one of its tabs. */
-export const projectTabPath = (ws: string, projectId: string, tab: string) => `/explore/${ws}/dbt/${projectId}?tab=${tab}`;
+export const projectTabPath = (ws: string, projectId: string, tab: string) => `/pipelines/${ws}/projects/${projectId}?tab=${tab}`;

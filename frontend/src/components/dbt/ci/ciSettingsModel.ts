@@ -90,4 +90,4 @@ export function toSettings(f: CiForm): DbtCiSettings {
 export const sameForm = (a: CiForm, b: CiForm) => JSON.stringify(toSettings(a)) === JSON.stringify(toSettings(b));
 
 /** Where "Open CI settings" goes. */
-export const ciSettingsPath = (ws: string, projectId: string) => `/explore/${ws}/dbt/${projectId}?tab=ci`;
+export const ciSettingsPath = (ws: string, projectId: string) => `/pipelines/${ws}/projects/${projectId}?tab=ci`;

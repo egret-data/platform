@@ -106,11 +106,11 @@ export function orderedChecks(run: Pick<DbtCiRunDto, "checks"> | undefined) {
 export const crLabel = (n: number) => `#${n}`;
 
 /** The CR page of one project, as a path inside the app. */
-export const crPath = (ws: string, projectId: string, n: number) => `/explore/${ws}/dbt/changes/${projectId}/${n}`;
+export const crPath = (ws: string, projectId: string, n: number) => `/pipelines/${ws}/changes/${projectId}/${n}`;
 
 /** The changes list of one project. */
 export const changesPath = (ws: string, projectId?: string) =>
-  `/explore/${ws}/dbt/changes${projectId ? `?project=${projectId}` : ""}`;
+  `/pipelines/${ws}/changes${projectId ? `?project=${projectId}` : ""}`;
 
 /** What the viewer may do, from the server's own answer; the client never recomputes it. */
 export function crActions(cr: Pick<DbtChangeRequestDto, "viewer_can" | "status">) {

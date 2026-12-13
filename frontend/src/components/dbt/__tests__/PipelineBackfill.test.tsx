@@ -11,6 +11,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { FIXED_NOW } from "./fakeWorkspaceRuns";
 import { PROD_ENV_ID, TODAY } from "./fakeBackfills";
@@ -45,6 +46,7 @@ function setup(path: string, permissions: string[] = ALL, tweak?: (s: FakeDbtSer
           <Where />
           <Routes>
             <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+            <Route path="/pipelines/:workspace/*" element={<RequireFeature feature="dbt"><PipelinesRoutes /></RequireFeature>} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>

@@ -60,7 +60,7 @@ export function HealthCards({
   hide?: string[];
 }) {
   const ws = useParams().workspace!;
-  const to = (section: string) => `/explore/${ws}/dbt/health?section=${section}`;
+  const to = (section: string) => `/pipelines/${ws}/health?section=${section}`;
   if (isLoading) {
     return (
       <ul className={`grid gap-3 sm:grid-cols-2 ${hide.length === 1 ? "lg:grid-cols-3" : "lg:grid-cols-4"}`} data-testid="health-cards-loading">
@@ -89,7 +89,7 @@ export function HealthCards({
     return (
       <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground" data-testid="health-cards-empty">
         Health appears after a release runs in an environment.{" "}
-        <Link to={`/explore/${ws}/dbt/deploy`} className="underline underline-offset-2">
+        <Link to={`/pipelines/${ws}/deploy`} className="underline underline-offset-2">
           Open Deploy
         </Link>
       </p>

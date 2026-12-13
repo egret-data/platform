@@ -11,6 +11,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { withProject } from "@/routes/dbt/runs/runsModel";
 
@@ -42,6 +43,7 @@ function setup(path: string, permissions: string[] = READ, tweak?: (s: FakeDbtSe
           <Where />
           <Routes>
             <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+            <Route path="/pipelines/:workspace/*" element={<RequireFeature feature="dbt"><PipelinesRoutes /></RequireFeature>} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
@@ -112,7 +114,7 @@ describe("Pipeline run detail", () => {
   it("a pipeline run links to its pipeline editor", async () => {
     setup(`${PROJECT}/runs/r-failed`, MANAGE);
     const link = await screen.findByRole("link", { name: "Open pipeline" }, LONG);
-    expect(link.getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/marts_hourly/edit`);
+    expect(link.getAttribute("href")).toBe(`/pipelines/${WS}/${PROJECT}/marts_hourly/edit`);
   });
 
   it("shows any other rerun failure on the page too", async () => {
@@ -145,11 +147,11 @@ describe("Pipeline run detail", () => {
     const row = await screen.findByTestId("run-row-r-failed", undefined, LONG);
     await userEvent.click(within(row).getByRole("link", { name: "marts_hourly" }));
     await userEvent.click(await screen.findByRole("button", { name: "Rerun from start" }, LONG));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("/dbt/runs/p1/r-failed-again"), LONG);
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("/pipelines/acme/runs/p1/r-failed-again"), LONG);
     const listCalls = () => server.calls.filter((c) => c.method === "GET" && c.path.endsWith("/dbt/runs")).length;
     const before = listCalls();
     await userEvent.click(await screen.findByRole("link", { name: "Back to runs" }, LONG));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/dbt/runs?status=error`), LONG);
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/runs?status=error`), LONG);
     await screen.findByTestId("run-row-r-failed", undefined, LONG);
     expect(listCalls()).toBeGreaterThan(before);
   });
@@ -164,7 +166,7 @@ describe("Runs list links and environment filter", () => {
   it("links a pipeline row to its detail", async () => {
     setup("runs");
     const row = await screen.findByTestId("run-row-r-failed", undefined, LONG);
-    expect(within(row).getByRole("link", { name: "marts_hourly" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/runs/p1/r-failed`);
+    expect(within(row).getByRole("link", { name: "marts_hourly" }).getAttribute("href")).toBe(`/pipelines/${WS}/runs/p1/r-failed`);
   });
 
   it("clears the environment when you change the project", () => {

@@ -9,9 +9,9 @@ import { envOfKind } from "./pipelines/pipelineModel";
 type Card = { id: string; label: string; hint: string; to: string; pick: (s: DbtPipelineSummary) => number };
 
 const CARDS: Card[] = [
-  { id: "failing", label: "Pipelines failing", hint: "Last run in production failed", to: "pipelines", pick: (s) => s.failing },
-  { id: "missing", label: "Partitions missing", hint: "Last 7 days, production", to: "pipelines", pick: (s) => s.missing_partitions_7d },
-  { id: "backfills", label: "Backfills running", hint: "Production", to: "runs", pick: (s) => s.backfills_running },
+  { id: "failing", label: "Pipelines failing", hint: "Last run in production failed", to: "", pick: (s) => s.failing },
+  { id: "missing", label: "Partitions missing", hint: "Last 7 days, production", to: "", pick: (s) => s.missing_partitions_7d },
+  { id: "backfills", label: "Backfills running", hint: "Production", to: "/runs", pick: (s) => s.backfills_running },
 ];
 
 /**
@@ -49,7 +49,7 @@ export function HomeHealth() {
           const value = ok.reduce((n, s) => n + c.pick(s), 0);
           return (
             <li key={c.id} className="rounded-lg border bg-card p-4" data-testid={`card-${c.id}`}>
-              <Link to={`/explore/${ws}/dbt/${c.to}`} className="text-sm font-medium underline-offset-2 hover:underline">
+              <Link to={`/pipelines/${ws}${c.to}`} className="text-sm font-medium underline-offset-2 hover:underline">
                 {c.label}
               </Link>
               {loading ? (

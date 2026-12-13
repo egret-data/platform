@@ -464,7 +464,7 @@ describe("Deployment page", () => {
       s.runs.push({ id: "run9aaaa-0000", job_id: "j", environment_id: "env1", status: "success", release_id: "rel2", git_sha: "2", triggered_by: { kind: "schedule", user: null }, queued_at: "2026-12-06T09:00:00Z", steps: [], artifacts: [] });
     });
     const link = await screen.findByRole("link", { name: "Run run9aaaa" }, LONG);
-    expect(link.getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/runs/run9aaaa-0000`);
+    expect(link.getAttribute("href")).toBe(`/pipelines/${WS}/runs/${PROJECT}/run9aaaa-0000`);
   });
 
   it("shows the reason a deployment was rejected", async () => {

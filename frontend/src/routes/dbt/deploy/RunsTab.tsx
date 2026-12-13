@@ -162,9 +162,9 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
             </TableHeader>
             <TableBody>
               {runs.map((r) => (
-                <TableRow key={r.id} className="cursor-pointer" onClick={() => navigate(`runs/${r.id}`)}>
+                <TableRow key={r.id} className="cursor-pointer" onClick={() => navigate(`/pipelines/${ws}/runs/${projectId}/${r.id}`)}>
                   <TableCell>
-                    <Link to={`runs/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open run ${r.id.slice(0, 8)}`}>
+                    <Link to={`/pipelines/${ws}/runs/${projectId}/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open run ${r.id.slice(0, 8)}`}>
                       {r.id.slice(0, 8)}
                     </Link>
                   </TableCell>

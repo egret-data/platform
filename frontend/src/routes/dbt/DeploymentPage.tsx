@@ -126,7 +126,7 @@ export default function DeploymentPage() {
   }, [runsQuery.data, dep?.release_id]);
   const envs = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
   const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
-  const back = { to: `/explore/${ws}/dbt/deploy?project=${projectId}`, label: "Deploy" };
+  const back = { to: `/pipelines/${ws}/deploy?project=${projectId}`, label: "Deploy" };
 
   async function refresh() {
     await Promise.all([
@@ -342,7 +342,7 @@ export default function DeploymentPage() {
                 <dt className="text-muted-foreground">First run</dt>
                 <dd>
                   {firstRun ? (
-                    <Link to={`/explore/${ws}/dbt/${projectId}/runs/${firstRun.id}`} className="underline-offset-2 hover:underline">
+                    <Link to={`/pipelines/${ws}/runs/${projectId}/${firstRun.id}`} className="underline-offset-2 hover:underline">
                       Run {firstRun.id.slice(0, 8)}
                     </Link>
                   ) : (

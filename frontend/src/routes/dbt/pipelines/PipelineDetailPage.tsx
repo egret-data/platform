@@ -135,7 +135,7 @@ export default function PipelineDetailPage() {
   return (
     <PageContainer>
       <DetailHeader
-        back={{ to: `/explore/${ws}/dbt/pipelines`, label: "Pipelines" }}
+        back={{ to: `/pipelines/${ws}`, label: "Pipelines" }}
         title={detail.name}
         status={<StatusBadge tone={current.paused ? "inactive" : current.status === "ok" ? "success" : current.status === "failing" ? "destructive" : "neutral"}>{current.paused ? "Paused" : current.status === "not_deployed" ? "Not deployed" : current.status === "failing" ? "Failing" : current.status === "running" ? "Running" : "OK"}</StatusBadge>}
         description={detail.spec.description ?? undefined}
@@ -160,7 +160,7 @@ export default function PipelineDetailPage() {
               defaultDay={defaultPartition(cells)} inputs={detail.spec.inputs ?? []} disabledReason={runReason} initiallyOpen={params.get("action") === "run" && !runReason}
             />
             <Button size="sm" variant="outline" aria-disabled={backfillReason ? "true" : undefined} title={backfillReason ?? undefined} className={backfillReason ? "opacity-50" : undefined} onClick={() => { if (!backfillReason) setWizard({}); }} data-testid="backfill-open">Backfill</Button>
-            <Button asChild variant="outline" size="sm"><Link to={`/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(name)}/edit`}><Pencil className="mr-1 h-4 w-4" aria-hidden />Edit</Link></Button>
+            <Button asChild variant="outline" size="sm"><Link to={`/pipelines/${ws}/${projectId}/${encodeURIComponent(name)}/edit`}><Pencil className="mr-1 h-4 w-4" aria-hidden />Edit</Link></Button>
           </>
         }
       />
@@ -184,7 +184,7 @@ export default function PipelineDetailPage() {
                   {cell.error_short ? <p className="text-destructive">{cell.error_short}</p> : null}
                   {cell.finished_at ? <p className="text-muted-foreground">Finished <RelativeTime iso={cell.finished_at} />{cell.duration_s ? `, ${Math.round(cell.duration_s / 60)} min` : ""}</p> : null}
                   <div className="mt-2 flex gap-2">
-                    {cell.run_id ? <Button asChild variant="outline" size="sm"><Link to={`/explore/${ws}/dbt/runs/${projectId}/${cell.run_id}`}>Open run</Link></Button> : null}
+                    {cell.run_id ? <Button asChild variant="outline" size="sm"><Link to={`/pipelines/${ws}/runs/${projectId}/${cell.run_id}`}>Open run</Link></Button> : null}
                     {(cell.status === "missing" || cell.status === "failed") && !backfillReason ? <Button variant="outline" size="sm" onClick={() => setWizard({ from: cell.key })}>Backfill from here</Button> : null}
                   </div>
                 </div>
@@ -225,7 +225,7 @@ export default function PipelineDetailPage() {
               return (
                 <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
                   <StatusBadge tone={st.tone}>{st.label}</StatusBadge>
-                  <Link className="font-medium underline-offset-2 hover:underline" to={r.kind === "backfill" ? `/explore/${ws}/dbt/backfills/${r.project_id}/${r.id}` : `/explore/${ws}/dbt/runs/${r.project_id}/${r.id}`}>{r.kind === "backfill" ? `Backfill ${r.name}` : r.name}</Link>
+                  <Link className="font-medium underline-offset-2 hover:underline" to={r.kind === "backfill" ? `/pipelines/${ws}/backfills/${r.project_id}/${r.id}` : `/pipelines/${ws}/runs/${r.project_id}/${r.id}`}>{r.kind === "backfill" ? `Backfill ${r.name}` : r.name}</Link>
                   <span className="text-muted-foreground">{partitionText(r)} · {triggeredByText(r.triggered_by)}</span>
                   <RelativeTime className="ml-auto text-muted-foreground" iso={r.started_at ?? r.queued_at} />
                 </li>

@@ -214,7 +214,7 @@ export default function PipelineEditorPage() {
   if (loaded.isError && isForbidden(loaded.error)) {
     return <Forbidden reason={refusalReason(loaded.error, "You need the dbt:read permission to see this pipeline.")} />;
   }
-  const back = { to: `/explore/${ws}/dbt`, label: "Develop" };
+  const back = { to: `/pipelines/${ws}/projects`, label: "Develop" };
   if (loaded.isError || !detail || !spec) {
     const kind = dbtErrorKind(loaded.error);
     return (

@@ -62,7 +62,7 @@ test.describe("dbt change requests on the mock API", () => {
     await page.getByRole("button", { name: "Create change request" }).click();
     await expect(page.getByText("This branch is not on the remote repository yet.")).toBeVisible();
     await page.getByRole("button", { name: "Push branch and create" }).click();
-    await expect(page).toHaveURL(/\/dbt\/changes\/p1\/\d+/);
+    await expect(page).toHaveURL(/\/pipelines\/acme\/changes\/p1\/\d+/);
     await expect(page.getByText(/My change/).first()).toBeVisible();
   });
 

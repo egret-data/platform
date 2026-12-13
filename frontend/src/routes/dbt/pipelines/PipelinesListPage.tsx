@@ -163,7 +163,7 @@ export default function PipelinesListPage() {
               {rows.map(({ project, item }) => {
                 const st = STATUS[item.status];
                 const rowKey = `${project.id}/${item.name}`;
-                const detailHref = `/explore/${ws}/dbt/${project.id}/pipelines/${encodeURIComponent(item.name)}${env === "production" ? "" : `?env=${env}`}`;
+                const detailHref = `/pipelines/${ws}/${project.id}/${encodeURIComponent(item.name)}${env === "production" ? "" : `?env=${env}`}`;
                 const deployed = item.status !== "not_deployed" && item.status !== "invalid";
                 const scheduled = item.triggers.some((t) => t.kind === "schedule");
                 const noPerm = (perm: string) => (can(perm) ? null : `You need the ${perm} permission.`);
@@ -176,7 +176,7 @@ export default function PipelinesListPage() {
                 return (
                   <TableRow key={`${project.id}/${item.name}`} data-testid={`pipeline-${item.name}`}>
                     <TableCell>
-                      <Link to={`/explore/${ws}/dbt/${project.id}/pipelines/${item.name}?env=${env === "production" ? "" : env}`.replace(/\?env=$/, "")} className="font-medium underline-offset-2 hover:underline">
+                      <Link to={`/pipelines/${ws}/${project.id}/${item.name}?env=${env === "production" ? "" : env}`.replace(/\?env=$/, "")} className="font-medium underline-offset-2 hover:underline">
                         {item.name}
                       </Link>
                       {projects.length > 1 ? <div className="text-xs text-muted-foreground">{project.name}</div> : null}

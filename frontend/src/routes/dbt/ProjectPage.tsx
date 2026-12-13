@@ -42,7 +42,7 @@ export default function ProjectPage() {
   const status = error instanceof ApiError ? error.status : undefined;
   if (isError && (status === 400 || status === 404)) {
     return (
-      <StatePage title="Project not found" link={{ to: `/explore/${ws}/dbt`, label: "Back to dbt projects" }}>
+      <StatePage title="Project not found" link={{ to: `/pipelines/${ws}/projects`, label: "Back to dbt projects" }}>
         <p>This project does not exist in this workspace, or the link is wrong.</p>
       </StatePage>
     );

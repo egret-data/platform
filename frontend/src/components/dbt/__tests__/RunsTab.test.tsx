@@ -12,6 +12,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 
 const LONG = { timeout: 6000 };
@@ -80,6 +81,7 @@ function open(path: string, permissions = ALL, more?: () => void) {
                 </RequireFeature>
               }
             />
+            <Route path="/pipelines/:workspace/*" element={<RequireFeature feature="dbt"><PipelinesRoutes /></RequireFeature>} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>

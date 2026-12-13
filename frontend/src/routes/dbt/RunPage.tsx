@@ -119,7 +119,7 @@ export default function RunPage() {
           <>
             {pipelineRun && run.pipeline && can("dbt:read") ? (
               <Button asChild variant="outline" size="sm">
-                <Link to={`/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(run.pipeline)}/edit`}>Open pipeline</Link>
+                <Link to={`/pipelines/${ws}/${projectId}/${encodeURIComponent(run.pipeline)}/edit`}>Open pipeline</Link>
               </Button>
             ) : null}
             {active && can("dbt:job:run") ? (
@@ -164,7 +164,7 @@ export default function RunPage() {
         {pipelineRun || fromRuns ? (
           <Link to={back.to} className="underline underline-offset-2">Back to runs</Link>
         ) : (
-          <Link to="../..?tab=jobs" relative="path" className="underline underline-offset-2">
+          <Link to={`/pipelines/${ws}/projects/${projectId}?tab=jobs`} className="underline underline-offset-2">
             Back to jobs
           </Link>
         )}

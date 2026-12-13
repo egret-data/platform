@@ -62,7 +62,7 @@ describe("Catalog list", () => {
     expect(within(row).getByText("2 failing of 9")).toBeTruthy();
     expect(within(row).getByText(/contract/)).toBeTruthy();
     expect(within(row).getByRole("img", { name: /build time, last 7 days/ })).toBeTruthy();
-    expect(within(row).getByRole("link", { name: "orders_enriched" })).toHaveAttribute("href", expect.stringContaining("/dbt/catalog/p1/model.shop.marts.orders_enriched?env=env-prod"));
+    expect(within(row).getByRole("link", { name: "orders_enriched" })).toHaveAttribute("href", expect.stringContaining("/pipelines/acme/catalog/p1/model.shop.marts.orders_enriched?env=env-prod"));
     const q = sent("GET", "/catalog").at(-1)!.query;
     expect(q.get("env")).toBe("env-prod");
     expect(q.get("limit")).toBe("50");
@@ -161,7 +161,7 @@ describe("Catalog node", () => {
     const cols = screen.getByTestId("columns-table");
     expect(within(cols).getByText("customer_id")).toBeTruthy();
     expect(within(cols).getByText("unique, not_null")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open in Studio" })).toHaveAttribute("href", expect.stringContaining("/dbt/p1/studio"));
+    expect(screen.getByRole("link", { name: "Open in Studio" })).toHaveAttribute("href", expect.stringContaining("/pipelines/acme/projects/p1/studio"));
     expect(sent("GET", `/nodes/${CAT_ORDERS}`).at(-1)!.query.get("env")).toBe("env-prod");
   });
 
@@ -170,7 +170,7 @@ describe("Catalog node", () => {
     expect(await screen.findByTestId("runs-chart", undefined, LONG)).toBeTruthy();
     const table = await screen.findByTestId("runs-table");
     expect(within(table).getAllByRole("row")).toHaveLength(3);
-    expect(within(table).getAllByRole("link", { name: /Open run/ })[0]).toHaveAttribute("href", expect.stringContaining("/dbt/p1/runs/"));
+    expect(within(table).getAllByRole("link", { name: /Open run/ })[0]).toHaveAttribute("href", expect.stringContaining("/pipelines/acme/runs/p1/"));
     expect(sent("GET", "/history").at(-1)!.query.get("env")).toBe("env-prod");
   });
 
@@ -306,7 +306,7 @@ describe("Health links to the catalog", () => {
   it("opens the model behind a failing test, and a late source on its Freshness tab", async () => {
     open("health");
     const fail = await screen.findByTestId("failure-test.shop.unique_orders_id", undefined, LONG);
-    expect(within(fail).getByRole("link", { name: "orders_enriched" })).toHaveAttribute("href", expect.stringContaining("/dbt/catalog/p1/model.shop.marts.orders_enriched?env=env-prod&tab=tests"));
+    expect(within(fail).getByRole("link", { name: "orders_enriched" })).toHaveAttribute("href", expect.stringContaining("/pipelines/acme/catalog/p1/model.shop.marts.orders_enriched?env=env-prod&tab=tests"));
     const fresh = await screen.findByTestId("fresh-source.shop.raw.orders");
     expect(within(fresh).getByRole("link", { name: "raw.orders" })).toHaveAttribute("href", expect.stringContaining("tab=freshness"));
   });

@@ -1,3 +1,4 @@
+// LEGACY: no longer mounted by the app (see routes/pipelines/PipelinesRoutes.tsx). Kept only because tests mount it and the Rust href recogniser reads this file; do not edit the patterns.
 import { lazy } from "react";
 import { Route, Routes } from "react-router-dom";
 import ProjectsList from "@/routes/dbt/ProjectsList";

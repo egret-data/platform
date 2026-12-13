@@ -60,7 +60,7 @@ test.describe("dbt pipeline editor on the mock API", () => {
         await page.screenshot({ path: `${SHOTS}/editor-design-${theme}-${width}.png`, fullPage: true });
 
         await page.getByTestId("step-list").getByText("wait_raw_orders").click();
-        await page.getByLabel("Asset").fill("");
+        await page.getByLabel("Asset", { exact: true }).fill("");
         await expect(page.getByTestId("problems")).toContainText("Choose the asset to wait for.");
         await expect(page.getByTestId("validation")).toHaveText("1 problem");
         await page.screenshot({ path: `${SHOTS}/editor-problem-${theme}-${width}.png`, fullPage: true });
