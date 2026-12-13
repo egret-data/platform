@@ -433,7 +433,10 @@ async fn a_users_stop_is_audited_once() {
     r.stop(&r.dev).await;
     r.stop(&r.dev).await; // already stopped: not an action
     let ev = r.fx.drain_audit().await;
-    assert_eq!(stop_audits(&ev).len(), 1);
+    let stops = stop_audits(&ev);
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0]["reason"], "user");
+    assert!(stops[0]["session_id"].is_string(), "{:?}", stops[0]);
 }
 
 #[tokio::test]

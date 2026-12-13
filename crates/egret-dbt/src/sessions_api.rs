@@ -17,14 +17,19 @@ fn manager(st: &DbtState) -> DbtResult<&Arc<SessionManager>> {
         .ok_or(ApiError::Domain(DbtHttpError::NotConfigured))
 }
 
-fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, s: &DbtSessionDto) {
+fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, s: &DbtSessionDto, reason: &str) {
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ctx.workspace_id.0),
         action,
         "dbt_session",
         Some(s.id.to_string()),
-        serde_json::json!({ "project_id": s.project_id, "state": s.state }),
+        serde_json::json!({
+            "project_id": s.project_id,
+            "session_id": s.id,
+            "state": s.state,
+            "reason": reason,
+        }),
     ));
 }
 
@@ -53,7 +58,7 @@ pub async fn start(
     let before = mgr.current(project, user).await?;
     let s = mgr.start(ws, &p, user, &ctx.principal.email).await?;
     if before.map(|b| b.id) != Some(s.id) {
-        audit(st, ctx, "dbt_session:start", &s);
+        audit(st, ctx, "dbt_session:start", &s, "user");
     }
     Ok(s)
 }
@@ -84,7 +89,7 @@ pub async fn stop(
         .is_some_and(|c| crate::session_store::is_live(c.state));
     let s = mgr.stop(project, user).await?.ok_or_else(no_session)?;
     if was_live {
-        audit(st, ctx, "dbt_session:stop", &s);
+        audit(st, ctx, "dbt_session:stop", &s, "user");
     }
     Ok(s)
 }
