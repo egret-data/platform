@@ -65,7 +65,7 @@ async fn egret_and_the_real_session_server_speak_mtls() {
     // The key file is private to egret's user.
     {
         use std::os::unix::fs::PermissionsExt;
-        let m = std::fs::metadata(tmp.join("k1.tls/key.pem")).unwrap();
+        let m = std::fs::metadata(tmp.join(format!("{session}.tls/key.pem"))).unwrap();
         assert_eq!(m.permissions().mode() & 0o777, 0o600);
     }
 
@@ -123,5 +123,7 @@ async fn egret_and_the_real_session_server_speak_mtls() {
         .is_err());
 
     l.stop(&up.pod_ref).await.unwrap();
+    // The pod's private key does not outlive the pod.
+    assert!(!tmp.join(format!("{session}.tls")).exists());
     let _ = std::fs::remove_dir_all(&tmp);
 }

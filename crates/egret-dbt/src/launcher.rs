@@ -267,7 +267,11 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
         let mirror =
             std::env::temp_dir().join(format!("egret-gitd-{}.mirror", spec.session_id.simple()));
         let tls_files = match &spec.tls {
-            Some(t) => Some(write_tls_files(&self.data_dir, &spec.volume_key, t)?),
+            Some(t) => Some(write_tls_files(
+                &self.data_dir,
+                &spec.session_id.to_string(),
+                t,
+            )?),
             None => None,
         };
         let mut gcmd = Command::new(program);
@@ -405,6 +409,10 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
         let (key, pid) = pod_ref.split_once('|').unwrap_or((pod_ref, ""));
         self.stop_git(key).await;
+        // The private key written for this pod (mTLS, dev) goes with the pod.
+        if safe_key(key) {
+            let _ = std::fs::remove_dir_all(self.data_dir.join(format!("{key}.tls")));
+        }
         let child = self.children.lock().unwrap().remove(key);
         if let Some(mut c) = child {
             crate::git::kill_group(c.id());
