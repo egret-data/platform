@@ -262,6 +262,15 @@ describe("New safe-publish errors read as sentences", () => {
     expect(await screen.findByText(/catalog is not attached to the engine under that name/, undefined, LONG)).toBeTruthy();
   });
 
+  it("wap_unsupported_engine on the switch", async () => {
+    open(`${PROJECT}?tab=environments`, POLICY, (s) => {
+      s.environments.push(env({ release_id: "rel1" }));
+      s.wapFailure = { status: 422, code: "wap_unsupported_engine", message: "not on this engine" };
+    });
+    await userEvent.click(await screen.findByRole("switch", { name: /Safe publish/ }, LONG));
+    expect(await screen.findByText(/not available on StarRocks projects/, undefined, LONG)).toBeTruthy();
+  });
+
   it("release_data_gone on a rollback, in the dialog", async () => {
     open("deploy", DEPLOYER, (s) => {
       s.environments.push(env({ release_id: "rel2", wap: { enabled: true, adopted: true } }));
