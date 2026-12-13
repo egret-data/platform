@@ -1837,7 +1837,10 @@ async fn a_failed_run_older_than_the_grid_no_longer_makes_a_pipeline_failing() {
     // Six days ago: inside the window. Eight days ago: outside it.
     insert("error", 6 * 24 * 60).await;
     assert_eq!(failing().await, 1);
-    sqlx::query("DELETE FROM dbt.job_runs WHERE pipeline_name = 'adhoc'")
+    // Only this test's environment: the tests of one binary share a database, and a delete by
+    // pipeline name alone removed the `adhoc` runs the other tests had just seeded.
+    sqlx::query("DELETE FROM dbt.job_runs WHERE environment_id = $1 AND pipeline_name = 'adhoc'")
+        .bind(e.env)
         .execute(&e.fx.db.pool)
         .await
         .unwrap();
