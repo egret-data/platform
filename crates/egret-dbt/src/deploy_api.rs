@@ -837,7 +837,7 @@ async fn environment_state(
         (status = 409, description = "`no_deferral_state`: the environment has no successful run; or `session_not_ready`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)", body = ErrorBody),
     ),
 )]
 async fn session_defer(

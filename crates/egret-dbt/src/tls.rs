@@ -261,6 +261,35 @@ impl DbtCa {
     }
 }
 
+/// Did this request fail in the TLS layer (wrong CA, expired or not-yet-valid certificate, a
+/// name that does not match, a pod that does not speak TLS, a refused client certificate)? A
+/// plain network error (nothing listening, a timeout) is not one. Decided by what is in the
+/// error chain, never by the text of a message.
+pub fn is_tls_failure(e: &reqwest::Error) -> bool {
+    in_chain(e)
+}
+
+/// `io::Error::source` skips the error it wraps (it returns that error's own source), so a
+/// rustls error inside an io error inside an io error is only found by looking at `get_ref`.
+fn in_chain(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if e.is::<rustls::Error>() {
+            return true;
+        }
+        if let Some(inner) = e
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            if in_chain(inner) {
+                return true;
+            }
+        }
+        cur = e.source();
+    }
+    false
+}
+
 /// Endpoint URL of a TLS pod's port.
 pub fn url(host: &str, port: u16) -> String {
     format!("https://{host}:{port}")
@@ -419,6 +448,53 @@ mod tests {
         let port = server(&pod, ca.ca_pem()).await;
         let c = ca.client_for(&route(&pod.host), port).unwrap();
         assert!(get(&c, &pod.host, port).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn tls_failures_are_told_apart_from_network_failures() {
+        // Wrong CA on either side, an expired certificate, a refused client certificate.
+        let (mine, theirs) = (ca(), ca());
+        let foreign = theirs.issue_pod(Uuid::new_v4()).unwrap();
+        let port = server(&foreign, theirs.ca_pem()).await;
+        let c = mine.client_for(&route(&foreign.host), port).unwrap();
+        let e = get(&c, &foreign.host, port).await.unwrap_err();
+        assert!(is_tls_failure(&e), "{e:?}");
+
+        let pod = mine.issue_pod(Uuid::new_v4()).unwrap();
+        let port = server(&pod, theirs.ca_pem()).await;
+        let c = mine.client_for(&route(&pod.host), port).unwrap();
+        let e = get(&c, &pod.host, port).await.unwrap_err();
+        assert!(is_tls_failure(&e), "{e:?}");
+
+        let old = DbtCa::generate(chrono::Duration::hours(-1)).unwrap();
+        let pod = old.issue_pod(Uuid::new_v4()).unwrap();
+        let port = server(&pod, old.ca_pem()).await;
+        let c = old.client_for(&route(&pod.host), port).unwrap();
+        let e = get(&c, &pod.host, port).await.unwrap_err();
+        assert!(is_tls_failure(&e), "{e:?}");
+
+        // A pod that answers plain HTTP to a TLS client.
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                    .await;
+            }
+        });
+        let host = host_for(Uuid::new_v4());
+        let c = mine.client_for(&route(&host), port).unwrap();
+        let e = get(&c, &host, port).await.unwrap_err();
+        assert!(is_tls_failure(&e), "{e:?}");
+
+        // Nothing listens: a network failure, not a TLS one.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let c = mine.client_for(&route(&host), port).unwrap();
+        let e = get(&c, &host, port).await.unwrap_err();
+        assert!(e.is_connect() && !is_tls_failure(&e), "{e:?}");
     }
 
     #[tokio::test]

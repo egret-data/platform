@@ -48,6 +48,10 @@ fn not_ready() -> ApiError<DbtHttpError> {
     ApiError::Domain(DbtHttpError::SessionNotReady)
 }
 
+fn tls_failed() -> ApiError<DbtHttpError> {
+    ApiError::Domain(DbtHttpError::SessionTlsFailed)
+}
+
 fn manager(st: &DbtState) -> DbtResult<&std::sync::Arc<SessionManager>> {
     st.studio
         .as_ref()
@@ -182,6 +186,10 @@ async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
             ))
             .into());
         }
+        Err(e) if crate::tls::is_tls_failure(&e) => {
+            let _ = t.mgr.mark_tls_failed(t.session.id).await;
+            return Err(tls_failed());
+        }
         Err(e) if e.is_connect() => {
             let _ = t.mgr.mark_unreachable(t.session.id).await;
             return Err(not_ready());
@@ -255,6 +263,12 @@ impl Target {
         }
         let resp = match rb.send().await {
             Ok(r) => r,
+            Err(e) if crate::tls::is_tls_failure(&e) => {
+                // The pod does not accept (or egret does not accept) the certificates: not a
+                // network blip. Fail the session so "Reopen session" starts a fresh pod.
+                let _ = self.mgr.mark_tls_failed(self.session.id).await;
+                return Err(tls_failed());
+            }
             Err(e) if e.is_connect() => {
                 // Nothing listens any more: the pod died. Fail the session so the UI offers a
                 // restart instead of a ready session that never answers.

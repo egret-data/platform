@@ -605,6 +605,18 @@ impl SessionManager {
         Ok(())
     }
 
+    /// The TLS handshake with a `ready` session's pod failed: fail the session with
+    /// `session_tls_failed: ...` (the UI reads the prefix), drop the runtime and stop the pod, so
+    /// that "Reopen session" starts a pod with a fresh certificate. No certificate detail in the
+    /// text. Does nothing if the session already left `ready`.
+    pub async fn mark_tls_failed(&self, id: Uuid) -> Result<()> {
+        self.fail_ready(
+            id,
+            "session_tls_failed: the pod did not accept the secure connection",
+        )
+        .await
+    }
+
     /// A `ready` session whose working copy cannot be opened as configured: fail it with the
     /// reason (shown as `error`), drop the runtime and stop the pod. Does nothing if the session
     /// already left `ready`.

@@ -174,6 +174,8 @@ pub enum DbtHttpError {
     ClassificationDowngrade,
     /// 409: the pod is starting or the personal-schema grant is being applied.
     SessionNotReady,
+    /// 503: the TLS handshake with the session pod failed; the session was failed.
+    SessionTlsFailed,
     /// 409: another dbt command is already running in this session.
     SessionBusy,
     /// 409: the file changed since the caller read it.
@@ -261,7 +263,7 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
+            Self::NotConfigured | Self::SessionTlsFailed => StatusCode::SERVICE_UNAVAILABLE,
             Self::PipelineNotFound
             | Self::PoolNotFound
             | Self::NodeNotFound
@@ -451,6 +453,7 @@ impl DbtHttpError {
             Self::PreviewFailed => codes::PREVIEW_FAILED,
             Self::NoBaselineRelease => codes::NO_BASELINE_RELEASE,
             Self::SessionNotReady => codes::SESSION_NOT_READY,
+            Self::SessionTlsFailed => codes::SESSION_TLS_FAILED,
             Self::SessionBusy => codes::SESSION_BUSY,
             Self::FileChanged => codes::FILE_CHANGED,
             Self::SecretInUse => codes::SECRET_IN_USE,
@@ -602,6 +605,9 @@ impl DbtHttpError {
             Self::PreviewFailed => "the engine could not read the model's preview",
             Self::NoBaselineRelease => "the defer environment has no release yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
+            Self::SessionTlsFailed => {
+                "the dbt session could not be reached securely; reopen the session"
+            }
             Self::SessionBusy => "another dbt command is running in this session",
             Self::FileChanged => "the file changed since it was read",
             Self::SecretInUse => "the credential is attached to a project; detach it first",
@@ -861,6 +867,7 @@ mod tests {
             (DbtHttpError::PreviewFailed, 409, "preview_failed"),
             (DbtHttpError::NoBaselineRelease, 409, "no_baseline_release"),
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
+            (DbtHttpError::SessionTlsFailed, 503, "session_tls_failed"),
             (DbtHttpError::SessionBusy, 409, "session_busy"),
             (
                 DbtHttpError::GitSecretBindForbidden,

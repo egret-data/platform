@@ -48,11 +48,13 @@ chrono-tz.workspace = true
 egret-config.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 time = "0.3"
+# Only to recognise a TLS failure in a reqwest error chain (`tls::is_tls_failure`); the same
+# rustls reqwest links.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
 # An in-test TLS server for `tls.rs`: the point is to prove what a real handshake accepts.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 x509-parser = "0.18"
 tracing-subscriber.workspace = true
 tower.workspace = true
