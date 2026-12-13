@@ -140,6 +140,10 @@ struct Loaded {
     no_baseline: Option<String>,
     vars: Option<Value>,
     defer_release: Option<Uuid>,
+    /// Where the defer environment builds: a baseline manifest is compiled for it, not for the
+    /// CI schema, so deferred refs point at tables that exist.
+    defer_catalog: Option<String>,
+    defer_schema: Option<String>,
 }
 
 /// How one check ended.
@@ -279,7 +283,15 @@ impl CiRunner {
                     (SELECT de.release_id FROM dbt.environments de \
                       WHERE de.id = COALESCE(s.defer_environment_id, \
                             (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
-                               AND pe.deployment_type = 'production'))) AS defer_release \
+                               AND pe.deployment_type = 'production'))) AS defer_release, \
+                    (SELECT de.target_catalog FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
+                               AND pe.deployment_type = 'production'))) AS defer_catalog, \
+                    (SELECT de.target_schema FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
+                               AND pe.deployment_type = 'production'))) AS defer_schema \
                FROM dbt.ci_runs r \
                JOIN dbt.change_requests cr ON cr.id = r.cr_id \
                JOIN dbt.projects p ON p.id = r.project_id \
@@ -541,14 +553,7 @@ impl CiRunner {
     /// it finds its baseline ready. `false` when it could not (no CI environment, the compile
     /// failed): the first run that needs it then compiles it, as before.
     pub async fn compile_release(&self, project: Uuid, release: Uuid) -> bool {
-        let cached: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM dbt.release_manifests WHERE release_id = $1")
-                .bind(release)
-                .fetch_optional(&self.db.pool)
-                .await
-                .ok()
-                .flatten();
-        if cached.is_some() {
+        if self.cached_manifest(project, release).await.is_some() {
             return true;
         }
         let l: Option<Loaded> = sqlx::query_as(
@@ -556,7 +561,15 @@ impl CiRunner {
                     rel.sha AS head_sha, 'ci_' || substr(replace(p.id::text,'-',''),1,8) || '_0' AS schema_name, \
                     p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
                     e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
-                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release \
+                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release, \
+                    (SELECT de.target_catalog FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = p.id \
+                               AND pe.deployment_type = 'production'))) AS defer_catalog, \
+                    (SELECT de.target_schema FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = p.id \
+                               AND pe.deployment_type = 'production'))) AS defer_schema \
                FROM dbt.releases rel JOIN dbt.projects p ON p.id = rel.project_id \
                JOIN dbt.ci_settings s ON s.project_id = p.id \
                JOIN dbt.environments e ON e.id = s.environment_id \
@@ -606,13 +619,7 @@ impl CiRunner {
             return (None, Some("no_release"));
         };
         let label = format!("Release {number}");
-        let cached: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT content FROM dbt.release_manifests WHERE release_id = $1")
-                .bind(rel)
-                .fetch_optional(&self.db.pool)
-                .await
-                .ok()
-                .flatten();
+        let cached = self.cached_manifest(l.project_id, rel).await;
         let bl = DbtCiBaseline {
             release_id: rel,
             release_label: label,
@@ -627,6 +634,20 @@ impl CiRunner {
             }
             None => (None, Some("compile_failed")),
         }
+    }
+
+    /// The kept manifest of a release, unless it was compiled into the CI schema of "change
+    /// request 0" (what baselines used to be): its deferred refs point at tables that never
+    /// existed, so it is compiled again.
+    async fn cached_manifest(&self, project: Uuid, release: Uuid) -> Option<Vec<u8>> {
+        let m: Vec<u8> =
+            sqlx::query_scalar("SELECT content FROM dbt.release_manifests WHERE release_id = $1")
+                .bind(release)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten()?;
+        (!compiled_into_ci_zero(&m, project)).then_some(m)
     }
 
     pub async fn cache_manifest(&self, project: Uuid, release: Uuid, m: &[u8]) {
@@ -660,6 +681,14 @@ impl CiRunner {
     ) -> Option<Vec<u8>> {
         let mut p = plan.clone();
         p.id = Uuid::new_v4();
+        // The baseline is the release as its environment built it: compile it for that
+        // environment's catalog and schema, not for this run's CI schema.
+        if let Some(c) = l.defer_catalog.as_deref().filter(|c| !c.is_empty()) {
+            p.target_catalog = c.to_string();
+        }
+        if let Some(sc) = l.defer_schema.as_deref().filter(|c| !c.is_empty()) {
+            p.target_schema = sc.to_string();
+        }
         let started = self.exec.start(&p, sha).await.ok()?;
         let (end, _) = self
             .step(l, &p, &started.pod_ref, 0, "parse", deadline)
@@ -887,9 +916,7 @@ impl CiRunner {
             }
             (e, _) => {
                 let why = match e {
-                    StepEnd::Failed(w) => {
-                        w.lines().next().unwrap_or("dbt parse failed").to_string()
-                    }
+                    StepEnd::Failed(w) => failure_summary(w, &log, "dbt parse failed"),
                     _ => "dbt parse produced no manifest".to_string(),
                 };
                 self.set_check(
@@ -1267,11 +1294,9 @@ impl CiRunner {
     fn step_outcome(&self, end: StepEnd, log: String, what: &str) -> Outcome {
         match end {
             StepEnd::Success => Outcome::new("passed", format!("dbt {what} passed")).with_log(log),
-            StepEnd::Failed(w) => Outcome::new(
-                "failed",
-                w.lines().next().unwrap_or("dbt failed").to_string(),
-            )
-            .with_log(log),
+            StepEnd::Failed(w) => {
+                Outcome::new("failed", failure_summary(&w, &log, "dbt failed")).with_log(log)
+            }
             StepEnd::TimedOut => Outcome::new("errored", "the run timed out").with_log(log),
             StepEnd::Cancelled => Outcome::new("cancelled", "cancelled").with_log(log),
         }
@@ -1285,6 +1310,79 @@ impl CiRunner {
             .await
             .ok()
             .flatten()
+    }
+}
+
+/// Whether a manifest was compiled for the CI schema of change request 0 of the project.
+fn compiled_into_ci_zero(m: &[u8], project: Uuid) -> bool {
+    let schema = format!("\"ci_{}_0\"", &project.simple().to_string()[..8]);
+    let needle = schema.as_bytes();
+    m.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The kinds of resource dbt names in a failure heading.
+const FAILURE_HEADS: [&str; 5] = [
+    "Database Error in ",
+    "Runtime Error in ",
+    "Compilation Error in ",
+    "Parsing Error in ",
+    "Failure in ",
+];
+
+/// What to tell a person about a failed dbt step: the first node that failed and the first line of
+/// why, read from dbt's own log (`Database Error in model x (models/x.sql)` and the line after
+/// it). The step's own text (`dbt exited with status 1`) is only what is left when the log names
+/// nothing, and is then followed by the first error line of the log, if there is one.
+fn failure_summary(step_text: &str, log: &str, fallback: &str) -> String {
+    let first = step_text
+        .lines()
+        .next()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(fallback);
+    let lines: Vec<&str> = log.lines().collect();
+    let clip = |t: String| -> String {
+        let mut out: String = t.chars().take(300).collect();
+        if out.len() < t.len() {
+            out.push('…');
+        }
+        out
+    };
+    // `10:42:07  Database Error in model x (…)`: the time of day is not part of it.
+    let body = |l: &str| -> String {
+        let l = l.trim();
+        match l.split_once(char::is_whitespace) {
+            Some((t, rest)) if t.len() == 8 && t.matches(':').count() == 2 => {
+                rest.trim().to_string()
+            }
+            _ => l.to_string(),
+        }
+    };
+    for (i, raw) in lines.iter().enumerate() {
+        let l = body(raw);
+        let Some(head) = FAILURE_HEADS.iter().find(|h| l.starts_with(**h)) else {
+            continue;
+        };
+        let node = l[head.len()..].trim();
+        let why = lines[i + 1..]
+            .iter()
+            .map(|x| x.trim())
+            .find(|x| !x.is_empty())
+            .unwrap_or("");
+        return clip(if why.is_empty() {
+            format!("{}{node}", head)
+        } else {
+            format!("{}{node}: {why}", head)
+        });
+    }
+    // No node was named (a compile error of the project, an engine that never answered): the
+    // first line that says what went wrong.
+    match lines
+        .iter()
+        .map(|l| body(l))
+        .find(|l| l.contains("Error") && !l.starts_with("Done."))
+    {
+        Some(l) => clip(format!("{first}: {l}")),
+        None => first.to_string(),
     }
 }
 
@@ -1332,5 +1430,58 @@ mod mask_tests {
         assert_eq!(mask_secret("nothing here", &forms), "nothing here");
         assert!(secret_forms("short").is_empty());
         assert!(secret_forms("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod failure_summary_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_node_and_its_first_line_replace_the_exit_code() {
+        let log = "10:00:01  Running with dbt=1.10\n10:00:05  1 of 3 ERROR creating table model x\n\
+                   10:00:06  Database Error in model stg_orders (models/stg_orders.sql)\n  Schema 'ci_ab_0' does not exist\n  compiled code at x.sql\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 1", log, "dbt failed"),
+            "Database Error in model stg_orders (models/stg_orders.sql): Schema 'ci_ab_0' does not exist"
+        );
+    }
+
+    #[test]
+    fn a_failed_test_is_named_too() {
+        let log = "10:00:06  Failure in test unique_customers_id (models/schema.yml)\n  Got 2 results, configured to fail if != 0\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 1", log, "x"),
+            "Failure in test unique_customers_id (models/schema.yml): Got 2 results, configured to fail if != 0"
+        );
+    }
+
+    #[test]
+    fn without_a_named_node_the_first_error_line_follows_the_exit_code() {
+        let log = "Running\nCompilation Error\n  depends on a node named x\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 2", log, "x"),
+            "dbt exited with status 2: Compilation Error"
+        );
+        assert_eq!(
+            failure_summary("dbt exited with status 1", "", "x"),
+            "dbt exited with status 1"
+        );
+        assert_eq!(failure_summary("", "", "dbt failed"), "dbt failed");
+    }
+
+    #[test]
+    fn the_summary_is_one_line_of_at_most_300_chars() {
+        let log = format!("Database Error in model m (p)\n  {}\n", "y".repeat(900));
+        let s = failure_summary("e", &log, "x");
+        assert!(s.chars().count() <= 301 && !s.contains('\n'), "{s}");
+    }
+
+    #[test]
+    fn only_a_manifest_of_the_ci_zero_schema_is_stale() {
+        let p = Uuid::parse_str("ffd2e741-0000-0000-0000-000000000000").unwrap();
+        assert!(compiled_into_ci_zero(br#"{"schema":"ci_ffd2e741_0"}"#, p));
+        assert!(!compiled_into_ci_zero(br#"{"schema":"prod"}"#, p));
+        assert!(!compiled_into_ci_zero(br#"{"schema":"ci_ffd2e741_7"}"#, p));
     }
 }
