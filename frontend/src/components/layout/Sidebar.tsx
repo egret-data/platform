@@ -16,6 +16,7 @@ import { useAuth } from "@/auth/useAuth";
 import { appForPath } from "@/auth/appAccess";
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useMyWorkspaces } from "@/api/hooks";
+import { useDesignsAvailable } from "@/api/designs";
 import { EXPLORE_MODULES } from "@/lib/exploreModules";
 
 /** `perm` is the fine-grained read permission that unlocks this item in the
@@ -39,8 +40,10 @@ type NavItem = {
   section?: PipelinesSection;
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
+  /** `disabledReason` lifts (and `to`/`section` apply) once the server answers the Designs API. */
+  liveWhen?: "designs";
 };
-type PipelinesSection = "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "connections" | "settings";
+type PipelinesSection = "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "connections" | "designs" | "settings";
 
 /**
  * Which one Pipelines sidebar item a path belongs to, so a route lights exactly one. Under
@@ -62,6 +65,7 @@ export function pipelinesSection(pathname: string, base: string): PipelinesSecti
     case "health":
     case "catalog":
     case "connections":
+    case "designs":
     case "settings":
       return first;
     case "projects":
@@ -142,7 +146,7 @@ const PIPELINES_GROUPS: NavGroup[] = [
   {
     heading: "Build",
     items: [
-      { label: "Designs", icon: PencilRuler, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Designs are not available yet." },
+      { label: "Designs", icon: PencilRuler, to: "designs", section: "designs", feature: "dbt", wsPerm: "dbt:read", disabledReason: "Designs are not available yet.", liveWhen: "designs" },
       { label: "Develop", icon: TerminalSquare, to: "projects", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Changes", icon: GitPullRequest, to: "changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
       { label: "Deploy", icon: Rocket, to: "deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
@@ -283,6 +287,7 @@ export function useNavGroups() {
   const enabledFeatures = useWorkspaceFeatures();
   const holdsInWorkspace = useWorkspacePermission();
   const { data: myWorkspaces } = useMyWorkspaces(true);
+  const designsLive = useDesignsAvailable(workspace, app === "pipelines");
   // A workspace the reader is not a member of (the refusal `RequireWorkspace`
   // renders inside the shell) gets no Explore nav: every entry would point
   // into that workspace and be refused again. Known only once the list loads.
@@ -308,10 +313,9 @@ export function useNavGroups() {
       ? []
       : (app === "pipelines" ? PIPELINES_GROUPS : EXPLORE_GROUPS).map((group) => ({
           ...group,
-          items: group.items.filter(
-            (item) =>
-              (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm),
-          ),
+          items: group.items
+            .filter((item) => (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm))
+            .map((item) => (item.liveWhen === "designs" && designsLive ? { ...item, disabledReason: undefined } : item)),
         })).filter((group) => group.items.length > 0);
   return { groups, app, workspace };
 }

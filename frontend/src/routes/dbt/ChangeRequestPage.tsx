@@ -35,6 +35,8 @@ import type { CrTab } from "@/components/dbt/review/GateBar";
 import { ImpactPanel } from "@/components/dbt/review/ImpactPanel";
 import { ReviewsPanel } from "@/components/dbt/review/ReviewsPanel";
 import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
+import { CrDesignCard } from "@/routes/pipelines/designs/CrDesignCard";
+import type { DbtDesignRefDto } from "@/api/designs.contract";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
 import {
   CI_STATE_LABEL,
@@ -256,6 +258,7 @@ export default function ChangeRequestPage() {
               </>
             ) : null}
           </dl>
+          <CrDesignCard ws={ws} projectId={projectId} n={n} design={(cr as { design?: DbtDesignRefDto | null }).design} />
           <section aria-labelledby="cr-timeline" className="space-y-3">
             <h2 id="cr-timeline" className="text-base font-semibold">
               Timeline

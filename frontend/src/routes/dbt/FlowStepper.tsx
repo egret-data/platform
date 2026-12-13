@@ -2,12 +2,13 @@ import { Link, useParams } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { pipelinesPath } from "@/lib/pipelinesRoutes";
+import { useDesignsAvailable } from "@/api/designs";
 
 type Step = { key: string; label: string; to?: string; perm?: string; soon?: boolean };
 
-/** The flow in the order the work goes (menu spec §3.5). Design has no page yet, so it is listed as soon. */
+/** The flow in the order the work goes (menu spec §3.5). Design is "soon" until the server answers the Designs API. */
 const STEPS: Step[] = [
-  { key: "design", label: "Design", soon: true },
+  { key: "design", label: "Design", to: "designs", perm: "dbt:design:read", soon: true },
   { key: "develop", label: "Develop", to: "projects", perm: "dbt:read" },
   { key: "changes", label: "Changes", to: "changes", perm: "dbt:cr:read" },
   { key: "deploy", label: "Deploy", to: "deploy", perm: "dbt:release:read" },
@@ -23,10 +24,12 @@ const CHIP = "inline-flex items-center gap-2 rounded-md px-2 py-1 text-sm";
 export function FlowStepper() {
   const ws = useParams().workspace!;
   const can = useWorkspacePermission();
+  const designsLive = useDesignsAvailable(ws);
   return (
     <nav aria-label="Pipelines flow" data-testid="flow-stepper" className="mb-4">
       <ol className="flex flex-wrap items-center gap-1">
-        {STEPS.map((s, i) => {
+        {STEPS.map((step, i) => {
+          const s = step.key === "design" && designsLive ? { ...step, soon: false } : step;
           const linked = s.to !== undefined && !s.soon && (s.perm === undefined || can(s.perm));
           const number = (
             <span className="flex size-5 items-center justify-center rounded-full border text-xs tabular-nums" aria-hidden="true">

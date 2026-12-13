@@ -36,7 +36,7 @@ const ADMIN_ME: Me = { user_id: "1", email: "admin@example.com", platform_roles:
 function renderSidebar(
   initialPath: string,
   me: Me | null = ADMIN_ME,
-  fetchImpl: () => Promise<Response> = () => new Promise(() => {}),
+  fetchImpl: (input: RequestInfo | URL) => Promise<Response> = () => new Promise(() => {}),
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(fetchImpl);
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -804,6 +804,29 @@ describe("Sidebar – Pipelines app", () => {
     renderSidebar("/pipelines/eng");
     const designs = screen.getByText("Designs").closest("[aria-disabled]");
     expect(designs).toHaveAttribute("aria-disabled", "true");
+  });
+
+  const designsFetch = (status: number) => (input: RequestInfo | URL) =>
+    String(input).includes("/dbt/designs")
+      ? Promise.resolve(new Response(JSON.stringify({ items: [], next_cursor: null, counts: {} }), { status, headers: { "Content-Type": "application/json" } }))
+      : new Promise<Response>(() => {});
+
+  it("turns Designs into a link to /designs once the Designs API answers", async () => {
+    renderSidebar("/pipelines/eng", ADMIN_ME, designsFetch(200));
+    await waitFor(() => expect(screen.getByText("Designs").closest("a")).toHaveAttribute("href", "/pipelines/eng/designs"));
+    expect(screen.getByText("Designs").closest("[aria-disabled]")).toBeNull();
+  });
+
+  it.each([404, 503])("keeps Designs disabled when the Designs API answers %i", async (status) => {
+    renderSidebar("/pipelines/eng", ADMIN_ME, designsFetch(status));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByText("Designs").closest("a")).toBeNull();
+    expect(screen.getByText("Designs").closest("[aria-disabled]")).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("lights Designs on /designs and on a design page", () => {
+    expect(pipelinesSection("/pipelines/eng/designs", "/pipelines/eng")).toBe("designs");
+    expect(pipelinesSection("/pipelines/eng/designs/p1/orders", "/pipelines/eng")).toBe("designs");
   });
 
   it.each([
