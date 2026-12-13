@@ -43,6 +43,7 @@ export class FakeWorkspaceRuns {
       row({ id: "r-job", kind: "job", name: "nightly_build", status: "success", partition: null, release_number: null, queued_at: ago(900), started_at: ago(899), duration_s: 125 }),
       row({ id: "ci1", kind: "ci", name: "CR #31", status: "error", raw_status: "failed", env: null, schema: "ci_pr31", release_number: null, triggered_by: USER("u2", "Lan"), queued_at: ago(60), started_at: ago(59), duration_s: 188, error_short: "parse failed" }),
     ];
+    this.rows.push(row({ id: "b-rej", kind: "backfill", name: "marts_hourly", status: "error", raw_status: "rejected", range: { from: "2026-11-01", to: "2026-11-07" }, triggered_by: USER("u1", "Viet"), queued_at: ago(500), error_short: "Range too wide", children: { done: 0, total: 7, failed: 0, running: 0 } }));
     this.rows.splice(1, 0, row({ id: "r-nototal", name: "hourly_events", status: "running", partition: "2026-12-09", queued_at: ago(2), started_at: ago(1), progress: { step_label: "dbt run", models_done: 3, models_total: null } }));
     this.built.set("r-running", ["stg_orders", "fct_revenue"]);
     this.built.set("r-failed", ["stg_orders", "fct_revenue"]);
