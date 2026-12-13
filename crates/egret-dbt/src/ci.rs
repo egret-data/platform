@@ -1256,10 +1256,7 @@ impl CiRunner {
         if let Ok(b) = serde_json::to_vec(&stored) {
             self.store(l.id, "data_diff.json", &b).await;
         }
-        let mut o = Outcome::new(
-            "passed",
-            format!("{compared} compared, {changed} changed, {skipped} skipped"),
-        );
+        let mut o = Outcome::new("passed", dd::check_line(compared, changed, skipped));
         o.counts = Some(json!({"compared": compared, "changed": changed, "skipped": skipped}));
         self.set_check(l, name, &o).await;
     }

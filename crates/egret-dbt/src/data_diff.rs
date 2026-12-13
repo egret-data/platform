@@ -919,6 +919,16 @@ pub async fn read(
             models: vec![],
         });
     };
+    redact_stored(st, ctx, stored, run_id).await
+}
+
+/// The stored counts of a run cut down to what the caller may see, totals included.
+async fn redact_stored(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    stored: Stored,
+    run_id: Uuid,
+) -> DbtResult<DbtDataDiff> {
     let mut out = stored.diff;
     out.ci_run_id = run_id;
     for m in &mut out.models {
@@ -947,7 +957,12 @@ pub async fn read(
 
 /// The `data_diff_summary` block of the plan: the latest run on the head whose check ran. `None`
 /// when the check is off, skipped or not finished (the merge box then shows nothing).
-pub async fn summary(st: &DbtState, cr: Uuid, head: &str) -> DbtResult<Option<DbtDataDiffSummary>> {
+pub async fn summary(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    cr: Uuid,
+    head: &str,
+) -> DbtResult<Option<DbtDataDiffSummary>> {
     let row: Option<(Uuid, String, Option<Value>)> = sqlx::query_as(
         "SELECT r.id, c.status, c.counts FROM dbt.ci_runs r \
            JOIN dbt.ci_checks c ON c.run_id = r.id AND c.name = 'data-diff' \
@@ -959,21 +974,72 @@ pub async fn summary(st: &DbtState, cr: Uuid, head: &str) -> DbtResult<Option<Db
     .fetch_optional(st.ci.pool())
     .await
     .map_err(internal)?;
-    Ok(row.map(|(id, status, c)| {
-        let g = |k: &str| {
-            c.as_ref()
-                .and_then(|c| c.get(k))
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32
-        };
-        DbtDataDiffSummary {
-            ci_run_id: id,
-            status: check_status(&status),
-            compared: g("compared"),
-            changed: g("changed"),
-            skipped: g("skipped"),
-        }
+    let Some((id, status, c)) = row else {
+        return Ok(None);
+    };
+    let g = |k: &str| {
+        c.as_ref()
+            .and_then(|c| c.get(k))
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as i32
+    };
+    let (compared, changed, skipped) = match caller_counts(st, ctx, id).await? {
+        Some(t) => t,
+        None => (g("compared"), g("changed"), g("skipped")),
+    };
+    Ok(Some(DbtDataDiffSummary {
+        ci_run_id: id,
+        status: check_status(&status),
+        compared,
+        changed,
+        skipped,
     }))
+}
+
+/// The totals of one run as this caller sees them (a model they cannot compare is skipped for
+/// them); `None` when the run stored no counts.
+pub async fn caller_counts(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    run_id: Uuid,
+) -> DbtResult<Option<(i32, i32, i32)>> {
+    let bytes: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT content FROM dbt.ci_artifacts WHERE run_id = $1 AND name = 'data_diff.json'",
+    )
+    .bind(run_id)
+    .fetch_optional(st.ci.pool())
+    .await
+    .map_err(internal)?;
+    let Some(stored) = bytes.and_then(|b| serde_json::from_slice::<Stored>(&b).ok()) else {
+        return Ok(None);
+    };
+    let d = redact_stored(st, ctx, stored, run_id).await?;
+    Ok(Some((d.compared, d.changed, d.skipped)))
+}
+
+/// The text of the `data-diff` check line, from the totals.
+pub fn check_line(compared: i32, changed: i32, skipped: i32) -> String {
+    format!("{compared} compared, {changed} changed, {skipped} skipped")
+}
+
+/// Puts the caller's own totals into the `data-diff` check of a run (the stored line was written
+/// by the CI runner, who sees every column).
+pub async fn fit_check(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    run_id: Uuid,
+    checks: &mut [DbtCiCheckDto],
+) -> DbtResult<()> {
+    let Some(c) = checks
+        .iter_mut()
+        .find(|c| c.name == "data-diff" && c.summary.is_some())
+    else {
+        return Ok(());
+    };
+    if let Some((a, b, d)) = caller_counts(st, ctx, run_id).await? {
+        c.summary = Some(check_line(a, b, d));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

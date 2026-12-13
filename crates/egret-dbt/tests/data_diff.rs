@@ -699,3 +699,43 @@ async fn the_plan_carries_the_summary_once_the_check_has_run() {
     assert_eq!(b["data_diff_summary"]["changed"], 1);
     assert_eq!(b["data_diff_summary"]["status"], "passed");
 }
+
+/// The `data-diff` line in the Checks tab says what the Data diff tab says for the same caller.
+#[tokio::test]
+async fn the_check_line_matches_the_detail_the_caller_sees() {
+    let (c, admin, pid, _cr, _head, cat, _n) = ready(Dialect::Trino).await;
+    // CI wrote the line from the raw result.
+    sqlx::query("UPDATE dbt.ci_checks SET summary = '1 compared, 0 changed, 0 skipped' WHERE name = 'data-diff'")
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    rule(&c, cat, "mask", Some("id"), &[]).await;
+    rule(&c, cat, "mask", Some("amount"), &[]).await;
+    let other = c.fx.member("ws_admin").await;
+    for who in [&admin, &other] {
+        let (s, d) = c.fx.send_json("GET", &url(pid), Some(who), false, "").await;
+        assert_eq!(s, StatusCode::OK, "{d}");
+        let want = format!(
+            "{} compared, {} changed, {} skipped",
+            d["compared"], d["changed"], d["skipped"]
+        );
+        let (s, runs) =
+            c.fx.send_json(
+                "GET",
+                &format!("/projects/{pid}/change-requests/1/ci-runs"),
+                Some(who),
+                false,
+                "",
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{runs}");
+        let line = runs["items"][0]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == "data-diff")
+            .unwrap()["summary"]
+            .clone();
+        assert_eq!(line, json!(want), "{runs}");
+    }
+}
