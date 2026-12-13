@@ -303,51 +303,127 @@ async fn pipeline_health(
     Ok(out)
 }
 
-/// The first line of a run's error for the Health page: no paths (see `short_error`), no value
-/// that looks like a credential (`Bearer x`, `token=x`, a long unbroken key-like word), at most
-/// 300 characters.
+/// What the next word of the line is, after a label that may be followed by its value.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Keep,
+    /// The value of a sensitive label (`password: x`, `Bearer x`): hidden whatever it looks like.
+    Mask,
+    /// The value of a bare `key`: hidden only when it looks like a credential, so that
+    /// `primary key: duplicate` reads as written.
+    MaskIfKeylike,
+}
+
+/// Labels whose value is always hidden: the whole label, or its last `_`/`-` part
+/// (`db_password`, `access-token`), but not a prefix (`token_count`).
+fn sensitive_label(name: &str) -> bool {
+    let n = name
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_ascii_lowercase();
+    let last = n.rsplit(['_', '-']).next().unwrap_or("");
+    matches!(
+        last,
+        "password" | "passwd" | "pwd" | "secret" | "token" | "apikey" | "authorization"
+    ) || matches!(
+        n.as_str(),
+        "api_key" | "api-key" | "secret_key" | "access_key"
+    )
+}
+
+/// A value that looks like a credential: a known token prefix, a JWT, or a long unbroken run of
+/// letters and digits that has both (so a table name with `_` or a host with `.` is not one), or
+/// a long hex or base64 string.
+fn keylike(word: &str) -> bool {
+    let w = word
+        .trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | ';' | ')' | '(' | '…'))
+        .trim_end_matches('.');
+    const PREFIXES: [&str; 8] = [
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "sk-",
+        "xoxb-",
+        "xoxp-",
+    ];
+    if w.len() >= 12 && (PREFIXES.iter().any(|p| w.starts_with(p)) || w.starts_with("AKIA")) {
+        return true;
+    }
+    if w.starts_with("eyJ") && w.matches('.').count() == 2 {
+        return true;
+    }
+    if w.chars().count() < 24
+        || !w
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '=' | '/'))
+    {
+        return false;
+    }
+    w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// The first line of a run's error for the Health page: no paths (see `short_error`) and no value
+/// that looks like a credential, at most 200 characters. Rules, per word:
+/// - `Bearer`/`Basic`: the next word is hidden.
+/// - a sensitive label (`password`, `passwd`, `pwd`, `secret`, `token`, `api_key`, `apikey`,
+///   `authorization`, or a name ending in one of them after `_`/`-`) followed by `=` or `:`: the
+///   value is hidden, in the same word or, when it is empty, in the next one. The bare label
+///   (`password hunter2`) hides the next word, or the one after `is`/`was`.
+/// - `key` is a label only as `key=`/`key:`, and then only a credential-looking value is hidden.
+/// - any other word that is `keylike`.
 fn run_error_short(error: &str) -> Option<String> {
     let line = crate::run_results::short_error(error)?;
-    let mut mask_next = false;
-    let words: Vec<String> = line
-        .split_whitespace()
-        .map(|w| {
-            if std::mem::take(&mut mask_next) {
-                return "***".to_string();
-            }
-            if w.eq_ignore_ascii_case("bearer") || w.eq_ignore_ascii_case("basic") {
-                mask_next = true;
-                return w.to_string();
-            }
-            if let Some((name, _)) = w.split_once(['=', ':']) {
-                let k = name.to_lowercase();
-                if [
-                    "token",
-                    "secret",
-                    "password",
-                    "passwd",
-                    "key",
-                    "authorization",
-                ]
-                .iter()
-                .any(|s| k.contains(s))
-                {
-                    return format!("{name}=***");
+    let mut next = Next::Keep;
+    let mut words: Vec<String> = vec![];
+    for w in line.split_whitespace() {
+        let pending = std::mem::replace(&mut next, Next::Keep);
+        let low = w.to_ascii_lowercase();
+        // The word after `password is`: still the value.
+        if pending == Next::Mask
+            && matches!(low.as_str(), "is" | "was" | "=" | ":" | "bearer" | "basic")
+        {
+            next = Next::Mask;
+            words.push(w.to_string());
+            continue;
+        }
+        if pending == Next::Mask || (pending == Next::MaskIfKeylike && keylike(w)) {
+            words.push("***".into());
+            continue;
+        }
+        if low == "bearer" || low == "basic" {
+            next = Next::Mask;
+            words.push(w.to_string());
+            continue;
+        }
+        if let Some((name, value)) = w.split_once(['=', ':']) {
+            let bare_key = name.eq_ignore_ascii_case("key");
+            if sensitive_label(name) || bare_key {
+                if value.is_empty() {
+                    next = if bare_key {
+                        Next::MaskIfKeylike
+                    } else {
+                        Next::Mask
+                    };
+                    words.push(w.to_string());
+                } else if !bare_key || keylike(value) {
+                    words.push(format!("{name}{}***", &w[name.len()..name.len() + 1]));
+                } else {
+                    words.push(w.to_string());
                 }
+                continue;
             }
-            // The cut of `short_error` may end the last word with an ellipsis.
-            let bare = w.trim_end_matches('…');
-            let keylike = bare.chars().count() >= 24
-                && bare
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '='));
-            if keylike {
-                "***".to_string()
-            } else {
-                w.to_string()
-            }
-        })
-        .collect();
+        } else if sensitive_label(w) {
+            next = Next::Mask;
+            words.push(w.to_string());
+            continue;
+        }
+        words.push(if keylike(w) {
+            "***".into()
+        } else {
+            w.to_string()
+        });
+    }
     Some(words.join(" "))
 }
 
@@ -1693,6 +1769,63 @@ pub async fn lineage(
 
 #[cfg(test)]
 mod tests {
+    use super::run_error_short;
+
+    #[test]
+    fn run_error_short_hides_credentials_and_keeps_the_rest() {
+        let cases: [(&str, Option<&str>); 22] = [
+            ("password=hunter2", Some("password=***")),
+            ("password: hunter2", Some("password: ***")),
+            ("password hunter2", Some("password ***")),
+            ("password is hunter2 ok", Some("password is *** ok")),
+            ("token: abc123def", Some("token: ***")),
+            ("token=x failed", Some("token=*** failed")),
+            ("db_password=x", Some("db_password=***")),
+            (
+                "Authorization: Bearer abc.def",
+                Some("Authorization: Bearer ***"),
+            ),
+            ("Bearer abc123secret now", Some("Bearer *** now")),
+            ("Basic dXNlcjpwYXNz now", Some("Basic *** now")),
+            ("api_key=zzz", Some("api_key=***")),
+            // Not credentials.
+            (
+                "relation sales_daily_aggregated_by_region_v2 does not exist",
+                Some("relation sales_daily_aggregated_by_region_v2 does not exist"),
+            ),
+            ("token_count=5 too high", Some("token_count=5 too high")),
+            ("primary key: duplicate", Some("primary key: duplicate")),
+            (
+                "host warehouse.internal.example.test unreachable",
+                Some("host warehouse.internal.example.test unreachable"),
+            ),
+            // Credentials by look.
+            ("key=AbCdEf0123456789AbCdEf0123456789", Some("key=***")),
+            ("key: AbCdEf0123456789AbCdEf0123456789", Some("key: ***")),
+            (
+                "used ghp_abcdefghijklmnopqrstuvwxyz0123 here",
+                Some("used *** here"),
+            ),
+            (
+                "saw 0123456789abcdef0123456789abcdef here",
+                Some("saw *** here"),
+            ),
+            // Paths go, the first line only.
+            ("cannot read /srv/x/y.sql\nsecond", Some("cannot read …")),
+            ("", None),
+            ("\n  \n", None),
+        ];
+        for (input, want) in cases {
+            assert_eq!(run_error_short(input).as_deref(), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn run_error_short_cuts_a_long_line_with_an_ellipsis() {
+        let out = run_error_short(&format!("failed {}", "ab ".repeat(300))).unwrap();
+        assert_eq!(out.chars().count(), 200);
+        assert!(out.ends_with('…'), "{out}");
+    }
     use super::*;
 
     #[test]

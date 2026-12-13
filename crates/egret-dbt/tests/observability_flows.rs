@@ -1890,7 +1890,7 @@ async fn a_failing_pipeline_row_names_its_latest_failed_run() {
     // An error, with a long first line carrying a token and a path, and a second line.
     let long = format!(
         "dbt failed: Bearer abc123secret token=hunter2 {} /srv/work/models/x.sql\nsecond line",
-        "x".repeat(400)
+        "x1".repeat(200)
     );
     let err = insert("error", 30, Some(long)).await;
     let row = adhoc().await;
@@ -1904,12 +1904,7 @@ async fn a_failing_pipeline_row_names_its_latest_failed_run() {
         !short.contains('\n') && !short.contains("second line"),
         "{short}"
     );
-    for leak in [
-        "abc123secret",
-        "hunter2",
-        "/srv/work",
-        "xxxxxxxxxxxxxxxxxxxxxxxx",
-    ] {
+    for leak in ["abc123secret", "hunter2", "/srv/work", "x1x1x1x1x1x1x1x1"] {
         assert!(!short.contains(leak), "{short}");
     }
     assert!(short.starts_with("dbt failed:"), "{short}");
