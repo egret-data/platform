@@ -1803,3 +1803,44 @@ async fn a_pipeline_without_partitions_is_failing_when_its_latest_run_failed() {
     assert_eq!(sm["pipelines"]["failing"], 0);
     assert_eq!(sm["projects"][0]["health"], "ok");
 }
+
+/// #1176: a failed run nobody re-ran stops counting once it is older than the 7-day grid.
+#[tokio::test]
+async fn a_failed_run_older_than_the_grid_no_longer_makes_a_pipeline_failing() {
+    let e = Env::new().await;
+    let insert = |status: &'static str, ago_min: i32| {
+        let (pool, project, env, release) = (e.fx.db.pool.clone(), e.project, e.env, e.release);
+        async move {
+            sqlx::query(
+                "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
+                 status, triggered_kind, started_at, finished_at) \
+                 VALUES ($1, $2, 'adhoc', $3, $4, 'user', now() - make_interval(mins => $5), \
+                 now() - make_interval(mins => $5))",
+            )
+            .bind(project)
+            .bind(env)
+            .bind(release)
+            .bind(status)
+            .bind(ago_min)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let failing = || async {
+        let (s, sm) =
+            e.fx.send_json("GET", "/health/summary", Some(&e.admin), true, "")
+                .await;
+        assert_eq!(s, StatusCode::OK, "{sm}");
+        sm["pipelines"]["failing"].as_i64().unwrap()
+    };
+    // Six days ago: inside the window. Eight days ago: outside it.
+    insert("error", 6 * 24 * 60).await;
+    assert_eq!(failing().await, 1);
+    sqlx::query("DELETE FROM dbt.job_runs WHERE pipeline_name = 'adhoc'")
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    insert("error", 8 * 24 * 60).await;
+    assert_eq!(failing().await, 0);
+}

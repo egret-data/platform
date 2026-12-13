@@ -166,20 +166,26 @@ impl PipelineStateRepo {
     }
 
     /// The pipelines whose latest finished run in an environment ended in `error` or
-    /// `timed_out` (a cancelled run is neither a success nor a failure here), one query for all
-    /// of `envs`.
-    pub async fn last_run_failed(&self, envs: &[Uuid]) -> DbtResult<HashSet<(Uuid, String)>> {
+    /// `timed_out` and finished at or after `since`, one query for all of `envs`. A cancelled run
+    /// is neither a success nor a failure here, and a failure older than `since` that nothing
+    /// re-ran is no longer reported. Served by `dbt_job_runs_pipeline_finished` (0289).
+    pub async fn last_run_failed(
+        &self,
+        envs: &[Uuid],
+        since: DateTime<Utc>,
+    ) -> DbtResult<HashSet<(Uuid, String)>> {
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT environment_id, pipeline_name FROM ( \
                 SELECT DISTINCT ON (environment_id, pipeline_name) \
                        environment_id, pipeline_name, status \
                 FROM dbt.job_runs \
                 WHERE environment_id = ANY($1) AND pipeline_name IS NOT NULL \
-                  AND status IN ('success','error','timed_out') \
-                ORDER BY environment_id, pipeline_name, finished_at DESC, id DESC) l \
+                  AND status IN ('success','error','timed_out') AND finished_at >= $2 \
+                ORDER BY environment_id, pipeline_name, finished_at DESC NULLS LAST, id DESC) l \
              WHERE status IN ('error','timed_out')",
         )
         .bind(envs)
+        .bind(since)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;

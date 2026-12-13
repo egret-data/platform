@@ -190,7 +190,7 @@ const GRID_DAYS: i64 = 7;
 /// One pipeline of an environment as Health shows it.
 ///
 /// **A pipeline is failing** when the latest finished run of that pipeline in the environment
-/// ended in `error` or `timed_out`, or when any partition of the last `GRID_DAYS` days is
+/// ended in `error` or `timed_out` within the last `GRID_DAYS` days, or when any partition of the last `GRID_DAYS` days is
 /// `failed`. The Home tile and the project row both read this one rule, so they cannot
 /// disagree; a pipeline without partitions is covered by its latest run.
 struct PipelineHealth {
@@ -249,7 +249,9 @@ async fn pipeline_health(
         (Some(f), Some(l)) => state.statuses(&ids, &names, f, l).await?,
         _ => HashMap::new(),
     };
-    let last_failed = state.last_run_failed(&ids).await?;
+    let last_failed = state
+        .last_run_failed(&ids, now - Duration::days(GRID_DAYS))
+        .await?;
     let mut out: HashMap<Uuid, Vec<PipelineHealth>> = HashMap::new();
     for (env, release) in envs {
         let Some(release) = release else {
