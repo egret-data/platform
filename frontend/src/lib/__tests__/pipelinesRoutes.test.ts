@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mapLegacyDbtPath, pipelinesPath, pipelinesPathAfterSwitch } from "@/lib/pipelinesRoutes";
 
@@ -63,7 +65,11 @@ describe("pipelinesPathAfterSwitch", () => {
     ["/pipelines/acme", "/pipelines/globex", true],
     ["/pipelines/acme/home", "/pipelines/globex/home", true],
     ["/pipelines/acme/projects", "/pipelines/globex/projects", true],
-    ["/pipelines/acme/settings/pools", "/pipelines/globex/settings/pools", true],
+    ["/pipelines/acme/settings/projects", "/pipelines/globex/settings/projects", true],
+    // No such route in Pipelines (Pools is still under Explore settings; Designs/Connections have no page).
+    ["/pipelines/acme/settings/pools", "/pipelines/globex", false],
+    ["/pipelines/acme/designs", "/pipelines/globex", false],
+    ["/pipelines/acme/connections", "/pipelines/globex", false],
     ["/pipelines/acme/health/", "/pipelines/globex/health", true],
     ["/pipelines/acme/runs/p1/r1", "/pipelines/globex", false],
     ["/pipelines/acme/p1/nightly", "/pipelines/globex", false],
@@ -72,5 +78,20 @@ describe("pipelinesPathAfterSwitch", () => {
     ["/pipelines/acme/deploy/p1/deployments/d1", "/pipelines/globex", false],
   ])("%s -> %s (kept=%s)", (from, path, kept) => {
     expect(pipelinesPathAfterSwitch(from, "globex")).toEqual({ path, kept });
+  });
+});
+
+describe("pipelinesPathAfterSwitch against the real route table", () => {
+  const src = readFileSync(resolve(__dirname, "../../routes/pipelines/PipelinesRoutes.tsx"), "utf8");
+  const literal = [...src.matchAll(/<Route\s+path="([^"]+)"/g)]
+    .map((m) => m[1])
+    .filter((p) => !p.includes(":") && !p.includes("*") && p !== "projects/new");
+
+  it("finds the static routes", () => expect(literal).toContain("health"));
+  it.each(literal)("keeps %s across a switch (it is a real route)", (rest) => {
+    expect(pipelinesPathAfterSwitch(`/pipelines/acme/${rest}`, "globex")).toEqual({
+      path: `/pipelines/globex/${rest}`,
+      kept: true,
+    });
   });
 });

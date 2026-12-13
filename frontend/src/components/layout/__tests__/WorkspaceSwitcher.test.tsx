@@ -94,7 +94,9 @@ test("in Pipelines the list holds only workspaces with dbt + dbt:read", async ()
 
 test.each([
   ["/pipelines/acme/home", "/pipelines/globex/home"],
-  ["/pipelines/acme/settings/pools", "/pipelines/globex/settings/pools"],
+  ["/pipelines/acme/settings/projects", "/pipelines/globex/settings/projects"],
+  // no such route in Pipelines (Pools stays under Explore settings): falls back to the index
+  ["/pipelines/acme/settings/pools", "/pipelines/globex"],
   ["/pipelines/acme", "/pipelines/globex"],
   // a page that carries an id does not exist in the other workspace
   ["/pipelines/acme/runs/p1/r1", "/pipelines/globex"],

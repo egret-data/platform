@@ -31,6 +31,24 @@ export const CONTROL_PLANE_PERMS: readonly string[] = [
 /** localStorage key of the last workspace the user was in, in Explore or Pipelines (one key, shared). */
 export const LAST_WORKSPACE_KEY = "egret:last-workspace";
 
+/** The remembered workspace slug, or null when storage is missing or blocked (privacy mode, SSR, tests). */
+export function readLastWorkspace(): string | null {
+  try {
+    return globalThis.localStorage?.getItem(LAST_WORKSPACE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Remember the workspace slug; a missing or blocked storage is not an error. */
+export function writeLastWorkspace(slug: string): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_WORKSPACE_KEY, slug);
+  } catch {
+    /* storage unavailable: nothing to remember */
+  }
+}
+
 export const GOVERNANCE_PERMS: readonly string[] = ["policy:read", "tag:read"];
 
 function isAdminOrHoldsAny(me: Me | null | undefined, perms: readonly string[]): boolean {

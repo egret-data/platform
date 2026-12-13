@@ -129,8 +129,8 @@ const EXPLORE_GROUPS: NavGroup[] = [
 ];
 
 // Pipelines = where data engineers work; its own app (`/pipelines/:workspace`), not an Explore
-// module. Three groups in the order the work flows: Build (Develop -> Changes -> Deploy), Operate
-// (what runs), Setup. Headings are distinct from every other app's (the collapsed-group key is shared).
+// module. A Pipelines overview heading (Home) plus three groups in the order the work flows: Build
+// (Develop -> Changes -> Deploy), Operate (what runs), Setup. Headings are distinct from every other app's (the collapsed-group key is shared).
 // Gated by the `dbt` entitlement and the page's `dbt:*` permission, as the dbt group was. Designs and
 // Connections have no page yet: Designs is listed disabled with its reason; Connections arrives with its page.
 const PIPELINES_GROUPS: NavGroup[] = [

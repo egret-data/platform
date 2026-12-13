@@ -24,7 +24,7 @@ import { LoginPage } from "@/auth/LoginPage";
 import { NoWorkspaceYet } from "@/auth/NoWorkspaceYet";
 import { NotFound } from "@/routes/NotFound";
 import { useAuth } from "@/auth/useAuth";
-import { canEnterControlPlane, canEnterGovernance, LAST_WORKSPACE_KEY, pipelinesTargetWorkspace } from "@/auth/appAccess";
+import { canEnterControlPlane, canEnterGovernance, pipelinesTargetWorkspace, readLastWorkspace } from "@/auth/appAccess";
 import { useMyWorkspaces } from "@/api/hooks";
 import { queryClient } from "@/api/queryClient";
 import { RequireFeature } from "@/components/explore/RequireFeature";
@@ -265,7 +265,7 @@ function PipelinesIndexRedirect() {
   const { me, isLoading } = useAuth();
   const { data, isLoading: wsLoading } = useMyWorkspaces(!!me);
   if (isLoading || wsLoading) return <StandaloneLoading />;
-  const target = pipelinesTargetWorkspace(data, undefined, localStorage.getItem(LAST_WORKSPACE_KEY));
+  const target = pipelinesTargetWorkspace(data, undefined, readLastWorkspace());
   return <Navigate to={target ? pipelinesPath(target) : "/"} replace />;
 }
 

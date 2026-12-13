@@ -19,7 +19,8 @@ import {
   canEnterControlPlane,
   canEnterGovernance,
   canEnterPipelines,
-  LAST_WORKSPACE_KEY,
+  readLastWorkspace,
+  writeLastWorkspace,
   pipelinesTargetWorkspace,
 } from "@/auth/appAccess";
 import { useLogout, useMyWorkspaces } from "@/api/hooks";
@@ -59,7 +60,7 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
   // the Header also renders on `/governance`). Hidden until the list is known.
   const { data: workspaces } = useMyWorkspaces(!!me);
   const showPipelines = canEnterPipelines(workspaces);
-  const pipelinesTarget = pipelinesTargetWorkspace(workspaces, workspace, localStorage.getItem(LAST_WORKSPACE_KEY));
+  const pipelinesTarget = pipelinesTargetWorkspace(workspaces, workspace, readLastWorkspace());
   const showSwitcher = showPipelines || showGovernance || showControlPlane;
   const entrySize = narrow ? "icon" : "sm";
   const entryClass = narrow ? undefined : "gap-2";
@@ -69,7 +70,7 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
   // Persist the current workspace slug so Explorer can be restored from Admin
   useEffect(() => {
     if (workspace) {
-      localStorage.setItem(LAST_WORKSPACE_KEY, workspace);
+      writeLastWorkspace(workspace);
     }
   }, [workspace]);
 
@@ -79,7 +80,7 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
       window.matchMedia("(prefers-color-scheme: dark)").matches);
 
   function handleExplorer() {
-    const last = localStorage.getItem(LAST_WORKSPACE_KEY);
+    const last = readLastWorkspace();
     navigate(last ? `/explore/${last}` : "/");
   }
 
