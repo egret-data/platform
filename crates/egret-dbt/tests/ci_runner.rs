@@ -989,7 +989,7 @@ async fn custom_checks_are_queued_with_the_run_and_run_after_the_builtin_ones() 
         ev.iter().any(|e| e
             .strip_prefix("custom:sh pii.sh@")
             .and_then(|n| n.parse::<u64>().ok())
-            .is_some_and(|n| (1..=60).contains(&n))),
+            .is_some_and(|n| (30..=60).contains(&n))),
         "{ev:?}"
     );
     // One pod, stopped last; each check has its status context and its log.
