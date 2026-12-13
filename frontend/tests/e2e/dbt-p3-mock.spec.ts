@@ -126,7 +126,8 @@ test.describe("dbt alert in Alerts & Reports on the mock API", () => {
       await page.getByRole("tab", { name: "Condition" }).click();
       await expect(page.getByTestId("dbt-condition")).toBeVisible({ timeout: 30_000 });
       await expect(page.getByText("dbt alert", { exact: true })).toBeVisible();
-      await page.screenshot({ path: `${SHOTS}/alert-dbt-editor-${theme}.png`, clip: { x: 224, y: 80, width: 1216, height: 540 } });
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.screenshot({ path: `${SHOTS}/alert-dbt-editor-${theme}.png`, clip: { x: 224, y: 80, width: 1216, height: 800 } });
     });
   }
 });

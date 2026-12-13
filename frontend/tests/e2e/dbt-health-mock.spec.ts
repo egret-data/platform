@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { go, mockApi, noHScroll } from "./dbtMock";
@@ -12,6 +12,13 @@ import { go, mockApi, noHScroll } from "./dbtMock";
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? `${process.env.HOME}/tmp-p45/shots`;
 const PERMS = ["dbt:read", "dbt:run:read", "dbt:environment:read", "dbt:cr:read", "dbt:job:run"];
+
+/** The freshness table and the toast in one frame: a tall window keeps the toast below the table, so it hides no button. */
+async function shootToast(page: Page, name: string) {
+  await page.setViewportSize({ width: 1440, height: 1250 });
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: `${SHOTS}/${name}.png`, clip: { x: 224, y: 620, width: 1216, height: 630 } });
+}
 
 test.describe("dbt Health on the mock API", () => {
   test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");
@@ -44,6 +51,30 @@ test.describe("dbt Health on the mock API", () => {
     await go(page, "health");
     await page.getByRole("button", { name: "Check raw.orders now" }).click();
     await expect(page.getByTestId("fresh-source.shop.raw.orders").getByText("Fresh")).toBeVisible();
+    await expect(page.getByText("Checking raw.orders. The run shows in Runs.")).toBeVisible();
+    await shootToast(page, "health-check-now-done");
+  });
+
+  test("Check now on a server without a job executor says so in plain words", async ({ page }) => {
+    const server = fresh();
+    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 503, body: { error: "no job executor is configured on this server", code: "dbt_not_configured" } });
+    await mockApi(page, server);
+    await go(page, "health");
+    await page.getByRole("button", { name: "Check raw.orders now" }).click();
+    await expect(page.getByText(/dbt Studio is not switched on for this server/)).toBeVisible();
+    await shootToast(page, "health-check-now-unavailable");
+  });
+
+  test("Check now on a source without a freshness rule says there is nothing to check", async ({ page }) => {
+    const server = fresh();
+    // A source with no policy: the fake server answers 409 freshness_not_configured for it on its own.
+    server.obs.freshness.push({ unique_id: "source.shop.raw.refunds", name: "raw.refunds", resource_type: "source", status: "unknown", policy: null, last_loaded_at: null, lag_s: null, checked_at: null, check_run_id: null, error: null });
+    await mockApi(page, server);
+    await go(page, "health");
+    await expect(page.getByTestId("fresh-source.shop.raw.refunds").getByText("No policy")).toBeVisible();
+    await page.getByRole("button", { name: "Check raw.refunds now" }).click();
+    await expect(page.getByText("This source has no freshness rule, so there is nothing to check.")).toBeVisible();
+    await shootToast(page, "health-check-now-no-rule");
   });
 
   test("a clean day is one line, not an empty page", async ({ page }) => {

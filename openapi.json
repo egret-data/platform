@@ -22115,16 +22115,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -35653,16 +35643,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -39057,16 +39037,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -39195,16 +39165,6 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "502": {
             "description": "`git_host_error` or `git_host_unreachable`",
             "content": {
@@ -39318,16 +39278,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -39455,16 +39405,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -40333,16 +40273,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -41446,16 +41376,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -41947,16 +41867,6 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "502": {
             "description": "`git_host_error` or `git_host_unreachable`",
             "content": {
@@ -42090,16 +42000,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -42466,16 +42366,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -42578,16 +42468,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -42714,16 +42594,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -42838,16 +42708,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -42979,16 +42839,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -43981,16 +43831,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -44123,8 +43963,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -44703,16 +44543,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -45214,16 +45044,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -45318,16 +45138,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -45453,16 +45263,6 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "502": {
             "description": "`git_host_unreachable` or `git_host_error`",
             "content": {
@@ -45557,16 +45357,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -45678,16 +45468,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -46980,7 +46760,7 @@
           "dbt"
         ],
         "summary": "List pipelines of a project",
-        "description": "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. P4.4. P4.4 contract: 501 until its PR lands.",
+        "description": "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`.",
         "operationId": "list_pipelines",
         "parameters": [
           {
@@ -47130,16 +46910,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -47158,7 +46928,7 @@
           "dbt"
         ],
         "summary": "Convert a pipeline between spec and yaml",
-        "description": "Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`. P4.4 contract: 501 until its PR lands.",
+        "description": "Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`.",
         "operationId": "convert_pipeline",
         "parameters": [
           {
@@ -47262,16 +47032,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -47465,7 +47225,7 @@
           "dbt"
         ],
         "summary": "List pipeline step types",
-        "description": "Static, generated from the same schema as validation. P4.4 contract: 501 until its PR lands.",
+        "description": "Static, generated from the same schema as validation.",
         "operationId": "list_step_types",
         "parameters": [
           {
@@ -47546,16 +47306,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -47574,7 +47324,7 @@
           "dbt"
         ],
         "summary": "Validate a pipeline",
-        "description": "Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
+        "description": "Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`).",
         "operationId": "validate_pipeline",
         "parameters": [
           {
@@ -47675,16 +47425,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -47705,7 +47445,7 @@
           "dbt"
         ],
         "summary": "Get a pipeline",
-        "description": "The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment. P4.4 contract: 501 until its PR lands.",
+        "description": "The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment.",
         "operationId": "get_pipeline",
         "parameters": [
           {
@@ -47807,16 +47547,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -47992,7 +47722,7 @@
           "dbt"
         ],
         "summary": "Preview a backfill",
-        "description": "Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. Model counts and the estimate need a manifest and are not filled yet (0, `estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.",
+        "description": "Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. `models_count` and `model_runs_*` are counted in the manifest of the release the environment pins (the selector of the build, run, seed and snapshot steps, or `select_override`; no `select` is every model) and are 0 while it has none; the estimate is not filled yet (`estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.",
         "operationId": "plan_backfill",
         "parameters": [
           {
@@ -48611,16 +48341,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -48758,16 +48478,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -48872,16 +48582,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53870,7 +53570,7 @@
           "dbt"
         ],
         "summary": "List runs of every project in the workspace",
-        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. P4.4 contract: 501 until its PR lands.",
+        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.",
         "operationId": "list_workspace_runs",
         "parameters": [
           {
@@ -54038,7 +53738,7 @@
             }
           },
           "400": {
-            "description": "`invalid_cursor` or `kind_not_supported`",
+            "description": "`invalid_cursor`, or a filter that cannot be read (`status=waiting`, an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -54069,16 +53769,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {

@@ -11,10 +11,10 @@ export const SINCE_OPTIONS = [
 export type Since = (typeof SINCE_OPTIONS)[number]["value"];
 export const DEFAULT_SINCE: Since = "24h";
 
-/** The status filter. "Queued" also covers runs that wait for a pool or an asset: the server has no separate status for them. */
+/** The status filter. The server has no `waiting` status: `status=waiting` is a 400, and a run that waits for a pool or an asset is just queued. */
 export const STATUS_FILTERS: { value: DbtRunStatus; label: string }[] = [
   { value: "running", label: "Running" },
-  { value: "queued", label: "Queued or waiting" },
+  { value: "queued", label: "Queued" },
   { value: "error", label: "Failed" },
   { value: "success", label: "Succeeded" },
   { value: "cancelled", label: "Cancelled" },
@@ -76,11 +76,8 @@ export function toParams(f: RunFilters, now: number, limit: number): DbtListWork
   };
 }
 
-export const isWaiting = (r: DbtRunRowDto) => r.status === "queued" && !!r.waiting;
-
-/** The word and tone of a row's badge: a queued run that waits for a pool or an asset says Waiting. */
+/** The word and tone of a row's badge. The server never says why a run is queued (`waiting` is always null), so a queued run is just Queued. */
 export function rowStatus(r: DbtRunRowDto): { label: string; tone: StatusTone } {
-  if (isWaiting(r)) return { label: "Waiting", tone: "highlight" };
   switch (r.status) {
     case "queued": return { label: "Queued", tone: "neutral" };
     case "running": return { label: "Running", tone: "primary" };
@@ -123,9 +120,6 @@ export function detailText(r: DbtRunRowDto): { text: string; tone: "muted" | "er
   if (r.kind === "backfill" && r.children) {
     const c = r.children;
     return { text: `${c.done} of ${c.total} partitions${c.failed > 0 ? ` · ${c.failed} failed` : ""}`, tone: "muted" };
-  }
-  if (isWaiting(r) && r.waiting) {
-    return { text: waitingText(r.waiting), tone: "muted" };
   }
   if (r.status === "running" && r.progress) {
     const p = r.progress;

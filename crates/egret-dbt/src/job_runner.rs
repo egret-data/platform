@@ -1040,6 +1040,7 @@ impl JobRunner {
             commands.push(DOCS_STEP.to_string());
         }
         let meta = self.repo.step_meta(plan.id).await.unwrap_or_default();
+        let progress = Arc::new(std::sync::Mutex::new(crate::run_progress::Tally::default()));
         for (i, command) in commands.iter().enumerate() {
             if let Some((Some(t), _)) = meta.get(i) {
                 // Settled when the run ends, see `notify_steps`.
@@ -1116,6 +1117,7 @@ impl JobRunner {
             let token = ident.token.clone();
             let token2 = token.clone();
             let limits = self.limits;
+            let tally = progress.clone();
             let drain = tokio::spawn(async move {
                 let mut denied: Option<String> = None;
                 let mut lines = 0usize;
@@ -1124,7 +1126,9 @@ impl JobRunner {
                 while let Some(l) = rx.recv().await {
                     let mut batch: Vec<LogLine> = Vec::new();
                     let mut next = Some(l);
+                    let mut moved = false;
                     while let Some(l) = next.take().or_else(|| rx.try_recv().ok()) {
+                        moved |= tally.lock().unwrap().line(&l.1);
                         if denied.is_none() && l.1.to_ascii_lowercase().contains("access denied") {
                             denied = Some(l.1.clone());
                         }
@@ -1148,6 +1152,13 @@ impl JobRunner {
                         batch.push((redact(&l.0, &token), msg));
                     }
                     let _ = repo.append_logs(run, idx, &batch).await;
+                    if moved {
+                        let (done, total) = {
+                            let t = tally.lock().unwrap();
+                            (t.done(), t.total())
+                        };
+                        let _ = repo.set_progress(run, done, total).await;
+                    }
                 }
                 denied
             });
@@ -1155,6 +1166,7 @@ impl JobRunner {
                 .run_step(&started.pod_ref, i, command, &engine, remaining, tx)
                 .await;
             let denied = drain.await.unwrap_or(None);
+            progress.lock().unwrap().next_step();
             drop(ident);
             let step_status = match &end {
                 StepEnd::Success => DbtRunStatus::Success,

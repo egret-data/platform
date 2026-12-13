@@ -1,8 +1,7 @@
 //! dbt Studio P4.3 (PR-A and PR-B, contract stage): reviews, the merge gate, merge, the diff
 //! views, the project policy and the host-login identity map.
 //!
-//! Contract only: every route is declared with its final body and answers 501 `not_implemented`
-//! after its permission check, so the frontend can build against it. The gate is one answer to
+//! The routes are implemented; the shapes below are the contract the frontend client is built from. The gate is one answer to
 //! "why can I not merge yet and what do I do": the server evaluates it with a pure function and
 //! the UI renders `requirements` as they come. See `drafts/p4.3-api-contract.md`.
 

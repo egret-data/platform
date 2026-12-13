@@ -1,8 +1,7 @@
 //! dbt Studio P4.2 (PR-A): the git host connection, change requests, CI runs, the Plan and the
 //! data preview.
 //!
-//! Contract only: every route is declared with its final body and answers 501 `not_implemented`
-//! after its permission check, so the frontend can build against it. A change request is the
+//! The routes are implemented; the shapes below are the contract the frontend client is built from. A change request is the
 //! egret view of one pull request on the project's git host; its `number` is the host's PR number.
 //! See `drafts/p4.2-api-contract.md` (sections 1 to 3).
 

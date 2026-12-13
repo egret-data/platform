@@ -1,6 +1,6 @@
 //! P4.4 unified Pipelines: pipeline-as-code, runs, partitions and backfills are real routes.
 //! Run now, rerun and backfill need a job executor and answer 503 `dbt_not_configured` without
-//! one. Only the pools routes still authorise and then answer 501 `not_implemented`. See
+//! one. Only `GET /dbt/runs` and the pools routes still authorise and then answer 501 `not_implemented`. See
 //! `egret-dbt-api::pipeline` and `drafts/p4.4-api-contract.md`.
 
 use axum::extract::rejection::JsonRejection;
@@ -29,7 +29,7 @@ use crate::{
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines",
     summary = "List pipelines of a project",
-    description = "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. P4.4. P4.4 contract: 501 until its PR lands.",
+    description = "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -48,7 +48,6 @@ use crate::{
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_pipelines(
@@ -71,7 +70,7 @@ async fn list_pipelines(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}",
     summary = "Get a pipeline",
-    description = "The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment. P4.4 contract: 501 until its PR lands.",
+    description = "The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -86,7 +85,6 @@ async fn list_pipelines(
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_pipeline(
@@ -133,7 +131,7 @@ async fn get_pipeline(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/validate",
     summary = "Validate a pipeline",
-    description = "Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
+    description = "Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -147,7 +145,6 @@ async fn get_pipeline(
         (status = 400, description = "Both or neither of `spec` and `yaml`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn validate_pipeline(
@@ -181,7 +178,7 @@ async fn validate_pipeline(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/convert",
     summary = "Convert a pipeline between spec and yaml",
-    description = "Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`. P4.4 contract: 501 until its PR lands.",
+    description = "Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -196,7 +193,6 @@ async fn validate_pipeline(
         (status = 422, description = "`yaml_syntax`: the yaml does not parse", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn convert_pipeline(
@@ -215,7 +211,7 @@ async fn convert_pipeline(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/step-types",
     summary = "List pipeline step types",
-    description = "Static, generated from the same schema as validation. P4.4 contract: 501 until its PR lands.",
+    description = "Static, generated from the same schema as validation.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -227,7 +223,6 @@ async fn convert_pipeline(
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_step_types(
@@ -824,7 +819,7 @@ async fn rerun_run(
     get,
     path = "/api/ws/{workspace}/dbt/runs",
     summary = "List runs of every project in the workspace",
-    description = "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. P4.4 contract: 501 until its PR lands.",
+    description = "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -846,19 +841,18 @@ async fn rerun_run(
         (status = 200, description = "OK", body = DbtWorkspaceRunPage),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 400, description = "`invalid_cursor` or `kind_not_supported`", body = ErrorBody),
+        (status = 400, description = "`invalid_cursor`, or a filter that cannot be read (`status=waiting`, an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_workspace_runs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
     Path(_ws): Path<String>,
-    RawQuery(_raw): RawQuery,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtWorkspaceRunPage>> {
     need_to(&st, &ctx, DBT_RUN_READ, "list runs").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::ws_runs::list(&st, &ctx, raw.as_deref()).await?))
 }
 
 /// Everything a plan and a create share: who may ask, the pipeline of the pinned release, the
@@ -869,6 +863,75 @@ struct Prepared {
     request: crate::backfill::Request,
     partitions: Vec<DbtPlanPartition>,
     now: chrono::DateTime<chrono::Utc>,
+    spec: DbtPipelineSpec,
+    project: egret_dbt_api::DbtProjectDto,
+}
+
+/// The models a backfill of `spec` builds: what the `select`/`exclude` of its build, run, seed and
+/// snapshot steps pick in the manifest of the release `env` pins (`select_override` replaces every
+/// `select`). `None` when there is no manifest to count in (or it cannot answer the selector):
+/// the plan then says 0, as before. A step with no `select` is every model, as in dbt.
+async fn count_backfill_models(
+    st: &DbtState,
+    ws: Uuid,
+    project: &egret_dbt_api::DbtProjectDto,
+    env: Uuid,
+    spec: &DbtPipelineSpec,
+    select_override: Option<&str>,
+) -> DbtResult<Option<i32>> {
+    let steps: Vec<(String, String)> = spec
+        .steps
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.step_type,
+                DbtStepType::DbtBuild
+                    | DbtStepType::DbtRun
+                    | DbtStepType::DbtSeed
+                    | DbtStepType::DbtSnapshot
+            )
+        })
+        .map(|s| {
+            let get = |k: &str| {
+                s.params
+                    .get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (
+                select_override.map_or_else(|| get("select"), str::to_string),
+                get("exclude"),
+            )
+        })
+        .collect();
+    if steps.is_empty() {
+        return Ok(Some(0));
+    }
+    let src = match crate::selector_source::resolve(st, ws, project, None, Some(env)).await {
+        Ok(src) => src,
+        Err(ApiError::Domain(DbtHttpError::ManifestUnavailable)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let counted = tokio::task::spawn_blocking(move || {
+        let m = crate::plan::parse_manifest(&src.manifest)
+            .inspect_err(|e| {
+                tracing::warn!(git_ref = %src.git_ref, error = %e, "backfill plan: the stored manifest does not parse");
+            })
+            .ok()?;
+        let mut ids = std::collections::BTreeSet::new();
+        for (select, exclude) in &steps {
+            match crate::selector::select(&m, select, exclude) {
+                Ok(picked) => ids.extend(picked.into_iter().map(|n| n.unique_id)),
+                // The plan is still useful without the count.
+                Err(_) => return None,
+            }
+        }
+        Some(ids.len())
+    })
+    .await
+    .map_err(|e| ApiError::from(egret_core::Error::Internal(e.into())))?;
+    Ok(counted.map(|n| i32::try_from(n).unwrap_or(i32::MAX)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -889,7 +952,7 @@ async fn prepare_backfill(
     need_to(st, ctx, DBT_PIPELINE_BACKFILL, what).await?;
     need_to(st, ctx, DBT_JOB_RUN, what).await?;
     let ws = ctx.workspace_id.0;
-    st.projects.get(ws, id).await?;
+    let project = st.projects.get(ws, id).await?;
     // Before anything that says which environments pin the pipeline: somebody the access list
     // leaves out learns nothing about it.
     crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
@@ -959,6 +1022,8 @@ async fn prepare_backfill(
         request,
         partitions,
         now,
+        spec: spec.clone(),
+        project,
     })
 }
 
@@ -966,7 +1031,7 @@ async fn prepare_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills/plan",
     summary = "Preview a backfill",
-    description = "Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. Model counts and the estimate need a manifest and are not filled yet (0, `estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.",
+    description = "Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. `models_count` and `model_runs_*` are counted in the manifest of the release the environment pins (the selector of the build, run, seed and snapshot steps, or `select_override`; no `select` is every model) and are 0 while it has none; the estimate is not filled yet (`estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1014,10 +1079,21 @@ async fn plan_backfill(
         request,
         partitions,
         now,
-        ..
+        spec,
+        project,
     } = prep;
     let max_parallel = request.max_parallel;
     let (build, skip, blocked) = crate::backfill::counts(&partitions);
+    let models = count_backfill_models(
+        &st,
+        ctx.workspace_id.0,
+        &project,
+        request.env,
+        &spec,
+        request.select_override.as_deref(),
+    )
+    .await?
+    .unwrap_or(0);
     let (plan_token, expires_at) = crate::backfill::sign(
         &st.plan_key,
         &request,
@@ -1047,12 +1123,12 @@ async fn plan_backfill(
             partitions_build: build,
             partitions_skip: skip,
             partitions_blocked: blocked,
-            // Selector counts need a manifest, which is not read yet.
-            models_count: 0,
-            model_runs_total: 0,
-            model_runs_build: 0,
-            model_runs_skipped: 0,
-            model_runs_blocked: 0,
+            // Counted in the manifest of the pinned release; 0 until there is one.
+            models_count: models,
+            model_runs_total: models.saturating_mul(partitions.len() as i32),
+            model_runs_build: models.saturating_mul(build),
+            model_runs_skipped: models.saturating_mul(skip),
+            model_runs_blocked: models.saturating_mul(blocked),
             estimate_s: None,
             estimate_runs: 0,
             max_parallel,

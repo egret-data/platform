@@ -16,10 +16,9 @@ import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtListWorkspaceRuns, useDbtListEnvironments, useDbtListProjects } from "@/api/generated/dbt/dbt";
-import type { DbtListWorkspaceRunsParams, DbtRunRowDto, DbtRunSource } from "@/api/generated/model";
+import type { DbtListWorkspaceRunsParams, DbtRunRowDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { crPath } from "@/routes/dbt/changes/crStatus";
 import {
   DEFAULT_SINCE,
@@ -42,7 +41,6 @@ import {
 const PAGE = 25;
 const POLL_MS = 15_000;
 const ALL = "__all";
-const SOURCE_LABEL: Record<DbtRunSource["source"], string> = { pipeline: "Pipeline", job: "Job", backfill: "Backfill", ci: "CI" };
 
 async function loadPage(ws: string, params: DbtListWorkspaceRunsParams) {
   const res = await dbtListWorkspaceRuns(ws, params);
@@ -194,8 +192,7 @@ export default function WorkspaceRunsPage() {
   const set = (key: string, v: string | null) =>
     setParams((prev) => { const n = new URLSearchParams(prev); if (v) n.set(key, v); else n.delete(key); return n; }, { replace: true });
   const filtered = isFiltered(f);
-  const notReady = dbtErrorKind(query.error) === "not_implemented";
-  const broken = sources.filter((s) => s.status === "error");
+  const noCi = sources.some((s) => s.source === "ci" && s.status === "forbidden") && f.ci;
   const COLS = 8;
 
   const pick = (label: string, id: string, value: string, onChange: (v: string) => void, all: string, options: readonly { value: string; label: string }[], width = "w-44") => (
@@ -252,19 +249,16 @@ export default function WorkspaceRunsPage() {
           ) : null}
         </form>
 
-        {broken.map((s) => (
-          <Alert key={s.source} variant="destructive" data-testid={`runs-source-${s.source}`}>
-            <AlertDescription className="flex flex-wrap items-center gap-2">
-              {SOURCE_LABEL[s.source]} runs could not be loaded. The rows below are the rest.
-              <Button variant="outline" size="sm" onClick={() => void query.refetch()}>Retry</Button>
-            </AlertDescription>
+        {noCi ? (
+          <Alert data-testid="runs-source-ci-forbidden">
+            <AlertDescription>CI runs are not shown: you need the dbt:cr:read permission to see them.</AlertDescription>
           </Alert>
-        ))}
+        ) : null}
 
         <ListStates
           isLoading={query.isLoading || projectsQ.isLoading}
           isError={query.isError}
-          error={notReady ? new Error("Runs are not available on this server yet.") : query.error}
+          error={query.error}
           errorText="Could not load runs."
           hasData={rows.length > 0}
           skeletonCols={6}

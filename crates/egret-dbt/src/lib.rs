@@ -1,4 +1,4 @@
-//! `egret-dbt`: the dbt Studio router (contract only; handlers answer 501).
+//! `egret-dbt`: the dbt Studio router (the routes are real except `GET /dbt/runs` and the pools routes, which answer 501).
 //!
 //! Gating, in the order a request meets it:
 //! 1. session authentication (`WsContext`);
@@ -77,6 +77,7 @@ mod webhook;
 pub use release_store::{AuditNote, ReleaseRepo};
 mod replica;
 mod routes;
+mod run_progress;
 pub mod run_results;
 mod run_store;
 mod runs;
@@ -93,6 +94,7 @@ mod wap_adopt;
 mod wap_build;
 pub mod wap_deploy;
 mod wap_gc;
+mod ws_runs;
 
 pub use alert_port::DbtAlerts;
 pub use change_api::dbt_webhook_router;

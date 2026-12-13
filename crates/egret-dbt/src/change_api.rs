@@ -161,7 +161,6 @@ const WEBHOOK_BODY_LIMIT: usize = 1 << 20;
         (status = 404, description = "Unknown project, webhook not configured, bad signature or no `X-GitHub-Delivery`", body = ErrorBody),
         (status = 413, description = "Body over 1 MiB", body = ErrorBody),
         (status = 429, description = "Too many deliveries for this project, or too many failed authentications (separate budgets of 300 per minute); the host retries", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn github_webhook(
@@ -190,7 +189,6 @@ async fn github_webhook(
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found or no connection", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_git_host(
@@ -221,7 +219,6 @@ async fn get_git_host(
         (status = 502, description = "`git_host_unreachable` or `git_host_error`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn put_git_host(
@@ -253,7 +250,6 @@ async fn put_git_host(
         (status = 403, description = "Missing dbt:read or dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn delete_git_host(
@@ -282,7 +278,6 @@ async fn delete_git_host(
         (status = 409, description = "`git_host_not_connected`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn rotate_webhook_secret(
@@ -318,7 +313,6 @@ async fn rotate_webhook_secret(
         (status = 409, description = "`git_host_not_connected`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_change_requests(
@@ -358,7 +352,6 @@ async fn list_change_requests(
         (status = 502, description = "`git_host_error` or `git_host_unreachable`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn create_change_request(
@@ -392,7 +385,6 @@ async fn create_change_request(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_change_request(
@@ -423,7 +415,6 @@ async fn get_change_request(
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 409, description = "`change_request_merged`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn update_change_request(
@@ -455,7 +446,6 @@ async fn update_change_request(
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 409, description = "`change_request_merged`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn close_change_request(
@@ -487,7 +477,6 @@ async fn close_change_request(
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 409, description = "`change_request_merged`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn reopen_change_request(
@@ -517,7 +506,6 @@ async fn reopen_change_request(
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 502, description = "`git_host_error` or `git_host_unreachable`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn sync_change_request(
@@ -548,7 +536,6 @@ async fn sync_change_request(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn change_request_timeline(

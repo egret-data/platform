@@ -1,7 +1,6 @@
 //! P4.3 review, merge gate, diff views, policy and host identities. P4.3-A is real: reviews, the
-//! host-login identity map and the `egret/review` commit status. The other routes (gate, merge,
-//! diff views, policy, classification) authorise, then answer 501 `not_implemented` until their
-//! PRs land. The shapes are final; see `egret-dbt-api::review` and `drafts/p4.3-api-contract.md`.
+//! host-login identity map and the `egret/review` commit status. The gate, merge, diff views,
+//! policy and classification routes are real too and none answers 501. The shapes are final; see `egret-dbt-api::review` and `drafts/p4.3-api-contract.md`.
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};

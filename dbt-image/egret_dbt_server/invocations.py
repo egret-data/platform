@@ -84,6 +84,18 @@ def is_noise(raw):
     return bool(NOISE_TEXT.match(raw))
 
 
+STOP_NOTE = "stopped: the engine token expired (dbt.engine_token_ttl_s)"
+
+
+def is_stop_traceback(msg):
+    """dbt's own report of the SIGINT the deadline sent: one event (MainStackTrace) that holds a
+    whole traceback and ends in `KeyboardInterrupt`. Anything else, including a traceback that ends
+    in another exception, is not it."""
+    lines = msg.rstrip().splitlines()
+    return (len(lines) > 1 and lines[0] == "Traceback (most recent call last):"
+            and lines[-1] == "KeyboardInterrupt")
+
+
 def parse_line(raw):
     """(level, message) of one `--log-format json` line; plain text becomes an info line."""
     raw = raw.rstrip("\r\n")
@@ -277,12 +289,20 @@ class Invocations:
         return inv.snapshot(0)
 
     def _pump(self, inv, pd, project_dir, token):
+        stop_noted = False
         try:
             for raw in inv.proc.stdout:
                 text = raw.decode("utf-8", "replace")
                 if is_noise(text):
                     continue
                 level, msg = parse_line(text)
+                if inv.timed_out and is_stop_traceback(msg):
+                    # The reason is the run's `error`; the log says it once instead of showing
+                    # the user a Python traceback of the stop we sent.
+                    if not stop_noted:
+                        stop_noted = True
+                        inv.add("warn", STOP_NOTE)
+                    continue
                 inv.add(level, profile.redact(msg, token))
             rc = inv.proc.wait()
             with inv.lock:
@@ -296,8 +316,7 @@ class Invocations:
                 if inv.cancelled:
                     inv.status = "cancelled"
                 elif inv.timed_out:
-                    inv.status, inv.error = "error", (
-                        "stopped: the engine token expired (dbt.engine_token_ttl_s)")
+                    inv.status, inv.error = "error", STOP_NOTE
                 elif rc == 0:
                     inv.status = "success"
                 else:

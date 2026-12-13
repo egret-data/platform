@@ -26,14 +26,16 @@ export class FakeWorkspaceRuns {
   rows: DbtRunRowDto[] = [];
   children = new Map<string, DbtRunRowDto[]>();
   sources: Source[] = [{ source: "pipeline", status: "ok" }, { source: "job", status: "ok" }, { source: "backfill", status: "ok" }, { source: "ci", status: "ok" }];
+  /** Models each run built, for the `model=` filter (the server reads dbt.run_models). */
+  built = new Map<string, string[]>();
   hiddenCi: number | null = 0;
   pageSize = 25;
 
   seed() {
     this.rows = [
       row({ id: "r-running", name: "daily_sales", status: "running", partition: "2026-12-09", triggered_by: { kind: "asset", asset: "raw_orders" }, queued_at: ago(4), started_at: ago(3), progress: { step_label: "build_marts", models_done: 4, models_total: 14 } }),
-      row({ id: "r-waiting", name: "daily_sales", status: "queued", env: STG, partition: "2026-12-09", triggered_by: USER("u2", "Lan"), queued_at: ago(12), waiting: { kind: "pool", name: "lake_write", position: 2, since: ago(12) } }),
-      row({ id: "r-asset", name: "marts_hourly", status: "queued", partition: "2026-12-09", queued_at: ago(8), waiting: { kind: "asset", name: "raw_sales", partition: "2026-12-08", since: ago(8) } }),
+      row({ id: "r-waiting", name: "daily_sales", status: "queued", env: STG, partition: "2026-12-09", triggered_by: USER("u2", "Lan"), queued_at: ago(12), waiting: null }),
+      row({ id: "r-asset", name: "marts_hourly", status: "queued", partition: "2026-12-09", queued_at: ago(8), triggered_by: { kind: "asset", asset: "raw_sales" }, waiting: null }),
       row({ id: "r-failed", name: "marts_hourly", status: "error", partition: "2026-12-09", queued_at: ago(250), started_at: ago(249), duration_s: 108, failed_model: "fct_revenue", error_short: 'Column "currency" not found' }),
       row({ id: "b1", kind: "backfill", name: "daily_sales", status: "running", range: { from: "2026-12-03", to: "2026-12-09" }, triggered_by: USER("u1", "Viet"), queued_at: ago(41), started_at: ago(41), children: { done: 4, total: 7, failed: 1, running: 1 } }),
       row({ id: "r-ok", name: "daily_sales", status: "success", partition: "2026-12-08", queued_at: ago(700), started_at: ago(699), duration_s: 401 }),
@@ -41,6 +43,10 @@ export class FakeWorkspaceRuns {
       row({ id: "r-job", kind: "job", name: "nightly_build", status: "success", partition: null, release_number: null, queued_at: ago(900), started_at: ago(899), duration_s: 125 }),
       row({ id: "ci1", kind: "ci", name: "CR #31", status: "error", raw_status: "failed", env: null, schema: "ci_pr31", release_number: null, triggered_by: USER("u2", "Lan"), queued_at: ago(60), started_at: ago(59), duration_s: 188, error_short: "parse failed" }),
     ];
+    this.rows.splice(1, 0, row({ id: "r-nototal", name: "hourly_events", status: "running", partition: "2026-12-09", queued_at: ago(2), started_at: ago(1), progress: { step_label: "dbt run", models_done: 3, models_total: null } }));
+    this.built.set("r-running", ["stg_orders", "fct_revenue"]);
+    this.built.set("r-failed", ["stg_orders", "fct_revenue"]);
+    this.built.set("r-ok", ["stg_orders", "dim_customers"]);
     this.children.set("b1", [
       row({ id: "c1", name: "daily_sales", status: "success", partition: "2026-12-08", triggered_by: { kind: "backfill" }, parent_id: "b1", queued_at: ago(31), duration_s: 401 }),
       row({ id: "c2", name: "daily_sales", status: "error", partition: "2026-12-04", triggered_by: { kind: "backfill" }, parent_id: "b1", queued_at: ago(60), duration_s: 1802, failed_model: "stg_payments", error_short: "Timeout after 30 min" }),
@@ -52,6 +58,7 @@ export class FakeWorkspaceRuns {
 
   list(query: URLSearchParams, perms: string[]): Reply {
     if (!perms.includes("dbt:run:read")) return { status: 403, body: { error: "forbidden", message: "You need the dbt:run:read permission." } };
+    if (query.getAll("status").includes("waiting")) return { status: 400, body: { error: "invalid_filter", message: "status=waiting cannot be read." } };
     const parent = query.get("parent_id");
     if (parent) return { status: 200, body: { items: this.children.get(parent) ?? [], next_cursor: null, sources: this.sources, hidden: null } };
     const kinds = query.getAll("kind");
@@ -59,6 +66,12 @@ export class FakeWorkspaceRuns {
     const statuses = query.getAll("status");
     const projects = query.getAll("project");
     const since = query.get("since");
+    const mayCi = perms.includes("dbt:cr:read");
+    const firstPage = !query.get("cursor");
+    // Like ws_runs.rs: `sources` names CI only when CI rows were asked for, left out for lack of dbt:cr:read, or counted as `hidden` (first page, no kind=ci).
+    const hasHidden = firstPage && !wantKinds.includes("ci");
+    const ciListed = kinds.includes("ci") || hasHidden;
+    const sources = this.sources.filter((x) => x.source !== "ci" || ciListed).map((x) => (x.source === "ci" && !mayCi ? { ...x, status: "forbidden" as const } : x));
     let items = this.rows.filter((r) => wantKinds.includes(r.kind) && (r.kind !== "ci" || perms.includes("dbt:cr:read")));
     const envs = query.getAll("env");
     if (envs.length) items = items.filter((r) => !!r.env && envs.includes(r.env.name));
@@ -70,11 +83,11 @@ export class FakeWorkspaceRuns {
     if (by) items = items.filter((r) => r.triggered_by.kind === by);
     if (since) items = items.filter((r) => Date.parse(r.queued_at) >= Date.parse(since));
     const model = query.get("model");
-    if (model) items = items.filter((r) => r.failed_model === model);
+    if (model) items = items.filter((r) => r.failed_model === model || (this.built.get(r.id) ?? []).includes(model));
     const limit = Number(query.get("limit") ?? 25);
     const start = Number(query.get("cursor") ?? 0);
     const page = items.slice(start, start + limit);
     const next = start + limit < items.length ? String(start + limit) : null;
-    return { status: 200, body: { items: page, next_cursor: next, sources: this.sources, hidden: start === 0 && !wantKinds.includes("ci") ? { ci: this.hiddenCi } : null } };
+    return { status: 200, body: { items: page, next_cursor: next, sources, hidden: hasHidden ? { ci: mayCi ? this.hiddenCi : null } : null } };
   }
 }

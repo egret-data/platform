@@ -2524,3 +2524,81 @@ async fn control_needs_the_permission_and_a_place_in_the_environments_access_lis
     assert_ne!(s, StatusCode::OK, "{e}");
     stop(&w, &id).await;
 }
+
+// ── Backfill plan: model counts ─────────────────────────────────────────────
+
+/// Three models; `a` and `b` carry the tag `daily`.
+async fn store_manifest(w: &W) {
+    let node = |n: &str, tags: &[&str]| {
+        (
+            format!("model.shop.{n}"),
+            json!({"name": n, "resource_type": "model", "tags": tags,
+                   "original_file_path": format!("models/{n}.sql"),
+                   "checksum": {"checksum": "x"}, "config": {"materialized": "table"}}),
+        )
+    };
+    let nodes: serde_json::Map<String, Value> =
+        [node("a", &["daily"]), node("b", &["daily"]), node("c", &[])]
+            .into_iter()
+            .collect();
+    let manifest = json!({"nodes": nodes, "child_map": {}});
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3) \
+         ON CONFLICT (release_id) DO UPDATE SET content = EXCLUDED.content",
+    )
+    .bind(w.project)
+    .bind(w.release)
+    .bind(manifest.to_string().into_bytes())
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+fn counts(p: &Value) -> [i64; 5] {
+    let s = &p["summary"];
+    [
+        "models_count",
+        "model_runs_total",
+        "model_runs_build",
+        "model_runs_skipped",
+        "model_runs_blocked",
+    ]
+    .map(|k| s[k].as_i64().unwrap_or(-1))
+}
+
+#[tokio::test]
+async fn a_plan_without_a_manifest_counts_no_models() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(counts(&p), [0, 0, 0, 0, 0], "{p}");
+}
+
+#[tokio::test]
+async fn a_plan_counts_the_models_of_the_selector_in_the_pinned_manifest() {
+    let w = built_world().await;
+    store_manifest(&w).await;
+    // The step has no `select`: every model, for each of the 3 days (1 build, 1 skip, 1 blocked).
+    let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(counts(&p), [3, 9, 3, 3, 3], "{p}");
+    let sum = &p["summary"];
+    assert_eq!(
+        sum["model_runs_build"].as_i64().unwrap()
+            + sum["model_runs_skipped"].as_i64().unwrap()
+            + sum["model_runs_blocked"].as_i64().unwrap(),
+        sum["model_runs_total"].as_i64().unwrap()
+    );
+    // `select_override` replaces the selector of the file.
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02", "select_override": "tag:daily"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(counts(&p), [2, 4, 4, 0, 0], "{p}");
+    // A selector that matches nothing counts 0, and the plan still answers.
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02", "select_override": "nothing_here"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(counts(&p), [0, 0, 0, 0, 0], "{p}");
+}

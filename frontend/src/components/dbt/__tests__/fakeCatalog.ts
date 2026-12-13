@@ -99,6 +99,9 @@ const detail = (it: Rec): Rec => ({
   in_release: true,
 });
 
+/** Seconds behind the data for a freshness status, so the Freshness tab agrees with the list: fresh 30 min, warn 7 h, anything later 14 h. */
+const lagOf = (status: string) => (status === "fresh" ? 1800 : status === "warn" ? 25200 : 50400);
+
 const day = (i: number) => `2026-12-${String(4 + i).padStart(2, "0")}`;
 
 export function handleCatalog(c: CatalogState, perms: string[], method: string, rel: string, query: URLSearchParams, body: Rec): Reply | null {
@@ -108,7 +111,7 @@ export function handleCatalog(c: CatalogState, perms: string[], method: string, 
     if (!perms.includes("dbt:read")) return err(403, "forbidden", "You need the dbt:read permission.");
     if (c.snippetReply) return c.snippetReply;
     c.snippetAsked.push(body);
-    const warn = body.warn_after_s ? ` warn_after: {count: ${Math.round(body.warn_after_s / 3600)}, period: hour}` : "";
+    const warn = body.warn_after_s ? `        warn_after: {count: ${Math.round(body.warn_after_s / 3600)}, period: hour}` : "";
     return { status: 200, body: { path: "models/marts/schema.yml", line: 30, action: "insert", yaml: `models:\n  - name: ${String(body.node).split(".").pop()}\n    config:\n      freshness:\n        build_after:\n${warn}\n` } };
   }
   if (method !== "GET") return null;
@@ -169,7 +172,7 @@ export function handleCatalog(c: CatalogState, perms: string[], method: string, 
   return {
     status: 200,
     body: {
-      current: { unique_id: id, name: it.name, resource_type: it.resource_type, status: f, policy: configured ? { warn_after_s: 21600, error_after_s: 43200, measure: "last_success", column: null, file: "models/marts/schema.yml", line: 30 } : null, last_loaded_at: configured ? "2026-12-09T18:00:00Z" : null, lag_s: configured ? 50400 : null, checked_at: configured ? "2026-12-10T07:55:00Z" : null, check_run_id: null, error: null },
+      current: { unique_id: id, name: it.name, resource_type: it.resource_type, status: f, policy: configured ? { warn_after_s: 21600, error_after_s: 43200, measure: "last_success", column: null, file: "models/marts/schema.yml", line: 30 } : null, last_loaded_at: configured ? new Date(Date.parse("2026-12-10T08:00:00Z") - lagOf(f) * 1000).toISOString() : null, lag_s: configured ? lagOf(f) : null, checked_at: configured ? "2026-12-10T07:55:00Z" : null, check_run_id: null, error: null },
       points: configured ? [3600, 7200, 14400, 21600, 28800, 36000, 50400].map((lag_s, i) => ({ at: `${day(i)}T08:00:00Z`, lag_s })) : [],
     },
   };

@@ -1,7 +1,7 @@
 //! dbt Studio P4.4: unified Pipelines, partitions, backfills, pools and the workspace Runs list.
 //!
-//! Contract only (P4.4-A): every route is declared with its final body and answers 501
-//! `not_implemented` after its permission check, so the frontend can build against it. A pipeline
+//! Implemented, except `GET /dbt/runs` and the pools routes, which answer 501 `not_implemented`
+//! after their permission check. A pipeline
 //! is `pipelines/<name>.yml` in the dbt repository; the copy that runs is the one stamped into
 //! the release an environment pins. See `drafts/p4.4-api-contract.md`.
 

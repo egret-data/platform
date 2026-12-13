@@ -377,7 +377,9 @@ impl RunRepo {
             "webhook" => DbtTriggerKind::Webhook,
             _ => DbtTriggerKind::User,
         };
-        let env: Option<DbtEnvRef> = if r.pipeline_name.is_some() {
+        // Pipeline and freshness runs belong to an environment of their own; a job run names it
+        // through its job.
+        let env: Option<DbtEnvRef> = if r.pipeline_name.is_some() || r.purpose == "freshness" {
             sqlx::query_as::<_, (Uuid, String, String)>(
                 "SELECT id, name, deployment_type FROM dbt.environments WHERE id = $1",
             )
@@ -853,6 +855,21 @@ impl RunRepo {
         )
         .bind(run)
         .bind(asset)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// What a running step has finished so far (see `run_progress`). Only a running run takes it.
+    pub async fn set_progress(&self, run: Uuid, done: i32, total: Option<i32>) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_runs SET models_done = $2, models_total = $3 \
+             WHERE id = $1 AND status = 'running'",
+        )
+        .bind(run)
+        .bind(done)
+        .bind(total)
         .execute(&self.db.pool)
         .await
         .map_err(internal)?;
