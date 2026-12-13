@@ -112,6 +112,9 @@ pub struct WorkspaceDto {
 /// - `alert:manage`: "Alert me" on a dbt model (editor and admin, migration 0110).
 /// - `secret:use`: binding a workspace secret to a dbt project (`ws_admin`, migration 0257); without it
 ///   the project form tells everybody who is not a platform admin to ask for a secret they already can use.
+/// - `dataset:read`, `query:run`: Connections (SQL Lab entry and the dataset list).
+///   `dataset:read` is held by `ws_viewer` (0070), `ws_editor` and `ws_admin` (0012); `query:run`
+///   by `ws_editor` and `ws_admin` (0009).
 /// - `workflow:manage`: Workspace settings → Workflow engine (editor and admin, migration 0132).
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
@@ -148,6 +151,8 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "alert:manage",
     "secret:use",
     "workflow:manage",
+    "dataset:read",
+    "query:run",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

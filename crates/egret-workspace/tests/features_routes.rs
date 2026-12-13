@@ -717,7 +717,9 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
         v
     };
 
-    assert_eq!(perms_of(viewed.id.0), Vec::<String>::new());
+    // #1179: Connections reads `dataset:read` (a viewer holds it, 0070) and `query:run` (editor and
+    // admin only, 0009) from here.
+    assert_eq!(perms_of(viewed.id.0), vec!["dataset:read".to_string()]);
     // dbt Studio: an editor reads and develops, and sees environments, jobs and run history
     // (like dbt Cloud), but does not manage or run; the UI gates the page on exactly these keys,
     // so a missing one reads as 403 for everybody. (An editor also holds `workflow:read`, and from
@@ -726,6 +728,7 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
         perms_of(edited.id.0),
         vec![
             "alert:manage".to_string(),
+            "dataset:read".to_string(),
             "dbt:ci:run".to_string(),
             "dbt:cr:create".to_string(),
             "dbt:cr:read".to_string(),
@@ -737,6 +740,7 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "dbt:job:read".to_string(),
             "dbt:read".to_string(),
             "dbt:run:read".to_string(),
+            "query:run".to_string(),
             "workflow:manage".to_string(),
             "workflow:read".to_string()
         ]
@@ -775,6 +779,8 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "admin must hold {key}: {every:?}"
         );
     }
+    assert!(!perms_of(viewed.id.0).iter().any(|p| p == "query:run"));
+    assert!(admin_perms.iter().any(|p| p == "query:run"));
     // `secret:use` is an admin act (0257): an editor does not get it, and the UI must say so.
     assert!(!perms_of(edited.id.0).iter().any(|p| p == "secret:use"));
 }
@@ -831,6 +837,8 @@ fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
         "alert:manage",
         "secret:use",
         "workflow:manage",
+        "dataset:read",
+        "query:run",
     ] {
         assert!(
             egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),
