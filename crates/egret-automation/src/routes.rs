@@ -92,6 +92,8 @@ pub struct AutomationState {
     /// workspace-cascaded grant, because nothing checked which workspace the
     /// id actually belonged to.
     pub dataapi_endpoints: std::sync::Arc<dyn egret_dataapi_api::DataApiEndpointPort>,
+    /// What a `dbt_alert` measures through (P4.5); `egret-bin` implements it with `egret-dbt`.
+    pub dbt_alerts: std::sync::Arc<dyn egret_dbt_api::DbtAlertPort>,
     /// The same execution seam `AutomationRunner` (the tick engine) uses —
     /// `crate::evaluator::QueryRunner` — so a rendered chart card runs through
     /// code a test can fake an engine behind, exactly like `tick_end_to_end.rs`
@@ -306,9 +308,15 @@ async fn list(
     // endpoint to endpoint, but every row naming the SAME endpoint gets the
     // SAME answer, so a page naming k distinct endpoints costs k PDP calls,
     // not one per row.
+    // Likewise a `dbt_alert`'s state says something about dbt runs the caller may not read.
+    let dbt_allowed = require_dbt_read(&st, &ctx).await.is_ok();
     let mut endpoint_read: std::collections::HashMap<Option<Uuid>, bool> =
         std::collections::HashMap::new();
     for (s, _) in rows.iter_mut() {
+        if s.r#type == "dbt_alert" && !dbt_allowed {
+            s.last_state = None;
+            s.last_eval_at = None;
+        }
         if s.r#type != "dataapi_alert" {
             continue;
         }
@@ -573,14 +581,14 @@ async fn create(
     if body.ty == ScheduleType::DataapiAlert {
         require_dataapi_endpoint_read(&st, &ctx, body.dataapi_endpoint_id).await?;
     }
-    // P4.5 contract stage: `dbt_alert` is declared, not implemented. After the permission check,
-    // before anything is validated or stored.
-    if body.ty == ScheduleType::DbtAlert || body.dbt_condition.is_some() {
-        return Err(AutomationError::NotImplemented("dbt_alert".into()).into());
+    // A dbt alert reports on dbt runs, so `alert:manage` alone is not enough (P4.5).
+    if body.ty == ScheduleType::DbtAlert {
+        require_dbt_read(&st, &ctx).await?;
     }
 
     let new = crate::model::to_new(&WriteBody::from(&body), Some(ctx.principal.user_id.0))
         .map_err(AutomationApiError::from)?;
+    let warnings = check_dbt_condition(&st, &ctx, &body.dbt_condition).await?;
     validate_targets_in_workspace(&st, ctx.workspace_id.0, &new).await?;
     // Against the body's OWN `owners`, not `new.owners` — an empty body falls
     // back to the creator inside `to_new`, and that fallback must never be
@@ -591,7 +599,10 @@ async fn create(
         .create(ctx.workspace_id.0, &new, Some(ctx.principal.user_id))
         .await
         .map_err(AutomationApiError::from)?;
-    load_detail(&st, ctx.workspace_id.0, made.id).await
+    with_warnings(
+        load_detail(&st, ctx.workspace_id.0, made.id).await?,
+        warnings,
+    )
 }
 
 #[utoipa::path(
@@ -623,6 +634,9 @@ async fn detail(
     {
         if stored.r#type == "dataapi_alert" {
             require_dataapi_endpoint_read(&st, &ctx, stored.dataapi_endpoint_id).await?;
+        }
+        if stored.r#type == "dbt_alert" {
+            require_dbt_read(&st, &ctx).await?;
         }
     }
     load_detail(&st, ctx.workspace_id.0, id).await
@@ -692,9 +706,10 @@ async fn update(
         require_dataapi_endpoint_read(&st, &ctx, body.dataapi_endpoint_id).await?;
     }
 
-    // P4.5 contract stage: a `dbt_condition` on an update is not implemented either.
-    if body.dbt_condition.is_some() {
-        return Err(AutomationError::NotImplemented("dbt_alert".into()).into());
+    // The same two reads as a create, for the stored alert and for the condition it is being
+    // pointed at (P4.5).
+    if stored.r#type == "dbt_alert" {
+        require_dbt_read(&st, &ctx).await?;
     }
 
     let ty = ScheduleType::parse(&stored.r#type).ok_or_else(|| {
@@ -720,6 +735,7 @@ async fn update(
         stored.created_by.or(Some(ctx.principal.user_id.0)),
     )
     .map_err(AutomationApiError::from)?;
+    let warnings = check_dbt_condition(&st, &ctx, &body.dbt_condition).await?;
     validate_targets_in_workspace(&st, ctx.workspace_id.0, &new).await?;
     // Against the body's OWN `owners`, BEFORE the "empty means keep the
     // existing ones" substitution below — an empty body here means `new.owners`
@@ -748,7 +764,7 @@ async fn update(
         .await
         .map_err(AutomationApiError::from)?
         .ok_or_else(|| AutomationApiError::from(AutomationError::NotFound("schedule".into())))?;
-    load_detail(&st, ctx.workspace_id.0, id).await
+    with_warnings(load_detail(&st, ctx.workspace_id.0, id).await?, warnings)
 }
 
 #[utoipa::path(
@@ -804,6 +820,9 @@ async fn runs(
     if schedule.r#type == "dataapi_alert" {
         require_dataapi_endpoint_read(&st, &ctx, schedule.dataapi_endpoint_id).await?;
     }
+    if schedule.r#type == "dbt_alert" {
+        require_dbt_read(&st, &ctx).await?;
+    }
 
     let rows = st
         .schedules
@@ -854,6 +873,9 @@ async fn run_now(
     // the measurement.
     if schedule.r#type == "dataapi_alert" {
         require_dataapi_endpoint_read(&st, &ctx, schedule.dataapi_endpoint_id).await?;
+    }
+    if schedule.r#type == "dbt_alert" {
+        require_dbt_read(&st, &ctx).await?;
     }
 
     st.runner.run_now(&schedule).await;
@@ -1142,6 +1164,57 @@ async fn require_schedule(
     }
 }
 
+/// A `dbt_alert` is about dbt runs: its owner and every editor need to read the project and its
+/// runs (`dbt:read` and `dbt:run:read`), on top of `alert:manage`.
+async fn require_dbt_read(
+    st: &AutomationState,
+    ctx: &egret_core::WorkspaceContext,
+) -> Result<(), AutomationApiError> {
+    for perm in [
+        egret_dbt_api::ALERT_DBT_READ,
+        egret_dbt_api::ALERT_DBT_RUN_READ,
+    ] {
+        egret_core::authz::require(&*st.pdp, ctx, perm)
+            .await
+            .map_err(AutomationApiError::from)?;
+    }
+    Ok(())
+}
+
+/// The save-time check of a `dbt_condition`: the project and environment are in this workspace
+/// (404 `project_not_found` otherwise). Returns the warnings, which never block.
+async fn check_dbt_condition(
+    st: &AutomationState,
+    ctx: &egret_core::WorkspaceContext,
+    cond: &Option<egret_automation_api::DbtAlertCondition>,
+) -> Result<Vec<String>, AutomationApiError> {
+    let Some(cond) = cond else {
+        return Ok(Vec::new());
+    };
+    st.dbt_alerts
+        .check(ctx.workspace_id.0, cond)
+        .await
+        .map_err(|e| {
+            AutomationApiError::from(match e {
+                egret_dbt_api::DbtAlertPortError::ProjectNotFound => {
+                    AutomationError::project_not_found()
+                }
+                egret_dbt_api::DbtAlertPortError::Invalid(m) => {
+                    AutomationError::dbt_condition_invalid(m)
+                }
+                egret_dbt_api::DbtAlertPortError::Internal(m) => AutomationError::Internal(m),
+            })
+        })
+}
+
+fn with_warnings(
+    Json(mut d): Json<ScheduleDetailDto>,
+    warnings: Vec<String>,
+) -> Result<Json<ScheduleDetailDto>, AutomationApiError> {
+    d.warnings = warnings;
+    Ok(Json(d))
+}
+
 /// `MANAGE` on the schedule, plus -- for a `dataapi_alert` -- the Data API
 /// endpoint read `update`/`run_now` already demand. Without it an object-manage
 /// guest who cannot read the endpoint could still disable or delete its
@@ -1154,6 +1227,9 @@ async fn require_manage_unwatched(
     let row = require_schedule(st, ctx, id, MANAGE).await?;
     if row.r#type == "dataapi_alert" {
         require_dataapi_endpoint_read(st, ctx, row.dataapi_endpoint_id).await?;
+    }
+    if row.r#type == "dbt_alert" {
+        require_dbt_read(st, ctx).await?;
     }
     Ok(())
 }

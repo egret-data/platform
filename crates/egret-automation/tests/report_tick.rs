@@ -170,6 +170,7 @@ fn runner(
         query,
         pdp: Arc::new(NeverPdp),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
         resolver: Arc::new(PublicDns),
         policy: SsrfPolicy::default(),
         smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(

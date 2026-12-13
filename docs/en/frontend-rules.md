@@ -341,7 +341,7 @@ Each row is a legacy list in `frontend/eslint-rules/legacy.js`: the files that b
 
 | Rule | Lint rule | Files | Note |
 |---|---|---|---|
-| FE-VISUAL-1 | `egret/no-raw-palette` | 12 | includes the Button `ai` variant's raw gradient (`frontend/src/components/ui/button.tsx`) |
+| FE-VISUAL-1 | `egret/no-raw-palette` | 10 | includes the Button `ai` variant's raw gradient (`frontend/src/components/ui/button.tsx`) |
 | FE-VISUAL-3 | `egret/no-arbitrary-text-size` | 16 | |
 | FE-ACTION-1 | `egret/no-window-confirm` | 2 | `DatasetDetail.tsx`, `DatabasesPage.tsx` |
 | FE-A11Y-1 | `jsx-a11y/aria-role` | 3 | |

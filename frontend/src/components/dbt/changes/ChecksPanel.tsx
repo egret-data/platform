@@ -15,6 +15,7 @@ import {
 } from "@/api/generated/dbt/dbt";
 import { rawText } from "@/api/mutator";
 import type { DbtChangeRequestDto, DbtCiRunDto } from "@/api/generated/model";
+import { DataDiffPanel } from "@/components/dbt/changes/DataDiffPanel";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { CHECK_STATUS_LABEL, CHECK_STATUS_TONE, CHECK_TITLE, crActions, isCiActive, orderedChecks } from "@/routes/dbt/changes/crStatus";
 
@@ -37,7 +38,7 @@ function CheckLog({ ws, projectId, n, run, check }: { ws: string; projectId: str
 }
 
 /** The five checks of the latest CI run, each with its log; Re-run and Cancel for who may run CI. */
-export function ChecksPanel({ ws, projectId, cr, run }: { ws: string; projectId: string; cr: DbtChangeRequestDto; run: DbtCiRunDto | undefined }) {
+export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: string; projectId: string; cr: DbtChangeRequestDto; run: DbtCiRunDto | undefined; onPreviewRows?: (model: string) => void }) {
   const qc = useQueryClient();
   const rerun = useDbtCreateCiRun();
   const cancel = useDbtCancelCiRun();
@@ -125,6 +126,7 @@ export function ChecksPanel({ ws, projectId, cr, run }: { ws: string; projectId:
               );
             })}
           </ul>
+          {!active ? <DataDiffPanel ws={ws} projectId={projectId} n={cr.number} run={run} onPreviewRows={onPreviewRows} /> : null}
         </>
       )}
     </section>

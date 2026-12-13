@@ -47,9 +47,9 @@ describe("PageContainer — one left edge, two widths", () => {
       </>,
     );
     const [full, narrow] = [...container.children];
-    expect(classes(full!)).toContain("p-4");
+    expect(classes(full!)).toContain("sm:p-4");
     expect(classes(full!)).not.toContain("max-w-page");
-    expect(classes(narrow!)).toEqual(expect.arrayContaining(["p-4", "max-w-page", "box-content"]));
+    expect(classes(narrow!)).toEqual(expect.arrayContaining(["sm:p-4", "max-w-page", "box-content"]));
     expect(classes(narrow!)).not.toContain("mx-auto");
   });
 
@@ -81,6 +81,18 @@ describe("DetailHeader — one shape", () => {
     expect(screen.getByText("Paused")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run now" })).toBeInTheDocument();
     expect(screen.getByText("Runs daily")).toBeInTheDocument();
+  });
+
+  test("on a narrow screen the actions wrap under the title instead of squeezing it to one word per line", () => {
+    render(
+      <MemoryRouter>
+        <DetailHeader title="analytics-warehouse" actions={<button type="button">Run now</button>} />
+      </MemoryRouter>,
+    );
+    const actions = screen.getByRole("button", { name: "Run now" }).parentElement!;
+    // Below `sm` the action column takes the whole row, so it drops under the name column.
+    expect(classes(actions)).toContain("w-full");
+    expect(classes(actions)).toContain("sm:w-auto");
   });
 
   test("no back link when the page has no parent list", () => {

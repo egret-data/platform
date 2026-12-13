@@ -13,6 +13,7 @@ import { pipelineRunDtos } from "./fakePipelineRuns";
 import { FakePipelines } from "./fakePipelines";
 import { FakePools } from "./fakePools";
 import { FakeBackfills } from "./fakeBackfills";
+import { handleObsWorkspace, handleObservability, newObsState, seedObservability } from "./fakeObservability";
 
 export interface Reply {
   status: number;
@@ -187,10 +188,25 @@ export class FakeDbtServer {
   ciRuns: Record<string, any>[] = [];
   /** Plan of a change request by number; one without answers 409 plan_not_ready. */
   plans = new Map<number, Record<string, any>>();
+  /** Alerts & Reports rows the fake keeps (the dbt screens create `dbt_alert`s here); `alertCreateError` makes the next create fail. */
+  schedules: Record<string, any>[] = [];
+  alertCreateError: string | null = null;
+  /** `true`: creating an alert answers 501, as a server without `dbt_alert` does. */
+  alertCreateNotImplemented = false;
+  /** Make the next create fail with the real server's coded refusal (`dbt_condition_invalid` 422, `project_not_found` 404, 403). */
+  alertCreateCoded: { status: number; code: string; message: string } | null = null;
+  /** Soft findings the real server returns beside a saved alert. */
+  alertCreateWarnings: string[] = [];
+  /** P4.5 data diff of CR 12; `null` while it is off (the default). `seedDataDiff()` turns it on. */
   /** P4.3 review and merge gate state; `seedReviewGate()` fills it (see `fakeReviewGate.ts`). */
   rg = newReviewGateState();
   seedReviewGate() {
     seedReviewGate(this);
+  }
+  /** P4.5 Health, Catalog, Freshness and data diff state; `seedObservability()` fills it (see `fakeObservability.ts`). */
+  obs = newObsState();
+  seedObservability() {
+    seedObservability(this);
   }
   /** Timeline events of a change request by number. */
   crEvents = new Map<number, Record<string, any>[]>();
@@ -533,6 +549,11 @@ export class FakeDbtServer {
     ];
   }
 
+  /** One late source in the inbox (P4.5). Opt-in so tests that count inbox rows stay as they are. */
+  seedFreshnessLate() {
+    this.inbox = [...this.inbox, { kind: "freshness_late", title: "raw.shop.orders is 7 h late", status: "error", waiting_on: null, updated_at: "2026-12-08T07:50:00Z", href: `/explore/${WS}/dbt/catalog/${PROJECT}/${encodeURIComponent("source.shop.raw.orders")}?tab=freshness` }];
+  }
+
   /** The P4.2 routes: Git host, change requests, CI runs, plan and preview. `null` when `rel` is none of them. */
   private cr(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
     const need = (perm: string): Reply | null =>
@@ -629,6 +650,13 @@ export class FakeDbtServer {
       const rows = [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]].map((r) => r.map((v, i) => (cols[i].masked ? null : v)));
       return { status: 200, body: { columns: cols, rows, truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };
     }
+    if (sub === "data-diff" && method === "GET") {
+      const d = need("dbt:cr:read");
+      if (d) return d;
+      const run = this.ciRuns.find((r) => r.change_request === n && r.checks.some((k: any) => k.name === "data-diff"));
+      if (!run) return err(404, "data_diff_not_found", "This CI run has no data diff.");
+      return { status: 200, body: this.dataDiffBody(run) };
+    }
     if (sub === "ci-runs" && method === "GET") return { status: 200, body: { items: this.ciRuns.filter((r) => r.change_request === n), next_cursor: null } };
     if (sub === "ci-runs" && method === "POST") {
       const d = need("dbt:ci:run");
@@ -658,6 +686,75 @@ export class FakeDbtServer {
       return { status: 200, body: run };
     }
     return null;
+  }
+
+  /**
+   * Adds a `data-diff` check to the latest CI run of CR 12: `off`, `ok` (three models: keys, masked column, row filter),
+   * `errored`, or `rich` (six models with removed rows, a dropped column and a type change; also puts a summary on the plan).
+   */
+  seedDataDiff(mode: "off" | "ok" | "errored" | "rich" = "ok") {
+    const run = this.ciRuns.find((r) => r.change_request === 12)!;
+    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", rich: "6 models compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI" }[mode];
+    const status = mode === "off" ? "skipped" : mode === "errored" ? "errored" : "passed";
+    run.checks.push({ name: "data-diff", status, started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary, log_url: null, counts: null });
+    this.dataDiffMode = mode;
+    const plan = this.plans.get(12);
+    if (mode === "rich" && plan) plan.data_diff_summary = { ci_run_id: run.id, status: "passed", compared: 6, changed: 2, skipped: 1 };
+  }
+
+  dataDiffMode: "off" | "ok" | "errored" | "rich" = "off";
+
+  /** The big data diff of CR 12: six models of every kind, with removed rows, a dropped column and a type change. */
+  private richDataDiff(run: any) {
+    const rows = (before: number | null, after: number | null) => ({ before, after });
+    const m = (o: Record<string, any>) => ({ skip_reason: null, primary_key: ["order_id"], keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 900, ...o });
+    return {
+      ci_run_id: run.id, head_sha: run.head_sha, status: "passed", baseline: { release_id: "rel1", release_label: "r1" }, compared: 6, changed: 2, skipped: 1,
+      models: [
+        m({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "changed", rows: rows(1204331, 1204390), keys: { added: 61, removed: 2, changed: 340, unchanged: 1203928, duplicate_after: 0 }, columns_removed: ["customer_id"], type_changes: [{ column: "amount", before: "INT", after: "DECIMAL(18,2)" }], columns: [{ name: "status", changed_rows: 340, changed_pct: 0.03, masked: false }, { name: "email", changed_rows: null, changed_pct: null, masked: true }], warnings: ["rows_removed", "column_removed", "type_changed"] }),
+        m({ unique_id: "model.shop.revenue", name: "revenue", result: "changed", rows: rows(900, 900), keys: { added: 0, removed: 0, changed: 12, unchanged: 888, duplicate_after: 3 }, columns: [{ name: "total", changed_rows: 12, changed_pct: 1.33, masked: false }], warnings: ["duplicate_keys"] }),
+        m({ unique_id: "model.shop.orders_weekly", name: "orders_weekly", result: "unchanged", rows: rows(52, 52), keys: { added: 0, removed: 0, changed: 0, unchanged: 52, duplicate_after: 0 } }),
+        m({ unique_id: "model.shop.orders_daily", name: "orders_daily", result: "skipped", skip_reason: "new_model", rows: rows(null, 410), primary_key: null }),
+      ],
+    };
+  }
+
+  private dataDiffBody(run: any) {
+    const base = { ci_run_id: run.id, head_sha: run.head_sha, baseline: { release_id: "rel1", release_label: "r1" } };
+    if (this.dataDiffMode === "rich") return this.richDataDiff(run);
+    if (this.dataDiffMode !== "ok") return { ...base, status: this.dataDiffMode === "off" ? "skipped" : "errored", baseline: null, compared: 0, changed: 0, skipped: 0, models: [] };
+    const model = (o: Record<string, any>) => ({ skip_reason: null, primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 120, ...o });
+    return {
+      ...base,
+      status: "passed",
+      compared: 3,
+      changed: 2,
+      skipped: 1,
+      models: [
+        model({
+          unique_id: "model.shop.orders_daily",
+          name: "orders_daily",
+          result: "changed",
+          rows: { before: 1000, after: 1042 },
+          primary_key: ["order_day"],
+          keys: { added: 45, removed: 3, changed: 12, unchanged: 940, duplicate_after: 0 },
+          columns: [
+            { name: "revenue", changed_rows: 12, changed_pct: 1.2, masked: false },
+            { name: "email", changed_rows: null, changed_pct: null, masked: true },
+          ],
+        }),
+        model({
+          unique_id: "model.shop.customers",
+          name: "customers",
+          result: "changed",
+          rows: { before: 500, after: 520 },
+          filter: "region = 'EU'",
+          columns: [{ name: "email", changed_rows: null, changed_pct: null, masked: true }],
+          warnings: ["filtered"],
+        }),
+        model({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "skipped", skip_reason: "view", rows: { before: null, after: null } }),
+      ],
+    };
   }
 
   /** The P3 routes: environments, jobs, validate-schedule. `null` when `rel` is none of them. */
@@ -957,8 +1054,29 @@ export class FakeDbtServer {
     if (path === `/api/ws/${WS}/dbt/inbox` && method === "GET") {
       return this.permissions.includes("dbt:read") ? { status: 200, body: { items: this.inbox } } : err(403, "forbidden", "You need the dbt:read permission.");
     }
+    // Alerts & Reports, only what the dbt screens touch: list by type, create.
+    if (path === `/api/ws/${WS}/alerts`) {
+      if (method === "GET") {
+        const t = new URLSearchParams(query).get("type");
+        return { status: 200, body: this.schedules.filter((x) => !t || x.type === t) };
+      }
+      if (method === "POST") {
+        if (!this.permissions.includes("alert:manage")) return err(403, "forbidden", "You need the alert:manage permission.");
+        if (this.alertCreateNotImplemented) return err(501, "not_implemented", "not implemented");
+        if (this.alertCreateCoded) return err(this.alertCreateCoded.status, this.alertCreateCoded.code, this.alertCreateCoded.message);
+        if (this.alertCreateError) return err(422, "schedule_invalid", this.alertCreateError);
+        const created = { id: `sch${this.schedules.length + 1}`, active: true, last_state: null, can_manage: true, ...b };
+        this.schedules.push(created);
+        return { status: 201, body: this.alertCreateWarnings.length ? { ...created, warnings: this.alertCreateWarnings } : created };
+      }
+    }
+    const obsWs = handleObsWorkspace(this, method, path, query);
+    if (obsWs) return obsWs;
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
+
+    const obsReply = handleObservability(this, method, rel, query, b);
+    if (obsReply) return obsReply;
 
     const rgReply = handleReviewGate(this, method, rel, query, b);
     if (rgReply) return rgReply;

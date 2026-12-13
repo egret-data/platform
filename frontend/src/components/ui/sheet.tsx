@@ -3,6 +3,7 @@ import { XIcon } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "@/lib/utils";
+import { useRestoreFocus } from "./use-restore-focus";
 
 /**
  * A panel that slides in from the right edge, over an overlay: a Radix dialog,
@@ -15,6 +16,9 @@ import { cn } from "@/lib/utils";
  * must stay reachable (a title, a picker, Download) never scrolls away with a
  * long body. The slide is the `sheet-in-right`/`sheet-out-right` keyframes in
  * `index.css`, which the reduced-motion block there neutralises (FE-A11Y-5).
+ *
+ * `side="left"` slides in from the left edge instead (the phone navigation and
+ * SQL Lab's Data panel).
  */
 function Sheet(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
   return <DialogPrimitive.Root data-slot="sheet" {...props} />;
@@ -22,20 +26,26 @@ function Sheet(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
 
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { side?: "left" | "right" }
+>(({ className, children, side = "right", onCloseAutoFocus, ...props }, ref) => {
+  const { anchor, ...restoreFocus } = useRestoreFocus(onCloseAutoFocus);
+  return (
   <DialogPrimitive.Portal>
     <DialogPrimitive.Overlay data-slot="sheet-overlay" className="fixed inset-0 z-50 bg-black/50" />
     <DialogPrimitive.Content
       ref={ref}
       data-slot="sheet-content"
+      {...restoreFocus}
       className={cn(
-        "bg-background fixed inset-y-0 right-0 z-50 flex h-dvh w-full max-w-2xl flex-col gap-3 border-l p-6 shadow-lg",
-        "data-[state=open]:animate-[sheet-in-right_200ms_ease-out] data-[state=closed]:animate-[sheet-out-right_150ms_ease-in]",
+        "bg-background fixed inset-y-0 z-50 flex h-dvh w-full max-w-2xl flex-col gap-3 p-6 shadow-lg",
+        side === "right"
+          ? "right-0 border-l data-[state=open]:animate-[sheet-in-right_200ms_ease-out] data-[state=closed]:animate-[sheet-out-right_150ms_ease-in]"
+          : "left-0 border-r data-[state=open]:animate-[sheet-in-left_200ms_ease-out] data-[state=closed]:animate-[sheet-out-left_150ms_ease-in]",
         className,
       )}
       {...props}
     >
+      {anchor}
       {children}
       <DialogPrimitive.Close
         data-slot="sheet-close"
@@ -46,7 +56,8 @@ const SheetContent = React.forwardRef<
       </DialogPrimitive.Close>
     </DialogPrimitive.Content>
   </DialogPrimitive.Portal>
-));
+  );
+});
 SheetContent.displayName = "SheetContent";
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {

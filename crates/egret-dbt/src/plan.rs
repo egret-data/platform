@@ -29,6 +29,22 @@ pub struct Manifest {
     children: BTreeMap<String, Vec<String>>,
     sources: BTreeMap<String, String>,
     exposures: Vec<(String, String, Option<String>, Vec<String>)>,
+    /// What the selector reads (`selector.rs`); the plan never looks at these.
+    parents: BTreeMap<String, Vec<String>>,
+    graph: bool,
+    tags: BTreeMap<String, Vec<String>>,
+    paths: BTreeMap<String, String>,
+}
+
+/// The edges of `m` pointing the other way.
+fn invert(m: Option<&BTreeMap<String, Vec<String>>>) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (from, tos) in m.into_iter().flatten() {
+        for to in tos {
+            out.entry(to.clone()).or_default().push(from.clone());
+        }
+    }
+    out
 }
 
 /// Reads the parts of a dbt manifest the plan needs. A document that is not a manifest is an
@@ -92,10 +108,8 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
             },
         );
     }
-    let children = v
-        .get("child_map")
-        .and_then(Value::as_object)
-        .map(|m| {
+    let edge_map = |key: &str| -> Option<BTreeMap<String, Vec<String>>> {
+        v.get(key).and_then(Value::as_object).map(|m| {
             m.iter()
                 .map(|(k, c)| {
                     (
@@ -107,7 +121,15 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
                 })
                 .collect()
         })
-        .unwrap_or_default();
+    };
+    let child_map = edge_map("child_map");
+    let parent_map = edge_map("parent_map");
+    // A manifest with neither has no graph: a selector that walks it must say so.
+    let graph = child_map.is_some() || parent_map.is_some();
+    // An older or trimmed manifest has one of the two: the other is it turned around.
+    let children = child_map
+        .clone()
+        .unwrap_or_else(|| invert(parent_map.as_ref()));
     let sources = v
         .get("sources")
         .and_then(Value::as_object)
@@ -156,11 +178,37 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let parents = parent_map.unwrap_or_else(|| invert(Some(&children)));
+    let mut tags = BTreeMap::new();
+    let mut paths = BTreeMap::new();
+    for (id, n) in nodes_v {
+        if !nodes.contains_key(id) {
+            continue;
+        }
+        let list = n
+            .get("tags")
+            .and_then(Value::as_array)
+            .or_else(|| n.pointer("/config/tags").and_then(Value::as_array))
+            .map(|a| a.iter().filter_map(s).collect::<Vec<_>>())
+            .unwrap_or_default();
+        tags.insert(id.clone(), list);
+        let path = n
+            .get("original_file_path")
+            .or_else(|| n.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        paths.insert(id.clone(), path);
+    }
     Ok(Manifest {
         nodes,
         children,
         sources,
         exposures,
+        parents,
+        graph,
+        tags,
+        paths,
     })
 }
 
@@ -168,6 +216,37 @@ impl Manifest {
     /// Models, seeds and snapshots the manifest holds.
     pub fn built(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// `(unique_id, name)` of every model, seed and snapshot, by `unique_id`.
+    pub(crate) fn built_nodes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.nodes
+            .values()
+            .map(|n| (n.id.as_str(), n.name.as_str()))
+    }
+
+    /// Whether the manifest says how nodes depend on each other (`child_map` or `parent_map`).
+    pub(crate) fn has_graph(&self) -> bool {
+        self.graph
+    }
+
+    pub(crate) fn tags_of(&self, id: &str) -> &[String] {
+        self.tags.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The file the node is defined in, relative to the project root; empty when unknown.
+    pub(crate) fn path_of(&self, id: &str) -> &str {
+        self.paths.get(id).map_or("", String::as_str)
+    }
+
+    /// Direct parents, sources and tests included.
+    pub(crate) fn parents_of(&self, id: &str) -> &[String] {
+        self.parents.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Direct children, tests and exposures included.
+    pub(crate) fn children_of(&self, id: &str) -> &[String] {
+        self.children.get(id).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -226,6 +305,10 @@ pub fn diff_manifests(
         children: BTreeMap::new(),
         sources: BTreeMap::new(),
         exposures: Vec::new(),
+        parents: BTreeMap::new(),
+        graph: false,
+        tags: BTreeMap::new(),
+        paths: BTreeMap::new(),
     };
     let b = base.unwrap_or(&none);
     let mut models = Vec::new();
@@ -396,6 +479,10 @@ pub fn build_plan(
         children: BTreeMap::new(),
         sources: BTreeMap::new(),
         exposures: Vec::new(),
+        parents: BTreeMap::new(),
+        graph: false,
+        tags: BTreeMap::new(),
+        paths: BTreeMap::new(),
     };
     let base_m = base.unwrap_or(&empty);
     let mut models: Vec<DbtPlanModel> = Vec::new();

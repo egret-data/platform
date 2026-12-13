@@ -93,7 +93,7 @@ export function DetailHeader({
           </div>
           {description ? <div className="mt-0.5 text-sm text-muted-foreground">{description}</div> : null}
         </div>
-        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+        {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{actions}</div> : null}
       </div>
       {meta ? <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">{meta}</div> : null}
     </header>

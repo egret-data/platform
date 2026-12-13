@@ -27,7 +27,7 @@ pub enum ScheduleType {
     #[serde(rename = "dataapi_alert")]
     DataapiAlert,
     /// Watches a dbt project's health (failed nodes, freshness, build time). P4.5: declared in
-    /// the contract; the API answers 501 `not_implemented` for it until the alert PR lands.
+    /// the contract; the alert runs on the dbt state the platform already holds (`DbtAlertPort`).
     #[serde(rename = "dbt_alert")]
     DbtAlert,
 }
@@ -390,6 +390,10 @@ pub struct ScheduleDetailDto {
     // dbt alert block (P4.5). `null` unless `type` is `dbt_alert`.
     #[serde(default)]
     pub dbt_condition: Option<DbtAlertCondition>,
+    /// Soft findings of the last save (P4.5): for a `dbt_alert`, a node or pipeline the pinned
+    /// release does not have. Only on the answer to a create or an update; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 
     // Advanced.
     pub grace_period_s: i32,

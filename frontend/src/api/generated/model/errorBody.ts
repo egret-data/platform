@@ -23,7 +23,9 @@ export interface ErrorBody {
      * Machine-readable discriminant, present only where clients must branch on
      * the reason: `"feature_disabled"`; on a secret conflict (409),
      * `"secret_in_use"` (still referenced) or `"secret_system_managed"` (egret
-     * owns it); on a workflow flow conflict (409), `"flow_system_managed"` (egret owns the flow). Omitted otherwise, so no existing response changes shape.
+     * owns it); on a workflow flow conflict (409), `"flow_system_managed"` (egret owns the flow); on a dbt selector preview, `"manifest_unavailable"` (409, no
+     * stored manifest to read) or `"selector_invalid"` (422, the selector does not
+     * parse). Omitted otherwise, so no existing response changes shape.
      * @nullable
      */
   code?: string | null;

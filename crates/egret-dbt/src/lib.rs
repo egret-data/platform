@@ -6,6 +6,7 @@
 //! 3. the handler's permission: `dbt:read` (see projects), `dbt:develop` (own session, edit,
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
+pub mod alert_port;
 mod argv;
 pub mod backfill;
 mod backfill_store;
@@ -19,6 +20,7 @@ mod ci_guard;
 mod ci_status;
 mod ci_store;
 mod cr_api;
+pub mod data_diff;
 mod deploy_api;
 mod deploy_gate;
 mod deploy_store;
@@ -26,9 +28,13 @@ mod deploy_validate;
 mod engine;
 mod engine_sql;
 mod env_access;
+pub mod freshness;
+mod freshness_ops;
 mod gate;
 mod gate_ops;
 mod gate_store;
+pub mod history_store;
+mod observability;
 mod observability_api;
 mod pipeline_api;
 mod pipeline_assets;
@@ -69,8 +75,11 @@ mod webhook;
 pub use release_store::{AuditNote, ReleaseRepo};
 mod replica;
 mod routes;
+pub mod run_results;
 mod run_store;
 mod runs;
+mod selector;
+mod selector_source;
 mod session_defer;
 mod session_store;
 mod sessions;
@@ -83,6 +92,7 @@ mod wap_build;
 pub mod wap_deploy;
 mod wap_gc;
 
+pub use alert_port::DbtAlerts;
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
 pub use ci::CiRunner;

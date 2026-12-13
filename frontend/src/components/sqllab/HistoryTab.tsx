@@ -7,9 +7,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { useClearHistory, useHistory, type DatabaseListItem } from "@/api/sqllab";
+import { ListLoadState } from "@/components/sqllab/ListLoadState";
 import { QueryStatusBadge } from "@/components/sqllab/QueryStatusBadge";
 import { rowsLabel } from "@/components/sqllab/rowsLabel";
 import { timeAgo, fullTimestamp } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 
 function dbName(databases: DatabaseListItem[] | undefined, id: string): string {
   return databases?.find((d) => d.id === id)?.name ?? `${id.slice(0, 8)}…`;
@@ -21,11 +23,14 @@ export function HistoryTab({ ws, databases, onLoad, onRun }: {
   onLoad: (sql: string) => void;
   onRun: (sql: string, dbId: string) => void;
 }) {
-  const { data } = useHistory(ws);
+  const { data, isLoading, isError } = useHistory(ws);
   const clear = useClearHistory(ws);
   const items = data ?? [];
   const [q, setQ] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  // A failed background refetch keeps the rows it already has; the error state is for "never loaded".
+  const failed = isError && !data;
+  if (isLoading || failed) return <ListLoadState what="query history" isLoading={isLoading} isError={failed} />;
   if (items.length === 0) return <div className="p-4 text-center text-sm text-muted-foreground">No queries run yet.</div>;
 
   async function copy(sql: string) {
@@ -66,7 +71,7 @@ export function HistoryTab({ ws, databases, onLoad, onRun }: {
             </div>
             <div className="truncate font-mono text-sm" title={h.sql}>{h.sql}</div>
           </button>
-          <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+          <div className="flex shrink-0 items-center gap-1 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
             <button className="rounded p-1 hover:bg-background" title="Copy SQL" aria-label="Copy SQL" onClick={() => copy(h.sql)}><Copy className="h-4 w-4" /></button>
             <button className="rounded p-1 hover:bg-background" title="Re-run" aria-label="Re-run" onClick={() => onRun(h.sql, h.database_id)}><Play className="h-4 w-4" /></button>
           </div>
@@ -85,7 +90,7 @@ export function HistoryTab({ ws, databases, onLoad, onRun }: {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90"
-              onClick={() => clear.mutateAsync().then(() => toast.success("History cleared"), (e) => toast.error(String(e)))}>
+              onClick={() => clear.mutateAsync().then(() => toast.success("History cleared"), (e) => toast.error(errorText(e)))}>
               Clear history
             </AlertDialogAction>
           </AlertDialogFooter>

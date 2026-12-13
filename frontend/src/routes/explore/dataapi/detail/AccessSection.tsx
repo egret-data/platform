@@ -18,6 +18,7 @@ import {
 } from "@/api/generated/data-api/data-api";
 import type { DataApiEndpointGrantDto, DataApiServiceAccountDto } from "@/api/generated/model";
 import { LeaveGuardLink, useEndpointDetail } from "../EndpointDetail";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Just enough of the generated OpenAPI document to answer one question. The
@@ -216,7 +217,7 @@ export default function AccessSection() {
         invalidate();
         toast.success("Granted invoke");
       } catch (e) {
-        toast.error(String(e));
+        toast.error(errorText(e));
       } finally {
         setBusyId(null);
       }
@@ -232,7 +233,7 @@ export default function AccessSection() {
         invalidate();
         toast.success("Revoked invoke");
       } catch (e) {
-        toast.error(String(e));
+        toast.error(errorText(e));
       } finally {
         setBusyId(null);
       }

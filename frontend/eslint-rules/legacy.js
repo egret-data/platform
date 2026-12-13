@@ -5,8 +5,6 @@
 export const legacy = {
   "egret/no-raw-palette": [
     "src/components/sqllab/ResultsGrid.tsx",
-    "src/components/sqllab/SavedTab.tsx",
-    "src/components/sqllab/SnippetsTab.tsx",
     "src/components/sqllab/SqlTab.tsx",
     "src/components/ui/badge.tsx",
     "src/components/ui/button.tsx",

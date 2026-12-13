@@ -267,6 +267,7 @@ impl PodWapBuilder {
             project_id: j.project,
             workspace_id: j.workspace,
             job_id: Some(Uuid::nil()),
+            freshness: false,
             environment_id: j.environment,
             git_ref: Some(c.sha.clone()),
             release_id: Some(j.release),

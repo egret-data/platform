@@ -12,7 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { stepRows, removeStep, uniqueStepId, setStep, callProblem, timeoutMinutes, keptParams } from "@/routes/dbt/pipelines/editorModel";
+import { stepRows, removeStep, uniqueStepId, setStep, callProblem, issueText, timeoutMinutes, keptParams } from "@/routes/dbt/pipelines/editorModel";
 import { DAILY_SALES } from "./fakePipelines";
 import { ApiError } from "@/api/client";
 
@@ -104,6 +104,41 @@ describe("Pipeline editor", () => {
     fireEvent.change(box, { target: { value: "name: daily_sales\nsteps:\n  - id: only\n    type: dbt.build\n" } });
     await userEvent.click(screen.getByRole("tab", { name: "Design" }));
     await waitFor(() => expect(within(screen.getByTestId("step-list")).getAllByRole("button")).toHaveLength(1), LONG);
+  });
+
+  it("a syntax error in the problems list says it in words, with the place once and none of the parser's text", async () => {
+    setup(DEV, undefined, "daily_sales", "?tab=code");
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "name: [oops" } });
+    const list = await screen.findByTestId("problems", undefined, LONG);
+    await waitFor(() => expect(list.textContent).toContain("Line 1, column"), LONG);
+    expect(list.textContent).toContain("The code is not valid YAML.");
+    expect(list.textContent).not.toMatch(/unknown field|`|at line|yaml_syntax/);
+    expect(list.textContent!.match(/line 1/gi)).toHaveLength(1);
+  });
+
+  it("Code → Design: the syntax notice shows the place once and not the parser's text", async () => {
+    setup(DEV, undefined, "daily_sales", "?tab=code");
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "name: [oops" } });
+    await userEvent.click(screen.getByRole("tab", { name: "Design" }));
+    const text = (await screen.findByTestId("editor-problem", undefined, LONG)).textContent!;
+    expect(text).toContain("The code has a syntax error at line 1, column");
+    expect(text).not.toMatch(/unknown field|`|yaml_syntax|\(line/);
+    expect(text.match(/line 1/gi)).toHaveLength(1);
+  });
+
+  it("issueText: a code the screen knows gets its own sentence, a code-like message is never shown", () => {
+    const base = { path: "", code: "x", message: "" };
+    expect(issueText({ ...base, code: "yaml_syntax", message: "bad `x` at line 2 column 3" })).toBe("The code is not valid YAML.");
+    expect(issueText({ ...base, code: "name_invalid", message: "The name may only use letters and digits." })).toBe("The name may only use letters and digits.");
+    expect(issueText({ ...base, code: "whatever", message: "some_internal_code" })).toBe("This pipeline has a problem here.");
+    expect(issueText({ ...base, code: "whatever", message: "" })).toBe("This pipeline has a problem here.");
+  });
+
+  it("callProblem: a refusal with a parser's text or a bare code is not shown", () => {
+    expect(callProblem(new ApiError(422, "bad `x` at line 2 column 3 (line 2, column 3)", "yaml_syntax"), "read the code")).toBe("The code is not valid YAML.");
+    expect(callProblem(new ApiError(422, "invalid_vars", "invalid_vars"), "run it")).toBe("Could not run it. Check your connection and try again.");
   });
 
   it("a file with comments locks the form and points to Code", async () => {
@@ -208,11 +243,149 @@ describe("Pipeline editor: when a call fails", () => {
     expect(screen.getByTestId("editor-problem").textContent).not.toContain("syntax error");
   });
 
-  it("a selector the server refuses says why next to the field", async () => {
-    setup(DEV, (s) => s.failAlways.set("GET /pipelines/selector-preview", { status: 422, body: { error: "That is not a dbt selector.", code: "selector_invalid" } }));
-    await ready();
-    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
-    await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("That is not a dbt selector."), LONG);
+  describe("the count under Select (the selector preview route)", () => {
+    const previews = () => server.calls.filter((c) => c.method === "GET" && c.path.includes("/pipelines/selector-preview"));
+    const openMarts = async () => { await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts")); };
+    const refuse = (status: number, code: string | undefined, error: string) => (s: FakeDbtServer) =>
+      s.failAlways.set("GET /pipelines/selector-preview", { status, body: code ? { error, code } : { error } });
+
+    it("200: says how many models match and names the first few", async () => {
+      setup();
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toBe("Matches 4 models."), LONG);
+      expect(previews().at(-1)?.query.get("select")).toBe("tag:marts+");
+    });
+
+    it("shows Counting… while the call is in flight, then the count", async () => {
+      setup();
+      await ready();
+      await openMarts();
+      const line = screen.getByTestId("selector-matches");
+      expect(line.textContent).toBe("Counting…");
+      expect(line.getAttribute("aria-busy")).toBe("true");
+      await waitFor(() => expect(line.textContent).toContain("Matches 4 models"), LONG);
+      expect(line.getAttribute("aria-busy")).toBe("false");
+    });
+
+    it("asks once after you stop typing, not on every key", async () => {
+      setup();
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("Matches"), LONG);
+      const before = previews().length;
+      const box = screen.getByLabelText("Select");
+      for (const v of ["t", "ta", "tag", "tag:", "tag:marts"]) fireEvent.change(box, { target: { value: v } });
+      await waitFor(() => expect(previews().length).toBeGreaterThan(before), LONG);
+      await new Promise((r) => setTimeout(r, 600));
+      expect(previews().length - before).toBe(1);
+      expect(previews().at(-1)?.query.get("select")).toBe("tag:marts");
+    });
+
+    it("409 manifest_unavailable: says in words that nothing has been built or deployed yet", async () => {
+      setup(DEV, refuse(409, "manifest_unavailable", "no manifest for release:12"));
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("no manifest to count against yet"), LONG);
+      expect(screen.getByTestId("selector-matches").textContent).toContain("Build or deploy");
+      expect(screen.getByTestId("selector-matches").textContent).not.toContain("release:12");
+      expect((screen.getByLabelText("Select") as HTMLInputElement).getAttribute("aria-invalid")).toBe("false");
+    });
+
+    it("409 from the fake itself (no stored manifest): the same plain words", async () => {
+      setup(DEV, (s) => { s.pipelines.noManifest = true; });
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("no manifest to count against yet"), LONG);
+    });
+
+    it("a method the preview does not count (config:) is explained on the count line, no box marked", async () => {
+      setup();
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("Matches"), LONG);
+      fireEvent.change(screen.getByLabelText("Select"), { target: { value: "config:materialized:table" } });
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("not counted"), LONG);
+      expect((screen.getByLabelText("Select") as HTMLInputElement).getAttribute("aria-invalid")).toBe("false");
+    });
+
+    it("422 selector_invalid: marks the Select box and says why next to it", async () => {
+      setup(DEV, refuse(422, "selector_invalid", "invalid selector: select: letters, digits and _ . : + @ * / , - and spaces only, none starting with `-`"));
+      await ready();
+      await openMarts();
+      const msg = await screen.findByTestId("select-selector-error", undefined, LONG);
+      expect(msg.textContent).toMatch(/^select: letters, digits/);
+      expect(screen.queryByTestId("exclude-selector-error")).toBeNull();
+      expect(screen.getByLabelText("Exclude").getAttribute("aria-invalid")).toBe("false");
+      const box = screen.getByLabelText("Select");
+      expect(box.getAttribute("aria-invalid")).toBe("true");
+      expect(box.getAttribute("aria-describedby")).toBe(msg.id);
+      expect(screen.getByTestId("selector-matches").textContent).toContain("Fix the select");
+    });
+
+    it("422 that names exclude: marks the Exclude box, not Select", async () => {
+      setup(DEV, refuse(422, "selector_invalid", "invalid selector: exclude has more than 50 terms"));
+      await ready();
+      await openMarts();
+      const msg = await screen.findByTestId("exclude-selector-error", undefined, LONG);
+      expect(msg.textContent).toBe("exclude has more than 50 terms");
+      const box = screen.getByLabelText("Exclude");
+      expect(box.getAttribute("aria-invalid")).toBe("true");
+      expect(box.getAttribute("aria-describedby")).toBe(msg.id);
+      expect(screen.getByLabelText("Select").getAttribute("aria-invalid")).toBe("false");
+      expect(screen.queryByTestId("select-selector-error")).toBeNull();
+      expect(screen.getByTestId("selector-matches").textContent).toContain("Fix the exclude");
+    });
+
+    it("422 that names neither box: the reason is on the count line and no box is marked", async () => {
+      setup(DEV, refuse(422, "selector_invalid", "invalid selector: a depth is at most 20"));
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toBe("invalid selector: a depth is at most 20"), LONG);
+      expect(screen.getByLabelText("Select").getAttribute("aria-invalid")).toBe("false");
+      expect(screen.getByLabelText("Exclude").getAttribute("aria-invalid")).toBe("false");
+    });
+
+    it("truncated: count is the full total, only the list is cut (no 'or more')", async () => {
+      const models = Array.from({ length: 50 }, (_, i) => ({ unique_id: `model.shop.m${i}`, name: `m${i}`, path: `models/m${i}.sql` }));
+      setup(DEV, (s) => s.failAlways.set("GET /pipelines/selector-preview", { status: 200, body: { count: 200, models, truncated: true, source: { ref: "release:12", sha: "9f3c2a1d0e" } } }));
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toBe("Matches 200 models (showing the first 50)."), LONG);
+      expect(screen.getByTestId("selector-matches").textContent).not.toContain("or more");
+    });
+
+    it("an answer for an old selector that arrives late does not replace the newer one", async () => {
+      setup();
+      await ready();
+      const real = globalThis.fetch;
+      let release: () => void = () => {};
+      const gate = new Promise<void>((r) => { release = r; });
+      vi.stubGlobal("fetch", async (input: any, init?: any) => {
+        const url = typeof input === "string" ? input : input.url ?? String(input);
+        const slow = url.includes("/pipelines/selector-preview") && url.includes("select=tag%3Amarts%2B");
+        const res = await real(input, init);
+        if (slow) await gate;
+        return res;
+      });
+      await openMarts();
+      await waitFor(() => expect(previews().length).toBe(1), LONG);
+      fireEvent.change(screen.getByLabelText("Select"), { target: { value: "tag:staging" } });
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toBe("Matches 3 models."), LONG);
+      release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(screen.getByTestId("selector-matches").textContent).toBe("Matches 3 models.");
+      expect((screen.getByLabelText("Select") as HTMLInputElement).value).toBe("tag:staging");
+    });
+
+    it("400: says the release or environment is not valid, not the server's raw text", async () => {
+      setup(DEV, refuse(400, undefined, "ref must be release:<n> or branch:<name>"));
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("not valid"), LONG);
+      expect(screen.getByTestId("selector-matches").textContent).not.toContain("branch:<name>");
+      expect(screen.queryByTestId("select-selector-error")).toBeNull();
+    });
   });
 });
 

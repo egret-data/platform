@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPES_ALLOWED, SCOPE_KIND_LABEL, conditionLine, conditionProblem, dbtAlertError, savedWarnings } from "@/components/dbt/alerts/dbtAlert";
+import type { DbtAlertCondition, DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
 import {
   useSchedule,
   useScheduleMutations,
@@ -10,6 +12,7 @@ import { useCharts } from "@/api/charts";
 import { useWorkspaceMembers } from "@/api/members";
 import { useDataApiListEndpoints } from "@/api/generated/data-api/data-api";
 import { DataapiMetric } from "@/api/generated/model";
+import { useDbtListEnvironments, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import {
   DEFAULT_SCHEDULE,
   fromCron,
@@ -211,6 +214,15 @@ export function ScheduleEditor({
   const [threshold, setThreshold] = useState("0");
   /** Data API alerts only. `""` means "whole workspace" — see `buildBody`. */
   const [dataapiEndpointId, setDataapiEndpointId] = useState("");
+  /** dbt alerts only: the condition as edited. The project and environment are kept as saved. */
+  const [dbtKind, setDbtKind] = useState<DbtAlertKind>("node_failed");
+  const [dbtScopeKind, setDbtScopeKind] = useState<DbtAlertScopeKind>("project");
+  const [dbtScopeValue, setDbtScopeValue] = useState("");
+  const [dbtThreshold, setDbtThreshold] = useState("50");
+  const [dbtSendResolved, setDbtSendResolved] = useState(true);
+  /** Only for a dbt alert saved without a condition: the project and environment come from these pickers. */
+  const [dbtProjectId, setDbtProjectId] = useState("");
+  const [dbtEnvId, setDbtEnvId] = useState("");
   const [dataapiMetric, setDataapiMetric] = useState<string>(DataapiMetric.error_rate);
   const [dataapiErrorCode, setDataapiErrorCode] = useState("");
   const [dataapiWindowS, setDataapiWindowS] = useState("300");
@@ -251,6 +263,8 @@ export function ScheduleEditor({
   /** Alerts only: attach a rendering of this chart/dashboard when it fires. */
   const [attachTarget, setAttachTarget] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused dbt condition shows beside the condition, not only at the top of the form.
+  const [conditionError, setConditionError] = useState<string | null>(null);
 
   /**
    * Whether the loaded schedule has been copied into the fields yet. Until it
@@ -292,6 +306,14 @@ export function ScheduleEditor({
     if (typeof cfg.op === "string") setOp(cfg.op);
     if (typeof cfg.threshold === "number") setThreshold(String(cfg.threshold));
     setDataapiEndpointId(existing.dataapi_endpoint_id ?? "");
+    if (existing.dbt_condition) {
+      const c = existing.dbt_condition;
+      setDbtKind(c.kind);
+      setDbtScopeKind(c.scope.kind);
+      setDbtScopeValue(c.scope.value ?? "");
+      setDbtThreshold(c.threshold_pct != null ? String(c.threshold_pct) : "50");
+      setDbtSendResolved(c.send_resolved ?? true);
+    }
     setDataapiMetric(existing.dataapi_metric ?? DataapiMetric.error_rate);
     setDataapiErrorCode(existing.dataapi_error_code ?? "");
     setDataapiWindowS(
@@ -366,6 +388,32 @@ export function ScheduleEditor({
 
   const isAlert = type === "alert";
   const isDataapiAlert = type === "dataapi_alert";
+  /** A dbt alert is created from the Catalog or Health; here only its notice settings change and its condition is kept as saved. */
+  const isDbtAlert = type === "dbt_alert";
+  const hasSavedCondition = !!existing?.dbt_condition;
+  const dbtTarget = existing?.dbt_condition
+    ? { project_id: existing.dbt_condition.project_id, environment_id: existing.dbt_condition.environment_id }
+    : isDbtAlert && dbtProjectId && dbtEnvId
+      ? { project_id: dbtProjectId, environment_id: dbtEnvId }
+      : null;
+  const dbtCondition: DbtAlertCondition | null = dbtTarget
+    ? {
+        ...dbtTarget,
+        kind: dbtKind,
+        scope: dbtScopeKind === "project" ? { kind: "project", value: null } : { kind: dbtScopeKind, value: dbtScopeValue.trim() },
+        threshold_pct: dbtKind === "build_time_above" ? Number(dbtThreshold) : null,
+        send_resolved: dbtSendResolved,
+      }
+    : null;
+  // A dbt alert saved without a condition (the server refuses that today, an older row may have it) picks one here.
+  const projectsQ = useDbtListProjects(ws, { query: { retry: false, enabled: isDbtAlert && !hasSavedCondition } });
+  const dbtProjects = projectsQ.data?.status === 200 ? projectsQ.data.data : [];
+  const envsQ = useDbtListEnvironments(ws, dbtProjectId, { query: { retry: false, enabled: isDbtAlert && !hasSavedCondition && !!dbtProjectId } });
+  const dbtEnvs = envsQ.data?.status === 200 ? envsQ.data.data : [];
+  // Editing any part of the condition withdraws the refusal that was about the old one.
+  useEffect(() => {
+    setConditionError(null);
+  }, [dbtKind, dbtScopeKind, dbtScopeValue, dbtThreshold, dbtProjectId, dbtEnvId]);
   /** A stored owner is a user id; a chip has to show the person. An id with no
    *  matching member is shown as itself rather than hidden — a former member
    *  still owns the schedule, and silently dropping them from the field would
@@ -411,6 +459,17 @@ export function ScheduleEditor({
       custom_width: customWidth.trim() ? num(customWidth, 0) : null,
       custom_height: customHeight.trim() ? num(customHeight, 0) : null,
     };
+
+    if (isDbtAlert) {
+      return {
+        ...shared,
+        type: "dbt_alert" as const,
+        // PUT replaces: the condition always travels back, edited or not, or it would be deleted.
+        dbt_condition: dbtCondition,
+        validator_type: "operator" as const,
+        validator_config: { op, threshold: Number(threshold) },
+      };
+    }
 
     if (isDataapiAlert) {
       return {
@@ -497,6 +556,7 @@ export function ScheduleEditor({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setConditionError(null);
     // `required` cannot be used here: a section the user is not looking at is
     // unmounted, and the browser refuses to submit while silently failing to
     // focus a control it cannot see. Check it ourselves and take them there.
@@ -505,15 +565,26 @@ export function ScheduleEditor({
       setError("A name is required.");
       return;
     }
+    if (isDbtAlert) {
+      const problem = dbtCondition ? conditionProblem(dbtCondition) : "Choose the project and the environment this alert watches.";
+      if (problem) {
+        onSectionChange?.("what");
+        setConditionError(problem);
+        return;
+      }
+    }
     const body = buildBody();
+    let saved: unknown;
     try {
       if (scheduleId) {
         // `type` is immutable server-side and absent from the update body.
         const { type: _omit, ...rest } = body as Record<string, unknown>;
-        await update.mutateAsync({ id: scheduleId, body: rest as never });
+        saved = await update.mutateAsync({ id: scheduleId, body: rest as never });
       } else {
-        await create.mutateAsync(body as never);
+        saved = await create.mutateAsync(body as never);
       }
+      // What the server softened or ignored (create and update only; absent when empty). Never blocks.
+      for (const w of savedWarnings(saved)) toast.warning(w);
       // Saving navigates back to the list, so without this the write lands with
       // no acknowledgement at all — every other mutation in this app says what
       // it did, and a silent success reads as a lost click.
@@ -522,6 +593,16 @@ export function ScheduleEditor({
     } catch (err) {
       // The server's message names the field to fix ("an alert needs sql",
       // "invalid crontab: …"); a generic "could not save" would throw that away.
+      const known = isDbtAlert ? dbtAlertError(err) : null;
+      if (known?.field === "condition") {
+        onSectionChange?.("what");
+        setConditionError(known.text);
+        return;
+      }
+      if (known) {
+        setError(known.text);
+        return;
+      }
       const body = (err as { body?: { error?: string } }).body;
       setError(body?.error ?? (err as Error).message ?? "Could not save");
     }
@@ -754,6 +835,66 @@ export function ScheduleEditor({
               </div>
             </ConfigTableRow>
           </ConfigTable>
+        </ConfigSection>
+      ) : isDbtAlert ? (
+        <ConfigSection level={2} title="Alert condition" description="What in dbt makes this fire. The project and environment stay as saved; create a new alert from the Catalog or Health to watch another project.">
+          <p className="mb-3 rounded-md border px-3 py-3 text-sm" data-testid="dbt-condition">
+            {existing?.dbt_condition ? conditionLine(existing.dbt_condition) : "This alert has no condition saved. Choose one below."}
+          </p>
+          {conditionError ? (
+            <p id="dbt-condition-error" role="alert" className="mb-3 text-sm text-destructive" data-testid="dbt-condition-error">
+              {conditionError}
+            </p>
+          ) : null}
+          {isDbtAlert ? (
+            <ConfigTable valueClassName="w-52 lg:w-80">
+              {!hasSavedCondition ? (
+                <>
+                  <ConfigTableRow label="Project" htmlFor="sched-dbt-project" details="Which dbt project this watches.">
+                    <Select value={dbtProjectId} onValueChange={(v) => { setDbtProjectId(v ?? ""); setDbtEnvId(""); }}>
+                      <SelectTrigger id="sched-dbt-project" className="w-full" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined}>
+                        <SelectValue placeholder="Choose a project" />
+                      </SelectTrigger>
+                      <SelectContent>{dbtProjects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </ConfigTableRow>
+                  <ConfigTableRow label="Environment" htmlFor="sched-dbt-env" details="Which environment of that project.">
+                    <Select value={dbtEnvId} onValueChange={(v) => setDbtEnvId(v ?? "")} disabled={!dbtProjectId}>
+                      <SelectTrigger id="sched-dbt-env" className="w-full" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined}>
+                        <SelectValue placeholder="Choose an environment" />
+                      </SelectTrigger>
+                      <SelectContent>{dbtEnvs.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </ConfigTableRow>
+                </>
+              ) : null}
+              <ConfigTableRow label="When" htmlFor="sched-dbt-kind" details="What counts as an incident.">
+                <Select value={dbtKind} onValueChange={(v) => { const k = v as DbtAlertKind; setDbtKind(k); if (!SCOPES_ALLOWED[k].includes(dbtScopeKind)) { setDbtScopeKind("project"); setDbtScopeValue(""); } }}>
+                  <SelectTrigger id="sched-dbt-kind" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>{ALERT_KINDS.map((k) => <SelectItem key={k} value={k}>{ALERT_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                </Select>
+              </ConfigTableRow>
+              <ConfigTableRow label="Where" htmlFor="sched-dbt-scope" details="What it watches.">
+                <div className="space-y-2">
+                  <Select value={dbtScopeKind} onValueChange={(v) => { if (v !== dbtScopeKind) setDbtScopeValue(""); setDbtScopeKind(v as DbtAlertScopeKind); }}>
+                    <SelectTrigger id="sched-dbt-scope" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>{SCOPES_ALLOWED[dbtKind].map((k) => <SelectItem key={k} value={k}>{SCOPE_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                  </Select>
+                  {dbtScopeKind !== "project" ? (
+                    <Input aria-label={dbtScopeKind === "node" ? "Model id" : dbtScopeKind === "tag" ? "Tag" : "Pipeline"} maxLength={500} aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined} value={dbtScopeValue} onChange={(e) => setDbtScopeValue(e.target.value)} placeholder={dbtScopeKind === "node" ? "model.shop.orders" : dbtScopeKind === "tag" ? "finance" : "daily_sales"} />
+                  ) : null}
+                </div>
+              </ConfigTableRow>
+              {dbtKind === "build_time_above" ? (
+                <ConfigTableRow label="Limit (%)" htmlFor="sched-dbt-pct" details="Fires when a build takes this much longer than the 14-day median, in percent.">
+                  <Input id="sched-dbt-pct" inputMode="numeric" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined} value={dbtThreshold} onChange={(e) => setDbtThreshold(e.target.value)} />
+                </ConfigTableRow>
+              ) : null}
+              <ConfigTableRow label="Tell me when it is fixed" htmlFor="sched-dbt-resolved" details="Send one more notice when the last incident closes.">
+                <Checkbox id="sched-dbt-resolved" checked={dbtSendResolved} onCheckedChange={(v) => setDbtSendResolved(v === true)} />
+              </ConfigTableRow>
+            </ConfigTable>
+          ) : null}
         </ConfigSection>
       ) : isDataapiAlert ? (
         <ConfigSection
@@ -1175,7 +1316,7 @@ export function ScheduleEditor({
                 value={emailSubject}
                 onChange={(e) => setEmailSubject(e.target.value)}
                 placeholder={
-                  isAlert || isDataapiAlert
+                  isAlert || isDataapiAlert || isDbtAlert
                     ? `[egret] ${name || "name"} triggered`
                     : `[egret] ${name || "name"}`
                 }
@@ -1391,7 +1532,7 @@ export function ScheduleEditor({
             _alert doc comment) — so it gets neither the CSV note above nor
             the report preview below, both of which describe things it does
             not have. */}
-        {isDataapiAlert && (
+        {(isDataapiAlert || isDbtAlert) && (
           <p className="text-xs text-muted-foreground">
             There are no query rows to attach — the measured value is the whole result, shown
             in the message itself.
@@ -1404,7 +1545,7 @@ export function ScheduleEditor({
             has room for; it moves below the table for the same reason the
             "+ Add another" button did in the Contents section: a bare,
             non-field element is illegal inside a table body. */}
-        {!isAlert && !isDataapiAlert && (
+        {!isAlert && !isDataapiAlert && !isDbtAlert && (
           <p className="rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
             {reportFormat === "png"
               ? "The rendered image goes here, inside the message."

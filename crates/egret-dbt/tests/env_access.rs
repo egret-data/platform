@@ -613,8 +613,8 @@ async fn reading_the_access_list_needs_dbt_release_read_not_dbt_environment_read
     // `ws_admin` holds `dbt:release:read` (and `dbt:read`).
     let (s, _) = c.call("GET", &path, &c.admin, json!({})).await;
     assert_eq!(s, StatusCode::OK);
-    // `ws_editor` and `ws_viewer` hold `dbt:read` but not `dbt:release:read`: refused, and the
-    // message names the permission that is missing.
+    // `ws_editor` holds `dbt:read` (migration 0249) but not `dbt:release:read`; `ws_viewer` holds
+    // neither. Both are refused, and the message names the permission that is missing.
     for role in ["ws_editor", "ws_viewer"] {
         let u = c.fx.member(role).await;
         let (s, b) = c.call("GET", &path, &u, json!({})).await;

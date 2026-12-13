@@ -1,6 +1,7 @@
 import type { StatusTone } from "@/components/ui/status-badge";
 import type { DbtBackfillDto, DbtBackfillPartitionStatus, DbtBackfillStatus, DbtPartitionStatus } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { DBT_NOT_CONFIGURED_MESSAGE, KIND_NOT_SUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
 
 /** The words and tones of the partition grid; the word always comes with the colour (FE-A11Y-4). */
 export const PARTITION_LABEL: Record<DbtPartitionStatus, string> = {
@@ -95,17 +96,27 @@ const CODE_TEXT: Record<string, string> = {
   backfill_awaiting_approval: "This backfill is waiting for an approval; only Cancel is possible.",
   backfill_not_awaiting_approval: "This backfill is not waiting for an approval any more.",
   nothing_to_build: "Every day in this range is already built or blocked, so no backfill was made.",
+  kind_not_supported: KIND_NOT_SUPPORTED_TEXT,
+  dbt_not_configured: DBT_NOT_CONFIGURED_MESSAGE,
   self_approval: "You cannot approve a backfill you requested, or one with a commit of yours in its release.",
 };
 
-/** What went wrong, in words; 403 names the permission the server named. */
-export function pipelineErrorText(e: unknown, fallback: string): string {
+/** A server message that is a bare code (`partition_invalid`, `error`) or empty is not for people. */
+const isPlain = (m: string | undefined): m is string => !!m && !/^[a-z][a-z0-9_]*$/.test(m);
+
+/**
+ * What went wrong, in words. A known code gets its sentence (a route may pass its own for a code that
+ * means something else there); 403 names the permission the server named; a code the UI does not know,
+ * or a message that is a raw code, falls back to `fallback`, never to the raw text.
+ */
+export function pipelineErrorText(e: unknown, fallback: string, own: Record<string, string> = {}): string {
   if (!(e instanceof ApiError)) return fallback;
   if (e.code === "self_approval") return CODE_TEXT.self_approval;
-  if (e.status === 403) return e.message || "You do not have permission for this.";
-  if (e.code && CODE_TEXT[e.code]) return CODE_TEXT[e.code];
+  if (e.code && (own[e.code] ?? CODE_TEXT[e.code])) return own[e.code] ?? CODE_TEXT[e.code];
+  if (e.status === 403) return isPlain(e.message) ? e.message : "You do not have permission for this.";
   if (e.status === 501) return "This is not available on the server yet.";
-  return e.message && e.message !== "error" ? e.message : fallback;
+  if (e.code) return fallback;
+  return isPlain(e.message) ? e.message : fallback;
 }
 export const errCode = (e: unknown): string | undefined => (e instanceof ApiError ? e.code : undefined);
 export const errBody = (e: unknown): Record<string, unknown> => (e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : {});

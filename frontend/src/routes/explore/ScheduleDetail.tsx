@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { errorText } from "@/lib/errorText";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Activity,
@@ -77,10 +78,13 @@ export default function ScheduleDetail() {
       ? "report"
       : params.get("type") === "dataapi_alert"
         ? "dataapi_alert"
-        : "alert"
+        : params.get("type") === "dbt_alert"
+          ? "dbt_alert"
+          : "alert"
     : ((existing?.type as ScheduleType) ?? "alert");
   const isAlert = type === "alert";
   const isDataapiAlert = type === "dataapi_alert";
+  const isDbtAlert = type === "dbt_alert";
 
   const prefillKind = params.get("kind");
   const prefill: { kind: "chart" | "dashboard"; object: string } | undefined =
@@ -113,12 +117,12 @@ export default function ScheduleDetail() {
   };
 
   const heading = isNew
-    ? `New ${type === "report" ? "report" : isDataapiAlert ? "Data API alert" : "alert"}`
+    ? `New ${type === "report" ? "report" : isDataapiAlert ? "Data API alert" : isDbtAlert ? "dbt alert" : "alert"}`
     : (existing?.name ?? "…");
   // `Activity` — the same icon the sidebar's Data API → Activity item uses —
   // rather than reusing the report icon for a type that has neither a report
   // format nor a rendered attachment.
-  const Icon = isAlert ? Bell : isDataapiAlert ? Activity : FileBarChart;
+  const Icon = isAlert || isDbtAlert ? Bell : isDataapiAlert ? Activity : FileBarChart;
 
   return (
     // A form editor: the 960px column on the list's left edge (FE-PAGE-6). With
@@ -149,7 +153,7 @@ export default function ScheduleDetail() {
               <DetailFact
                 icon={Icon}
                 label="Type"
-                value={isAlert ? "Alert" : isDataapiAlert ? "Data API alert" : "Report"}
+                value={isAlert ? "Alert" : isDataapiAlert ? "Data API alert" : isDbtAlert ? "dbt alert" : "Report"}
                 to={backHref}
               />
               <DetailFact
@@ -167,7 +171,7 @@ export default function ScheduleDetail() {
       {isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {(error as Error)?.message ?? "Could not load this schedule."}
+            {errorText(error, "Could not load this schedule.")}
           </AlertDescription>
         </Alert>
       ) : !isNew && isLoading ? (

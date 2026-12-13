@@ -480,6 +480,91 @@ async fn the_partition_grid_follows_the_runs() {
     assert!(g["items"][0]["error_short"].is_string());
 }
 
+/// A run that finishes late does not take the partition back from a newer run.
+///
+/// The `WHERE` of the `ON CONFLICT` in `dbt.sync_partition_state()` (migration 0276) lets the
+/// touched run (NEW) replace the stored state (`ps`) only when one of these holds:
+///   1. the stored state is this run's own (`ps.run_id IS NOT DISTINCT FROM NEW.id`; NULL after
+///      its run row is deleted): a run updates itself;
+///   2. the stored state is final (`ready`, `failed`, `waiting_asset`): nothing in flight is
+///      clobbered;
+///   3. the run is itself queued or running: a newer start of the partition (the one-active-run
+///      index leaves no other active run then).
+/// What is left out is an older run, no longer the owner, ending late (sweeper, late cancel)
+/// while a newer run is queued or running: its `failed` must not overwrite that `running`.
+///
+/// Run A ends and a newer run B starts
+/// the same partition (the one-active-run index allows it: A is no longer active). Then A is
+/// touched again, as the sweeper or a late cancel does, and moves to `timed_out`. The grid keeps
+/// showing B, running; without the `WHERE` of the `ON CONFLICT` it would flip to A's `failed`.
+#[tokio::test]
+async fn an_old_run_that_ends_late_does_not_replace_a_newer_runs_partition_state() {
+    let w = world().await;
+    let day = "2026-03-10";
+    let (s, r) = w
+        .run(&w.admin, w.staging, "okpart", json!({"partition": day}))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let a: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    until(&w, &a.to_string(), "success").await;
+
+    // B: the newer run of the same partition, still running.
+    let b: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
+             release_id, status, triggered_kind, started_at) \
+         SELECT project_id, environment_id, pipeline_name, partition_key, release_id, \
+             'running', triggered_kind, now() \
+         FROM dbt.job_runs WHERE id = $1 RETURNING id",
+    )
+    .bind(a)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let cell = || async {
+        let (s, g) = w
+            .grid(
+                &w.admin,
+                "okpart",
+                &format!("env={}&from={day}&to={day}", w.staging),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{g}");
+        g["items"][0].clone()
+    };
+    let c = cell().await;
+    assert_eq!(
+        (c["status"].as_str(), c["run_id"].as_str()),
+        (Some("running"), Some(b.to_string().as_str())),
+        "{c}"
+    );
+
+    // A is touched again and ends differently: B must still own the partition.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'timed_out', finished_at = now() WHERE id = $1")
+        .bind(a)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let c = cell().await;
+    assert_eq!(
+        (c["status"].as_str(), c["run_id"].as_str()),
+        (Some("running"), Some(b.to_string().as_str())),
+        "an old run replaced the state of the newer, running one: {c}"
+    );
+
+    // B ends: now the partition follows B.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'success', finished_at = now() WHERE id = $1")
+        .bind(b)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let c = cell().await;
+    assert_eq!(
+        (c["status"].as_str(), c["run_id"].as_str()),
+        (Some("ready"), Some(b.to_string().as_str())),
+        "{c}"
+    );
+}
+
 #[tokio::test]
 async fn a_grid_starts_at_start_defaults_to_two_weeks_and_is_capped() {
     let w = world().await;
@@ -558,5 +643,140 @@ async fn a_grid_refuses_a_backwards_range_and_a_malformed_query_and_declares_bot
             .unwrap()
             .contains("partition_invalid"),
         "422 partition_invalid is not declared"
+    );
+}
+
+/// The first and last day a date can hold: `to` at either end used to overflow the default
+/// `from` (`to` minus 13 days) or the walk to `to`, and panicked the handler, which has no panic
+/// layer. Both are an answer now, not a crash. `+` is `%2B` in a query.
+#[tokio::test]
+async fn a_grid_at_the_first_and_last_day_a_date_can_hold_answers_instead_of_panicking() {
+    let w = world().await;
+    let q = |extra: &str| format!("env={}{extra}", w.staging);
+
+    // The last day: the 14 days that end on it, and a one-day range.
+    let (s, g) = w.grid(&w.admin, "okpart", &q("&to=%2B262142-12-31")).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["items"].as_array().unwrap().len(), 14);
+    assert_eq!(g["items"][13]["key"], "+262142-12-31");
+    let (s, g) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &q("&from=%2B262142-12-31&to=%2B262142-12-31"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["items"].as_array().unwrap().len(), 1);
+
+    // The first day: no key exists before the pipeline's start, so the grid is empty, and the
+    // default `from` stops at the first day instead of going 13 days before it.
+    let (s, g) = w.grid(&w.admin, "okpart", &q("&to=-262143-01-01")).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert!(g["items"].as_array().unwrap().is_empty(), "{g}");
+    assert_eq!(g["range"]["from"], "-262143-01-01");
+}
+
+/// The widest range a date can hold is refused, not walked: `from=MIN&to=MAX` is 422
+/// `range_too_large`, and the subtraction of the two ends does not overflow on the way.
+#[tokio::test]
+async fn a_grid_from_the_first_to_the_last_day_a_date_can_hold_is_too_large() {
+    let w = world().await;
+    let (s, b) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &format!("env={}&from=-262143-01-01&to=%2B262142-12-31", w.staging),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str().unwrap_or_default()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "range_too_large"),
+        "{b}"
+    );
+}
+
+/// The repo, not the route: of 8 pauses that race for one pipeline, exactly one says it
+/// changed the state, and the same for 8 resumes, over 20 rounds. The handlers audit only on
+/// `changed`, so this is what keeps the audit trail at one row. It needs real parallelism:
+/// `tokio::join!` polls both futures on one task, so the route test below can pass on a
+/// pre-read implementation by never interleaving the two requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_pauses_and_resumes_report_one_change_each_round() {
+    use egret_dbt::pipeline_state::PipelineStateRepo;
+    let w = world().await;
+    let db = w.fx.db.clone();
+    let (env, project, user) = (w.staging, w.project, w.admin.id);
+    for round in 0..20 {
+        let pauses: Vec<_> = (0..8)
+            .map(|_| {
+                let repo = PipelineStateRepo::new(db.clone());
+                tokio::spawn(async move { repo.pause(env, project, "daily", user, None).await })
+            })
+            .collect();
+        let mut changed = 0;
+        for p in pauses {
+            let (state, c) = p.await.expect("joined").expect("pause");
+            assert!(state.paused, "round {round}");
+            changed += usize::from(c);
+        }
+        assert_eq!(
+            changed, 1,
+            "round {round}: pause reported {changed} changes"
+        );
+
+        let resumes: Vec<_> = (0..8)
+            .map(|_| {
+                let repo = PipelineStateRepo::new(db.clone());
+                tokio::spawn(async move { repo.resume(env, "daily").await })
+            })
+            .collect();
+        let mut changed = 0;
+        for r in resumes {
+            let (state, c) = r.await.expect("joined").expect("resume");
+            assert!(!state.paused, "round {round}");
+            changed += usize::from(c);
+        }
+        assert_eq!(
+            changed, 1,
+            "round {round}: resume reported {changed} changes"
+        );
+    }
+}
+
+/// Two pauses at once change the state once, so one audit row, not two. The same for resume.
+/// (A smoke test of the handlers: the two requests are polled on one task, so the race itself
+/// is covered by `racing_pauses_and_resumes_report_one_change_each_round`.)
+#[tokio::test]
+async fn pausing_twice_at_once_is_audited_once() {
+    let w = world().await;
+    let _ = w.fx.drain_audit().await;
+    let other = w.fx.member("ws_admin").await;
+    let (a, b) = tokio::join!(
+        w.post(&w.admin, w.staging, "daily", "pause", json!({})),
+        w.post(&other, w.staging, "daily", "pause", json!({})),
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK), "{a:?} {b:?}");
+    let (a, b) = tokio::join!(
+        w.post(&w.admin, w.staging, "daily", "resume", json!({})),
+        w.post(&other, w.staging, "daily", "resume", json!({})),
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK), "{a:?} {b:?}");
+
+    let mut actions: Vec<String> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|e| match e {
+                egret_audit::AuditEvent::Mutation { action, .. } => Some(action.to_string()),
+                _ => None,
+            })
+            .filter(|a| a.contains("pause") || a.contains("resume"))
+            .collect();
+    actions.sort();
+    assert_eq!(
+        actions,
+        vec!["dbt.pipeline.pause", "dbt.pipeline.resume"],
+        "once each"
     );
 }

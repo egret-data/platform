@@ -50,6 +50,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { EntityLink } from "@/components/ui/entity-link";
+import { errorText } from "@/lib/errorText";
 
 const SLUG_RE = /^[a-z0-9-]+$/;
 
@@ -88,7 +89,7 @@ export default function Workspaces() {
         toast.success("Workspace archived");
         invalidate();
       },
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     },
   });
   const restoreMut = useAdminWorkspacesRestoreWs({
@@ -97,7 +98,7 @@ export default function Workspaces() {
         toast.success("Workspace restored");
         invalidate();
       },
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     },
   });
 

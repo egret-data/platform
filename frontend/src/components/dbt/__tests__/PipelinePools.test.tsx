@@ -136,9 +136,32 @@ describe("Concurrency pools", () => {
     expect(screen.queryByTestId("pool-dialog")).toBeNull();
   });
 
-  it("tells a server without pools in words", async () => {
-    setup(POOLS, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
-    expect(await screen.findByText(/Pools are not available on this server yet/, {}, LONG)).toBeTruthy();
+  const off = (s: FakeDbtServer) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); };
+
+  it("tells a server without pools that pools are not turned on, with no numbers and no create or edit buttons", async () => {
+    setup(POOLS, ADMIN, off);
+    const box = await screen.findByTestId("pools-not-enabled", {}, LONG);
+    expect(within(box).getByText(/Pools are not turned on in this version/)).toBeTruthy();
+    expect(screen.queryByTestId("new-pool")).toBeNull();
+    expect(screen.queryByRole("button", { name: /New pool|Edit|Delete/ })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/\d+\/\d+/)).toBeNull();
+  });
+
+  it.each([
+    ["dark mode", () => document.documentElement.classList.add("dark"), () => document.documentElement.classList.remove("dark")],
+    ["a narrow screen", () => { vi.stubGlobal("innerWidth", 390); window.dispatchEvent(new Event("resize")); }, () => undefined],
+  ])("keeps the not-turned-on state without controls in %s", async (_n, on, off2) => {
+    on();
+    try {
+      setup(POOLS, ADMIN, off);
+      const box = await screen.findByTestId("pools-not-enabled", {}, LONG);
+      expect(box.textContent).toMatch(/later release/);
+      expect(screen.queryByTestId("new-pool")).toBeNull();
+      expect(screen.queryByRole("table")).toBeNull();
+    } finally {
+      off2();
+    }
   });
 });
 

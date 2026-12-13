@@ -12,13 +12,15 @@ import {
 import {
   useCreateSnippet, useDeleteSnippet, useSnippets, useUpdateSnippet, type SqlSnippet,
 } from "@/api/sqllab";
+import { ListLoadState } from "@/components/sqllab/ListLoadState";
+import { errorText } from "@/lib/errorText";
 
 type Editing = { id?: string; name: string; body: string; description: string } | null;
 
 export function SnippetsTab({ ws, onInsert, currentSql }: {
   ws: string; onInsert: (body: string) => void; currentSql: string;
 }) {
-  const { data } = useSnippets(ws);
+  const { data, isLoading, isError } = useSnippets(ws);
   const create = useCreateSnippet(ws);
   const update = useUpdateSnippet(ws);
   const del = useDeleteSnippet(ws);
@@ -26,7 +28,7 @@ export function SnippetsTab({ ws, onInsert, currentSql }: {
   const [deleting, setDeleting] = useState<SqlSnippet | null>(null);
 
   const items = data ?? [];
-  const guard = (p: Promise<unknown>, ok: string) => p.then(() => toast.success(ok), (e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>, ok: string) => p.then(() => toast.success(ok), (e) => toast.error(errorText(e)));
 
   async function save() {
     if (!editing) return;
@@ -47,7 +49,9 @@ export function SnippetsTab({ ws, onInsert, currentSql }: {
         </Button>
       </div>
 
-      {items.length === 0 ? (
+      {isLoading || (isError && !data) ? (
+        <ListLoadState what="snippets" isLoading={isLoading} isError={isError && !data} />
+      ) : items.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
           <Braces className="h-7 w-7 opacity-40" />
           <div>No snippets yet.</div>
@@ -65,12 +69,12 @@ export function SnippetsTab({ ws, onInsert, currentSql }: {
                 </div>
                 <div className="truncate pl-5 font-mono text-xs text-muted-foreground" title={s.body}>{s.body}</div>
               </button>
-              <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+              <div className="flex shrink-0 items-center gap-1 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
                 <button className="rounded p-1 hover:bg-background" title="Edit" aria-label={`Edit ${s.name}`}
                   onClick={() => setEditing({ id: s.id, name: s.name, body: s.body, description: s.description })}>
                   <Pencil className="h-4 w-4" />
                 </button>
-                <button className="rounded p-1 text-red-600 hover:bg-background" title="Delete" aria-label={`Delete ${s.name}`}
+                <button className="rounded p-1 text-destructive hover:bg-background" title="Delete" aria-label={`Delete ${s.name}`}
                   onClick={() => setDeleting(s)}>
                   <Trash2 className="h-4 w-4" />
                 </button>

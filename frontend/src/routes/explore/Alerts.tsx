@@ -38,6 +38,7 @@ import type { RunState } from "@/api/alerts";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { errorText } from "@/lib/errorText";
 
 /**
  * How each run state reads in the list.
@@ -117,14 +118,21 @@ export default function Alerts() {
     isError: dataapiIsError,
     error: dataapiError,
   } = useSchedules(ws, "dataapi_alert", showTrash);
+  // A `dbt_alert` (P4.5) rides the same tab and merge, for the same reason.
+  const {
+    data: dbtRaw,
+    isLoading: dbtLoading,
+    isError: dbtIsError,
+    error: dbtError,
+  } = useSchedules(ws, "dbt_alert", showTrash);
   const data = useMemo(() => {
     const base = primaryData ?? [];
     if (tab !== "alert") return base;
-    return [...base, ...(dataapiRaw ?? []).filter((s) => s.type === "dataapi_alert")];
-  }, [primaryData, dataapiRaw, tab]);
-  const isLoading = tab === "alert" ? primaryLoading || dataapiLoading : primaryLoading;
-  const isError = tab === "alert" ? primaryIsError || dataapiIsError : primaryIsError;
-  const error = tab === "alert" ? (primaryError ?? dataapiError) : primaryError;
+    return [...base, ...(dataapiRaw ?? []).filter((s) => s.type === "dataapi_alert"), ...(dbtRaw ?? []).filter((s) => s.type === "dbt_alert")];
+  }, [primaryData, dataapiRaw, dbtRaw, tab]);
+  const isLoading = tab === "alert" ? primaryLoading || dataapiLoading || dbtLoading : primaryLoading;
+  const isError = tab === "alert" ? primaryIsError || dataapiIsError || dbtIsError : primaryIsError;
+  const error = tab === "alert" ? (primaryError ?? dataapiError ?? dbtError) : primaryError;
   const {
     remove,
     runNow,
@@ -271,14 +279,14 @@ export default function Alerts() {
   function onSort(key: SortKey) {
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   }
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   async function doBulkTrash() {
     for (const id of bulk.selectedIds) {
       try {
         await trash.mutateAsync(id);
       } catch (e) {
-        toast.error(String(e));
+        toast.error(errorText(e));
       }
     }
     toast.success("Moved to Trash");
@@ -292,7 +300,7 @@ export default function Alerts() {
     const moved = await moveEach(
       bulk.selectedIds,
       (id) => setFolder.mutateAsync({ id, folder_id: folderId }),
-      (e) => toast.error(String(e)),
+      (e) => toast.error(errorText(e)),
     );
     if (moved > 0) toast.success(`Moved ${moved} ${moved === 1 ? "item" : "items"}`);
     bulk.clear();
@@ -306,7 +314,7 @@ export default function Alerts() {
       const existing = folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
       folderId = existing ? existing.id : (await createFolder.mutateAsync(trimmed)).id;
     } catch (e) {
-      toast.error(String(e));
+      toast.error(errorText(e));
       return;
     }
     await doBulkMoveTo(folderId);
@@ -394,6 +402,11 @@ export default function Alerts() {
                 Data API
               </Badge>
             )}
+            {s.type === "dbt_alert" && (
+              <Badge variant="outline" className="ml-1.5 align-middle">
+                dbt
+              </Badge>
+            )}
             {s.description && (
               <span className="block truncate text-xs text-muted-foreground">{s.description}</span>
             )}
@@ -407,7 +420,7 @@ export default function Alerts() {
             disabled={setActive.isPending}
             aria-label={`${s.active ? "Pause" : "Activate"} ${s.name}`}
             onCheckedChange={(active) =>
-              setActive.mutateAsync({ id: s.id, active }).catch((e) => toast.error(String(e)))
+              setActive.mutateAsync({ id: s.id, active }).catch((e) => toast.error(errorText(e)))
             }
           />
         ) : s.active ? (
@@ -458,7 +471,7 @@ export default function Alerts() {
             runNow
               .mutateAsync(x.id)
               .then((run) => toast.success(`Ran now: ${STATE_LABEL[run.state]}`))
-              .catch((e) => toast.error(String(e)))
+              .catch((e) => toast.error(errorText(e)))
           }
         />
       </td>

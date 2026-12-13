@@ -18,6 +18,14 @@ pub enum AutomationError {
     /// 501: declared in the contract, handler not landed yet (P4.5 `dbt_alert`).
     #[error("not implemented: {0}")]
     NotImplemented(String),
+    /// A refusal with a machine-readable `code` (P4.5): `dbt_condition_required` and
+    /// `dbt_condition_invalid` are 422, `project_not_found` is 404.
+    #[error("{message}")]
+    Coded {
+        status: u16,
+        code: &'static str,
+        message: String,
+    },
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     /// An unexpected failure below the domain — a query-engine error, a
@@ -67,6 +75,30 @@ impl AutomationError {
     }
 }
 
+impl AutomationError {
+    pub fn dbt_condition_required() -> Self {
+        Self::Coded {
+            status: 422,
+            code: "dbt_condition_required",
+            message: "a dbt alert needs dbt_condition".into(),
+        }
+    }
+    pub fn dbt_condition_invalid(why: impl Into<String>) -> Self {
+        Self::Coded {
+            status: 422,
+            code: "dbt_condition_invalid",
+            message: why.into(),
+        }
+    }
+    pub fn project_not_found() -> Self {
+        Self::Coded {
+            status: 404,
+            code: "project_not_found",
+            message: "dbt project or environment not found".into(),
+        }
+    }
+}
+
 impl From<crate::cron::CronError> for AutomationError {
     fn from(e: crate::cron::CronError) -> Self {
         AutomationError::BadRequest(e.to_string())
@@ -86,6 +118,17 @@ impl IntoResponse for AutomationError {
                         "error": "not implemented yet",
                         "code": "not_implemented",
                     })),
+                )
+                    .into_response();
+            }
+            AutomationError::Coded {
+                status,
+                code,
+                message,
+            } => {
+                return (
+                    StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_REQUEST),
+                    Json(serde_json::json!({ "error": message, "code": code })),
                 )
                     .into_response();
             }

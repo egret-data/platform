@@ -343,7 +343,7 @@ Mỗi dòng là một danh sách legacy trong `frontend/eslint-rules/legacy.js`:
 
 | Rule | Rule lint | Số file | Ghi chú |
 |---|---|---|---|
-| FE-VISUAL-1 | `egret/no-raw-palette` | 12 | gồm cả gradient thô của variant `ai` của Button (`frontend/src/components/ui/button.tsx`) |
+| FE-VISUAL-1 | `egret/no-raw-palette` | 10 | gồm cả gradient thô của variant `ai` của Button (`frontend/src/components/ui/button.tsx`) |
 | FE-VISUAL-3 | `egret/no-arbitrary-text-size` | 16 | |
 | FE-ACTION-1 | `egret/no-window-confirm` | 2 | `DatasetDetail.tsx`, `DatabasesPage.tsx` |
 | FE-A11Y-1 | `jsx-a11y/aria-role` | 3 | |

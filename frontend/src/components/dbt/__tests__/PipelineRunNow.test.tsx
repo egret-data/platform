@@ -124,6 +124,14 @@ describe("Run now", () => {
     expect(screen.getByTestId("run-now-popover")).toBeTruthy();
   });
 
+  it.each([400, 422])("says a %i partition_invalid on the grid as a wrong date range", async (status) => {
+    setup(DETAIL, ALL, (s) => s.failAlways.set("GET /pipelines/daily_sales/partitions", { status, body: { error: "partition_invalid", code: "partition_invalid" } }));
+    const err = await screen.findByTestId("grid-error", undefined, LONG);
+    expect(err.textContent).toContain("The first day is after the last day, so there are no partitions to show.");
+    expect(err.textContent).not.toContain("partition_invalid");
+    expect(err.textContent).not.toContain("outside the range");
+  });
+
   it("links to the run in progress when the pipeline does not allow an overlap", async () => {
     setup(DETAIL, ALL, (s) => { s.backfills.overlap = true; });
     await user().click(await screen.findByTestId("run-now", undefined, LONG));

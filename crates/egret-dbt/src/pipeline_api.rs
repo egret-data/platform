@@ -1,7 +1,7 @@
-//! P4.4 unified Pipelines (contract stage): every route authorises, then answers 501
-//! `not_implemented`. Pipeline-as-code, runs, partitions, backfills and pools land in the
-//! following PRs; the shapes here are final. See `egret-dbt-api::pipeline` and
-//! `drafts/p4.4-api-contract.md`.
+//! P4.4 unified Pipelines: pipeline-as-code, runs, partitions and backfills are real routes.
+//! Run now, rerun and backfill need a job executor and answer 503 `dbt_not_configured` without
+//! one. Only the pools routes still authorise and then answer 501 `not_implemented`. See
+//! `egret-dbt-api::pipeline` and `drafts/p4.4-api-contract.md`.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};
@@ -243,7 +243,7 @@ async fn list_step_types(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/selector-preview",
     summary = "Count the models a selector matches",
-    description = "Read from the manifest of `ref`. P4.4 contract: 501 until its PR lands.",
+    description = "Counts the models, seeds and snapshots a dbt selector matches in a stored manifest: the one of `ref`, else the release pinned to `env` (or, unpinned, its newest successful run), else the project's newest release. It never compiles: a ref with no manifest yet is 409. `branch:` is accepted for the default branch only. Supports names and globs, `tag:`, `path:`, `+x`, `x+`, `N+x`, `x+N` (N at most 20), `@x`, a space for union and a comma for intersection; any other method is 422 `selector_invalid`. A bare value is a model, seed or snapshot name (or a glob of one): a directory or package name such as `staging` matches 0, so use `path:`, and a value with a `.` (package, fqn or file name) is 422. An empty `select` is every model.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -255,23 +255,81 @@ async fn list_step_types(
     ),
     responses(
         (status = 200, description = "OK", body = DbtSelectorPreview),
+        (status = 400, description = "`ref` is not `release:<n>` or `branch:<name>`, or `env` is not an id", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`manifest_unavailable`: no manifest for the ref yet", body = ErrorBody),
-        (status = 422, description = "`selector_invalid`", body = ErrorBody),
+        (status = 422, description = "`selector_invalid`: a malformed selector, a method or value the preview does not count (a bare value with a `.`), or more than 100 parts", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn selector_preview(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtSelectorPreview>> {
     need_to(&st, &ctx, DBT_READ, "preview a selector").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let project = st.projects.get(ws, id).await?;
+    let (mut select, mut exclude, mut git_ref, mut env) =
+        (String::new(), String::new(), None, None);
+    for (k, v) in url::form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "select" => select = v.into_owned(),
+            "exclude" => exclude = v.into_owned(),
+            "ref" => git_ref = Some(v.into_owned()),
+            "env" => {
+                env =
+                    Some(v.parse::<Uuid>().map_err(|_| {
+                        ApiError::Domain(DbtHttpError::Validation("env is not an id"))
+                    })?)
+            }
+            _ => {}
+        }
+    }
+    let src = crate::selector_source::resolve(&st, ws, &project, git_ref.as_deref(), env).await?;
+    // Parsing a manifest is CPU work of milliseconds to a second: off the async threads.
+    let picked = tokio::task::spawn_blocking(move || {
+        let m = crate::plan::parse_manifest(&src.manifest)
+            .inspect_err(|e| {
+                tracing::warn!(git_ref = %src.git_ref, error = %e, "selector preview: the stored manifest does not parse");
+            })
+            .ok()?;
+        Some((
+            crate::selector::select(&m, &select, &exclude),
+            src.git_ref,
+            src.sha,
+        ))
+    })
+    .await
+    .map_err(|e| ApiError::from(egret_core::Error::Internal(e.into())))?;
+    // A stored manifest that does not parse is as good as none.
+    let (picked, git_ref, sha) =
+        picked.ok_or(ApiError::Domain(DbtHttpError::ManifestUnavailable))?;
+    let picked = picked.map_err(|e| {
+        ApiError::Domain(match e {
+            // The manifest cannot answer a graph question: as good as none.
+            crate::selector::SelectorError::NoGraph => DbtHttpError::ManifestUnavailable,
+            e => DbtHttpError::SelectorInvalid(e.to_string()),
+        })
+    })?;
+    const SHOWN: usize = 50;
+    Ok(Json(DbtSelectorPreview {
+        count: i32::try_from(picked.len()).unwrap_or(i32::MAX),
+        truncated: picked.len() > SHOWN,
+        models: picked
+            .into_iter()
+            .take(SHOWN)
+            .map(|n| DbtSelectorModel {
+                unique_id: n.unique_id,
+                name: n.name,
+                path: n.path,
+            })
+            .collect(),
+        source: DbtPipelineSource { git_ref, sha },
+    }))
 }
 
 #[utoipa::path(
@@ -407,6 +465,7 @@ async fn run_pipeline(
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "`env` is missing, or `env`, `from` or `to` is malformed", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
+        (status = 409, description = "`pipeline_invalid`: the stored pipeline's time zone does not parse", body = ErrorBody),
         (status = 422, description = "`partition_invalid` (`from` is after `to`), `range_too_large` or `partition_not_supported`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -434,9 +493,18 @@ async fn list_pipeline_partitions(
     let part = spec
         .partition
         .ok_or(ApiError::Domain(DbtHttpError::PartitionNotSupported))?;
-    let tz: chrono_tz::Tz = part.timezone.parse().map_err(|_| not_found())?;
+    // A stored spec passed validation, so a zone that does not parse is a spec that no longer
+    // validates, not a pipeline that is missing.
+    let tz: chrono_tz::Tz = part
+        .timezone
+        .parse()
+        .map_err(|_| ApiError::Domain(DbtHttpError::PipelineInvalid))?;
     let to = to.unwrap_or_else(|| chrono::Utc::now().with_timezone(&tz).date_naive());
-    let from = from.unwrap_or(to - chrono::Duration::days(13));
+    // `to` may be the first day `NaiveDate` can hold; the default `from` then stops there.
+    let from = from.unwrap_or_else(|| {
+        to.checked_sub_signed(chrono::Duration::days(13))
+            .unwrap_or(NaiveDate::MIN)
+    });
     let keys = crate::pipeline_state::keys(from, to, part.start)?;
     let items = crate::pipeline_state::PipelineStateRepo::new(st.projects.db())
         .grid(env, &name, &keys)
@@ -483,8 +551,7 @@ async fn pause_pipeline(
     let Json(req) = body.map_err(body_error)?;
     deployed(&st, &ctx, id, env, &name).await?;
     let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
-    let was = state.state(env, &name).await?;
-    let now = state
+    let (now, changed) = state
         .pause(
             env,
             id,
@@ -493,7 +560,7 @@ async fn pause_pipeline(
             req.reason.as_deref(),
         )
         .await?;
-    if !was.paused {
+    if changed {
         audit_pause(&st, &ctx, "dbt.pipeline.pause", &name, env);
     }
     crate::pipeline_flows::sync_pipeline(
@@ -601,9 +668,8 @@ async fn resume_pipeline(
     need_to(&st, &ctx, DBT_PIPELINE_MANAGE, "resume pipelines").await?;
     deployed(&st, &ctx, id, env, &name).await?;
     let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
-    let was = state.state(env, &name).await?;
-    let now = state.resume(env, &name).await?;
-    if was.paused {
+    let (now, changed) = state.resume(env, &name).await?;
+    if changed {
         audit_pause(&st, &ctx, "dbt.pipeline.resume", &name, env);
     }
     crate::pipeline_flows::sync_pipeline(

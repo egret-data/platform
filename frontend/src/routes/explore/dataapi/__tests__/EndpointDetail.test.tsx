@@ -2283,7 +2283,7 @@ describe("EndpointDetail — width", () => {
     );
 
     const sentinel = await screen.findByTestId("section-content");
-    const routeRoot = container.querySelector(".p-4");
+    const routeRoot = container.querySelector("[class~=\"sm:p-4\"]");
     expect(routeRoot).not.toBeNull();
 
     const capped: string[] = [];
@@ -2445,7 +2445,7 @@ describe("EndpointDetail — width", () => {
 describe("EndpointDetail — one bounded scroll region", () => {
   /** The `<div className="p-4">` this route renders as its own root. */
   function routeRootOf(container: HTMLElement) {
-    const root = container.querySelector<HTMLElement>(".p-4");
+    const root = container.querySelector<HTMLElement>("[class~=\"sm:p-4\"]");
     expect(root).not.toBeNull();
     return root!;
   }

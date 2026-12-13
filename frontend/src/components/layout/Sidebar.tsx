@@ -2,7 +2,7 @@ import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/db
 import { useState } from "react";
 import { NavLink, useLocation, useParams } from "react-router-dom";
 import {
-  Activity, ArrowDownToLine, ArrowUpFromLine, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
+  Activity, ArrowDownToLine, HeartPulse, ArrowUpFromLine, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
   PanelLeftClose, PanelLeftOpen, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
   Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
@@ -40,7 +40,7 @@ type NavItem = {
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
-type DbtSection = "home" | "develop" | "changes" | "deploy" | "runs" | "settings";
+type DbtSection = "home" | "develop" | "changes" | "deploy" | "runs" | "health" | "catalog" | "settings";
 
 /**
  * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
@@ -57,6 +57,8 @@ export function dbtSection(pathname: string, base: string): DbtSection | null {
   if (first === "changes") return "changes";
   if (first === "deploy") return "deploy";
   if (first === "runs") return "runs";
+  if (first === "health") return "health";
+  if (first === "catalog") return "catalog";
   if (first === "settings") return "settings";
   if (second === undefined) return "settings";
   // Only the project's own sub-pages are Develop; a path no route serves lights nothing.
@@ -123,7 +125,8 @@ const EXPLORE_GROUPS: NavGroup[] = [
       { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
       { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
       { label: "Runs", icon: History, to: "dbt/runs", section: "runs", feature: "dbt", wsPerm: "dbt:run:read" },
-      { label: "Catalog", icon: Table2, to: "datasets", feature: "datasets" },
+      { label: "Health", icon: HeartPulse, to: "dbt/health", section: "health", feature: "dbt", wsPerm: "dbt:run:read" },
+      { label: "Catalog", icon: Table2, to: "dbt/catalog", section: "catalog", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Project settings", icon: Settings, to: "dbt/settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
     ],
   },
@@ -240,9 +243,13 @@ interface SidebarProps {
   collapsed: boolean;
   /** Absent when the rail is forced (a narrow window): there is nothing to toggle. */
   onToggle?: () => void;
+  /** Rendered inside the phone drawer: no frame of its own (the sheet has one) and full width. */
+  drawer?: boolean;
 }
 
-export function Sidebar({ collapsed, onToggle }: SidebarProps) {
+/** The nav groups this reader sees here. Shared with `AppShell`, which hides the phone menu
+ *  button when there is nothing to open (a refusal page: `Sidebar` renders no rail either). */
+export function useNavGroups() {
   const pathname = useLocation().pathname;
   const app = appForPath(pathname);
   const { workspace } = useParams();
@@ -282,6 +289,12 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
               (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm),
           ),
         })).filter((group) => group.items.length > 0);
+  return { groups, app, workspace };
+}
+
+export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
+  const pathname = useLocation().pathname;
+  const { groups, app, workspace } = useNavGroups();
   const base =
     app === "governance" ? "/governance" : app === "control-plane" ? "/control-plane" : `/explore/${workspace ?? ""}`;
 
@@ -342,7 +355,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
       return (
         <Tooltip key={label}>
           <TooltipTrigger asChild>
-            <NavLink to={path} end={end} className={cls}>
+            <NavLink to={path} end={end} className={cls} aria-label={label}>
               <Icon className="h-4 w-4 shrink-0" />
             </NavLink>
           </TooltipTrigger>
@@ -369,9 +382,13 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
     <nav
       data-testid="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
-      className={`flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-3 transition-[width] duration-200 ${
-        collapsed ? "w-16" : "w-56"
-      }`}
+      className={
+        drawer
+          ? "flex flex-col gap-1"
+          : `flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-3 transition-[width] duration-200 ${
+              collapsed ? "w-16" : "w-56"
+            }`
+      }
     >
       {groups.map(({ heading, items }, groupIndex) => {
         // Icon-rail mode: no headings / no per-group collapse, just separated icons.

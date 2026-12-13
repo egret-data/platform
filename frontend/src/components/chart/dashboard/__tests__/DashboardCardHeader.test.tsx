@@ -14,6 +14,13 @@ describe("DashboardCardHeader", () => {
     expect(screen.getByRole("link", { name: "Revenue" })).toHaveAttribute("href", "/explore/demo/charts/ch1");
   });
 
+  it("repeats a truncated title in a native tooltip", () => {
+    renderHeader(<DashboardCardHeader text="Revenue by region and product line, last 90 days" />);
+    expect(screen.getByText("Revenue by region and product line, last 90 days").closest("[title]")).toHaveAttribute(
+      "title", "Revenue by region and product line, last 90 days",
+    );
+  });
+
   it("renders plain text when there is none, and no link at all", () => {
     renderHeader(<DashboardCardHeader text="Revenue" />);
     expect(screen.getByText("Revenue")).toBeInTheDocument();

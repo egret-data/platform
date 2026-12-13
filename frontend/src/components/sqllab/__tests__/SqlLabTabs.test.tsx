@@ -108,3 +108,14 @@ test("a finished run is announced once, in the singular for one row", async () =
   expect(done).toHaveLength(1);
   expect(done[0]).toHaveTextContent(/· 1 row$/);
 });
+
+/** Esc in the rename box cancels: the typed name must not be saved. */
+test("Escape while renaming a tab keeps the old name", async () => {
+  mockApi(); renderApp();
+  fireEvent.doubleClick(await screen.findByText("Query 1"));
+  const box = await screen.findByLabelText("Tab name");
+  fireEvent.change(box, { target: { value: "Renamed" } });
+  fireEvent.keyDown(box, { key: "Escape" });
+  expect(await screen.findByText("Query 1")).toBeInTheDocument();
+  expect(screen.queryByText("Renamed")).not.toBeInTheDocument();
+});

@@ -22,6 +22,7 @@ import {
   useDataApiListServiceAccounts,
   useDataApiRevokeClient,
 } from "@/api/generated/data-api/data-api";
+import { errorText } from "@/lib/errorText";
 // Delete comes from the hand-written wrapper, which owns its invalidation
 // (`src/api/dataApi.ts`). That key is shared by five surfaces — this table,
 // Try-it's picker, the Access checklist, the OpenAPI download dialog and the
@@ -278,7 +279,7 @@ export default function Clients() {
             await deleteMutation.mutateAsync({ workspace: ws, id: pendingDelete.id });
             toast.success("Service account deleted");
           } catch (err) {
-            toast.error(String(err));
+            toast.error(errorText(err));
           }
           setPendingDelete(null);
         }}
@@ -304,7 +305,7 @@ export default function Clients() {
             });
             toast.success("Client revoked");
           } catch (err) {
-            toast.error(String(err));
+            toast.error(errorText(err));
           }
           setPendingRevoke(null);
         }}

@@ -35203,7 +35203,7 @@
           "dbt"
         ],
         "summary": "Health cards for the dbt Home",
-        "description": "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day. P4.5 contract: 501 until its PR lands.",
+        "description": "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day.",
         "operationId": "health_summary",
         "parameters": [
           {
@@ -35286,16 +35286,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38015,7 +38005,7 @@
           "dbt"
         ],
         "summary": "List the nodes of the catalog",
-        "description": "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`. P4.5 contract: 501 until its PR lands.",
+        "description": "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`.",
         "operationId": "list_catalog",
         "parameters": [
           {
@@ -38187,16 +38177,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38215,7 +38195,7 @@
           "dbt"
         ],
         "summary": "Lineage of a release around a node",
-        "description": "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node. P4.5 contract: 501 until its PR lands.",
+        "description": "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node.",
         "operationId": "catalog_lineage",
         "parameters": [
           {
@@ -38347,16 +38327,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38375,7 +38345,7 @@
           "dbt"
         ],
         "summary": "One node of the catalog",
-        "description": "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`. P4.5 contract: 501 until its PR lands.",
+        "description": "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`.",
         "operationId": "get_catalog_node",
         "parameters": [
           {
@@ -38495,16 +38465,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38523,7 +38483,7 @@
           "dbt"
         ],
         "summary": "Freshness of a node",
-        "description": "The current freshness and the lag over the last `days`. P4.5 contract: 501 until its PR lands.",
+        "description": "The current freshness and the lag over the last `days`.",
         "operationId": "get_catalog_node_freshness",
         "parameters": [
           {
@@ -38644,16 +38604,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38672,7 +38622,7 @@
           "dbt"
         ],
         "summary": "Runs and cost of a node",
-        "description": "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days. P4.5 contract: 501 until its PR lands.",
+        "description": "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days.",
         "operationId": "get_catalog_node_history",
         "parameters": [
           {
@@ -38812,16 +38762,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38840,7 +38780,7 @@
           "dbt"
         ],
         "summary": "Tests of a node",
-        "description": "The tests attached to the node with their last result and history. P4.5 contract: 501 until its PR lands.",
+        "description": "The tests attached to the node with their last result and history.",
         "operationId": "get_catalog_node_tests",
         "parameters": [
           {
@@ -38954,16 +38894,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -40440,7 +40370,7 @@
           "dbt"
         ],
         "summary": "Data diff of a change request",
-        "description": "Counts only, never values. The latest CI run on the head, or `run`. P4.5 contract: 501 until its PR lands.",
+        "description": "Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.",
         "operationId": "get_data_diff",
         "parameters": [
           {
@@ -40544,16 +40474,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -44091,7 +44011,7 @@
           "dbt"
         ],
         "summary": "Check freshness now",
-        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. P4.5 contract: 501 until its PR lands.",
+        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. A source named without a rule is 409 `freshness_not_configured`; one check at a time per environment.",
         "operationId": "check_freshness",
         "parameters": [
           {
@@ -45063,7 +44983,7 @@
           "dbt"
         ],
         "summary": "Freshness of every source and model with a policy",
-        "description": "Not-fresh first. P4.5 contract: 501 until its PR lands.",
+        "description": "Sources with a freshness rule in the environment's release, worst first (error, warn, unknown, fresh). A rule nobody has checked yet is `unknown`; the state comes from the `sources.json` of runs.",
         "operationId": "list_freshness",
         "parameters": [
           {
@@ -45166,8 +45086,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal error",
+          "404": {
+            "description": "Project or environment not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -45176,8 +45096,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -45203,7 +45123,7 @@
           "dbt"
         ],
         "summary": "YAML snippet for a freshness rule",
-        "description": "Returns where and what to write so Studio can insert it. Writes no file. P4.5 contract: 501 until its PR lands.",
+        "description": "Returns where and what to write so Studio can insert it. Writes no file. Sources only (`loaded_at_field`); `action` is `replace` when the source already has a rule. `path` is the file of the source and `line` is not known.",
         "operationId": "freshness_snippet",
         "parameters": [
           {
@@ -45795,7 +45715,7 @@
           "dbt"
         ],
         "summary": "Health of a project in an environment",
-        "description": "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists. P4.5 contract: 501 until its PR lands.",
+        "description": "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists.",
         "operationId": "project_health",
         "parameters": [
           {
@@ -45896,16 +45816,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -45924,7 +45834,7 @@
           "dbt"
         ],
         "summary": "Failing nodes of a day",
-        "description": "Every failing build, test failure and test warning of the day, one keyset page. P4.5 contract: 501 until its PR lands.",
+        "description": "Every failing build, test failure and test warning of the day, one keyset page.",
         "operationId": "health_failures",
         "parameters": [
           {
@@ -46037,16 +45947,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -47399,7 +47299,7 @@
           "dbt"
         ],
         "summary": "Count the models a selector matches",
-        "description": "Read from the manifest of `ref`. P4.4 contract: 501 until its PR lands.",
+        "description": "Counts the models, seeds and snapshots a dbt selector matches in a stored manifest: the one of `ref`, else the release pinned to `env` (or, unpinned, its newest successful run), else the project's newest release. It never compiles: a ref with no manifest yet is 409. `branch:` is accepted for the default branch only. Supports names and globs, `tag:`, `path:`, `+x`, `x+`, `N+x`, `x+N` (N at most 20), `@x`, a space for union and a comma for intersection; any other method is 422 `selector_invalid`. A bare value is a model, seed or snapshot name (or a glob of one): a directory or package name such as `staging` matches 0, so use `path:`, and a value with a `.` (package, fqn or file name) is 422. An empty `select` is every model.",
         "operationId": "selector_preview",
         "parameters": [
           {
@@ -47478,6 +47378,16 @@
               }
             }
           },
+          "400": {
+            "description": "`ref` is not `release:<n>` or `branch:<name>`, or `env` is not an id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -47519,7 +47429,7 @@
             }
           },
           "422": {
-            "description": "`selector_invalid`",
+            "description": "`selector_invalid`: a malformed selector, a method or value the preview does not count (a bare value with a `.`), or more than 100 parts",
             "content": {
               "application/json": {
                 "schema": {
@@ -47530,16 +47440,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -48345,6 +48245,16 @@
           },
           "404": {
             "description": "`pipeline_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pipeline_invalid`: the stored pipeline's time zone does not parse",
             "content": {
               "application/json": {
                 "schema": {
@@ -82023,7 +81933,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the\nname of a custom check declared in `custom`."
+            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, `data-diff`, or the\nname of a custom check declared in `custom`."
           },
           "custom": {
             "type": "array",
@@ -82031,6 +81941,10 @@
               "$ref": "#/components/schemas/DbtCustomCheck"
             },
             "description": "Custom checks from `checks.custom` in `egret.yml`; each runs in the CI pod and reports as\nthe check `<name>` and the commit status `egret/ci/<name>`."
+          },
+          "data_diff": {
+            "$ref": "#/components/schemas/DbtDataDiffPolicy",
+            "description": "`checks.data_diff` in `egret.yml` (P4.5). Off by default; never blocks merge unless\n`data-diff` is in `required`."
           }
         }
       },
@@ -83601,6 +83515,37 @@
           "elapsed_ms": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "DbtDataDiffPolicy": {
+        "type": "object",
+        "description": "`checks.data_diff` of `egret.yml`.",
+        "required": [
+          "enabled",
+          "max_models",
+          "max_rows",
+          "timeout_s"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Default `false`."
+          },
+          "max_models": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Models compared per run; the rest are skipped as `too_large`. Default 20."
+          },
+          "max_rows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows per table, counted first; above it a model with no `filter` is skipped. Default\n50 000 000."
+          },
+          "timeout_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds for the whole check. Default 600."
           }
         }
       },
@@ -90229,7 +90174,8 @@
         "type": "string",
         "enum": [
           "job",
-          "pipeline"
+          "pipeline",
+          "freshness"
         ]
       },
       "DbtRunLogLine": {
@@ -93654,7 +93600,7 @@
               "string",
               "null"
             ],
-            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow). Omitted otherwise, so no existing response changes shape.",
+            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow); on a dbt selector preview, `\"manifest_unavailable\"` (409, no\nstored manifest to read) or `\"selector_invalid\"` (422, the selector does not\nparse). Omitted otherwise, so no existing response changes shape.",
             "example": "feature_disabled"
           },
           "details": {
@@ -103456,6 +103402,13 @@
                 "$ref": "#/components/schemas/DbtAlertCondition"
               }
             ]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Soft findings of the last save (P4.5): for a `dbt_alert`, a node or pipeline the pinned\nrelease does not have. Only on the answer to a create or an update; empty otherwise."
           },
           "grace_period_s": {
             "type": "integer",

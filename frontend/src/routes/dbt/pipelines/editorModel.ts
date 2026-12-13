@@ -90,9 +90,34 @@ export function issueStepIndex(issue: DbtPipelineIssue, spec: DbtPipelineSpec): 
 
 export const problemsText = (n: number) => (n === 0 ? "Valid" : n === 1 ? "1 problem" : `${n} problems`);
 
+const YAML_TEXT = "The code is not valid YAML.";
+const ISSUE_FALLBACK = "This pipeline has a problem here.";
+
+/** A message a person can read: it has words, and is not a bare code or a parser's text with backticks. */
+function readable(message: string | null | undefined): message is string {
+  const m = (message ?? "").trim();
+  return m !== "" && !/^[a-z][a-z0-9_]*$/.test(m) && !m.includes("`");
+}
+
+/**
+ * The words for one problem of `validate`. `yaml_syntax` carries the parser's own text (backticks, "at line N
+ * column M"), so it gets a sentence of ours; the place is shown by `issueWhere`. The server's other messages
+ * are written in English; one that is only a code, or has backticks from a parser, is replaced.
+ */
+export function issueText(issue: DbtPipelineIssue): string {
+  if (issue.code === "yaml_syntax") return YAML_TEXT;
+  return readable(issue.message) ? issue.message : ISSUE_FALLBACK;
+}
+
+/** The place of a syntax error that `convert` appends to its message: "(line L, column C)". */
+export function syntaxPlace(message: string | null | undefined): string {
+  const m = /\(line (\d+), column (\d+)\)\s*$/.exec(message ?? "");
+  return m ? ` at line ${m[1]}, column ${m[2]}` : "";
+}
+
 /** Where an issue is, for a person: the line in the code, else the step. */
 export function issueWhere(issue: DbtPipelineIssue, spec: DbtPipelineSpec | null): string {
-  if (issue.line) return `Line ${issue.line}`;
+  if (issue.line) return issue.column ? `Line ${issue.line}, column ${issue.column}` : `Line ${issue.line}`;
   const i = spec ? issueStepIndex(issue, spec) : -1;
   return i >= 0 && spec ? `Step ${spec.steps[i].id}` : "";
 }
@@ -141,7 +166,8 @@ export function callProblem(err: unknown, doing: string): string {
   if (err instanceof ApiError) {
     if (err.status === 501 || err.code === "not_implemented") return `The server cannot ${doing} yet.`;
     if (err.status === 401 || err.status === 403) return `You are not allowed to ${doing}.`;
-    if ((err.status === 400 || err.status === 422) && err.message) return err.message;
+    if (err.code === "yaml_syntax") return YAML_TEXT;
+    if ((err.status === 400 || err.status === 422) && readable(err.message)) return err.message;
     if (err.status >= 500) return `The server could not ${doing}. Try again in a moment.`;
   }
   return `Could not ${doing}. Check your connection and try again.`;

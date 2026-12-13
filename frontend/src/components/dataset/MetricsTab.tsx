@@ -15,6 +15,7 @@ import { FormatPicker } from "@/components/dataset/FormatPicker";
 import { ChartList } from "@/components/dataset/ChartList";
 import { useAuth } from "@/auth/useAuth";
 import { inUseCharts, useDatasetMutations, useSetDatasetCertification, type DatasetMetric, type InUseChart, type MetricInput } from "@/api/datasets";
+import { errorText } from "@/lib/errorText";
 
 /** A column header with an info icon that explains the field in plain language. */
 function HeaderHint({ label, hint, center }: { label: string; hint: string; center?: boolean }) {
@@ -60,7 +61,7 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
       .catch((e) => {
         const used = inUseCharts(e);
         if (used && !charts) setPendingDelete({ metric, charts: used });
-        else toast.error(String(e));
+        else toast.error(errorText(e));
       });
   }
 
@@ -72,7 +73,7 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
       // No certification fields — the server dropped them from this body in 0109. Sending them
       // here is how an editor used to certify a metric, and name someone else as the certifier.
       body: { metric_name: m.metric_name, expression: m.expression, verbose_name: m.verbose_name, description: m.description, format: m.format, ...patch },
-    }).catch((e) => toast.error(String(e)));
+    }).catch((e) => toast.error(errorText(e)));
 
   async function save() {
     if (!editing) return;
@@ -88,7 +89,7 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
       if (editing.id) await updateMetric.mutateAsync({ metricId: editing.id, body });
       else await addMetric.mutateAsync(body);
       setEditing(null);
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   return (
@@ -140,7 +141,7 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
                   </td>
                   <td className="px-2 py-1.5 text-center">{canCertify ? (
                     <Switch checked={m.certified} aria-label={`Certified ${m.metric_name}`}
-                      onCheckedChange={(v) => setCertification.mutateAsync({ certified: v, details: m.certification_details, metricId: m.id }).catch((e) => toast.error(String(e)))} />
+                      onCheckedChange={(v) => setCertification.mutateAsync({ certified: v, details: m.certification_details, metricId: m.id }).catch((e) => toast.error(errorText(e)))} />
                   ) : (
                     // A reader still SEES the badge in the name column; what they lose is the
                     // ability to set it. An empty cell keeps the column aligned.

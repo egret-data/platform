@@ -1,6 +1,5 @@
-//! P4.2 change requests and CI (contract stage): every route authorises, then answers 501
-//! `not_implemented`. The git host adapter, the change request store and the CI runner land in
-//! the following PRs; the shapes here are final. See `egret-dbt-api::changes`.
+//! P4.2 change requests and CI: the git host adapter, the change request store and the CI
+//! runner are real. See `egret-dbt-api::changes`.
 
 use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;

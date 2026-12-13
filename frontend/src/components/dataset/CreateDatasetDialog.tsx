@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useDatabases, useCatalogs, useSchemas, useTables } from "@/api/sqllab";
 import { useCreateDataset, type CreateSource } from "@/api/datasets";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Two shapes, one component (matches Superset's split):
@@ -58,7 +59,7 @@ export function CreateDatasetDialog({ ws, open, onOpenChange, initialSql, initia
       toast.success("Dataset created");
       onOpenChange(false);
       nav(`/explore/${ws}/datasets/${ds.id}`);
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   const nameDesc = (

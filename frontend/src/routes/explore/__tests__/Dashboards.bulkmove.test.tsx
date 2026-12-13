@@ -93,7 +93,7 @@ describe("Dashboards — bulk move to a folder", () => {
 
     // Assert
     await waitFor(() => expect(setFolder).toHaveBeenCalledTimes(2));
-    expect(toast.error).toHaveBeenCalledWith("Error: forbidden");
+    expect(toast.error).toHaveBeenCalledWith("forbidden");
     expect(toast.success).toHaveBeenCalledWith("Moved 1 dashboard");
   });
 });

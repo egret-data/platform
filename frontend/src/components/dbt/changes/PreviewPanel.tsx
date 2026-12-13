@@ -19,11 +19,11 @@ const cell = (v: unknown) => (v === null || v === undefined ? "null" : typeof v 
  * First rows of a model built in the change request's CI schema. Shown only to who the server says may
  * preview (`viewer_can.preview`); a refusal (`preview_forbidden`) says why in the server's words.
  */
-export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: string; projectId: string; n: number; plan: DbtPlanDto | undefined; onSwitchedOff?: () => void }) {
+export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff, initialModel }: { ws: string; projectId: string; n: number; plan: DbtPlanDto | undefined; onSwitchedOff?: () => void; initialModel?: string }) {
   const preview = useDbtPreviewChangeRequest();
   const models = (plan?.models ?? []).filter((m) => m.change !== "removed" && m.resource_type === "model");
   const [model, setModel] = useState<string>("");
-  const chosen = model || models[0]?.name || "";
+  const chosen = model || (initialModel && models.some((m) => m.name === initialModel) ? initialModel : "") || models[0]?.name || "";
   const [result, setResult] = useState<DbtCrPreviewDto | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [rows, setRows] = useState("20");

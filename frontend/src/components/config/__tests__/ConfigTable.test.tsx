@@ -162,3 +162,15 @@ describe("ConfigTable — Value column width", () => {
     expect(detailsCellFor("Serve repeat calls from a cache.")?.querySelector(".max-w-prose")).not.toBeNull();
   });
 });
+
+describe("ConfigTable on a phone", () => {
+  it("stacks label over value below sm and hides the column header (class contract; jsdom cannot measure)", () => {
+    render(<ConfigTable><ConfigTableRow label="Name"><input aria-label="n" /></ConfigTableRow></ConfigTable>);
+    const table = screen.getByRole("table");
+    expect(table.className).toContain("max-sm:block");
+    expect(table.className).toContain("max-sm:[&_td:not(.hidden)]:block");
+    // The Details cell is `hidden lg:table-cell`; stacking must not un-hide it (help would show twice).
+    expect(table.className).not.toContain("max-sm:[&_td]:block");
+    expect(table.className).toContain("max-sm:[&_thead]:hidden");
+  });
+});

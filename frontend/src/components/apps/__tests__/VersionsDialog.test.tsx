@@ -16,6 +16,7 @@ const useRestoreVersionCalledWith: unknown[][] = [];
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 import { toast } from "sonner";
+import { ApiError } from "@/api/client";
 import VersionsDialog from "@/components/apps/VersionsDialog";
 
 const v = (over: Record<string, unknown>) => ({
@@ -99,5 +100,14 @@ describe("VersionsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Published version 5"));
+  });
+
+  it("says a refused restore (403) in plain words", async () => {
+    useAppVersionsMock.mockReturnValue({ data: [v({ id: "v1", version_no: 1 })] });
+    restoreMutateAsync.mockRejectedValue(new ApiError(403, "Forbidden"));
+    renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/permission/)));
   });
 });

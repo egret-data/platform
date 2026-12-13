@@ -6,6 +6,7 @@ import { MoveToFolderItems } from "@/components/explore/MoveToFolderSub";
 import { useRefreshDataset, type DatasetSummary } from "@/api/datasets";
 import type { Folder } from "@/api/folders";
 import { refreshSummary } from "@/components/dataset/refreshSummary";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Per-row actions. Live: Edit, Refresh, Duplicate, Move to folder,
@@ -43,7 +44,7 @@ export function DatasetActionsMenu({ ws, ds, trashed, folders, onDuplicate, onMo
       <DropdownMenuItem onClick={() => nav(`/explore/${ws}/datasets/${ds.id}?edit=1`)}>Edit</DropdownMenuItem>
       <DropdownMenuItem
         disabled={refresh.isPending}
-        onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(String(e)))}>
+        onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(errorText(e)))}>
         {refresh.isPending ? "Refreshing…" : "Refresh"}
       </DropdownMenuItem>
       {/* Both kinds (KI-110): the copy keeps the column settings and metrics, which is the part

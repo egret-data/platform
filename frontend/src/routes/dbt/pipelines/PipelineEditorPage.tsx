@@ -23,7 +23,7 @@ import {
   useDbtListStepTypes,
 } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineIssue, DbtPipelineSpec, DbtStepType, DbtValidatePipelineResponse } from "@/api/generated/model";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, selectorPreviewProblem } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { ApiError } from "@/api/client";
@@ -35,9 +35,11 @@ import {
   isDbtStep,
   keptParams,
   issueStepIndex,
+  issueText,
   issueWhere,
   newStep,
   problemsText,
+  syntaxPlace,
   removeStep,
   setParam,
   setStep,
@@ -65,7 +67,7 @@ function useDebounced<T>(value: T, ms = DEBOUNCE_MS): T {
  * The pipeline editor (`dbt:develop` to change, `dbt:read` to look): Design (steps, one form per step)
  * and Code (the YAML). Every change is checked by `validate` after a short pause; the problems list
  * names the step or the line. It does not save yet: the write path (branch + change request) is the
- * next step, so the buttons here are Copy YAML only. The P4.4 routes are 501 stubs; this runs on the mock.
+ * next step, so the buttons here are Copy YAML only. The count under Select is the real selector preview.
  */
 export default function PipelineEditorPage() {
   const { workspace: ws = "", projectId = "", name = "" } = useParams();
@@ -168,7 +170,7 @@ export default function PipelineEditorPage() {
         setView({ tab: "design", step: null });
       } catch (e) {
         const syntax = e instanceof ApiError && (e.status === 400 || e.status === 422);
-        setNotice(syntax ? `The code has a syntax error${e.message && e.message !== "syntax" ? `: ${e.message}` : ""}. Fix it to go back to Design.` : `${callProblem(e, "read the code")} You are still in Code.`);
+        setNotice(syntax ? `The code has a syntax error${syntaxPlace(e.message)}. Fix it to go back to Design.` : `${callProblem(e, "read the code")} You are still in Code.`);
       } finally {
         setBusy(false);
       }
@@ -414,7 +416,7 @@ export default function PipelineEditorPage() {
               <li key={`${e.code}-${e.path}-${i}`}>
                 <button type="button" onClick={() => jump(e)} className="flex w-full items-baseline gap-3 px-4 py-2 text-left hover:bg-accent">
                   <span className={`shrink-0 text-xs font-medium ${warn ? "text-muted-foreground" : "text-destructive"}`}>{warn ? "Note" : "Problem"}</span>
-                  <span className="flex-1">{e.message}</span>
+                  <span className="flex-1">{issueText(e)}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{issueWhere(e, spec)}</span>
                 </button>
               </li>
@@ -443,13 +445,13 @@ function StepForm({
   const field = (key: string) => issues.find((i) => i.path.endsWith(`.params.${key}`));
   // The command you picked and have not confirmed yet, when switching would clear settings you filled in.
   const [switchTo, setSwitchTo] = useState<DbtStepType | null>(null);
-  const text = (key: string, label: string, hint?: string, placeholder?: string) => (
+  const text = (key: string, label: string, hint?: string, placeholder?: string, serverMessage?: string) => (
     <div className="space-y-1.5">
       <Label htmlFor={`f-${key}`}>{label}</Label>
       <Input id={`f-${key}`} value={String(p[key] ?? "")} disabled={locked} placeholder={placeholder} className="font-mono text-xs"
-        aria-invalid={!!field(key)} aria-describedby={field(key) || hint ? `f-${key}-msg` : undefined}
+        aria-invalid={!!field(key) || !!serverMessage} aria-describedby={field(key) || serverMessage || hint ? `f-${key}-msg` : undefined}
         onChange={(e) => onChange(setParam(spec, index, key, e.target.value))} />
-      {field(key) ? <p id={`f-${key}-msg`} className="text-xs text-destructive">{field(key)!.message}</p> : hint ? <p id={`f-${key}-msg`} className="text-xs text-muted-foreground">{hint}</p> : null}
+      {field(key) ? <p id={`f-${key}-msg`} className="text-xs text-destructive">{issueText(field(key)!)}</p> : serverMessage ? <p id={`f-${key}-msg`} className="text-xs text-destructive" data-testid={`${key}-selector-error`}>{serverMessage}</p> : hint ? <p id={`f-${key}-msg`} className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
   function pickType(t: DbtStepType) {
@@ -463,6 +465,9 @@ function StepForm({
   const idIssue = issues.find((i) => i.path.endsWith(".id"));
   const afterIssue = issues.find((i) => i.path.endsWith(".after"));
   const m = matches.data;
+  // A refused preview: a 422 that names Select or Exclude goes next to that box, every other refusal on the count line.
+  const problem = matches.isError ? selectorPreviewProblem(matches.error, (e) => callProblem(e, "count the models")) : null;
+  const loading = matches.isFetching || (!m && !problem);
 
   return (
     <div className="space-y-4 p-4">
@@ -474,7 +479,7 @@ function StepForm({
         <Label htmlFor="f-id">Name</Label>
         <Input id="f-id" value={s.id} disabled={locked} className="font-mono text-xs" aria-invalid={!!idIssue} aria-describedby={idIssue ? "f-id-msg" : undefined}
           onChange={(e) => onChange(setStep(spec, index, { id: e.target.value }))} />
-        {idIssue ? <p id="f-id-msg" className="text-xs text-destructive">{idIssue.message}</p> : null}
+        {idIssue ? <p id="f-id-msg" className="text-xs text-destructive">{issueText(idIssue)}</p> : null}
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="f-type">Command</Label>
@@ -497,9 +502,9 @@ function StepForm({
 
       {isDbtStep(s.type) ? (
         <>
-          {text("select", "Select", undefined, "e.g. tag:marts+")}
-          <p className={`-mt-2 text-xs ${matches.isError ? "text-destructive" : "text-muted-foreground"}`} data-testid="selector-matches" aria-live="polite">
-            {matches.isError ? callProblem(matches.error, "count the models") : m ? `Matches ${m.count} ${m.count === 1 ? "model" : "models"}${m.truncated ? " or more" : ""}.` : "Counting…"}
+          {text("select", "Select", undefined, "e.g. tag:marts+", !loading && problem?.where === "select" ? problem.text : undefined)}
+          <p className={`-mt-2 text-xs ${!loading && problem?.where === "line" ? "text-destructive" : "text-muted-foreground"}`} data-testid="selector-matches" aria-live="polite" aria-busy={loading}>
+            {loading ? "Counting…" : problem ? (problem.where === "line" ? problem.text : `Fix the ${problem.where} to see the count.`) : m ? `Matches ${m.count} ${m.count === 1 ? "model" : "models"}${m.truncated ? ` (showing the first ${m.models.length})` : ""}.` : "Counting…"}
           </p>
           {m && m.models.length > 0 ? (
             <div className="-mt-2 flex flex-wrap gap-1">
@@ -507,13 +512,13 @@ function StepForm({
               {m.count > 6 ? <span className="px-1 text-xs text-muted-foreground">+{m.count - 6} more</span> : null}
             </div>
           ) : null}
-          {text("exclude", "Exclude", undefined, "e.g. tag:slow")}
+          {text("exclude", "Exclude", undefined, "e.g. tag:slow", !loading && problem?.where === "exclude" ? problem.text : undefined)}
         </>
       ) : null}
       {s.type === "wait_asset" ? (
         <>
           {text("asset", "Asset", "The step starts when this asset is ready.", "e.g. raw_orders")}
-          <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s")?.message} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
+          <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
         </>
       ) : null}
       {s.type === "notify" ? (
@@ -540,7 +545,7 @@ function StepForm({
               <span className="font-mono text-xs">{o.id}</span>
             </label>
           ))}
-          {afterIssue ? <p id="f-after-msg" className="text-xs text-destructive">{afterIssue.message}</p> : <p id="f-after-msg" className="text-xs text-muted-foreground">None ticked: it starts with the first steps.</p>}
+          {afterIssue ? <p id="f-after-msg" className="text-xs text-destructive">{issueText(afterIssue)}</p> : <p id="f-after-msg" className="text-xs text-muted-foreground">None ticked: it starts with the first steps.</p>}
         </fieldset>
       ) : null}
 

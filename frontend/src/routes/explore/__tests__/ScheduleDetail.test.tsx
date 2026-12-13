@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, within, configure } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
+import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ScheduleRun, ScheduleSummary } from "@/api/alerts";
@@ -15,8 +16,8 @@ async function pick(user: ReturnType<typeof userEvent.setup>, label: RegExp, opt
 
 // `vi.hoisted`: the mock factory is lifted above every `const`, so a plain
 // top-level spy is not initialised yet when the factory runs.
-const { toastSuccess, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), databasesMock: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn() } }));
+const { toastSuccess, toastWarning, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastWarning: vi.fn(), databasesMock: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn(), warning: toastWarning } }));
 
 const schedulesMock = vi.fn();
 const scheduleMock = vi.fn(
@@ -76,6 +77,11 @@ vi.mock("@/api/generated/data-api/data-api", () => ({
 }));
 // Owners are picked from workspace members, and a chip must show the PERSON
 // rather than the user id it is stored as.
+vi.mock("@/api/generated/dbt/dbt", async (orig) => ({
+  ...(await orig<typeof import("@/api/generated/dbt/dbt")>()),
+  useDbtListProjects: () => ({ data: { status: 200, data: [{ id: "p1", name: "Shop" }] }, isLoading: false }),
+  useDbtListEnvironments: () => ({ data: { status: 200, data: [{ id: "e1", name: "prod" }] }, isLoading: false }),
+}));
 vi.mock("@/api/members", () => ({
   useWorkspaceMembers: () => ({
     data: [
@@ -1280,5 +1286,209 @@ describe("Schedule section opened by a deep link (S2)", () => {
     const body = updateMutate.mock.calls[0][0].body;
     expect(body.crontab).toBe(crontab);
     expect(body.timezone).toBe(timezone);
+  });
+});
+
+describe("dbt alert in the editor (P4.5)", () => {
+  const condition = { kind: "node_failed", project_id: "p1", environment_id: "e1", scope: { kind: "node", value: "model.shop.orders" }, threshold_pct: null, send_resolved: true };
+
+  function renderDbtEditor() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Harness() {
+      const [section, setSection] = useState<SectionKey>("what");
+      return (
+        <>
+          <ScheduleEditor ws="eng" type="dbt_alert" scheduleId="s1" section={section} onDone={() => {}} />
+          <button type="button" onClick={() => setSection("what")}>what</button>
+          <button type="submit" form={FORM_ID}>Save</button>
+        </>
+      );
+    }
+    return render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={["/explore/eng/alerts/s1"]}>
+            <Harness />
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows what the alert watches and sends the condition back unchanged on save", async () => {
+    scheduleMock.mockReturnValue({
+      data: { ...row({ type: "dbt_alert" }), dbt_condition: condition, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+      isLoading: false,
+    });
+    const user = userEvent.setup();
+    renderDbtEditor();
+    expect((await screen.findByTestId("dbt-condition")).textContent).toBe("A model or test fails on orders");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    const body = updateMutate.mock.calls.at(-1)![0].body;
+    expect(body.dbt_condition).toEqual(condition);
+    expect(body.validator_type).toBe("operator");
+    expect("type" in body).toBe(false);
+  });
+
+  const saved = () => scheduleMock.mockReturnValue({
+    data: { ...row({ type: "dbt_alert" }), dbt_condition: condition, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+    isLoading: false,
+  });
+
+  describe("an alert saved without a condition", () => {
+    const bare = () => scheduleMock.mockReturnValue({
+      data: { ...row({ type: "dbt_alert" }), dbt_condition: null, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+      isLoading: false,
+    });
+
+    it("still offers the controls to choose a condition, and sends it whole", async () => {
+      bare();
+      updateMutate.mockClear();
+      const user = userEvent.setup();
+      renderDbtEditor();
+      expect(await screen.findByText(/no condition saved/)).toBeTruthy();
+      await user.click(await screen.findByLabelText("Project"));
+      await user.click(await screen.findByRole("option", { name: "Shop" }));
+      await user.click(await screen.findByLabelText("Environment"));
+      await user.click(await screen.findByRole("option", { name: "prod" }));
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+      expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
+        kind: "node_failed", project_id: "p1", environment_id: "e1", scope: { kind: "project", value: null }, threshold_pct: null, send_resolved: true,
+      });
+    });
+
+    it("says what is missing next to the controls, links it to them, and clears it when the person edits", async () => {
+      bare();
+      updateMutate.mockClear();
+      const user = userEvent.setup();
+      renderDbtEditor();
+      await user.click(await screen.findByRole("button", { name: /^save$/i }));
+      const err = await screen.findByTestId("dbt-condition-error");
+      expect(err.textContent).toContain("Choose the project and the environment");
+      expect(updateMutate).not.toHaveBeenCalled();
+      const project = screen.getByLabelText("Project");
+      expect(project.getAttribute("aria-invalid")).toBe("true");
+      expect(project.getAttribute("aria-describedby")).toBe(err.id);
+      await user.click(project);
+      await user.click(await screen.findByRole("option", { name: "Shop" }));
+      await waitFor(() => expect(screen.queryByTestId("dbt-condition-error")).toBeNull());
+    });
+  });
+
+  it("limits the place to watch to 500 characters and clears a refusal once the condition is edited", async () => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockRejectedValueOnce(new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"));
+    const user = userEvent.setup();
+    renderDbtEditor();
+    const scope = await screen.findByLabelText("Model id");
+    expect(scope.getAttribute("maxlength")).toBe("500");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    const err = await screen.findByTestId("dbt-condition-error");
+    expect(scope.getAttribute("aria-invalid")).toBe("true");
+    expect(scope.getAttribute("aria-describedby")).toBe(err.id);
+    await user.type(scope, "x");
+    await waitFor(() => expect(screen.queryByTestId("dbt-condition-error")).toBeNull());
+    expect(scope.getAttribute("aria-invalid")).toBeNull();
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
+  it("edits the condition and sends the new one, keeping the project and environment", async () => {
+    saved();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("Where"));
+    await user.click(await screen.findByRole("option", { name: "A tag" }));
+    await user.type(screen.getByLabelText("Tag"), "finance");
+    await user.click(screen.getByLabelText("Tell me when it is fixed"));
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
+      kind: "node_failed", project_id: "p1", environment_id: "e1", scope: { kind: "tag", value: "finance" }, threshold_pct: null, send_resolved: false,
+    });
+  });
+
+  it("offers only the places the server lets a kind watch, and falls back to the project", async () => {
+    saved();
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
+    // build time can only watch the project: the saved model scope is dropped, not sent
+    expect(screen.queryByLabelText("Model id")).toBeNull();
+    await user.click(screen.getByLabelText("Where"));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["The whole project"]);
+    await user.keyboard("{Escape}");
+    const pct = screen.getByLabelText("Limit (%)");
+    await user.clear(pct);
+    await user.type(pct, "200");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
+      kind: "build_time_above", project_id: "p1", environment_id: "e1", scope: { kind: "project", value: null }, threshold_pct: 200, send_resolved: true,
+    });
+  });
+
+  it.each([
+    [new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"), "The server did not accept this condition."],
+    [new ApiError(422, "threshold_pct must be between 10 and 1000", "dbt_condition_invalid"), "The server did not accept this condition."],
+    [new ApiError(422, "a dbt alert needs dbt_condition", "dbt_condition_required"), "Choose what this alert watches before saving."],
+  ])("says a refused condition next to the condition (%#)", async (err, text) => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockRejectedValueOnce(err);
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    expect((await screen.findByTestId("dbt-condition-error")).textContent).toContain(text);
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
+  it.each([
+    [new ApiError(403, "forbidden", "forbidden"), "You cannot save a dbt alert here."],
+    [new ApiError(404, "dbt project or environment not found", "project_not_found"), "This dbt project or environment is not in this workspace any more."],
+  ])("says a refused save in words (%#)", async (err, text) => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockRejectedValueOnce(err);
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    expect(await screen.findByText(new RegExp(text.replace(/[.]/g, "\\.")))).toBeTruthy();
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
+  it("shows the warnings of a save without blocking it", async () => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockResolvedValue({ data: { id: "s1", warnings: ["pipeline nightly is not in the pinned release"] } });
+    toastWarning.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("pipeline nightly is not in the pinned release"));
+    expect(toastSuccess).toHaveBeenCalled();
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
+  it("refuses a limit outside 10 to 1000 and says so", async () => {
+    saved();
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
+    const pct = screen.getByLabelText("Limit (%)");
+    await user.clear(pct);
+    await user.type(pct, "5");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    expect(await screen.findByText("The limit is a whole number from 10 to 1000.")).toBeTruthy();
+    expect(updateMutate).not.toHaveBeenCalled();
   });
 });

@@ -43,7 +43,7 @@ export function DashboardCardHeader({
   return (
     <div ref={containerRef} data-testid="dashcard-header"
       className={`flex items-center gap-1.5 pl-4 pt-3 pb-2 ${gutterClass}`}>
-      <div ref={titleRef} className="min-w-0 truncate text-sm font-medium text-foreground">
+      <div ref={titleRef} title={text} className="min-w-0 truncate text-sm font-medium text-foreground">
         {href ? (
           <Link to={href} className="dash-nodrag rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {text}
