@@ -15,6 +15,7 @@ import {
 } from "@/api/generated/dbt/dbt";
 import { rawText } from "@/api/mutator";
 import type { DbtChangeRequestDto, DbtCiRunDto } from "@/api/generated/model";
+import { CiNotConfigured } from "@/components/dbt/ci/CiNotConfigured";
 import { DataDiffPanel } from "@/components/dbt/changes/DataDiffPanel";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { CHECK_STATUS_LABEL, CHECK_STATUS_TONE, CHECK_TITLE, crActions, isCiActive, orderedChecks } from "@/routes/dbt/changes/crStatus";
@@ -44,10 +45,12 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
   const cancel = useDbtCancelCiRun();
   const [openCheck, setOpenCheck] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notConfigured, setNotConfigured] = useState(false);
   const can = crActions(cr);
 
   async function act(fn: () => Promise<unknown>, done: string, fallback: string) {
     setError(null);
+    setNotConfigured(false);
     try {
       await fn();
       await Promise.all([
@@ -57,7 +60,8 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
       ]);
       toast.success(done);
     } catch (e) {
-      setError(dbtErrorMessage(e, fallback));
+      if (dbtErrorKind(e) === "ci_not_configured") setNotConfigured(true);
+      else setError(dbtErrorMessage(e, fallback));
     }
   }
 
@@ -81,6 +85,7 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
           ) : null}
         </div>
       </div>
+      {notConfigured ? <CiNotConfigured ws={ws} projectId={projectId} /> : null}
       {error ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>

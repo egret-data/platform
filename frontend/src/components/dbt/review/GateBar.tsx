@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, ExternalLink, RotateCw } from "lucide-react";
@@ -7,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, useDbtCreateCiRun, useDbtGetGate } from "@/api/generated/dbt/dbt";
 import type { DbtChangeRequestDto, DbtGateFix, DbtGateRequirement } from "@/api/generated/model";
+import { CiNotConfigured } from "@/components/dbt/ci/CiNotConfigured";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
 import { MergeControl } from "@/components/dbt/review/MergeControl";
@@ -59,6 +61,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
   const qc = useQueryClient();
   const q = useDbtGetGate(ws, projectId, cr.number, { query: { retry: false, refetchInterval: cr.ci.state === "queued" || cr.ci.state === "running" ? 4000 : false } });
   const rerun = useDbtCreateCiRun();
+  const [notConfigured, setNotConfigured] = useState(false);
   const gate = q.data?.status === 200 ? q.data.data : undefined;
 
   if (q.isLoading) {
@@ -94,12 +97,14 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) }), qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, cr.number) })]);
 
   async function doRerun() {
+    setNotConfigured(false);
     try {
       await rerun.mutateAsync({ workspace: ws, id: projectId, n: cr.number });
       toast.success("CI queued");
       await refresh();
     } catch (e) {
-      toast.error(dbtErrorMessage(e, "Could not start CI."));
+      if (dbtErrorKind(e) === "ci_not_configured") setNotConfigured(true);
+      else toast.error(dbtErrorMessage(e, "Could not start CI."));
     }
   }
 
@@ -148,6 +153,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
         </div>
       </div>
 
+      {notConfigured ? <div className="border-b p-4"><CiNotConfigured ws={ws} projectId={projectId} /></div> : null}
       <ul className="divide-y" aria-label="Merge rules">
         {openReqs.map((r) => renderReq(r))}
       </ul>

@@ -176,6 +176,8 @@ export class FakeDbtServer {
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
+  /** The project's CI settings. `environment_id: null` is a new project: CI runs are refused with 409 `ci_not_configured`. */
+  ciSettings: Record<string, any> = { environment_id: "env-ci", defer_environment_id: null, no_baseline: "skip", vars: {}, max_concurrent: 2, stale_days: 14 };
   /** P4.3-C: the deploy gate answer (`deployGate` overrides the all-met default). Access lists live in `rg.access`. */
   deployGate: Record<string, any> | null = null;
   /** What the session defers to (`environment`, `state_run_id`, `state_at`), or null. `POST /session/defer` sets it. */
@@ -669,6 +671,7 @@ export class FakeDbtServer {
     if (sub === "ci-runs" && method === "POST") {
       const d = need("dbt:ci:run");
       if (d) return d;
+      if (!this.ciSettings.environment_id) return err(409, "ci_not_configured", "CI has no environment to run in.");
       if (c.status !== "open") return err(409, "change_request_merged", "Only an open change request can run CI.");
       if (this.ciRuns.some((r) => r.change_request === n && (r.status === "queued" || r.status === "running"))) return err(409, "ci_in_progress", "A CI run is already in progress.");
       const run = { id: `run${n}${this.nextId++}`, change_request: n, head_sha: c.head_sha, base_sha: null, trigger: "manual", status: "queued", queued_at: "2026-12-08T08:10:00Z", started_at: null, finished_at: null, schema: `ci_cr${n}`, baseline: null, status_publish: "unknown", error: null, checks: [] };
@@ -770,6 +773,21 @@ export class FakeDbtServer {
     const need = (perm: string): Reply | null =>
       this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
     const now = "2026-12-06T08:00:00Z";
+    if (rel === "/ci-settings") {
+      if (method === "GET") {
+        const d = need("dbt:cr:read");
+        if (d) return d;
+        return { status: 200, body: this.ciSettings };
+      }
+      const d = need("dbt:policy:manage");
+      if (d) return d;
+      const owned = (id: unknown) => id == null || this.environments.some((e) => e.id === id);
+      if (!owned(b.environment_id) || !owned(b.defer_environment_id)) return err(400, "validation", "the environment does not belong to this project");
+      if (!Number.isInteger(b.max_concurrent) || b.max_concurrent < 1 || b.max_concurrent > 10) return err(400, "validation", "max_concurrent must be between 1 and 10");
+      if (!Number.isInteger(b.stale_days) || b.stale_days < 1 || b.stale_days > 365) return err(400, "validation", "stale_days must be between 1 and 365");
+      this.ciSettings = { ...b };
+      return { status: 200, body: this.ciSettings };
+    }
     const em = /^\/environments(?:\/([^/]+))?$/.exec(rel);
     if (em) {
       const id = em[1];

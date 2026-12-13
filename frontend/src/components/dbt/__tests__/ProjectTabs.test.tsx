@@ -63,7 +63,7 @@ describe("project tab visibility", () => {
   });
   it("opens Git connection for dbt:manage alone: the host routes need it", () => {
     expect(ids(has("dbt:manage"))).toEqual(["overview", "git"]);
-    expect(ids(has("dbt:cr:read"))).toEqual(["overview", "policy"]);
+    expect(ids(has("dbt:cr:read"))).toEqual(["overview", "policy", "ci"]);
   });
   it("opens Environments for dbt:environment:read, Jobs for dbt:job:read, Runs for dbt:run:read, each alone", () => {
     expect(ids(has("dbt:environment:read"))).toEqual(["overview", "environments"]);
