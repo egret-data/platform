@@ -129,8 +129,20 @@ describe("Change request page", () => {
     await userEvent.click(within(screen.getByTestId("ci-check-slim-build")).getByRole("button", { name: /Slim build/ }));
     const log = (await screen.findByRole("textbox", { name: "Slim build log" })) as HTMLTextAreaElement;
     expect(log.value).toContain('column "customer_id" does not exist');
-    await userEvent.click(screen.getByRole("button", { name: /Re-run checks/ }));
+    // The Checks tab's own button; the gate bar has a second one for the same failed check (F-05).
+    await userEvent.click(screen.getAllByRole("button", { name: /Re-run checks/ }).find((b) => b.dataset.testid !== "gate-rerun")!);
     await waitFor(() => expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/12/ci-runs") === false && c.path.endsWith("/11/ci-runs"))).toBe(true));
+  });
+
+  // F-05 (#1158): the gate bar has one "Re-run checks" button instead of a "Rerun CI" beside every failed check.
+  it("offers one Re-run checks on the gate bar for a failed check, and only with dbt:ci:run", async () => {
+    setup("changes/p1/11");
+    expect(await screen.findByTestId("gate-rerun", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Rerun CI" })).toBeNull();
+    cleanup();
+    setup("changes/p1/11", ["dbt:read", "dbt:cr:read"]);
+    await screen.findAllByText(/slim-build|Open the failed check/i, undefined, LONG);
+    expect(screen.queryByTestId("gate-rerun")).toBeNull();
   });
 
   it("hides Re-run and Cancel without dbt:ci:run (guard: viewer_can.rerun_ci)", async () => {
@@ -341,6 +353,13 @@ describe("Data diff on the Checks tab", () => {
     const email = cols.getByText("email").closest("tr")!;
     expect(within(email).getByText("masked")).toBeTruthy();
     expect(email.textContent).not.toMatch(/\d/);
+  });
+
+  it("says a model whose values are all masked cannot be compared", async () => {
+    setup(checks(), ALL, (s) => s.seedDataDiff("masked"));
+    const m = await screen.findByTestId("data-diff-model-customers_pii", undefined, LONG);
+    expect(m.textContent).toContain("Values are masked for you, so they can't be compared.");
+    expect(m.textContent).not.toMatch(/^.*\bSkipped\.$/);
   });
 
   it("shows only row counts, with the reason, for a model with a row filter", async () => {

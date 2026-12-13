@@ -33,7 +33,11 @@ export interface DbtRunRowDto {
      */
   status: DbtRunStatus;
   /**
-     * The CI status before mapping; `null` for every other kind.
+     * The status before mapping; `null` for job and pipeline runs. For `ci` it is the CI
+     * status (`passed`, `failed`, `errored`, `superseded`). For `backfill` it is the
+     * backfill's own status (`awaiting_approval`, `active`, `cancelled`, `rejected`): a
+     * `rejected` backfill shows `status = error` with the reason in `error`, and `raw_status`
+     * tells it apart from a failed one.
      * @nullable
      */
   raw_status?: string | null;

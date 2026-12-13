@@ -36,6 +36,10 @@ export interface FakeOptions {
   pushError?: string;
   /** Workspace permissions of the signed-in user (default: all three dbt ones). */
   permissions?: string[];
+  /** Session Preview answers `409 upstream_not_built` for these models until a build-upstream succeeds. */
+  upstreamMissing?: string[];
+  /** The build-upstream invocation ends in `error`. */
+  upstreamBuildFails?: boolean;
   /** Platform roles and platform permissions of the signed-in user (default: none), as `/api/auth/me` returns them. */
   platformRoles?: string[];
   platformPermissions?: string[];
@@ -176,6 +180,8 @@ export class FakeDbtServer {
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
+  /** The project's CI settings. `environment_id: null` is a new project: CI runs are refused with 409 `ci_not_configured`. */
+  ciSettings: Record<string, any> = { environment_id: "env-ci", defer_environment_id: null, no_baseline: "skip", vars: {}, max_concurrent: 2, stale_days: 14 };
   /** P4.3-C: the deploy gate answer (`deployGate` overrides the all-met default). Access lists live in `rg.access`. */
   deployGate: Record<string, any> | null = null;
   /** What the session defers to (`environment`, `state_run_id`, `state_at`), or null. `POST /session/defer` sets it. */
@@ -230,6 +236,10 @@ export class FakeDbtServer {
   previewFailure: { status: number; code: string; message: string } | null = null;
   /** Columns a mask applies to for the caller: flagged `masked`, every cell null (as the real endpoint does). */
   previewMasked: string[] = [];
+  /** The session Preview answers `409 upstream_not_built` naming these models, until a build-upstream succeeds. */
+  upstreamMissing: string[] | null = null;
+  /** The next build-upstream invocation ends in `error`. */
+  upstreamBuildFails = false;
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
   lastWebhookSecret: string | null = null;
   /** Log text of a check by `"<run>/<check>"`. */
@@ -274,6 +284,8 @@ export class FakeDbtServer {
     }
     this.sessionStates = opts.sessionStates ?? [];
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
+    this.upstreamMissing = opts.upstreamMissing ?? null;
+    this.upstreamBuildFails = opts.upstreamBuildFails ?? false;
     this.platformRoles = opts.platformRoles ?? [];
     this.platformPermissions = opts.platformPermissions ?? [];
     this.features = opts.features ?? ["sql_lab", "dbt"];
@@ -669,6 +681,7 @@ export class FakeDbtServer {
     if (sub === "ci-runs" && method === "POST") {
       const d = need("dbt:ci:run");
       if (d) return d;
+      if (!this.ciSettings.environment_id) return err(409, "ci_not_configured", "CI has no environment to run in.");
       if (c.status !== "open") return err(409, "change_request_merged", "Only an open change request can run CI.");
       if (this.ciRuns.some((r) => r.change_request === n && (r.status === "queued" || r.status === "running"))) return err(409, "ci_in_progress", "A CI run is already in progress.");
       const run = { id: `run${n}${this.nextId++}`, change_request: n, head_sha: c.head_sha, base_sha: null, trigger: "manual", status: "queued", queued_at: "2026-12-08T08:10:00Z", started_at: null, finished_at: null, schema: `ci_cr${n}`, baseline: null, status_publish: "unknown", error: null, checks: [] };
@@ -700,9 +713,9 @@ export class FakeDbtServer {
    * Adds a `data-diff` check to the latest CI run of CR 12: `off`, `ok` (three models: keys, masked column, row filter),
    * `errored`, or `rich` (six models with removed rows, a dropped column and a type change; also puts a summary on the plan).
    */
-  seedDataDiff(mode: "off" | "ok" | "errored" | "rich" = "ok") {
+  seedDataDiff(mode: "off" | "ok" | "errored" | "rich" | "masked" = "ok") {
     const run = this.ciRuns.find((r) => r.change_request === 12)!;
-    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", rich: "6 models compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI" }[mode];
+    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", rich: "6 models compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI", masked: "0 compared, 0 changed, 1 skipped" }[mode];
     const status = mode === "off" ? "skipped" : mode === "errored" ? "errored" : "passed";
     run.checks.push({ name: "data-diff", status, started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary, log_url: null, counts: null });
     this.dataDiffMode = mode;
@@ -710,7 +723,7 @@ export class FakeDbtServer {
     if (mode === "rich" && plan) plan.data_diff_summary = { ci_run_id: run.id, status: "passed", compared: 6, changed: 2, skipped: 1 };
   }
 
-  dataDiffMode: "off" | "ok" | "errored" | "rich" = "off";
+  dataDiffMode: "off" | "ok" | "errored" | "rich" | "masked" = "off";
 
   /** The big data diff of CR 12: six models of every kind, with removed rows, a dropped column and a type change. */
   private richDataDiff(run: any) {
@@ -730,6 +743,10 @@ export class FakeDbtServer {
   private dataDiffBody(run: any) {
     const base = { ci_run_id: run.id, head_sha: run.head_sha, baseline: { release_id: "rel1", release_label: "r1" } };
     if (this.dataDiffMode === "rich") return this.richDataDiff(run);
+    if (this.dataDiffMode === "masked") {
+      const masked = { unique_id: "model.shop.customers_pii", name: "customers_pii", result: "skipped", skip_reason: "masked", primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 80, rows: { before: null, after: null } };
+      return { ...base, status: "passed", compared: 0, changed: 0, skipped: 1, models: [masked] };
+    }
     if (this.dataDiffMode !== "ok") return { ...base, status: this.dataDiffMode === "off" ? "skipped" : "errored", baseline: null, compared: 0, changed: 0, skipped: 0, models: [] };
     const model = (o: Record<string, any>) => ({ skip_reason: null, primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 120, ...o });
     return {
@@ -770,6 +787,21 @@ export class FakeDbtServer {
     const need = (perm: string): Reply | null =>
       this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
     const now = "2026-12-06T08:00:00Z";
+    if (rel === "/ci-settings") {
+      if (method === "GET") {
+        const d = need("dbt:cr:read");
+        if (d) return d;
+        return { status: 200, body: this.ciSettings };
+      }
+      const d = need("dbt:policy:manage");
+      if (d) return d;
+      const owned = (id: unknown) => id == null || this.environments.some((e) => e.id === id);
+      if (!owned(b.environment_id) || !owned(b.defer_environment_id)) return err(400, "validation", "the environment does not belong to this project");
+      if (!Number.isInteger(b.max_concurrent) || b.max_concurrent < 1 || b.max_concurrent > 10) return err(400, "validation", "max_concurrent must be between 1 and 10");
+      if (!Number.isInteger(b.stale_days) || b.stale_days < 1 || b.stale_days > 365) return err(400, "validation", "stale_days must be between 1 and 365");
+      this.ciSettings = { ...b };
+      return { status: 200, body: this.ciSettings };
+    }
     const em = /^\/environments(?:\/([^/]+))?$/.exec(rel);
     if (em) {
       const id = em[1];
@@ -1251,6 +1283,30 @@ export class FakeDbtServer {
     if ((rel === "/session/preview" || rel === "/session/compile") && method === "POST") {
       if ((b.sql != null) === (b.path != null)) return err(400, "invalid_request", "exactly one of sql or path is required");
       if (rel === "/session/preview" && b.selection != null && b.sql == null) return err(400, "invalid_request", "selection needs sql");
+    }
+    if (rel === "/session/preview" && method === "POST" && this.upstreamMissing) {
+      const missing = this.upstreamMissing;
+      return {
+        status: 409,
+        body: { error: `upstream models are not built in your personal schema: ${missing.join(", ")}. Press Build upstream.`, code: "upstream_not_built", details: { missing, build_select: missing.map((m) => `+${m}`).join(" ") } },
+      };
+    }
+    if (rel === "/session/build-upstream" && method === "POST") {
+      const models = Array.isArray(b.models) ? (b.models as string[]) : [];
+      if (models.length === 0 || models.length > 50) return err(400, "invalid_request", "1 to 50 models");
+      const inv: Inv = {
+        id: `inv${this.nextId++}`,
+        argv: ["dbt", "build", "--select", models.map((m) => `+${m}`).join(" "), ...(this.upstreamBuildFails ? ["fail"] : [])],
+        kind: "command",
+        status: "running",
+        started_at: "2026-12-04T08:06:00Z",
+        finished_at: null,
+        polls: 0,
+        deferred_to: null,
+      };
+      this.invocations.unshift(inv);
+      if (!this.upstreamBuildFails) this.upstreamMissing = null;
+      return { status: 202, body: this.invDto(inv) };
     }
     if (rel === "/session/preview" && method === "POST") {
       const limit = Math.min(Number(b.limit ?? 500), 10000);

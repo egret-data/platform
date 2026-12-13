@@ -78,6 +78,8 @@ export function toParams(f: RunFilters, now: number, limit: number): DbtListWork
 
 /** The word and tone of a row's badge. The server never says why a run is queued (`waiting` is always null), so a queued run is just Queued. */
 export function rowStatus(r: DbtRunRowDto): { label: string; tone: StatusTone } {
+  // A refused backfill never ran: the server files it under `error`, the person rejected it.
+  if (r.kind === "backfill" && r.raw_status === "rejected") return { label: "Rejected", tone: "inactive" };
   switch (r.status) {
     case "queued": return { label: "Queued", tone: "neutral" };
     case "running": return { label: "Running", tone: "primary" };
@@ -117,6 +119,9 @@ export function triggeredByText(t: DbtRunRowDto["triggered_by"]): string {
 
 /** The second line under the run name: where it is, or why it failed. */
 export function detailText(r: DbtRunRowDto): { text: string; tone: "muted" | "error" } | null {
+  if (r.kind === "backfill" && r.raw_status === "rejected") {
+    return { text: r.error_short ? `Rejected: ${r.error_short}` : "Rejected before any day ran", tone: "muted" };
+  }
   if (r.kind === "backfill" && r.children) {
     const c = r.children;
     return { text: `${c.done} of ${c.total} partitions${c.failed > 0 ? ` · ${c.failed} failed` : ""}`, tone: "muted" };
@@ -143,6 +148,7 @@ export function durationText(r: DbtRunRowDto, now: number): string {
   let s = r.duration_s ?? null;
   if (s === null && r.started_at && r.status === "running") s = Math.max(0, Math.round((now - Date.parse(r.started_at)) / 1000));
   if (s === null || !Number.isFinite(s)) return "";
+  s = Math.round(s); // the API sends fractional seconds (`26m 6.489000000000033s`)
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;

@@ -32,6 +32,10 @@ describe("row text", () => {
     expect(rowStatus(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } })).label).toBe("Queued");
     expect(rowStatus(run({ status: "queued" })).label).toBe("Queued");
     expect(rowStatus(run({ status: "error" }))).toEqual({ label: "Failed", tone: "destructive" });
+    // F-24: the server maps a rejected backfill to `error`; only raw_status tells it apart.
+    expect(rowStatus(run({ kind: "backfill", status: "error", raw_status: "rejected" })).label).toBe("Rejected");
+    expect(rowStatus(run({ kind: "backfill", status: "error", raw_status: "failed" })).label).toBe("Failed");
+    expect(detailText(run({ kind: "backfill", status: "error", raw_status: "rejected", error_short: "too wide" }))?.text).toBe("Rejected: too wide");
     expect(detailText(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } }))).toBeNull();
   });
 
@@ -64,6 +68,8 @@ describe("row text", () => {
   it("formats durations, counting a running run up to now", () => {
     expect(durationText(run({ duration_s: 45 }), NOW)).toBe("45s");
     expect(durationText(run({ duration_s: 192 }), NOW)).toBe("3m 12s");
+    expect(durationText(run({ duration_s: 1566.489000000000033 }), NOW)).toBe("26m 06s");
+    expect(durationText(run({ duration_s: 12.6 }), NOW)).toBe("13s");
     expect(durationText(run({ duration_s: 3725 }), NOW)).toBe("1h 02m");
     expect(durationText(run({ status: "running", started_at: "2026-12-10T09:58:00Z" }), NOW)).toBe("2m 00s");
     expect(durationText(run({}), NOW)).toBe("");

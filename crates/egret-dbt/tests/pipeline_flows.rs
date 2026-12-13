@@ -1806,6 +1806,9 @@ async fn a_rejected_backfill_never_runs_and_needs_a_reason() {
     assert_eq!(s, StatusCode::OK, "{e}");
     let b = backfill(&w, &w.admin, &id).await;
     assert_eq!(b["status"], "rejected");
+    assert_eq!(b["approval"]["reject_reason"], "not today");
+    assert_eq!(b["approval"]["rejected_by"]["id"], other.id.to_string());
+    assert_eq!(b["approval"]["rejected_at"], b["finished_at"]);
     assert!(b["partitions"]
         .as_array()
         .unwrap()

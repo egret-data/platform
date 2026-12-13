@@ -12,6 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import { computeGate } from "./fakeReviewGate";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -402,3 +403,31 @@ describe("environment access", () => {
     expect((await screen.findByTestId("access-empty", undefined, LONG)).textContent).toContain("everyone with the dbt:deploy permission");
   });
 });
+
+describe("one Re-run checks button on the merge status (F-05)", () => {
+  // Two unmet rules both say "run the checks again": the bar offers one button, not one per rule.
+  const twoRerunRules = (s: FakeDbtServer) => {
+    const c = s.changeRequests.find((x: any) => x.number === 11)!;
+    c.ci.state = "stale";
+    const gate = computeGate(s, c);
+    const slim = gate.requirements.find((r: any) => r.fix?.action.kind === "rerun_ci");
+    gate.requirements.push({ ...slim, id: "checks:parse", title: "CI: parse" });
+    s.failNext.set("GET /change-requests/11/gate", { status: 200, body: gate });
+  };
+
+  it("shows a single button for several rules and runs CI once", async () => {
+    setup(crPath(11), [...READ, "dbt:ci:run"], twoRerunRules);
+    await screen.findByTestId("req-checks:parse", undefined, LONG);
+    expect(within(screen.getByTestId("gate-bar")).getAllByRole("button", { name: /Re-run checks/ })).toHaveLength(1);
+    expect(within(screen.getByTestId("req-checks:parse")).queryByRole("button")).toBeNull();
+    await userEvent.click(screen.getByTestId("gate-rerun"));
+    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/11/ci-runs"))).toHaveLength(1));
+  });
+
+  it("shows no button without dbt:ci:run", async () => {
+    setup(crPath(11), READ, twoRerunRules);
+    await screen.findByTestId("req-checks:parse", undefined, LONG);
+    expect(screen.queryByTestId("gate-rerun")).toBeNull();
+  });
+});
+

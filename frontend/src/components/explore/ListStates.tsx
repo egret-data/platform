@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { errorText as plainErrorText } from "@/lib/errorText";
 
@@ -21,6 +22,7 @@ export function ListStates({
   isError,
   error,
   errorText,
+  onRetry,
   hasData,
   skeletonCols,
   empty,
@@ -31,6 +33,8 @@ export function ListStates({
   error?: unknown;
   /** Shown when the thrown error carries no message of its own. */
   errorText: string;
+  /** Adds a Retry button to the error alert. */
+  onRetry?: () => void;
   hasData: boolean;
   skeletonCols: number;
   empty: ReactNode;
@@ -46,7 +50,14 @@ export function ListStates({
     const message = plainErrorText(error, errorText);
     return (
       <Alert variant="destructive">
-        <AlertDescription>{message}</AlertDescription>
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>{message}</span>
+          {onRetry ? (
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              Retry
+            </Button>
+          ) : null}
+        </AlertDescription>
       </Alert>
     );
   }

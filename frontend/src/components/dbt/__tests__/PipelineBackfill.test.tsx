@@ -300,7 +300,9 @@ describe("Backfill approval and cancel", () => {
     expect(go.disabled).toBe(false);
     await user().click(go);
     await waitFor(() => expect(posts("/reject")[0].body).toEqual({ reason: "Wrong range" }), LONG);
-    expect(await screen.findByText("Rejected by You.", undefined, LONG)).toBeTruthy();
+    expect((await screen.findByTestId("rejected-note", undefined, LONG)).textContent).toContain("Rejected by You");
+    expect(screen.getByTestId("rejected-reason").textContent).toBe("Wrong range");
+    expect(screen.getByTestId("rejected-note").textContent).toMatch(/ago\. Reason:/);
   });
 
   it("the Reject dialog does not promise the requester sees the reason", async () => {
@@ -329,6 +331,22 @@ describe("Backfill approval and cancel", () => {
 
 describe("Backfill detail", () => {
   const BF = `backfills/${PROJECT}/bf-1`;
+  it("names the release by its label, with the id in the tooltip", async () => {
+    setup(BF, [...ALL, "dbt:release:read"], (s) => {
+      s.backfills.seedRunningBackfill();
+      s.releases = [{ id: "rel-12", label: "release-12", number: 12, created_at: "2026-12-01T00:00:00Z" }];
+    });
+    const label = await screen.findByText("release-12", undefined, LONG);
+    expect(label).toHaveAttribute("title", "rel-12");
+  });
+
+  it("counts the days a cancel dropped", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    await user().click(await screen.findByTestId("bf-cancel", undefined, LONG));
+    await user().click(screen.getByTestId("bf-cancel-confirm"));
+    expect(await screen.findByText(/\d+ cancelled/, undefined, LONG)).toBeTruthy();
+  });
+
   it("shows progress, the day grid and the failed day with its error", async () => {
     setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
     expect((await screen.findByTestId("progress-text", undefined, LONG)).textContent).toBe("14/31 partitions");

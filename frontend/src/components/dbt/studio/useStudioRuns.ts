@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   dbtCompile,
   dbtPreview,
+  useDbtBuildUpstream,
   useDbtCancelInvocation,
   useDbtGetInvocation,
   useDbtListInvocations,
   useDbtStartInvocation,
 } from "@/api/generated/dbt/dbt";
 import type { DbtCompileResponse, DbtInvocationDto, DbtPreviewResponse, DbtStartInvocationRequest } from "@/api/generated/model";
+import { ApiError } from "@/api/client";
 import { dbtErrorKind, dbtErrorMessage } from "../dbtErrors";
 import { formatCommand, parseCommandLine, pushHistory } from "../commandBar";
 import { useStorageUser } from "./useStorageUser";
@@ -22,7 +24,16 @@ export type Run<T> =
   | { status: "idle" }
   | { status: "running" }
   | { status: "done"; data: T }
-  | { status: "error"; message: string; kind: ReturnType<typeof dbtErrorKind> };
+  | { status: "error"; message: string; kind: ReturnType<typeof dbtErrorKind>; missing?: string[]; buildSelect?: string };
+
+/** The models an `upstream_not_built` refusal names (`details.missing`) and the selector that builds them. */
+export function upstreamDetails(e: unknown): { missing: string[]; buildSelect: string } | null {
+  if (!(e instanceof ApiError) || e.code !== "upstream_not_built") return null;
+  const d = (e.body as { details?: { missing?: unknown; build_select?: unknown } } | undefined)?.details;
+  const missing = Array.isArray(d?.missing) ? d.missing.filter((m): m is string => typeof m === "string") : [];
+  if (missing.length === 0) return null;
+  return { missing, buildSelect: typeof d?.build_select === "string" ? d.build_select : missing.map((m) => `+${m}`).join(" ") };
+}
 
 export const clampLimit = (n: number) => (Number.isFinite(n) ? Math.min(MAX_LIMIT, Math.max(1, Math.trunc(n))) : DEFAULT_LIMIT);
 
@@ -37,6 +48,9 @@ export function useStudioRuns(ws: string, id: string) {
   const [compiled, setCompiled] = useState<Run<DbtCompileResponse>>({ status: "idle" });
   const [limit, setLimit] = useState(DEFAULT_LIMIT);
   const [selected, setSelected] = useState<string | null>(null);
+  /** The "Build upstream" run started from a refused Preview, and the Preview to repeat when it succeeds. */
+  const [upstream, setUpstream] = useState<{ id: string; models: string[] } | null>(null);
+  const lastPreview = useRef<{ sql: string; selection: string } | null>(null);
 
   const list = useDbtListInvocations(ws, id, { limit: 50 }, {
     query: {
@@ -73,7 +87,8 @@ export function useStudioRuns(ws: string, id: string) {
   const fail = useCallback(
     (e: unknown, fallback: string): Run<never> => {
       notReady(e);
-      return { status: "error", message: dbtErrorMessage(e, fallback), kind: dbtErrorKind(e) };
+      const up = upstreamDetails(e);
+      return { status: "error", message: dbtErrorMessage(e, fallback), kind: dbtErrorKind(e), ...(up ? { missing: up.missing, buildSelect: up.buildSelect } : {}) };
     },
     [notReady],
   );
@@ -81,6 +96,8 @@ export function useStudioRuns(ws: string, id: string) {
   /** `sql` is the editor's text, saved or not: Preview must show what is on screen. */
   const runPreview = useCallback(
     async (input: { sql: string; selection: string }) => {
+      lastPreview.current = input;
+      setUpstream(null);
       setPreview({ status: "running" });
       try {
         // Exactly one of `sql` and `path` (the server refuses both): the editor's text, never the saved file.
@@ -114,6 +131,7 @@ export function useStudioRuns(ws: string, id: string) {
   );
 
   const startMutation = useDbtStartInvocation();
+  const upstreamMutation = useDbtBuildUpstream();
   const cancelMutation = useDbtCancelInvocation();
 
   const start = useCallback(
@@ -132,6 +150,30 @@ export function useStudioRuns(ws: string, id: string) {
     },
     [startMutation, ws, id, user, qc, notReady],
   );
+
+  /** `POST …/session/build-upstream` for the models a Preview named; the run is followed like any other. */
+  const buildUpstream = useCallback(
+    async (models: string[]): Promise<boolean> => {
+      try {
+        const r = await upstreamMutation.mutateAsync({ workspace: ws, id, data: { models } });
+        if (r.status !== 202) throw new Error("The build did not start.");
+        setUpstream({ id: r.data.id, models });
+        setSelected(r.data.id);
+        void invalidateSession(qc, ws, id, "/invocations");
+        return true;
+      } catch (e) {
+        if (!notReady(e)) toast.error(dbtErrorMessage(e, "The build could not be started."));
+        return false;
+      }
+    },
+    [upstreamMutation, ws, id, qc, notReady],
+  );
+  const upstreamRow = upstream ? (invocations.find((i) => i.id === upstream.id) ?? (selectedDetail?.id === upstream.id ? selectedDetail : null)) : null;
+  const upstreamDone = upstreamRow?.status === "success";
+  // The build finished: show the rows the user asked for, without another click.
+  useEffect(() => {
+    if (upstreamDone && lastPreview.current) void runPreview(lastPreview.current);
+  }, [upstreamDone, runPreview]);
 
   const cancel = useCallback(
     async (invocationId: string) => {
@@ -175,6 +217,10 @@ export function useStudioRuns(ws: string, id: string) {
     running,
     anyRunning,
     start,
+    buildUpstream,
+    upstream,
+    upstreamRow,
+    buildingUpstream: upstreamMutation.isPending,
     cancel,
     rerun,
     starting: startMutation.isPending,

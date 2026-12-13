@@ -83,6 +83,15 @@ test.describe("dbt change requests on the mock API", () => {
     await expect(page.getByTestId("plan-cost")).toHaveCount(0);
   });
 
+  test("data diff: a model whose values are all masked says it cannot be compared", async ({ page }) => {
+    const server = fresh();
+    server.seedDataDiff("masked");
+    await mockApi(page, server);
+    await go(page, "changes/p1/12?tab=checks");
+    await expect(page.getByTestId("data-diff-model-customers_pii")).toContainText("Values are masked for you, so they can't be compared.");
+    await page.getByTestId("data-diff").screenshot({ path: `${SHOTS}/data-diff-masked.png` });
+  });
+
   test("data diff: the hint when off, counts and 'masked' when on", async ({ page }) => {
     const server = fresh();
     await mockApi(page, server);

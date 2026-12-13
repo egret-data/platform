@@ -27,12 +27,19 @@ struct Exec {
     fail_commands: Mutex<Vec<String>>,
     fail_start: bool,
     cur: Mutex<std::collections::HashMap<String, String>>,
+    /// The `target_schema` and `target_catalog` each pod was started with, by commit.
+    started_for: Mutex<Vec<(String, String, String)>>,
 }
 
 #[async_trait::async_trait]
 impl JobExecutor for Exec {
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
         self.events.lock().unwrap().push(format!("start:{git_ref}"));
+        self.started_for.lock().unwrap().push((
+            git_ref.to_string(),
+            run.target_schema.clone(),
+            run.target_catalog.clone(),
+        ));
         if self.fail_start {
             return Err("clone failed\nsecret trace".into());
         }
@@ -64,6 +71,14 @@ impl JobExecutor for Exec {
             .iter()
             .any(|c| command.starts_with(c))
         {
+            let _ = logs.send((
+                "stderr".into(),
+                "10:00:06  Database Error in model a (models/a.sql)".into(),
+            ));
+            let _ = logs.send((
+                "stderr".into(),
+                "  Schema 'somewhere' does not exist".into(),
+            ));
             return StepEnd::Failed("dbt exited with status 1".into());
         }
         let sha = self
@@ -390,6 +405,7 @@ async fn rig_with(
         fail_commands: Mutex::new(fail_commands.iter().map(|s| s.to_string()).collect()),
         fail_start: false,
         cur: Default::default(),
+        started_for: Default::default(),
     });
     let guard = Arc::new(Guard {
         events: events.clone(),
@@ -599,7 +615,20 @@ async fn no_build_runs_when_the_fence_fails() {
         states(&ch),
         ["passed", "passed", "passed", "errored", "skipped", "skipped"]
     );
-    assert!(ch[3].2.as_deref().unwrap().contains("could not be fenced"));
+    // F-04: a named code, what happened and a fix, in one line; the guard's own words stay in
+    // the log.
+    let msg = ch[3].2.as_deref().unwrap();
+    assert!(msg.starts_with("ci_schema_not_fenced: "), "{msg}");
+    assert!(msg.contains("could not be fenced"), "{msg}");
+    assert!(msg.contains("(ranger is down)"), "{msg}");
+    assert!(msg.contains("Fix: "), "{msg}");
+    let run_error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM dbt.ci_runs WHERE id = $1")
+            .bind(r.run)
+            .fetch_one(&r.c.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(run_error.as_deref(), Some(msg));
     assert_eq!(r.guard.released.lock().unwrap().len(), 0);
 }
 
@@ -618,6 +647,61 @@ async fn a_baseline_without_manifest_is_compiled_once_and_cached() {
                 (SELECT count(*) FROM dbt.releases WHERE project_id = $1 AND manifest_artifact_id IS NOT NULL)")
         .bind(Uuid::parse_str(&r.c.pid).unwrap()).fetch_one(&r.c.fx.db.pool).await.unwrap();
     assert_eq!((n, linked), (1, 1));
+}
+
+/// F-21: the baseline is compiled for the environment it was deployed to (here `analytics.prod`),
+/// never for the CI schema of "change request 0": a deferred ref would point at a table that was
+/// never built (`Schema 'ci_…_0' does not exist`). The head is still compiled for the CI schema.
+#[tokio::test]
+async fn the_baseline_is_compiled_for_the_environment_it_was_deployed_to() {
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    let started = r.exec.started_for.lock().unwrap().clone();
+    let of = |sha: &str| {
+        started
+            .iter()
+            .find(|s| s.0 == sha)
+            .unwrap_or_else(|| panic!("{sha} not started: {started:?}"))
+            .clone()
+    };
+    let base = of(BASE);
+    assert_eq!((base.1.as_str(), base.2.as_str()), ("prod", "analytics"));
+    let head = of(HEAD);
+    assert!(head.1.starts_with("ci_"), "head: {head:?}");
+}
+
+/// A baseline cached by an older build was compiled into `ci_<project>_0`: it is compiled again.
+#[tokio::test]
+async fn a_cached_baseline_compiled_into_the_ci_zero_schema_is_compiled_again() {
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+    let pid = Uuid::parse_str(&r.c.pid).unwrap();
+    let zero = format!("ci_{}_0", &pid.simple().to_string()[..8]);
+    let mut m: Value = serde_json::from_slice(&manifest(&[("a", "1")])).unwrap();
+    m["nodes"]["model.p.a"]["schema"] = json!(zero);
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) \
+         SELECT project_id, id, $2 FROM dbt.releases WHERE project_id = $1",
+    )
+    .bind(pid)
+    .bind(serde_json::to_vec(&m).unwrap())
+    .execute(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    assert!(
+        r.events().contains(&format!("start:{BASE}")),
+        "stale baseline compiled again: {:?}",
+        r.events()
+    );
+    let kept: Vec<u8> =
+        sqlx::query_scalar("SELECT content FROM dbt.release_manifests WHERE project_id = $1")
+            .bind(pid)
+            .fetch_one(&r.c.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(!String::from_utf8_lossy(&kept).contains(&zero));
 }
 
 #[tokio::test]
@@ -658,6 +742,18 @@ async fn a_failing_build_fails_the_run_and_skips_tests_and_a_down_host_changes_n
         states(&r.checks().await),
         ["passed", "passed", "passed", "failed", "skipped", "skipped"]
     );
+    // F-21: the check names the node that failed and why, not the exit code.
+    let ch = r.checks().await;
+    assert_eq!(
+        ch[3].2.as_deref(),
+        Some("Database Error in model a (models/a.sql): Schema 'somewhere' does not exist")
+    );
+    let err: Option<String> = sqlx::query_scalar("SELECT error FROM dbt.ci_runs WHERE id = $1")
+        .bind(r.run)
+        .fetch_one(&r.c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(err, ch[3].2);
     // The host is down: the run is still finished, and its statuses wait in the outbox.
     let pid = Uuid::parse_str(&r.c.pid).unwrap();
     assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 0);

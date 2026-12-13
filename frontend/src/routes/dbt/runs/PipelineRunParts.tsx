@@ -116,7 +116,12 @@ const MODEL_TONE: Record<DbtModelRunStatus, { label: string; tone: StatusTone }>
   skipped: { label: "Skipped", tone: "inactive" },
 };
 
-const secs = (n: number | null | undefined) => (n == null ? "" : n < 60 ? `${Math.round(n * 10) / 10}s` : `${Math.floor(n / 60)}m ${Math.round(n % 60)}s`);
+const secs = (n: number | null | undefined) => {
+  if (n == null) return "";
+  if (n < 60) return `${Math.round(n * 10) / 10}s`;
+  const t = Math.round(n);
+  return `${Math.floor(t / 60)}m ${t % 60}s`;
+};
 
 /** Per-model results of the run, failures first. Empty until the run has results. */
 export function ModelsTable({ run }: { run: DbtRunDto }) {

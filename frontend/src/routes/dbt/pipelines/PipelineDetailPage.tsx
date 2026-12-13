@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { releaseLabel } from "../deploy/deployStatus";
 import { Pause, Pencil, Play } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RelativeTime } from "@/components/explore/RelativeTime";
-import { dbtGetPipeline, dbtListPipelinePartitions, dbtListWorkspaceRuns, dbtPausePipeline, dbtResumePipeline } from "@/api/generated/dbt/dbt";
+import { useDbtListReleases, dbtGetPipeline, dbtListPipelinePartitions, dbtListWorkspaceRuns, dbtPausePipeline, dbtResumePipeline } from "@/api/generated/dbt/dbt";
 import type { DbtPartitionDto, DbtPipelineDetail } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -47,6 +48,8 @@ function triggerLine(t: DbtPipelineDetail["spec"]["triggers"]): string[] {
 export default function PipelineDetailPage() {
   const { workspace: ws = "", projectId = "", name = "" } = useParams();
   const can = useWorkspacePermission();
+  const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: can("dbt:release:read") } });
+  const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const [wizard, setWizard] = useState<{ from?: string } | null>(params.get("action") === "backfill" ? {} : null);
@@ -145,7 +148,7 @@ export default function PipelineDetailPage() {
                 <SelectContent>{envs.map((e) => <SelectItem key={e.env.id} value={e.env.name}>{e.env.name}</SelectItem>)}</SelectContent>
               </Select>
             </span>
-            {current.release_id ? <span data-testid="release-chip"><span className="text-muted-foreground">Release</span> {current.release_id}</span> : null}
+            {current.release_id ? <span data-testid="release-chip"><span className="text-muted-foreground">Release</span> <span title={current.release_id}>{releaseLabel(releases, current.release_id)}</span></span> : null}
             <span><span className="text-muted-foreground">Source</span> <span className="font-mono text-xs">{detail.ref}</span></span>
           </>
         }

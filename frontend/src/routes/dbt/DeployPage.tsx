@@ -25,6 +25,7 @@ import {
   DEPLOYMENT_STATUS_LABEL,
   DEPLOYMENT_STATUS_TONE,
   RUNNING_HEAD,
+  RUNNING_HEAD_HINT,
   latestByEnvironment,
   personName,
   policySummary,
@@ -163,6 +164,7 @@ export default function DeployPage() {
                             ) : (
                               <span className="inline-flex items-center gap-1 text-sm text-foreground">
                                 <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
+                                <span className="text-xs font-normal text-muted-foreground">{RUNNING_HEAD_HINT}</span>
                               </span>
                             )}
                           </TableCell>

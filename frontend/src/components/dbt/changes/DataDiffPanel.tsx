@@ -21,6 +21,7 @@ const SKIP_REASON: Record<string, string> = {
   too_large: "The table is above checks.data_diff.max_rows (or past max_models), so it was skipped.",
   timed_out: "The check ran out of time (checks.data_diff.timeout_s) before this model.",
   error: "The engine could not count this model.",
+  masked: "Values are masked for you, so they can't be compared.",
 };
 
 const WARNING: Record<string, string> = {

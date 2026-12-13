@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
+use egret_dbt_api::ci_codes as codes;
 use egret_dbt_api::{DbtCiBaseline, DbtPlanDto};
 use egret_metastore::Db;
 use serde_json::{json, Value};
@@ -140,6 +141,10 @@ struct Loaded {
     no_baseline: Option<String>,
     vars: Option<Value>,
     defer_release: Option<Uuid>,
+    /// Where the defer environment builds: a baseline manifest is compiled for it, not for the
+    /// CI schema, so deferred refs point at tables that exist.
+    defer_catalog: Option<String>,
+    defer_schema: Option<String>,
 }
 
 /// How one check ended.
@@ -279,7 +284,15 @@ impl CiRunner {
                     (SELECT de.release_id FROM dbt.environments de \
                       WHERE de.id = COALESCE(s.defer_environment_id, \
                             (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
-                               AND pe.deployment_type = 'production'))) AS defer_release \
+                               AND pe.deployment_type = 'production'))) AS defer_release, \
+                    (SELECT de.target_catalog FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
+                               AND pe.deployment_type = 'production'))) AS defer_catalog, \
+                    (SELECT de.target_schema FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
+                               AND pe.deployment_type = 'production'))) AS defer_schema \
                FROM dbt.ci_runs r \
                JOIN dbt.change_requests cr ON cr.id = r.cr_id \
                JOIN dbt.projects p ON p.id = r.project_id \
@@ -541,14 +554,7 @@ impl CiRunner {
     /// it finds its baseline ready. `false` when it could not (no CI environment, the compile
     /// failed): the first run that needs it then compiles it, as before.
     pub async fn compile_release(&self, project: Uuid, release: Uuid) -> bool {
-        let cached: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM dbt.release_manifests WHERE release_id = $1")
-                .bind(release)
-                .fetch_optional(&self.db.pool)
-                .await
-                .ok()
-                .flatten();
-        if cached.is_some() {
+        if self.cached_manifest(project, release).await.is_some() {
             return true;
         }
         let l: Option<Loaded> = sqlx::query_as(
@@ -556,7 +562,15 @@ impl CiRunner {
                     rel.sha AS head_sha, 'ci_' || substr(replace(p.id::text,'-',''),1,8) || '_0' AS schema_name, \
                     p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
                     e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
-                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release \
+                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release, \
+                    (SELECT de.target_catalog FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = p.id \
+                               AND pe.deployment_type = 'production'))) AS defer_catalog, \
+                    (SELECT de.target_schema FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = p.id \
+                               AND pe.deployment_type = 'production'))) AS defer_schema \
                FROM dbt.releases rel JOIN dbt.projects p ON p.id = rel.project_id \
                JOIN dbt.ci_settings s ON s.project_id = p.id \
                JOIN dbt.environments e ON e.id = s.environment_id \
@@ -606,13 +620,7 @@ impl CiRunner {
             return (None, Some("no_release"));
         };
         let label = format!("Release {number}");
-        let cached: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT content FROM dbt.release_manifests WHERE release_id = $1")
-                .bind(rel)
-                .fetch_optional(&self.db.pool)
-                .await
-                .ok()
-                .flatten();
+        let cached = self.cached_manifest(l.project_id, rel).await;
         let bl = DbtCiBaseline {
             release_id: rel,
             release_label: label,
@@ -627,6 +635,20 @@ impl CiRunner {
             }
             None => (None, Some("compile_failed")),
         }
+    }
+
+    /// The kept manifest of a release, unless it was compiled into the CI schema of "change
+    /// request 0" (what baselines used to be): its deferred refs point at tables that never
+    /// existed, so it is compiled again.
+    async fn cached_manifest(&self, project: Uuid, release: Uuid) -> Option<Vec<u8>> {
+        let m: Vec<u8> =
+            sqlx::query_scalar("SELECT content FROM dbt.release_manifests WHERE release_id = $1")
+                .bind(release)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten()?;
+        (!compiled_into_ci_zero(&m, project)).then_some(m)
     }
 
     pub async fn cache_manifest(&self, project: Uuid, release: Uuid, m: &[u8]) {
@@ -660,6 +682,14 @@ impl CiRunner {
     ) -> Option<Vec<u8>> {
         let mut p = plan.clone();
         p.id = Uuid::new_v4();
+        // The baseline is the release as its environment built it: compile it for that
+        // environment's catalog and schema, not for this run's CI schema.
+        if let Some(c) = l.defer_catalog.as_deref().filter(|c| !c.is_empty()) {
+            p.target_catalog = c.to_string();
+        }
+        if let Some(sc) = l.defer_schema.as_deref().filter(|c| !c.is_empty()) {
+            p.target_schema = sc.to_string();
+        }
         let started = self.exec.start(&p, sha).await.ok()?;
         let (end, _) = self
             .step(l, &p, &started.pod_ref, 0, "parse", deadline)
@@ -725,7 +755,12 @@ impl CiRunner {
                 .await;
         }
         if l.env_id.is_none() || l.run_as.is_none() {
-            let msg = "the project has no environment to run CI in".to_string();
+            let msg = coded(
+                codes::CI_ENVIRONMENT_MISSING,
+                "the project has no environment to run CI in",
+                "create an environment for the project and pick it as the CI environment in the \
+                 project's CI settings, then Rerun CI",
+            );
             self.skip_rest(l, 0, "errored", &msg).await;
             return ("errored", Some(msg));
         }
@@ -736,13 +771,14 @@ impl CiRunner {
             Ok(s) => s,
             Err(e) => {
                 self.exec.abandon(&plan).await;
-                let msg = e
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(300)
-                    .collect::<String>();
+                let msg = coded(
+                    codes::CI_SESSION_START_FAILED,
+                    &format!(
+                        "the CI session could not be started ({})",
+                        first_line(&e).chars().take(300).collect::<String>()
+                    ),
+                    "check that dbt Studio's launcher is running and has capacity, then Rerun CI",
+                );
                 self.skip_rest(l, 0, "errored", &msg).await;
                 return ("errored", Some(msg));
             }
@@ -882,14 +918,13 @@ impl CiRunner {
                 return ("cancelled", None);
             }
             (StepEnd::TimedOut, _) => {
-                self.skip_rest(l, 0, "errored", "the run timed out").await;
-                return ("errored", Some("the run timed out".into()));
+                let msg = timed_out();
+                self.skip_rest(l, 0, "errored", &msg).await;
+                return ("errored", Some(msg));
             }
             (e, _) => {
                 let why = match e {
-                    StepEnd::Failed(w) => {
-                        w.lines().next().unwrap_or("dbt parse failed").to_string()
-                    }
+                    StepEnd::Failed(w) => failure_summary(w, &log, "dbt parse failed"),
                     _ => "dbt parse produced no manifest".to_string(),
                 };
                 self.set_check(
@@ -1025,10 +1060,7 @@ impl CiRunner {
             run_as: plan.run_as_principal.clone(),
         };
         if let Err(e) = self.guard.protect(&req).await {
-            let msg = format!(
-                "the CI schema could not be fenced: {}",
-                e.lines().next().unwrap_or("")
-            );
+            let msg = explain_fence_failure(&e, &plan.target_catalog);
             tracing::warn!(run = %l.id, error = %e, "ci: protect failed, no build runs");
             self.emit(
                 l,
@@ -1059,7 +1091,15 @@ impl CiRunner {
             Some((_, m)) => match self.exec.put_state(pod, m).await {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    let msg = e.lines().next().unwrap_or("").to_string();
+                    let msg = coded(
+                        codes::CI_BASELINE_UNAVAILABLE,
+                        &format!(
+                            "the baseline release's state could not be staged into the CI \
+                             session ({})",
+                            first_line(&e)
+                        ),
+                        "check that the defer environment still has its release, then Rerun CI",
+                    );
                     self.set_check(l, "slim-build", &Outcome::new("errored", msg.clone()))
                         .await;
                     self.set_check(
@@ -1188,7 +1228,15 @@ impl CiRunner {
             return self.set_check(l, name, &o).await;
         };
         let Some(sql) = self.engine_sql.clone() else {
-            let o = Outcome::new("errored", "the engine cannot be read from CI");
+            let o = Outcome::new(
+                "errored",
+                coded(
+                    codes::CI_ENGINE_UNREADABLE,
+                    "the engine cannot be read from CI, so the data diff cannot run",
+                    "turn the data diff off in egret.yml (checks.data_diff.enabled: false) and \
+                     ask an administrator to check that this server can query the engine",
+                ),
+            );
             return self.set_check(l, name, &o).await;
         };
         let rr: Option<Vec<u8>> = sqlx::query_scalar(
@@ -1216,7 +1264,15 @@ impl CiRunner {
             serde_json::from_slice::<Value>(head),
             serde_json::from_slice::<Value>(base_m),
         ) else {
-            let o = Outcome::new("errored", "a manifest could not be read");
+            let o = Outcome::new(
+                "errored",
+                coded(
+                    codes::CI_MANIFEST_UNREADABLE,
+                    "the head or baseline manifest could not be parsed",
+                    "Rerun CI; if it repeats, the baseline release's manifest is damaged, so \
+                     redeploy the baseline",
+                ),
+            );
             return self.set_check(l, name, &o).await;
         };
         if built.iter().all(|b| !b.starts_with("model.")) {
@@ -1256,10 +1312,7 @@ impl CiRunner {
         if let Ok(b) = serde_json::to_vec(&stored) {
             self.store(l.id, "data_diff.json", &b).await;
         }
-        let mut o = Outcome::new(
-            "passed",
-            format!("{compared} compared, {changed} changed, {skipped} skipped"),
-        );
+        let mut o = Outcome::new("passed", dd::check_line(compared, changed, skipped));
         o.counts = Some(json!({"compared": compared, "changed": changed, "skipped": skipped}));
         self.set_check(l, name, &o).await;
     }
@@ -1267,12 +1320,10 @@ impl CiRunner {
     fn step_outcome(&self, end: StepEnd, log: String, what: &str) -> Outcome {
         match end {
             StepEnd::Success => Outcome::new("passed", format!("dbt {what} passed")).with_log(log),
-            StepEnd::Failed(w) => Outcome::new(
-                "failed",
-                w.lines().next().unwrap_or("dbt failed").to_string(),
-            )
-            .with_log(log),
-            StepEnd::TimedOut => Outcome::new("errored", "the run timed out").with_log(log),
+            StepEnd::Failed(w) => {
+                Outcome::new("failed", failure_summary(&w, &log, "dbt failed")).with_log(log)
+            }
+            StepEnd::TimedOut => Outcome::new("errored", timed_out()).with_log(log),
             StepEnd::Cancelled => Outcome::new("cancelled", "cancelled").with_log(log),
         }
     }
@@ -1285,6 +1336,184 @@ impl CiRunner {
             .await
             .ok()
             .flatten()
+    }
+}
+
+/// `<code>: <what happened>. Fix: <what to do>`: one line, the shape every CI error text takes.
+fn coded(code: &str, what: &str, fix: &str) -> String {
+    format!("{code}: {what}. Fix: {fix}")
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("")
+}
+
+fn timed_out() -> String {
+    coded(
+        codes::CI_TIMED_OUT,
+        "the run did not finish within the CI time limit of 30 minutes",
+        "split the change into smaller ones or narrow what it rebuilds, then Rerun CI",
+    )
+}
+
+/// The text of a CI schema fence failure: a stable code, what happened and the way out. The
+/// guard's own wording (`ci_guard`) is matched, not shown: it is written for operators' logs.
+fn explain_fence_failure(e: &str, catalog: &str) -> String {
+    let line = first_line(e);
+    let low = line.to_lowercase();
+    if e.starts_with(crate::ci_guard::GRANT_NOT_EFFECTIVE) {
+        coded(
+            codes::GRANT_NOT_EFFECTIVE,
+            "the CI schema could not be fenced yet: the engine has not loaded its access policy in time, so the build did not start",
+            "Rerun CI; if it repeats, check that the engine's Ranger plugin is running and reaching egret",
+        )
+    } else if low.contains("is not attached to the engine") {
+        coded(
+            codes::CI_CATALOG_NOT_ATTACHED,
+            &format!(
+                "the CI schema could not be fenced because catalog `{catalog}` is not attached to \
+                 the CI engine"
+            ),
+            &format!(
+                "attach `{catalog}` to the engine (in the engine's catalog settings), or set the \
+                 CI environment's target catalog to a catalog that is attached, then Rerun CI"
+            ),
+        )
+    } else if low.contains("run-as account does not exist") {
+        coded(
+            codes::CI_RUN_AS_MISSING,
+            "the CI schema could not be fenced because the CI environment's service account does not exist on the engine",
+            "open the CI environment and save it again so egret provisions its service account, then Rerun CI",
+        )
+    } else if low.contains("belongs to another workspace") {
+        coded(
+            codes::CI_ENGINE_WRONG_WORKSPACE,
+            "the CI schema could not be fenced because the engine belongs to another workspace",
+            "point the project at a database of this workspace",
+        )
+    } else if low.contains("ranger-enforced")
+        || low.contains("access-control profile")
+        || low.contains("external engine")
+        || low.contains("access control is")
+    {
+        coded(
+            codes::CI_ENGINE_NOT_FENCEABLE,
+            "the CI schema could not be fenced because this engine cannot enforce a deny on it \
+             (CI needs an engine whose access control is Ranger, and every engine sharing the catalog must be Ranger too)",
+            "run CI on a Ranger-enforced engine (give the engine an access-control profile), or detach the catalog from engines that are not",
+        )
+    } else {
+        coded(
+            codes::CI_SCHEMA_NOT_FENCED,
+            &format!("the CI schema could not be fenced ({line})"),
+            "Rerun CI; if it repeats, ask an administrator to check the engine's access-control service and the egret logs",
+        )
+    }
+}
+
+/// Whether a manifest was compiled for the CI schema of change request 0 of the project.
+fn compiled_into_ci_zero(m: &[u8], project: Uuid) -> bool {
+    let schema = format!("\"ci_{}_0\"", &project.simple().to_string()[..8]);
+    let needle = schema.as_bytes();
+    m.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The kinds of resource dbt names in a failure heading.
+const FAILURE_HEADS: [&str; 5] = [
+    "Database Error in ",
+    "Runtime Error in ",
+    "Compilation Error in ",
+    "Parsing Error in ",
+    "Failure in ",
+];
+
+/// What to tell a person about a failed dbt step: the first node that failed and the first line of
+/// why, read from dbt's own log (`Database Error in model x (models/x.sql)` and the line after
+/// it). The step's own text (`dbt exited with status 1`) is only what is left when the log names
+/// nothing, and is then followed by the first error line of the log, if there is one.
+/// One log line as plain text: colour codes (with or without their ESC byte, which a log store
+/// may have dropped) and the leading `HH:MM:SS` of dbt's log format are not part of the message.
+fn clean_log_line(l: &str) -> String {
+    let b: Vec<char> = l.chars().collect();
+    let mut out = String::with_capacity(l.len());
+    let mut i = 0;
+    while i < b.len() {
+        let esc = b[i] == '\u{1b}';
+        let at = if esc { i + 1 } else { i };
+        if at < b.len() && b[at] == '[' {
+            let mut j = at + 1;
+            while j < b.len() && (b[j].is_ascii_digit() || b[j] == ';') {
+                j += 1;
+            }
+            if j < b.len() && b[j] == 'm' && (esc || j > at + 1) {
+                i = j + 1;
+                continue;
+            }
+        }
+        if !esc {
+            out.push(b[i]);
+        }
+        i += 1;
+    }
+    let t = out.trim();
+    match t.split_once(char::is_whitespace) {
+        Some((ts, rest)) if is_clock(ts) => rest.trim().to_string(),
+        None if is_clock(t) => String::new(),
+        _ => t.to_string(),
+    }
+}
+
+fn is_clock(t: &str) -> bool {
+    t.len() == 8 && t.matches(':').count() == 2 && t.chars().all(|c| c.is_ascii_digit() || c == ':')
+}
+
+fn failure_summary(step_text: &str, log: &str, fallback: &str) -> String {
+    let first = step_text
+        .lines()
+        .next()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(fallback);
+    let lines: Vec<String> = log.lines().map(clean_log_line).collect();
+    let first = clean_log_line(first);
+    let first = first.as_str();
+    let clip = |t: String| -> String {
+        let mut out: String = t.chars().take(300).collect();
+        if out.len() < t.len() {
+            out.push('…');
+        }
+        out
+    };
+    for (i, l) in lines.iter().enumerate() {
+        let Some(head) = FAILURE_HEADS.iter().find(|h| l.starts_with(**h)) else {
+            continue;
+        };
+        let node = l[head.len()..].trim();
+        // dbt prints `Failure in model x (p)` and then, indented, `Database Error in model x (p)`
+        // for the same node: that second line is a heading again, not the reason.
+        let why = lines[i + 1..]
+            .iter()
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .find(|x| {
+                !FAILURE_HEADS
+                    .iter()
+                    .any(|h| x.strip_prefix(h).is_some_and(|rest| rest.trim() == node))
+            })
+            .unwrap_or("");
+        return clip(if why.is_empty() {
+            format!("{}{node}", head)
+        } else {
+            format!("{}{node}: {why}", head)
+        });
+    }
+    // No node was named (a compile error of the project, an engine that never answered): the
+    // first line that says what went wrong.
+    match lines
+        .iter()
+        .find(|l| l.contains("Error") && !l.starts_with("Done."))
+    {
+        Some(l) => clip(format!("{first}: {l}")),
+        None => first.to_string(),
     }
 }
 
@@ -1332,5 +1561,178 @@ mod mask_tests {
         assert_eq!(mask_secret("nothing here", &forms), "nothing here");
         assert!(secret_forms("short").is_empty());
         assert!(secret_forms("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fence_text_tests {
+    use super::{explain_fence_failure, timed_out};
+
+    /// Every guard failure maps to a named code, says what happened and ends with a fix, in one
+    /// line; the guard's own wording never reaches a person on its own.
+    #[test]
+    fn each_fence_failure_has_a_code_and_a_fix() {
+        let cases = [
+            (
+                "catalog memory is not attached to the engine",
+                "ci_catalog_not_attached",
+                "attach `memory`",
+            ),
+            (
+                "the CI environment's run-as account does not exist",
+                "ci_run_as_missing",
+                "save it again",
+            ),
+            (
+                "CI schemas need a Ranger-enforced engine (this one uses opa)",
+                "ci_engine_not_fenceable",
+                "Ranger-enforced engine",
+            ),
+            (
+                "the engine has no access-control profile",
+                "ci_engine_not_fenceable",
+                "Ranger",
+            ),
+            (
+                "this database is on an external engine, which the CI/WAP schema guard does not support yet",
+                "ci_engine_not_fenceable",
+                "Ranger",
+            ),
+            (
+                "the engine belongs to another workspace",
+                "ci_engine_wrong_workspace",
+                "database of this workspace",
+            ),
+            (
+                "grant_not_effective: the CI schema's access policy was written but the engine has not loaded it yet",
+                "grant_not_effective",
+                "Rerun CI",
+            ),
+            ("database error", "ci_schema_not_fenced", "(database error)"),
+        ];
+        for (raw, code, needle) in cases {
+            let m = explain_fence_failure(raw, "memory");
+            assert!(m.starts_with(&format!("{code}: ")), "{raw} -> {m}");
+            assert!(m.contains("could not be fenced"), "{m}");
+            assert!(m.contains("Fix: "), "{m}");
+            assert!(m.contains(needle), "{raw} -> {m}");
+            assert_eq!(m.lines().count(), 1, "{m}");
+        }
+    }
+
+    #[test]
+    fn a_timeout_names_its_code_and_limit() {
+        let m = timed_out();
+        assert!(m.starts_with("ci_timed_out: "), "{m}");
+        assert!(m.contains("30 minutes") && m.contains("Fix: "), "{m}");
+    }
+}
+
+#[cfg(test)]
+mod failure_summary_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_node_and_its_first_line_replace_the_exit_code() {
+        let log = "10:00:01  Running with dbt=1.10\n10:00:05  1 of 3 ERROR creating table model x\n\
+                   10:00:06  Database Error in model stg_orders (models/stg_orders.sql)\n  Schema 'ci_ab_0' does not exist\n  compiled code at x.sql\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 1", log, "dbt failed"),
+            "Database Error in model stg_orders (models/stg_orders.sql): Schema 'ci_ab_0' does not exist"
+        );
+    }
+
+    /// dbt 1.10 with colours on: ESC `[0m` before every time of day, the failing node in red, the
+    /// reason on the next line (also stamped), and a stamped empty line before it.
+    #[test]
+    fn a_coloured_dbt_log_gives_the_node_and_the_reason_without_codes_or_times() {
+        let log = "\u{1b}[0m09:12:01  Running with dbt=1.10.23\n\
+            \u{1b}[0m09:12:03  \u{1b}[31mCompleted with 1 error, 0 partial successes, and 0 warnings:\u{1b}[0m\n\
+            \u{1b}[0m09:12:03  \n\
+            \u{1b}[0m09:12:03  \u{1b}[31mDatabase Error in model stg_orders (models/staging/stg_orders.sql)\u{1b}[0m\n\
+            \u{1b}[0m09:12:03    Catalog Error: Table with name raw_orders does not exist!\n\
+            \u{1b}[0m09:12:03    Did you mean \"raw_order\"?\n";
+        let want = "Database Error in model stg_orders (models/staging/stg_orders.sql): Catalog Error: Table with name raw_orders does not exist!";
+        assert_eq!(failure_summary("dbt exited with status 1", log, "x"), want);
+        // A log store that dropped the ESC bytes leaves the same text behind.
+        let bare = log.replace('\u{1b}', "");
+        assert_eq!(
+            failure_summary("dbt exited with status 1", &bare, "x"),
+            want
+        );
+        // The same lines with an empty stamped line between the node and the reason.
+        let gap = log.replace(
+            "stg_orders.sql)\u{1b}[0m\n",
+            "stg_orders.sql)\u{1b}[0m\n\u{1b}[0m09:12:03  \n",
+        );
+        assert_eq!(failure_summary("dbt exited with status 1", &gap, "x"), want);
+    }
+
+    /// The summary section of a real dbt run: `Failure in model` is followed by the same node
+    /// under its error kind, and only then by the reason.
+    #[test]
+    fn a_heading_repeated_for_the_same_node_is_not_the_reason() {
+        let log = "\u{1b}[0m09:12:03  \u{1b}[31mFailure in model stg_orders (models/stg_orders.sql)\u{1b}[0m\n\
+            \u{1b}[0m09:12:03    Database Error in model stg_orders (models/stg_orders.sql)\n\
+            \u{1b}[0m09:12:03    TrinoUserError(type=USER_ERROR, name=COLUMN_NOT_FOUND, message=\"line 3:5: Column 'no_such_col' cannot be resolved\")\n\
+            \u{1b}[0m09:12:03    compiled code at target/compiled/p/models/stg_orders.sql\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 1", log, "x"),
+            "Failure in model stg_orders (models/stg_orders.sql): TrinoUserError(type=USER_ERROR, name=COLUMN_NOT_FOUND, message=\"line 3:5: Column 'no_such_col' cannot be resolved\")"
+        );
+        // A compile error of a node: same shape.
+        let log = "Failure in model m (models/m.sql)\n  Compilation Error in model m (models/m.sql)\n    Model 'model.p.m' depends on a node named 'gone' which was not found\n";
+        assert_eq!(
+            failure_summary("e", log, "x"),
+            "Failure in model m (models/m.sql): Model 'model.p.m' depends on a node named 'gone' which was not found"
+        );
+        // A test has no second heading.
+        let log =
+            "Failure in test t (models/schema.yml)\n  Got 2 results, configured to fail if != 0\n";
+        assert_eq!(
+            failure_summary("e", log, "x"),
+            "Failure in test t (models/schema.yml): Got 2 results, configured to fail if != 0"
+        );
+        // Two different failed nodes: the second heading is not skipped as a repeat.
+        let log = "Database Error in model a (models/a.sql)\nDatabase Error in model b (models/b.sql)\n  boom\n";
+        assert!(failure_summary("e", log, "x").starts_with("Database Error in model a"));
+    }
+
+    #[test]
+    fn a_failed_test_is_named_too() {
+        let log = "10:00:06  Failure in test unique_customers_id (models/schema.yml)\n  Got 2 results, configured to fail if != 0\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 1", log, "x"),
+            "Failure in test unique_customers_id (models/schema.yml): Got 2 results, configured to fail if != 0"
+        );
+    }
+
+    #[test]
+    fn without_a_named_node_the_first_error_line_follows_the_exit_code() {
+        let log = "Running\nCompilation Error\n  depends on a node named x\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 2", log, "x"),
+            "dbt exited with status 2: Compilation Error"
+        );
+        assert_eq!(
+            failure_summary("dbt exited with status 1", "", "x"),
+            "dbt exited with status 1"
+        );
+        assert_eq!(failure_summary("", "", "dbt failed"), "dbt failed");
+    }
+
+    #[test]
+    fn the_summary_is_one_line_of_at_most_300_chars() {
+        let log = format!("Database Error in model m (p)\n  {}\n", "y".repeat(900));
+        let s = failure_summary("e", &log, "x");
+        assert!(s.chars().count() <= 301 && !s.contains('\n'), "{s}");
+    }
+
+    #[test]
+    fn only_a_manifest_of_the_ci_zero_schema_is_stale() {
+        let p = Uuid::parse_str("ffd2e741-0000-0000-0000-000000000000").unwrap();
+        assert!(compiled_into_ci_zero(br#"{"schema":"ci_ffd2e741_0"}"#, p));
+        assert!(!compiled_into_ci_zero(br#"{"schema":"prod"}"#, p));
+        assert!(!compiled_into_ci_zero(br#"{"schema":"ci_ffd2e741_7"}"#, p));
     }
 }

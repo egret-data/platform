@@ -295,7 +295,7 @@ def make_handler(app):
                     return self._send(204, None)
                 self._send(200, res)
             except ApiError as e:
-                self._send(e.status, {"error": e.message, "code": e.code})
+                self._send(e.status, {**e.extra, "error": e.message, "code": e.code})
             except Exception:  # never echo internals; they go to stderr
                 traceback.print_exc()
                 self._send(500, {"error": "internal error", "code": "internal"})

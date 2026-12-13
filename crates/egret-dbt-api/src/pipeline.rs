@@ -746,7 +746,11 @@ pub struct DbtRunRowDto {
     /// `ci_runs` is mapped: `passed` to `success`, `failed` and `errored` to `error`,
     /// `superseded` to `cancelled`; the original is in `raw_status`.
     pub status: DbtRunStatus,
-    /// The CI status before mapping; `null` for every other kind.
+    /// The status before mapping; `null` for job and pipeline runs. For `ci` it is the CI
+    /// status (`passed`, `failed`, `errored`, `superseded`). For `backfill` it is the
+    /// backfill's own status (`awaiting_approval`, `active`, `cancelled`, `rejected`): a
+    /// `rejected` backfill shows `status = error` with the reason in `error`, and `raw_status`
+    /// tells it apart from a failed one.
     pub raw_status: Option<String>,
     /// Only while `running`.
     pub progress: Option<DbtRunProgress>,
@@ -1014,7 +1018,12 @@ pub struct DbtBackfillApproval {
     pub required: bool,
     pub needed: i32,
     pub approved: i32,
+    /// Who rejected it; `null` unless the backfill is `rejected`.
     pub rejected_by: Option<DbtUserRef>,
+    /// The reason the rejecter gave; `null` unless the backfill is `rejected`.
+    pub reject_reason: Option<String>,
+    /// When it was rejected; `null` unless the backfill is `rejected`.
+    pub rejected_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

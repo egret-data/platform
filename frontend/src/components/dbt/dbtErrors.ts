@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 
 /**
  * The refusals the dbt API sends with a `code` (spec §6.1). The Studio reacts
@@ -44,6 +45,7 @@ export type DbtErrorKind =
   | "ci_not_ready"
   | "plan_not_ready"
   | "model_not_built"
+  | "upstream_not_built"
   | "preview_forbidden"
   | "preview_timeout"
   | "preview_failed"
@@ -134,6 +136,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "ci_not_ready":
     case "plan_not_ready":
     case "model_not_built":
+    case "upstream_not_built":
     case "preview_forbidden":
     case "preview_timeout":
     case "preview_failed":
@@ -211,6 +214,7 @@ function forbiddenText(error: unknown): string {
 
 /** What to tell the user, in words that say what to do (FE-COPY-2). */
 export function dbtErrorMessage(error: unknown, fallback: string): string {
+  if (isNetworkError(error)) return NETWORK_ERROR_TEXT;
   switch (dbtErrorKind(error)) {
     case "session_not_ready":
       return "The session is still starting. It will be ready in a moment; then try again.";

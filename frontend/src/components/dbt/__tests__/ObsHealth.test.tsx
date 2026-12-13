@@ -49,6 +49,24 @@ function open(path: string, permissions = [...READ, "dbt:job:run"], more?: (s: F
 const sent = (method: string, suffix: string) => server.calls.filter((c) => c.method === method && c.path.endsWith(suffix));
 
 describe("Health", () => {
+  it("shows the 403 page when the project list is refused", async () => {
+    open("health", [...READ, "dbt:job:run"], (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/projects`, { status: 403, body: { error: "forbidden" } }));
+    expect(await screen.findByText(/dbt:read permission to see health/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("says the server cannot be reached, not the browser's 'Failed to fetch'", async () => {
+    open("health", [...READ, "dbt:job:run"], (s) => {
+      const real = s.installFetch.bind(s);
+      s.installFetch = (set) => {
+        real(set);
+        const inner = globalThis.fetch;
+        set("fetch", (...a: Parameters<typeof fetch>) => (String(a[0]).includes("/health") ? Promise.reject(new TypeError("Failed to fetch")) : inner(...a)));
+      };
+    });
+    await screen.findAllByText(/Could not reach the server/, undefined, LONG);
+    expect(screen.queryByText("Failed to fetch")).toBeNull();
+  });
+
   it("shows the four workspace cards and the four regions", async () => {
     open("health");
     expect(await screen.findByTestId("health-card-pipelines-value", undefined, LONG)).toHaveTextContent("2 failing");
@@ -138,6 +156,15 @@ describe("Health", () => {
     await vi.waitFor(() => expect(sent("GET", "/health").at(-1)?.query.get("day")).toBe("2026-12-09"), LONG);
     await user.click(screen.getByRole("button", { name: "Today" }));
     await vi.waitFor(() => expect(screen.queryByTestId("past-banner")).toBeNull(), LONG);
+  });
+
+  it("does not say nothing failed when the header counts failed runs but no node failed", async () => {
+    open("health", undefined, (s) => {
+      s.obs.failures = [];
+    });
+    const line = await screen.findByTestId("nothing-failed", undefined, LONG);
+    expect(line).toHaveTextContent("2 of 42 runs failed, but no model or test failure was recorded");
+    expect(line).not.toHaveTextContent("Nothing failed");
   });
 
   it("collapses a clean day to one line instead of an empty page", async () => {

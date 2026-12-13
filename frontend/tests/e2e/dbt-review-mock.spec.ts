@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+import { computeGate } from "../../src/components/dbt/__tests__/fakeReviewGate";
 
 /**
  * dbt P4.3 review UI in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer` +
@@ -175,5 +176,21 @@ test.describe("dbt review UI on the mock API", () => {
     await expect(page.getByTestId("impact-not-ready")).toBeVisible();
     await go(page, "changes/p1/13?tab=reviews");
     await expect(page.getByTestId("reviews-empty")).toBeVisible();
+  });
+
+  test("several rules fixed by running CI share one Re-run checks button", async ({ page }) => {
+    const server = fresh([...MERGER, "dbt:ci:run"]);
+    const c = server.changeRequests.find((x: any) => x.number === 11)!;
+    c.ci.state = "stale";
+    const gate = computeGate(server, c);
+    const slim = gate.requirements.find((r: any) => r.fix?.action.kind === "rerun_ci");
+    gate.requirements.push({ ...slim, id: "checks:parse", title: "CI: parse" });
+    server.failAlways.set("GET /change-requests/11/gate", { status: 200, body: gate });
+    await mockApi(page, server);
+    await go(page, "changes/p1/11");
+    const bar = page.getByTestId("gate-bar");
+    await expect(bar.getByTestId("req-checks:parse")).toBeVisible();
+    await expect(bar.getByRole("button", { name: "Re-run checks" })).toHaveCount(1);
+    await page.screenshot({ path: `${SHOTS}/merge-gate-rerun.png` });
   });
 });

@@ -75,6 +75,7 @@ export function policySummary(p: DbtPromotionPolicy, envs: readonly DbtEnvironme
 
 /** A run of an environment with no pinned release executes the branch head. */
 export const RUNNING_HEAD = "Running HEAD";
+export const RUNNING_HEAD_HINT = "No release is pinned: runs use the latest commit of the branch.";
 
 /**
  * The page of one commit on the project's Git host, or null when the URL is not a host we know

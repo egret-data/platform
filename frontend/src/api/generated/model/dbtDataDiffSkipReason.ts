@@ -16,4 +16,5 @@ export const DbtDataDiffSkipReason = {
   too_large: 'too_large',
   timed_out: 'timed_out',
   error: 'error',
+  masked: 'masked',
 } as const;

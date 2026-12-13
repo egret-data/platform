@@ -8,6 +8,7 @@ export const SKIP_REASON_LABEL: Record<DbtDataDiffSkipReason, string> = {
   too_large: "Not compared: the table is too large to compare.",
   timed_out: "Not compared: the comparison took too long.",
   error: "Not compared: the comparison failed.",
+  masked: "Not compared: values are masked for you, so they can't be compared.",
 };
 
 export const WARNING_LABEL: Record<DbtDataDiffWarning, string> = {

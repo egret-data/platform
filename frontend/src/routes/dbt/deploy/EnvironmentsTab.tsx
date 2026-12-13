@@ -25,7 +25,7 @@ import { EnvironmentAccessDialog } from "@/components/dbt/review/EnvironmentAcce
 import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
 import { PromotionPolicyDialog } from "@/routes/dbt/deploy/PromotionPolicyDialog";
 import { WAP_EXPLAINER, WapSwitch } from "@/routes/dbt/deploy/WapSwitch";
-import { RUNNING_HEAD, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
+import { RUNNING_HEAD, RUNNING_HEAD_HINT, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 /** Deployment environments of a project: `dbt:environment:read` lists, `:manage` edits, `:set_run_as` changes who jobs run as. */
 const WIDE = "hidden min-[1024px]:table-cell";
@@ -170,6 +170,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                     ) : (
                       <span className="inline-flex items-center gap-1" title="No release is pinned, so jobs run on the branch head.">
                         <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
+                                <span className="text-xs font-normal text-muted-foreground">{RUNNING_HEAD_HINT}</span>
                       </span>
                     )}
                     <span className="mt-1 block text-xs text-muted-foreground">{policySummary(e.promotion_policy, envs)}</span>

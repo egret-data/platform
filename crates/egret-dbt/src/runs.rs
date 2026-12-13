@@ -193,6 +193,42 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value) -> DbtResult<T> {
     })
 }
 
+/// `dbt build --select +a +b` in the caller's personal schema: what a preview that answered
+/// `upstream_not_built` asks for. An ordinary invocation, so it is listed, streamed and
+/// cancelled like any other; only the selector is built here from checked names.
+pub async fn build_upstream(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    req: DbtBuildUpstreamRequest,
+) -> DbtResult<DbtInvocationDto> {
+    if req.models.is_empty() || req.models.len() > 50 {
+        return Err(invalid("models must have between 1 and 50 names"));
+    }
+    if let Some(bad) = req.models.iter().find(|m| !argv::is_model_name(m)) {
+        return Err(invalid(format!("not a model name: {bad}")));
+    }
+    let select = crate::error::build_select(&req.models);
+    proxy::audit(
+        st,
+        ctx,
+        "dbt.build_upstream",
+        project,
+        json!({"models": req.models}),
+    );
+    start(
+        st,
+        ctx,
+        project,
+        DbtStartInvocationRequest {
+            command: DbtCommand::Build,
+            select: Some(select),
+            flags: None,
+        },
+    )
+    .await
+}
+
 pub async fn start(
     st: &DbtState,
     ctx: &WorkspaceContext,

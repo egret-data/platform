@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { fullTimestamp, timeAgo } from "@/lib/relativeTime";
+import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -18,6 +19,8 @@ import {
   dbtApproveBackfill, dbtCancelBackfill, dbtGetBackfill, dbtPauseBackfill, dbtRerunBackfillFailed, dbtRejectBackfill, dbtRerunBackfillPartition, dbtResumeBackfill,
 } from "@/api/generated/dbt/dbt";
 import { ApiError } from "@/api/client";
+import { useDbtListReleases } from "@/api/generated/dbt/dbt";
+import { releaseLabel } from "../deploy/deployStatus";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { PartitionGrid, type GridCell } from "../pipelines/PartitionGrid";
@@ -53,6 +56,9 @@ export default function BackfillPage() {
       return r.data;
     },
   });
+  const canReleases = useWorkspacePermission()("dbt:release:read");
+  const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: canReleases } });
+  const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
   const act = useMutation({
     mutationFn: async (a: { kind: "pause" | "resume" | "cancel" | "rerun-failed" | "rerun" | "approve" | "reject"; key?: string; includeRunning?: boolean; reason?: string }) => {
       const r =
@@ -99,6 +105,9 @@ export default function BackfillPage() {
   const busy = act.isPending;
   const pipelineLink = `/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(b.pipeline)}`;
   const failed = b.progress.failed;
+  // The server counts no cancelled days: what is left of the range when a cancelled backfill stopped.
+  const p0 = b.progress;
+  const cancelledDays = b.status === "cancelled" ? Math.max(0, p0.total - p0.done - p0.failed - p0.skipped - p0.blocked - p0.running - p0.queued) : 0;
   const canDecide = can("dbt:deploy");
   const mine = !!me && b.created_by.id === me;
   const decideWhy = !canDecide ? "You need the dbt:deploy permission." : mine ? "You requested this backfill, so someone else has to approve or reject it." : undefined;
@@ -115,7 +124,7 @@ export default function BackfillPage() {
           <>
             <span><span className="text-muted-foreground">Range</span> {b.range.from} to {b.range.to}</span>
             <span><span className="text-muted-foreground">Environment</span> {b.env.name}</span>
-            <span><span className="text-muted-foreground">Release</span> {b.release_id}</span>
+            <span><span className="text-muted-foreground">Release</span> <span title={b.release_id}>{releaseLabel(releases, b.release_id)}</span></span>
             <span><span className="text-muted-foreground">Started by</span> {b.created_by.display_name}</span>
             <span><span className="text-muted-foreground">Created</span> <RelativeTime iso={b.created_at} /></span>
             <span><span className="text-muted-foreground">Mode</span> {b.mode === "missing" ? "Only missing and failed" : "All in range"}{b.full_refresh ? ", full refresh" : ""}, {b.max_parallel} at a time</span>
@@ -154,13 +163,13 @@ export default function BackfillPage() {
           Waiting for {b.approval?.needed ?? 1} approval{(b.approval?.needed ?? 1) > 1 ? "s" : ""} ({b.approval?.approved ?? 0} so far). No day runs until then. Someone who can deploy to {b.env.name} approves it from the inbox.
         </AlertDescription></Alert>
       ) : null}
-      {b.status === "rejected" && b.approval?.rejected_by ? <Alert variant="destructive" className="mb-4"><AlertDescription>Rejected by {b.approval.rejected_by.display_name}.</AlertDescription></Alert> : null}
+      {b.status === "rejected" && b.approval?.rejected_by ? <Alert variant="destructive" className="mb-4"><AlertDescription data-testid="rejected-note">Rejected by {b.approval.rejected_by.display_name}{b.approval.rejected_at ? <> <span title={fullTimestamp(b.approval.rejected_at)}>{timeAgo(b.approval.rejected_at)}</span></> : null}.{b.approval.reject_reason ? <> Reason: <span className="whitespace-pre-wrap break-words" data-testid="rejected-reason">{b.approval.reject_reason}</span></> : null}</AlertDescription></Alert> : null}
 
       <section aria-labelledby="prog-h" className="mb-6 space-y-2">
         <h2 id="prog-h" className="sr-only">Progress</h2>
         <div className="flex flex-wrap items-baseline gap-x-4 text-sm">
           <span className="font-medium tabular-nums" data-testid="progress-text">{progressText(b)}</span>
-          <span className="text-muted-foreground">{b.progress.running} running, {b.progress.queued} queued, {b.progress.failed} failed{b.progress.blocked ? `, ${b.progress.blocked} blocked` : ""}{b.progress.skipped ? `, ${b.progress.skipped} skipped` : ""}</span>
+          <span className="text-muted-foreground">{b.progress.running} running, {b.progress.queued} queued, {b.progress.failed} failed{b.progress.blocked ? `, ${b.progress.blocked} blocked` : ""}{b.progress.skipped ? `, ${b.progress.skipped} skipped` : ""}{cancelledDays > 0 ? `, ${cancelledDays} cancelled` : ""}</span>
         </div>
         <Progress value={progressPercent(b)} aria-label="Backfill progress" />
         {queuedOnly && b.pool ? <p className="text-sm text-muted-foreground" data-testid="queued-note">Queued. Waiting for pool {b.pool.name}.</p> : null}
