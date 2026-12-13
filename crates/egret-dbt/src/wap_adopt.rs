@@ -27,8 +27,8 @@ pub struct WapTarget {
 #[async_trait::async_trait]
 pub trait WapSql: Send + Sync {
     /// The engine's SQL dialect; adoption is written for Trino only.
-    async fn dialect(&self, _t: &WapTarget) -> crate::data_diff::Dialect {
-        crate::data_diff::Dialect::Trino
+    async fn dialect(&self, _t: &WapTarget) -> Result<crate::data_diff::Dialect, String> {
+        Ok(crate::data_diff::Dialect::Trino)
     }
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String>;
     /// Names of the tables in `schema` (lowercase).
@@ -106,7 +106,7 @@ pub async fn adopt(
     models: &[String],
     retry: Retry,
 ) -> Result<WapAdopted, WapError> {
-    if sql.dialect(t).await != crate::data_diff::Dialect::Trino {
+    if sql.dialect(t).await.map_err(WapError::Engine)? != crate::data_diff::Dialect::Trino {
         // Adoption moves tables between schemas with `ALTER TABLE … RENAME TO <schema>.<table>`;
         // StarRocks renames only inside one database (G0/G7 open: no safe equivalent yet).
         return Err(WapError::Unsupported(
@@ -235,12 +235,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl WapSql for Fake {
-        async fn dialect(&self, _t: &WapTarget) -> crate::data_diff::Dialect {
-            if self.starrocks {
+        async fn dialect(&self, _t: &WapTarget) -> Result<crate::data_diff::Dialect, String> {
+            Ok(if self.starrocks {
                 crate::data_diff::Dialect::StarRocks
             } else {
                 crate::data_diff::Dialect::Trino
-            }
+            })
         }
         async fn execute(&self, _t: &WapTarget, sql: &str) -> Result<(), String> {
             self.log.lock().unwrap().push(sql.to_string());

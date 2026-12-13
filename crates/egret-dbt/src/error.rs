@@ -222,6 +222,9 @@ pub enum DbtHttpError {
     WapMacroConflict,
     /// 422: the environment's catalog is not attached to the engine under that name.
     WapCatalogMismatch,
+    /// 422: the project's engine cannot publish through write-audit-publish (StarRocks cannot
+    /// rename a table into another database).
+    WapUnsupportedEngine,
     /// 409: the release schema a rollback needs was already garbage-collected.
     ReleaseDataGone,
     /// 409: the open deployment is `approved` and activates by itself at this time.
@@ -357,6 +360,7 @@ impl DbtHttpError {
             | Self::SecretNameTaken
             | Self::WapMacroConflict => StatusCode::CONFLICT,
             Self::WapCatalogMismatch
+            | Self::WapUnsupportedEngine
             | Self::GitHostUnauthorized
             | Self::BranchNotOnRemote
             | Self::BaseEqualsHead
@@ -478,6 +482,7 @@ impl DbtHttpError {
             Self::WapAdoptionRequired => codes::WAP_ADOPTION_REQUIRED,
             Self::WapMacroConflict => codes::WAP_MACRO_CONFLICT,
             Self::WapCatalogMismatch => codes::WAP_CATALOG_MISMATCH,
+            Self::WapUnsupportedEngine => codes::WAP_UNSUPPORTED_ENGINE,
             Self::ReleaseDataGone => codes::RELEASE_DATA_GONE,
             Self::FreezeWindow => codes::FREEZE_WINDOW,
             Self::SelfApproval | Self::SelfApprovalAuthor => codes::SELF_APPROVAL,
@@ -651,6 +656,10 @@ impl DbtHttpError {
             Self::WapCatalogMismatch => {
                 "the environment's catalog is not attached to the engine under that name; \
                  write-audit-publish needs the same Iceberg catalog name on every engine"
+            }
+            Self::WapUnsupportedEngine => {
+                "write-audit-publish is not available on this project's engine: it cannot rename a \
+                 table into another schema"
             }
             Self::ReleaseDataGone => {
                 "the data of this release was already removed (only the active release and the \
@@ -962,6 +971,11 @@ mod tests {
                 DbtHttpError::WapCatalogMismatch,
                 422,
                 "wap_catalog_mismatch",
+            ),
+            (
+                DbtHttpError::WapUnsupportedEngine,
+                422,
+                "wap_unsupported_engine",
             ),
             (DbtHttpError::ReleaseDataGone, 409, "release_data_gone"),
             (DbtHttpError::FreezeWindow, 423, "freeze_window"),

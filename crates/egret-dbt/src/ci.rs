@@ -1304,6 +1304,13 @@ impl CiRunner {
         };
         // The check has its own clock, inside what is left of the run's.
         let own = Instant::now() + Duration::from_secs(policy.timeout_s as u64);
+        let dialect = match sql.dialect(l.workspace_id, l.engine_database_id).await {
+            Ok(d) => d,
+            Err(e) => {
+                let o = Outcome::new("errored", e);
+                return self.set_check(l, name, &o).await;
+            }
+        };
         let input = dd::Input {
             dialect,
             workspace: l.workspace_id,

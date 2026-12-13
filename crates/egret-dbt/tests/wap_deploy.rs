@@ -866,3 +866,87 @@ async fn enabling_wap_fails_closed_when_the_engine_reports_no_attachments() {
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
     assert_eq!(b["code"], "wap_catalog_mismatch");
 }
+
+/// StarRocks cannot rename a table into another database, so write-audit-publish is refused for
+/// it where it is switched on and where a deployment would use it, adopted or not.
+#[tokio::test]
+async fn wap_is_refused_on_a_starrocks_project_at_the_switch_and_at_the_deployment() {
+    let c = setup().await;
+    // An environment already switched on and adopted (on Trino), then the project's engine is
+    // StarRocks.
+    c.attach("analytics").await;
+    let (s, e) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "qa", "deployment_type": "staging",
+            "target_catalog": "analytics", "target_schema": "mart"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env = e["id"].as_str().unwrap().to_string();
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{adopted}', 'true') WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&env).unwrap())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, r) = c
+        .call("POST", "/releases", json!({"sha": "a".repeat(40)}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    sqlx::query(
+        "UPDATE query.databases SET engine = 'starrocks' \
+         WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let (s, d) = c
+        .call(
+            "POST",
+            &format!("/environments/{env}/deployments"),
+            json!({"release_id": r["id"], "kind": "promote", "confirm_adopt": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{d}");
+    assert_eq!(d["code"], "wap_unsupported_engine");
+    let (s, e2) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "dev2", "deployment_type": "staging",
+            "target_catalog": "analytics", "target_schema": "mart2"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e2}");
+    let (s, b) = c
+        .call(
+            "PUT",
+            &format!("/environments/{}/wap", e2["id"].as_str().unwrap()),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "wap_unsupported_engine");
+    // Off is never refused.
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}

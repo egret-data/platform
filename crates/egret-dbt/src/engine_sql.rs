@@ -18,8 +18,13 @@ use std::sync::Arc;
 pub trait EngineSql: Send + Sync {
     /// The spelling of the SQL a caller builds for this project's engine (quoting, `LIMIT`).
     /// Trino unless the engine is StarRocks.
-    async fn dialect(&self, _workspace: Uuid, _database: Uuid) -> crate::data_diff::Dialect {
-        crate::data_diff::Dialect::Trino
+    /// An error when the engine cannot be told: a guess would send Trino SQL to StarRocks.
+    async fn dialect(
+        &self,
+        _workspace: Uuid,
+        _database: Uuid,
+    ) -> Result<crate::data_diff::Dialect, String> {
+        Ok(crate::data_diff::Dialect::Trino)
     }
 
     /// `DROP SCHEMA IF EXISTS "<catalog>"."<schema>" CASCADE` on the project's engine.
@@ -31,6 +36,23 @@ pub trait EngineSql: Send + Sync {
         schema: &str,
         run_as: &str,
     ) -> Result<(), String>;
+
+    /// [`select`](Self::select) that the engine itself stops after `limit` (the caller also
+    /// stops waiting then). Engines without a server-side cap ignore `limit`.
+    async fn select_within(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+        _limit: std::time::Duration,
+    ) -> Result<Selected, String> {
+        self.select(workspace, database, catalog, schema, run_as, sql, max_rows)
+            .await
+    }
 
     /// One read-only `SELECT` as the run-as account: columns, at most `max_rows` rows, and
     /// whether the engine had more.

@@ -433,7 +433,10 @@ pub async fn preview(
     {
         return Err(egret_core::Error::InvalidInput(why).into());
     }
-    let dialect = sql.dialect(ws, p.engine_database_id).await;
+    let dialect = sql.dialect(ws, p.engine_database_id).await.map_err(|e| {
+        tracing::warn!(error = %e, "dbt preview: the engine's dialect is unknown");
+        ApiError::Domain(DbtHttpError::PreviewFailed)
+    })?;
     let q = format!(
         "SELECT * FROM {} LIMIT {}",
         dialect.table(&catalog, &schema, &req.model),
@@ -441,7 +444,7 @@ pub async fn preview(
     );
     let out = run_select(
         SELECT_TIMEOUT,
-        sql.select(
+        sql.select_within(
             ws,
             p.engine_database_id,
             &catalog,
@@ -449,6 +452,7 @@ pub async fn preview(
             &run_as,
             &q,
             limit as usize,
+            SELECT_TIMEOUT,
         ),
     )
     .await?;

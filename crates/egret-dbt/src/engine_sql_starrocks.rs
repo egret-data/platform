@@ -34,6 +34,24 @@ pub(crate) fn bt(ident: &str) -> String {
     format!("`{}`", ident.replace('`', "``"))
 }
 
+/// `information_schema.tables` reports a materialized view as `VIEW` (StarRocks 4.1), so a
+/// `VIEW` named in `information_schema.materialized_views` is re-typed before it is dropped.
+pub(crate) fn mark_materialized(
+    tables: Vec<(String, String)>,
+    materialized: &std::collections::HashSet<String>,
+) -> Vec<(String, String)> {
+    tables
+        .into_iter()
+        .map(|(n, k)| {
+            if materialized.contains(&n) && !k.eq_ignore_ascii_case("BASE TABLE") {
+                (n, "MATERIALIZED VIEW".to_string())
+            } else {
+                (n, k)
+            }
+        })
+        .collect()
+}
+
 /// The statements that remove `schema` from `catalog`, given what it holds as
 /// `(table_name, table_type)` as `information_schema.tables` reports it. Names come from the
 /// engine, so each is quoted; the schema and catalog are checked by the caller.
@@ -70,6 +88,14 @@ pub(crate) fn drop_schema_statements(
 /// pinned to `tls_cert` when the connection registers one, system roots otherwise, and no
 /// verification only when the registered connection says `verify: false`.
 pub(crate) fn opts_from_profile(p: &Value) -> Result<Opts, String> {
+    opts_from_profile_with(p, std::env::var(ALLOW_INSECURE_TLS).as_deref() == Ok("1"))
+}
+
+/// Set to `1` on a demo stack whose FE has a self-signed certificate nobody pinned: the JWT is
+/// then sent to a server that was not verified. Never set it in production.
+pub const ALLOW_INSECURE_TLS: &str = "EGRET_DBT_STARROCKS_ALLOW_INSECURE_TLS";
+
+pub(crate) fn opts_from_profile_with(p: &Value, allow_insecure: bool) -> Result<Opts, String> {
     let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("");
     let (host, user, token) = (s("host"), s("user"), s("token"));
     let port = p.get("port").and_then(Value::as_u64).unwrap_or(0);
@@ -84,6 +110,14 @@ pub(crate) fn opts_from_profile(p: &Value) -> Result<Opts, String> {
             .with_danger_skip_domain_validation(true);
     }
     if p.get("verify").and_then(Value::as_bool) == Some(false) {
+        // The JWT is the password: it is never handed to a server that was not verified, unless
+        // the operator said so for a demo.
+        if !allow_insecure {
+            return Err(format!(
+                "the StarRocks connection says verify: false; pin its certificate, or set {ALLOW_INSECURE_TLS}=1 on a demo stack"
+            ));
+        }
+        tracing::warn!("sending a StarRocks JWT to a server whose certificate is not verified");
         ssl = ssl.with_danger_accept_invalid_certs(true);
     }
     Ok(OptsBuilder::default()
@@ -198,6 +232,7 @@ impl StarRocksEngineSql {
         run_as: &str,
         statements: Vec<String>,
         max_rows: usize,
+        limit: Duration,
     ) -> Result<Selected, String> {
         let (opts, ident) = self.identity(t, catalog, run_as).await?;
         let token = ident.token.clone();
@@ -205,11 +240,11 @@ impl StarRocksEngineSql {
             let mut conn = mysql_async::Conn::new(opts)
                 .await
                 .map_err(|e| format!("engine unreachable: {}", short(&e.to_string(), &token)))?;
-            let r = Self::in_session(&mut conn, catalog, statements, max_rows, &token).await;
+            let r = Self::in_session(&mut conn, catalog, statements, max_rows, limit, &token).await;
             let _ = conn.disconnect().await;
             r
         };
-        tokio::time::timeout(self.limit, work)
+        tokio::time::timeout(limit, work)
             .await
             .map_err(|_| "the engine did not finish the statement in time".to_string())?
     }
@@ -219,10 +254,15 @@ impl StarRocksEngineSql {
         catalog: &str,
         statements: Vec<String>,
         max_rows: usize,
+        limit: Duration,
         token: &str,
     ) -> Result<Selected, String> {
         let fail = |e: mysql_async::Error| short(&e.to_string(), token);
         conn.query_drop(format!("SET CATALOG {}", bt(catalog)))
+            .await
+            .map_err(fail)?;
+        // The server ends a statement at the same time the caller stops waiting for it.
+        conn.query_drop(format!("SET query_timeout = {}", limit.as_secs().max(1)))
             .await
             .map_err(fail)?;
         let mut last = Selected::default();
@@ -273,7 +313,7 @@ impl StarRocksEngineSql {
              WHERE table_schema = '{schema}'"
         );
         let held = self
-            .run(t, catalog, run_as, vec![list], 100_000)
+            .run(t, catalog, run_as, vec![list], 100_000, self.limit)
             .await?
             .rows;
         let tables: Vec<(String, String)> = held
@@ -285,12 +325,35 @@ impl StarRocksEngineSql {
                 ))
             })
             .collect();
+        // An external catalog has no such view of its own: no list is no materialized view.
+        let mvs = self
+            .run(
+                t,
+                catalog,
+                run_as,
+                vec![format!(
+                    "SELECT table_name FROM information_schema.materialized_views \
+                     WHERE table_schema = '{schema}'"
+                )],
+                100_000,
+                self.limit,
+            )
+            .await
+            .map(|r| {
+                r.rows
+                    .iter()
+                    .filter_map(|x| x.first().and_then(Value::as_str).map(str::to_string))
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .unwrap_or_default();
+        let tables = mark_materialized(tables, &mvs);
         self.run(
             t,
             catalog,
             run_as,
             drop_schema_statements(catalog, schema, &tables),
             0,
+            self.limit,
         )
         .await
         .map(|_| ())
@@ -299,8 +362,8 @@ impl StarRocksEngineSql {
 
 #[async_trait::async_trait]
 impl EngineSql for StarRocksEngineSql {
-    async fn dialect(&self, _w: Uuid, _d: Uuid) -> Dialect {
-        Dialect::StarRocks
+    async fn dialect(&self, _w: Uuid, _d: Uuid) -> Result<Dialect, String> {
+        Ok(Dialect::StarRocks)
     }
 
     async fn drop_schema(
@@ -328,6 +391,23 @@ impl EngineSql for StarRocksEngineSql {
         sql: &str,
         max_rows: usize,
     ) -> Result<Selected, String> {
+        self.select_within(
+            workspace, database, catalog, schema, run_as, sql, max_rows, self.limit,
+        )
+        .await
+    }
+
+    async fn select_within(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+        limit: Duration,
+    ) -> Result<Selected, String> {
         if !is_ci_schema_name(schema) || !plain(catalog) {
             return Err("refusing to read a schema egret did not name".into());
         }
@@ -341,6 +421,7 @@ impl EngineSql for StarRocksEngineSql {
             run_as,
             vec![sql.to_string()],
             max_rows,
+            limit.min(self.limit),
         )
         .await
     }
@@ -348,8 +429,8 @@ impl EngineSql for StarRocksEngineSql {
 
 #[async_trait::async_trait]
 impl WapSql for StarRocksEngineSql {
-    async fn dialect(&self, _t: &WapTarget) -> Dialect {
-        Dialect::StarRocks
+    async fn dialect(&self, _t: &WapTarget) -> Result<Dialect, String> {
+        Ok(Dialect::StarRocks)
     }
 
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
@@ -362,6 +443,7 @@ impl WapSql for StarRocksEngineSql {
             &t.run_as,
             vec![sql.to_string()],
             0,
+            self.limit,
         )
         .await
         .map(|_| ())
@@ -381,6 +463,7 @@ impl WapSql for StarRocksEngineSql {
                 &t.run_as,
                 vec![sql],
                 10_000,
+                self.limit,
             )
             .await?;
         Ok(r.rows
@@ -424,10 +507,35 @@ impl AdaptiveEngineSql {
 
 #[async_trait::async_trait]
 impl EngineSql for AdaptiveEngineSql {
-    async fn dialect(&self, w: Uuid, d: Uuid) -> Dialect {
-        match self.adapter(w, d).await {
-            Ok(Adapter::StarRocks) => Dialect::StarRocks,
-            _ => Dialect::Trino,
+    async fn dialect(&self, w: Uuid, d: Uuid) -> Result<Dialect, String> {
+        Ok(match self.adapter(w, d).await? {
+            Adapter::StarRocks => Dialect::StarRocks,
+            Adapter::Trino => Dialect::Trino,
+        })
+    }
+
+    async fn select_within(
+        &self,
+        w: Uuid,
+        d: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+        limit: Duration,
+    ) -> Result<Selected, String> {
+        match self.adapter(w, d).await? {
+            Adapter::StarRocks => {
+                self.starrocks
+                    .select_within(w, d, catalog, schema, run_as, sql, max_rows, limit)
+                    .await
+            }
+            Adapter::Trino => {
+                self.trino
+                    .select(w, d, catalog, schema, run_as, sql, max_rows)
+                    .await
+            }
         }
     }
 
@@ -476,7 +584,7 @@ impl EngineSql for AdaptiveEngineSql {
 
 #[async_trait::async_trait]
 impl WapSql for AdaptiveEngineSql {
-    async fn dialect(&self, t: &WapTarget) -> Dialect {
+    async fn dialect(&self, t: &WapTarget) -> Result<Dialect, String> {
         EngineSql::dialect(self, t.workspace, t.database).await
     }
 
@@ -574,8 +682,34 @@ mod tests {
         assert_eq!(o.ssl_opts().unwrap().root_certs().len(), 1);
         assert!(!o.ssl_opts().unwrap().accept_invalid_certs());
         p["verify"] = json!(false);
-        let o = opts_from_profile(&p).unwrap();
+        let o = opts_from_profile_with(&p, true).unwrap();
         assert!(o.ssl_opts().unwrap().accept_invalid_certs());
+    }
+
+    #[test]
+    fn verify_false_is_refused_unless_the_demo_flag_is_set() {
+        let mut p = profile();
+        p["verify"] = json!(false);
+        let e = opts_from_profile_with(&p, false).unwrap_err();
+        assert!(e.contains(ALLOW_INSECURE_TLS), "{e}");
+        assert!(!e.contains("JWT.TOKEN.X"));
+    }
+
+    #[test]
+    fn a_view_the_engine_lists_as_materialized_is_dropped_as_one() {
+        let held = vec![
+            ("v".to_string(), "VIEW".to_string()),
+            ("mv".to_string(), "VIEW".to_string()),
+            ("t".to_string(), "BASE TABLE".to_string()),
+        ];
+        let mvs: std::collections::HashSet<String> = ["mv".to_string()].into();
+        let got = drop_schema_statements("lake", "ci_ab12cd34_7", &mark_materialized(held, &mvs));
+        assert_eq!(got[0], "DROP VIEW IF EXISTS `lake`.`ci_ab12cd34_7`.`v`");
+        assert_eq!(
+            got[1],
+            "DROP MATERIALIZED VIEW IF EXISTS `lake`.`ci_ab12cd34_7`.`mv`"
+        );
+        assert_eq!(got[2], "DROP TABLE IF EXISTS `lake`.`ci_ab12cd34_7`.`t`");
     }
 
     #[test]
@@ -635,6 +769,62 @@ mod tests {
         );
     }
 
+    const LIVE_LIMIT: Duration = Duration::from_secs(30);
+
+    fn live_opts() -> Opts {
+        let addr = std::env::var("EGRET_TEST_STARROCKS").expect("EGRET_TEST_STARROCKS");
+        let (h, p) = addr.split_once(':').unwrap();
+        OptsBuilder::default()
+            .ip_or_hostname(h.to_string())
+            .tcp_port(p.parse().unwrap())
+            .user(Some("root".to_string()))
+            .prefer_socket(false)
+            .max_allowed_packet(Some(1 << 24))
+            .wait_timeout(Some(600))
+            .into()
+    }
+
+    /// The server ends a statement at `query_timeout`, and a capped read of a huge result closes
+    /// without draining it.
+    #[tokio::test]
+    #[ignore = "needs a StarRocks container (EGRET_TEST_STARROCKS=host:port)"]
+    async fn starrocks_live_a_slow_statement_is_ended_by_the_server_and_a_capped_read_does_not_hang(
+    ) {
+        let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
+        let t = std::time::Instant::now();
+        let e = StarRocksEngineSql::in_session(
+            &mut c,
+            INTERNAL_CATALOG,
+            vec!["SELECT sleep(30)".to_string()],
+            1,
+            Duration::from_secs(2),
+            "",
+        )
+        .await
+        .unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(15), "{e}");
+        let id: Vec<(u64, String)> = c
+            .query("SELECT @@query_timeout, 'x'")
+            .await
+            .unwrap_or_default();
+        assert!(id.is_empty() || id[0].0 == 2, "{id:?}");
+        let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
+        let t = std::time::Instant::now();
+        let r = StarRocksEngineSql::in_session(
+            &mut c,
+            INTERNAL_CATALOG,
+            vec!["SELECT * FROM TABLE(generate_series(1, 20000000))".to_string()],
+            2,
+            LIVE_LIMIT,
+            "",
+        )
+        .await
+        .unwrap();
+        assert_eq!((r.rows.len(), r.truncated), (2, true));
+        let _ = c.disconnect().await;
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    }
+
     /// Against a real StarRocks (root, plain MySQL: the JWT login itself is covered by the G7a
     /// spike). `docker run -p 127.0.0.1:19030:9030 starrocks/allin1-ubuntu:4.1.6`, then
     /// `EGRET_TEST_STARROCKS=127.0.0.1:19030 cargo test -p egret-dbt --lib -- --ignored starrocks_live`.
@@ -662,6 +852,11 @@ mod tests {
             ),
             format!("INSERT INTO `{schema}`.`orders` VALUES (1, 1.50, 'a'), (2, 2.25, NULL), (3, 3.00, 'c')"),
             format!("CREATE VIEW `{schema}`.`v_orders` AS SELECT * FROM `{schema}`.`orders`"),
+            format!(
+                "CREATE MATERIALIZED VIEW `{schema}`.`mv_orders` DISTRIBUTED BY HASH(id) BUCKETS 1 \
+                 REFRESH ASYNC PROPERTIES('replication_num'='1') \
+                 AS SELECT id, amount FROM `{schema}`.`orders`"
+            ),
         ] {
             c.query_drop(q).await.unwrap();
         }
@@ -669,19 +864,26 @@ mod tests {
             "SELECT * FROM {} ORDER BY id LIMIT 4",
             Dialect::StarRocks.table(INTERNAL_CATALOG, schema, "orders")
         );
-        let all =
-            StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, vec![sel.clone()], 10, "")
-                .await
-                .unwrap();
+        let all = StarRocksEngineSql::in_session(
+            &mut c,
+            INTERNAL_CATALOG,
+            vec![sel.clone()],
+            10,
+            LIVE_LIMIT,
+            "",
+        )
+        .await
+        .unwrap();
         assert_eq!(all.rows.len(), 3);
         assert!(!all.truncated);
         assert_eq!(all.columns[0], ("id".to_string(), "longlong".to_string()));
         assert_eq!(all.rows[0][0], json!(1));
         assert_eq!(all.rows[0][1], json!("1.50"));
         assert_eq!(all.rows[1][2], Value::Null);
-        let capped = StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, vec![sel], 2, "")
-            .await
-            .unwrap();
+        let capped =
+            StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, vec![sel], 2, LIVE_LIMIT, "")
+                .await
+                .unwrap();
         assert_eq!((capped.rows.len(), capped.truncated), (2, true));
         // Empty it by kind, then drop.
         let held = StarRocksEngineSql::in_session(
@@ -692,16 +894,36 @@ mod tests {
                  WHERE table_schema = '{schema}'"
             )],
             1000,
+            LIVE_LIMIT,
             "",
         )
         .await
         .unwrap();
+        let mvs: std::collections::HashSet<String> = StarRocksEngineSql::in_session(
+            &mut c,
+            INTERNAL_CATALOG,
+            vec![format!(
+                "SELECT table_name FROM information_schema.materialized_views \
+                 WHERE table_schema = '{schema}'"
+            )],
+            1000,
+            LIVE_LIMIT,
+            "",
+        )
+        .await
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r[0].as_str().unwrap().to_string())
+        .collect();
+        assert_eq!(mvs, ["mv_orders".to_string()].into(), "{mvs:?}");
         let tables: Vec<(String, String)> = held
             .rows
             .iter()
             .map(|r| (r[0].as_str().unwrap().into(), r[1].as_str().unwrap().into()))
             .collect();
-        assert_eq!(tables.len(), 2, "{tables:?}");
+        assert_eq!(tables.len(), 3, "{tables:?}");
+        let tables = mark_materialized(tables, &mvs);
         let stmts = drop_schema_statements(INTERNAL_CATALOG, schema, &tables);
         let mut c = mysql_async::Conn::new(
             OptsBuilder::default()
@@ -714,7 +936,7 @@ mod tests {
         )
         .await
         .unwrap();
-        StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, stmts, 0, "")
+        StarRocksEngineSql::in_session(&mut c, INTERNAL_CATALOG, stmts, 0, LIVE_LIMIT, "")
             .await
             .unwrap();
         let left: Vec<String> = c

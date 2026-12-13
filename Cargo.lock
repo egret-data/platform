@@ -3529,6 +3529,7 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "metrics",
+ "mysql_async",
  "rand 0.8.7",
  "rcgen",
  "reqwest 0.12.28",
