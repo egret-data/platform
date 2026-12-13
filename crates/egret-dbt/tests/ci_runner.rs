@@ -599,7 +599,20 @@ async fn no_build_runs_when_the_fence_fails() {
         states(&ch),
         ["passed", "passed", "passed", "errored", "skipped", "skipped"]
     );
-    assert!(ch[3].2.as_deref().unwrap().contains("could not be fenced"));
+    // F-04: a named code, what happened and a fix, in one line; the guard's own words stay in
+    // the log.
+    let msg = ch[3].2.as_deref().unwrap();
+    assert!(msg.starts_with("ci_schema_not_fenced: "), "{msg}");
+    assert!(msg.contains("could not be fenced"), "{msg}");
+    assert!(msg.contains("(ranger is down)"), "{msg}");
+    assert!(msg.contains("Fix: "), "{msg}");
+    let run_error: Option<String> =
+        sqlx::query_scalar("SELECT error FROM dbt.ci_runs WHERE id = $1")
+            .bind(r.run)
+            .fetch_one(&r.c.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(run_error.as_deref(), Some(msg));
     assert_eq!(r.guard.released.lock().unwrap().len(), 0);
 }
 

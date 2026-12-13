@@ -224,6 +224,10 @@ fn project_router() -> Router<DbtState> {
             post(preview),
         )
         .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/build-upstream",
+            post(build_upstream),
+        )
+        .route(
             "/ws/{workspace}/dbt/projects/{id}/session/compile",
             post(compile),
         )
@@ -1196,7 +1200,7 @@ async fn git_prune(
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "Invalid request", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
-        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 409, description = "`upstream_not_built`: the engine reports a relation or schema that does not exist, and `details.missing` lists the upstream models to build (`details.build_select` is the selector; `POST …/session/build-upstream` builds them). `session_not_ready`: the pod is starting or the personal schema is being provisioned. `session_busy`: another command is running", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)", body = ErrorBody),
     ),
@@ -1210,6 +1214,42 @@ async fn preview(
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
     let Json(req) = body.map_err(body_error)?;
     Ok(Json(runs::preview(&st, &ctx, id, req).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/build-upstream",
+    summary = "Build the upstream models a preview needs",
+    description = "Starts `dbt build --select +a +b` in the caller's personal schema for the models a preview listed in `upstream_not_built` (`details.missing`). Each name is checked; the answer is the invocation, to follow like any other (`GET …/session/invocations/{inv}`). When it succeeds, preview again.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtBuildUpstreamRequest,
+    responses(
+        (status = 202, description = "OK", body = DbtInvocationDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid request: no models, more than 50, or a name that is not a model name", body = ErrorBody),
+        (status = 404, description = "Project or session not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned. `session_busy`: another command is running", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
+    ),
+)]
+async fn build_upstream(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtBuildUpstreamRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtInvocationDto>)> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    let Json(req) = body.map_err(body_error)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(runs::build_upstream(&st, &ctx, id, req).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -1590,6 +1630,7 @@ async fn format(
         git_revert,
         git_prune,
         preview,
+        build_upstream,
         compile,
         start_invocation,
         list_invocations,
@@ -1634,6 +1675,7 @@ async fn format(
         DbtGitRevertRequest,
         DbtGitActionResponse,
         DbtPreviewRequest,
+        DbtBuildUpstreamRequest,
         DbtPreviewResponse,
         DbtCompileRequest,
         DbtCompileResponse,

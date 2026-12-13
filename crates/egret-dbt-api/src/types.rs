@@ -377,6 +377,13 @@ pub struct DbtPreviewResponse {
     pub elapsed_ms: u64,
 }
 
+/// The models a preview said are not built (`upstream_not_built`, `details.missing`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBuildUpstreamRequest {
+    /// Names of models, seeds or snapshots, 1 to 50. Each is built with everything above it.
+    pub models: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCompileRequest {
     pub sql: Option<String>,

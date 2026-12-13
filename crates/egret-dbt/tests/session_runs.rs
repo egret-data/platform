@@ -452,6 +452,112 @@ async fn a_failing_preview_surfaces_the_pod_message() {
     assert!(v["error"].as_str().unwrap().contains("Compilation Error"));
 }
 
+/// F-06: the first Preview on a model whose upstream is not built answers a named code with the
+/// models to build, and `build-upstream` builds exactly those in the caller's own session.
+#[tokio::test]
+async fn a_preview_with_unbuilt_upstream_names_the_models_and_build_upstream_builds_them() {
+    let (r, pod) = ready_rig().await;
+    pod.reply(
+        "POST /preview",
+        409,
+        json!({"error": "upstream models are not built in your personal schema: stg_orders",
+               "code": "upstream_not_built", "missing": ["stg_orders", "raw_orders"]}),
+    );
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/preview",
+            &json!({"path": "models/orders.sql"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upstream_not_built");
+    assert_eq!(v["details"]["missing"], json!(["stg_orders", "raw_orders"]));
+    assert_eq!(v["details"]["build_select"], "+stg_orders +raw_orders");
+    assert!(
+        v["error"].as_str().unwrap().contains("Build upstream"),
+        "{v}"
+    );
+
+    pod.reply(
+        "POST /invocations",
+        200,
+        json!({"status": "running", "git_sha": "abc123", "lines": [], "last_seq": 0}),
+    );
+    let body = json!({"models": ["stg_orders", "raw_orders"]});
+    let (s, v) = r
+        .pcall(&r.dev, "POST", "/build-upstream", &body.to_string())
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(
+        v["argv"],
+        json!(["build", "--select", "+stg_orders +raw_orders"])
+    );
+    let sent = &pod.calls("POST", "/invocations")[0].body;
+    assert_eq!(sent["command"], "build");
+    assert_eq!(sent["select"], "+stg_orders +raw_orders");
+    let audit = format!("{:?}", r.fx.drain_audit().await);
+    assert!(audit.contains("dbt.build_upstream"), "{audit}");
+}
+
+/// A pod that claims `upstream_not_built` with a name that is not a model name is not passed on
+/// as a selector: the caller gets the generic conflict.
+#[tokio::test]
+async fn an_unsafe_name_from_the_pod_is_dropped() {
+    let (r, pod) = ready_rig().await;
+    pod.reply(
+        "POST /preview",
+        409,
+        json!({"error": "x", "code": "upstream_not_built", "missing": ["--vars", "a b"]}),
+    );
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/preview",
+            &json!({"sql": "select 1"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_ne!(v["code"], "upstream_not_built");
+}
+
+#[tokio::test]
+async fn build_upstream_validates_names_before_the_pod_and_needs_dbt_develop() {
+    let (r, pod) = ready_rig().await;
+    let too_many: Vec<String> = (0..51).map(|i| format!("m{i}")).collect();
+    for models in [
+        json!([]),
+        json!(["--vars"]),
+        json!(["a b"]),
+        json!(["a;b"]),
+        json!(["+a"]),
+        json!(too_many),
+    ] {
+        let (s, v) = r
+            .pcall(
+                &r.dev,
+                "POST",
+                "/build-upstream",
+                &json!({"models": models}).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{models} {v}");
+    }
+    assert!(pod.calls("POST", "/invocations").is_empty());
+    let viewer = r.fx.member("ws_viewer").await;
+    let (s, _) = r
+        .pcall(
+            &viewer,
+            "POST",
+            "/build-upstream",
+            &json!({"models": ["a"]}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn manifest_routes_forward_the_selection() {
     let (r, pod) = ready_rig().await;

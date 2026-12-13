@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
+use egret_dbt_api::ci_codes as codes;
 use egret_dbt_api::{DbtCiBaseline, DbtPlanDto};
 use egret_metastore::Db;
 use serde_json::{json, Value};
@@ -725,7 +726,12 @@ impl CiRunner {
                 .await;
         }
         if l.env_id.is_none() || l.run_as.is_none() {
-            let msg = "the project has no environment to run CI in".to_string();
+            let msg = coded(
+                codes::CI_ENVIRONMENT_MISSING,
+                "the project has no environment to run CI in",
+                "create an environment for the project and pick it as the CI environment in the \
+                 project's CI settings, then Rerun CI",
+            );
             self.skip_rest(l, 0, "errored", &msg).await;
             return ("errored", Some(msg));
         }
@@ -736,13 +742,14 @@ impl CiRunner {
             Ok(s) => s,
             Err(e) => {
                 self.exec.abandon(&plan).await;
-                let msg = e
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(300)
-                    .collect::<String>();
+                let msg = coded(
+                    codes::CI_SESSION_START_FAILED,
+                    &format!(
+                        "the CI session could not be started ({})",
+                        first_line(&e).chars().take(300).collect::<String>()
+                    ),
+                    "check that dbt Studio's launcher is running and has capacity, then Rerun CI",
+                );
                 self.skip_rest(l, 0, "errored", &msg).await;
                 return ("errored", Some(msg));
             }
@@ -882,8 +889,9 @@ impl CiRunner {
                 return ("cancelled", None);
             }
             (StepEnd::TimedOut, _) => {
-                self.skip_rest(l, 0, "errored", "the run timed out").await;
-                return ("errored", Some("the run timed out".into()));
+                let msg = timed_out();
+                self.skip_rest(l, 0, "errored", &msg).await;
+                return ("errored", Some(msg));
             }
             (e, _) => {
                 let why = match e {
@@ -1025,10 +1033,7 @@ impl CiRunner {
             run_as: plan.run_as_principal.clone(),
         };
         if let Err(e) = self.guard.protect(&req).await {
-            let msg = format!(
-                "the CI schema could not be fenced: {}",
-                e.lines().next().unwrap_or("")
-            );
+            let msg = explain_fence_failure(&e, &plan.target_catalog);
             tracing::warn!(run = %l.id, error = %e, "ci: protect failed, no build runs");
             self.emit(
                 l,
@@ -1059,7 +1064,15 @@ impl CiRunner {
             Some((_, m)) => match self.exec.put_state(pod, m).await {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    let msg = e.lines().next().unwrap_or("").to_string();
+                    let msg = coded(
+                        codes::CI_BASELINE_UNAVAILABLE,
+                        &format!(
+                            "the baseline release's state could not be staged into the CI \
+                             session ({})",
+                            first_line(&e)
+                        ),
+                        "check that the defer environment still has its release, then Rerun CI",
+                    );
                     self.set_check(l, "slim-build", &Outcome::new("errored", msg.clone()))
                         .await;
                     self.set_check(
@@ -1188,7 +1201,15 @@ impl CiRunner {
             return self.set_check(l, name, &o).await;
         };
         let Some(sql) = self.engine_sql.clone() else {
-            let o = Outcome::new("errored", "the engine cannot be read from CI");
+            let o = Outcome::new(
+                "errored",
+                coded(
+                    codes::CI_ENGINE_UNREADABLE,
+                    "the engine cannot be read from CI, so the data diff cannot run",
+                    "turn the data diff off in egret.yml (checks.data_diff.enabled: false) and \
+                     ask an administrator to check that this server can query the engine",
+                ),
+            );
             return self.set_check(l, name, &o).await;
         };
         let rr: Option<Vec<u8>> = sqlx::query_scalar(
@@ -1216,7 +1237,15 @@ impl CiRunner {
             serde_json::from_slice::<Value>(head),
             serde_json::from_slice::<Value>(base_m),
         ) else {
-            let o = Outcome::new("errored", "a manifest could not be read");
+            let o = Outcome::new(
+                "errored",
+                coded(
+                    codes::CI_MANIFEST_UNREADABLE,
+                    "the head or baseline manifest could not be parsed",
+                    "Rerun CI; if it repeats, the baseline release's manifest is damaged, so \
+                     redeploy the baseline",
+                ),
+            );
             return self.set_check(l, name, &o).await;
         };
         if built.iter().all(|b| !b.starts_with("model.")) {
@@ -1272,7 +1301,7 @@ impl CiRunner {
                 w.lines().next().unwrap_or("dbt failed").to_string(),
             )
             .with_log(log),
-            StepEnd::TimedOut => Outcome::new("errored", "the run timed out").with_log(log),
+            StepEnd::TimedOut => Outcome::new("errored", timed_out()).with_log(log),
             StepEnd::Cancelled => Outcome::new("cancelled", "cancelled").with_log(log),
         }
     }
@@ -1285,6 +1314,78 @@ impl CiRunner {
             .await
             .ok()
             .flatten()
+    }
+}
+
+/// `<code>: <what happened>. Fix: <what to do>`: one line, the shape every CI error text takes.
+fn coded(code: &str, what: &str, fix: &str) -> String {
+    format!("{code}: {what}. Fix: {fix}")
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("")
+}
+
+fn timed_out() -> String {
+    coded(
+        codes::CI_TIMED_OUT,
+        "the run did not finish within the CI time limit of 30 minutes",
+        "split the change into smaller ones or narrow what it rebuilds, then Rerun CI",
+    )
+}
+
+/// The text of a CI schema fence failure: a stable code, what happened and the way out. The
+/// guard's own wording (`ci_guard`) is matched, not shown: it is written for operators' logs.
+fn explain_fence_failure(e: &str, catalog: &str) -> String {
+    let line = first_line(e);
+    let low = line.to_lowercase();
+    if e.starts_with(crate::ci_guard::GRANT_NOT_EFFECTIVE) {
+        coded(
+            codes::GRANT_NOT_EFFECTIVE,
+            "the CI schema could not be fenced yet: the engine has not loaded its access policy in time, so the build did not start",
+            "Rerun CI; if it repeats, check that the engine's Ranger plugin is running and reaching egret",
+        )
+    } else if low.contains("is not attached to the engine") {
+        coded(
+            codes::CI_CATALOG_NOT_ATTACHED,
+            &format!(
+                "the CI schema could not be fenced because catalog `{catalog}` is not attached to \
+                 the CI engine"
+            ),
+            &format!(
+                "attach `{catalog}` to the engine (in the engine's catalog settings), or set the \
+                 CI environment's target catalog to a catalog that is attached, then Rerun CI"
+            ),
+        )
+    } else if low.contains("run-as account does not exist") {
+        coded(
+            codes::CI_RUN_AS_MISSING,
+            "the CI schema could not be fenced because the CI environment's service account does not exist on the engine",
+            "open the CI environment and save it again so egret provisions its service account, then Rerun CI",
+        )
+    } else if low.contains("belongs to another workspace") {
+        coded(
+            codes::CI_ENGINE_WRONG_WORKSPACE,
+            "the CI schema could not be fenced because the engine belongs to another workspace",
+            "point the project at a database of this workspace",
+        )
+    } else if low.contains("ranger-enforced")
+        || low.contains("access-control profile")
+        || low.contains("external engine")
+        || low.contains("access control is")
+    {
+        coded(
+            codes::CI_ENGINE_NOT_FENCEABLE,
+            "the CI schema could not be fenced because this engine cannot enforce a deny on it \
+             (CI needs an engine whose access control is Ranger, and every engine sharing the catalog must be Ranger too)",
+            "run CI on a Ranger-enforced engine (give the engine an access-control profile), or detach the catalog from engines that are not",
+        )
+    } else {
+        coded(
+            codes::CI_SCHEMA_NOT_FENCED,
+            &format!("the CI schema could not be fenced ({line})"),
+            "Rerun CI; if it repeats, ask an administrator to check the engine's access-control service and the egret logs",
+        )
     }
 }
 
@@ -1332,5 +1433,69 @@ mod mask_tests {
         assert_eq!(mask_secret("nothing here", &forms), "nothing here");
         assert!(secret_forms("short").is_empty());
         assert!(secret_forms("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fence_text_tests {
+    use super::{explain_fence_failure, timed_out};
+
+    /// Every guard failure maps to a named code, says what happened and ends with a fix, in one
+    /// line; the guard's own wording never reaches a person on its own.
+    #[test]
+    fn each_fence_failure_has_a_code_and_a_fix() {
+        let cases = [
+            (
+                "catalog memory is not attached to the engine",
+                "ci_catalog_not_attached",
+                "attach `memory`",
+            ),
+            (
+                "the CI environment's run-as account does not exist",
+                "ci_run_as_missing",
+                "save it again",
+            ),
+            (
+                "CI schemas need a Ranger-enforced engine (this one uses opa)",
+                "ci_engine_not_fenceable",
+                "Ranger-enforced engine",
+            ),
+            (
+                "the engine has no access-control profile",
+                "ci_engine_not_fenceable",
+                "Ranger",
+            ),
+            (
+                "this database is on an external engine, which the CI/WAP schema guard does not support yet",
+                "ci_engine_not_fenceable",
+                "Ranger",
+            ),
+            (
+                "the engine belongs to another workspace",
+                "ci_engine_wrong_workspace",
+                "database of this workspace",
+            ),
+            (
+                "grant_not_effective: the CI schema's access policy was written but the engine has not loaded it yet",
+                "grant_not_effective",
+                "Rerun CI",
+            ),
+            ("database error", "ci_schema_not_fenced", "(database error)"),
+        ];
+        for (raw, code, needle) in cases {
+            let m = explain_fence_failure(raw, "memory");
+            assert!(m.starts_with(&format!("{code}: ")), "{raw} -> {m}");
+            assert!(m.contains("could not be fenced"), "{m}");
+            assert!(m.contains("Fix: "), "{m}");
+            assert!(m.contains(needle), "{raw} -> {m}");
+            assert_eq!(m.lines().count(), 1, "{m}");
+        }
+    }
+
+    #[test]
+    fn a_timeout_names_its_code_and_limit() {
+        let m = timed_out();
+        assert!(m.starts_with("ci_timed_out: "), "{m}");
+        assert!(m.contains("30 minutes") && m.contains("Fix: "), "{m}");
     }
 }

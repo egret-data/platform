@@ -42,6 +42,9 @@ pub enum DbtHttpError {
     PreviewTimeout,
     /// 409: the engine refused or failed the preview read.
     PreviewFailed,
+    /// 409: a Studio preview needs upstream models that are not built in the personal schema;
+    /// the names are in `details.missing`.
+    UpstreamNotBuilt(Vec<String>),
     /// 409: the defer environment has no release.
     NoBaselineRelease,
     /// 501: the route is declared but its handler has not landed.
@@ -334,6 +337,7 @@ impl DbtHttpError {
             | Self::CiInProgress
             | Self::CiNotReady
             | Self::PreviewFailed
+            | Self::UpstreamNotBuilt(_)
             | Self::NoBaselineRelease
             | Self::SessionNotReady
             | Self::SessionBusy
@@ -451,6 +455,7 @@ impl DbtHttpError {
             Self::PreviewForbidden => codes::PREVIEW_FORBIDDEN,
             Self::PreviewTimeout => codes::PREVIEW_TIMEOUT,
             Self::PreviewFailed => codes::PREVIEW_FAILED,
+            Self::UpstreamNotBuilt(_) => codes::UPSTREAM_NOT_BUILT,
             Self::NoBaselineRelease => codes::NO_BASELINE_RELEASE,
             Self::SessionNotReady => codes::SESSION_NOT_READY,
             Self::SessionTlsFailed => codes::SESSION_TLS_FAILED,
@@ -491,6 +496,11 @@ impl DbtHttpError {
     pub fn message(&self) -> String {
         match self {
             Self::YamlSyntax(m) | Self::SelectorInvalid(m) => m.clone(),
+            Self::UpstreamNotBuilt(m) => format!(
+                "upstream models are not built in your personal schema: {}. Build them first \
+                 (Build upstream), or defer the session to an environment",
+                m.join(", ")
+            ),
             Self::DeployWaiting(at) => format!(
                 "A deployment to this environment is approved and activates at {}; \
                  cancel it before deploying another release",
@@ -603,6 +613,7 @@ impl DbtHttpError {
             }
             Self::PreviewTimeout => "the engine did not answer the preview in time",
             Self::PreviewFailed => "the engine could not read the model's preview",
+            Self::UpstreamNotBuilt(_) => unreachable!("see message()"),
             Self::NoBaselineRelease => "the defer environment has no release yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::SessionTlsFailed => {
@@ -665,6 +676,28 @@ impl DbtHttpError {
     }
 }
 
+impl DbtHttpError {
+    /// Facts a client needs to act on the code (`ErrorBody.details`).
+    fn details(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::UpstreamNotBuilt(m) => Some(serde_json::json!({
+                "missing": m,
+                "build_select": build_select(m),
+            })),
+            _ => None,
+        }
+    }
+}
+
+/// The selector that builds each model and everything above it: `+a +b`.
+pub fn build_select(models: &[String]) -> String {
+    models
+        .iter()
+        .map(|m| format!("+{m}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl IntoResponse for DbtHttpError {
     fn into_response(self) -> Response {
         (
@@ -672,7 +705,7 @@ impl IntoResponse for DbtHttpError {
             Json(ErrorBody {
                 error: self.message(),
                 code: self.body_code().map(str::to_string),
-                details: None,
+                details: self.details(),
             }),
         )
             .into_response()
@@ -865,6 +898,11 @@ mod tests {
             (DbtHttpError::PreviewForbidden, 403, "preview_forbidden"),
             (DbtHttpError::PreviewTimeout, 504, "preview_timeout"),
             (DbtHttpError::PreviewFailed, 409, "preview_failed"),
+            (
+                DbtHttpError::UpstreamNotBuilt(vec!["stg".into()]),
+                409,
+                "upstream_not_built",
+            ),
             (DbtHttpError::NoBaselineRelease, 409, "no_baseline_release"),
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
             (DbtHttpError::SessionTlsFailed, 503, "session_tls_failed"),

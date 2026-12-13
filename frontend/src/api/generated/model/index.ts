@@ -267,6 +267,7 @@ export * from './dbtBackfillProgress';
 export * from './dbtBackfillRange';
 export * from './dbtBackfillStatus';
 export * from './dbtBreaking';
+export * from './dbtBuildUpstreamRequest';
 export * from './dbtCancelBackfillRequest';
 export * from './dbtCatalogColumn';
 export * from './dbtCatalogItem';

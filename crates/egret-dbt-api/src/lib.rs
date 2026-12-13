@@ -256,4 +256,39 @@ pub mod codes {
     pub const DATA_DIFF_NOT_FOUND: &str = "data_diff_not_found";
     /// 409: the data diff is still running.
     pub const DATA_DIFF_RUNNING: &str = "data_diff_running";
+    /// 409: a Studio preview read a model whose upstream models are not built in the personal
+    /// schema; `details.missing` lists them and `details.build_select` is the selector that
+    /// builds them (`POST …/session/build-upstream` takes the same list).
+    pub const UPSTREAM_NOT_BUILT: &str = "upstream_not_built";
+}
+
+/// Codes that start the one-line `summary` of a failed or errored CI check (and the run's
+/// `error`), as `<code>: <what happened>. Fix: <what to do>`. The same convention as
+/// `grant_not_effective`; the text after the colon is for people, the code is stable.
+pub mod ci_codes {
+    /// The CI catalog is not attached to the CI engine.
+    pub const CI_CATALOG_NOT_ATTACHED: &str = "ci_catalog_not_attached";
+    /// The CI environment's run-as service account does not exist on the engine.
+    pub const CI_RUN_AS_MISSING: &str = "ci_run_as_missing";
+    /// The engine cannot fence a CI schema (no Ranger-enforced access control, external engine,
+    /// or a catalog shared with an engine that cannot confirm the deny).
+    pub const CI_ENGINE_NOT_FENCEABLE: &str = "ci_engine_not_fenceable";
+    /// The engine does not belong to the workspace of the CI environment.
+    pub const CI_ENGINE_WRONG_WORKSPACE: &str = "ci_engine_wrong_workspace";
+    /// The fence was written but the engine has not loaded it in time.
+    pub const GRANT_NOT_EFFECTIVE: &str = "grant_not_effective";
+    /// Any other failure of the fence; the build did not run.
+    pub const CI_SCHEMA_NOT_FENCED: &str = "ci_schema_not_fenced";
+    /// The project has no CI environment.
+    pub const CI_ENVIRONMENT_MISSING: &str = "ci_environment_missing";
+    /// The CI session could not be started.
+    pub const CI_SESSION_START_FAILED: &str = "ci_session_start_failed";
+    /// The baseline release's state could not be staged into the CI session.
+    pub const CI_BASELINE_UNAVAILABLE: &str = "ci_baseline_unavailable";
+    /// A step or the whole run hit its time limit.
+    pub const CI_TIMED_OUT: &str = "ci_timed_out";
+    /// The data-diff check has no engine to read from.
+    pub const CI_ENGINE_UNREADABLE: &str = "ci_engine_unreadable";
+    /// The head or baseline manifest could not be parsed.
+    pub const CI_MANIFEST_UNREADABLE: &str = "ci_manifest_unreadable";
 }
