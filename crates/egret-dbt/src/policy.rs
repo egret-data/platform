@@ -416,11 +416,14 @@ pub fn parse_policy(text: &str) -> Result<DbtProjectPolicyDoc, Vec<DbtPolicyErro
         if let Some(s) = g.status {
             d.design_gate.status = s;
         }
+        if let Some(r) = g.require.as_deref().filter(|r| *r == "approved") {
+            d.design_gate.require = r.to_string();
+        }
         match g.require.as_deref() {
-            None | Some("changed") => {}
+            None | Some("changed") | Some("approved") => {}
             Some("exists") => errs.push(err("design_gate.require: exists is not supported yet")),
             Some(o) => errs.push(err(format!(
-                "design_gate.require: `{o}` is not known (use changed)"
+                "design_gate.require: `{o}` is not known (use changed or approved)"
             ))),
         }
     }
@@ -647,6 +650,7 @@ design_gate: { enabled: true, path: "docs/d/**", status: approved }
                 "path pattern",
             ),
             ("design_gate: { require: exists }", "exists"),
+            ("design_gate: { require: nope }", "use changed or approved"),
             ("version: 2", "version 2"),
         ] {
             let e = parse_policy(y).expect_err(y);
@@ -654,6 +658,18 @@ design_gate: { enabled: true, path: "docs/d/**", status: approved }
         }
         let e = parse_policy("review: [").unwrap_err();
         assert!(e[0].line.is_some(), "a syntax error has a line: {e:?}");
+    }
+
+    #[test]
+    fn design_gate_require_accepts_changed_and_approved() {
+        for (y, want) in [
+            ("design_gate: { enabled: true }", "changed"),
+            ("design_gate: { require: changed }", "changed"),
+            ("design_gate: { require: approved }", "approved"),
+        ] {
+            let d = parse_policy(y).expect(y);
+            assert_eq!(d.design_gate.require, want, "{y}");
+        }
     }
 
     #[test]

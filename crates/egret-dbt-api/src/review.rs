@@ -157,6 +157,10 @@ pub enum DbtGateActionKind {
     Undraft,
     OpenConflicts,
     OpenDesignRecord,
+    /// No design is linked to the change request (`require: approved`).
+    LinkDesign,
+    /// The linked design is not approved; `target` is its name.
+    OpenDesign,
     OpenPolicy,
     None,
 }
@@ -494,7 +498,8 @@ pub struct DbtDesignGatePolicy {
     pub enabled: bool,
     pub path: String,
     pub status: String,
-    /// `changed` or `exists`.
+    /// `changed` (a design file under `path` changes with status `status`) or `approved` (the
+    /// change request links a design that is approved). `exists` is not supported yet.
     pub require: String,
 }
 

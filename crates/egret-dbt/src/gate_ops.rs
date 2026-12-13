@@ -372,6 +372,7 @@ pub(crate) async fn gate_input(
         owners,
         project_owner_users,
         owner_labels,
+        linked_design: linked_design(st, cr).await?,
         design: design
             .into_iter()
             .map(|d| DesignFact {
@@ -393,4 +394,26 @@ pub(crate) fn policy_error_text(e: &DbtPolicyError) -> String {
         (Some(l), Some(c)) => format!("line {l}, column {c}: {}", e.message),
         _ => e.message.clone(),
     }
+}
+
+/// The design the change request links, read from the database on every call.
+async fn linked_design(st: &DbtState, cr: &CrRow) -> DbtResult<Option<crate::gate::LinkedDesign>> {
+    let Some(id) = cr.design_id else {
+        return Ok(None);
+    };
+    let row: Option<(String, String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT name, title, state, approved_revision FROM dbt.designs WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&st.projects.db().pool)
+    .await
+    .map_err(crate::design_store::internal)?;
+    Ok(row.map(
+        |(name, title, state, approved_revision)| crate::gate::LinkedDesign {
+            name,
+            title,
+            state,
+            approved_revision,
+        },
+    ))
 }

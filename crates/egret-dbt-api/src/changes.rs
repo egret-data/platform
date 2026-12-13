@@ -217,12 +217,16 @@ pub struct DbtChangeRequestDto {
     /// Releases that contain this change request (after it merged).
     pub release_ids: Vec<Uuid>,
     pub viewer_can: DbtCrViewerCan,
+    /// The linked design; `null` when none.
+    #[serde(default)]
+    pub design: Option<crate::designs::DbtDesignRefDto>,
 }
 
 /// One entry of a change request's timeline. `kind`: `opened`, `edited`, `draft_changed`,
 /// `head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,
 /// `ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,
-/// `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`.
+/// `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`
+/// (`data.design` is the design's name).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCrEvent {
     pub id: Uuid,
@@ -273,6 +277,10 @@ pub struct DbtUpdateChangeRequestRequest {
     pub title: Option<String>,
     pub description: Option<String>,
     pub draft: Option<bool>,
+    /// The `name` of the design to link; `null` unlinks; absent leaves it as it is.
+    #[serde(default, deserialize_with = "crate::designs::present")]
+    #[schema(value_type = Option<String>)]
+    pub design: Option<Option<String>>,
 }
 
 // ── CI runs ─────────────────────────────────────────────────────────────────

@@ -59,6 +59,16 @@ pub struct DesignFact {
     pub status: Option<String>,
 }
 
+/// The design the change request links, read live (not part of any snapshot).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkedDesign {
+    pub name: String,
+    pub title: String,
+    /// `draft`, `in_review`, `approved` or `rejected`.
+    pub state: String,
+    pub approved_revision: Option<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewerFacts {
     pub can_review: bool,
@@ -91,6 +101,9 @@ pub struct GateInput {
     #[serde(default)]
     pub owner_labels: std::collections::BTreeMap<String, OwnerLabel>,
     pub design: Vec<DesignFact>,
+    /// The linked design (`design_gate.require: approved`); `None` when nothing is linked.
+    #[serde(default)]
+    pub linked_design: Option<LinkedDesign>,
     pub viewer: ViewerFacts,
 }
 
@@ -489,6 +502,40 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
         );
         if !i.raised() {
             r.status = Skipped;
+        } else if p.design_gate.require == "approved" {
+            // The linked design is read live, so it never waits for the changed files.
+            match &i.linked_design {
+                Some(d) if d.state == "approved" => {
+                    r.summary = format!(
+                        "Design \"{}\" is approved (revision {}).",
+                        d.title,
+                        d.approved_revision.unwrap_or_default()
+                    );
+                }
+                Some(d) => {
+                    r.status = Unmet;
+                    r.summary = format!("Design \"{}\" is {}, not approved.", d.title, d.state);
+                    r.fix = fix(
+                        "Get the design approved.",
+                        action(
+                            DbtGateActionKind::OpenDesign,
+                            "Open the design",
+                            Some(d.name.clone()),
+                        ),
+                    );
+                }
+                None => {
+                    r.status = Unmet;
+                    r.summary = "Link an approved design to this change request.".into();
+                    r.fix = fix(
+                        "Link an approved design.",
+                        action(DbtGateActionKind::LinkDesign, "Link a design", None),
+                    );
+                }
+            }
+            // `evidence.have/need` are counts: approved designs linked, out of one.
+            r.evidence.have = Some(i32::from(r.status == Met));
+            r.evidence.need = Some(1);
         } else if i.files.is_none() {
             r.status = Pending;
             r.summary = "The changed files are not loaded yet.".into();
@@ -661,6 +708,7 @@ mod tests {
             project_owner_users: vec![],
             owner_labels: Default::default(),
             design: vec![],
+            linked_design: None,
             viewer: ViewerFacts {
                 can_review: true,
                 can_merge: true,
@@ -936,6 +984,83 @@ mod tests {
         assert_eq!(
             st(&evaluate_merge_gate(&i), "design_record"),
             DbtRequirementStatus::Met
+        );
+    }
+
+    fn approved_gate() -> GateInput {
+        let mut i = input();
+        i.policy.effective.design_gate.enabled = true;
+        i.policy.effective.design_gate.require = "approved".into();
+        i.classification.class = DbtChangeClass::Unknown;
+        i
+    }
+
+    fn linked(state: &str) -> Option<LinkedDesign> {
+        Some(LinkedDesign {
+            name: "sales".into(),
+            title: "Sales".into(),
+            state: state.into(),
+            approved_revision: (state == "approved").then_some(3),
+        })
+    }
+
+    fn requirement<'a>(g: &'a DbtMergeGate, id: &str) -> &'a DbtGateRequirement {
+        g.requirements.iter().find(|r| r.id == id).expect(id)
+    }
+
+    #[test]
+    fn require_approved_reads_the_linked_design_and_never_waits_for_files() {
+        // Minor change: skipped, whatever is linked.
+        let mut i = approved_gate();
+        i.classification.class = DbtChangeClass::Minor;
+        assert_eq!(
+            st(&evaluate_merge_gate(&i), "design_record"),
+            DbtRequirementStatus::Skipped
+        );
+        // Nothing linked: unmet, with the link action; files not loaded changes nothing.
+        let mut i = approved_gate();
+        i.files = None;
+        let g = evaluate_merge_gate(&i);
+        let r = requirement(&g, "design_record");
+        assert_eq!(r.status, DbtRequirementStatus::Unmet);
+        assert_eq!(r.summary, "Link an approved design to this change request.");
+        let a = &r.fix.as_ref().unwrap().action;
+        assert_eq!(a.kind, DbtGateActionKind::LinkDesign);
+        assert_eq!(a.target, None);
+        // Linked but not approved.
+        for state in ["draft", "in_review", "rejected"] {
+            let mut i = approved_gate();
+            i.files = None;
+            i.linked_design = linked(state);
+            let g = evaluate_merge_gate(&i);
+            let r = requirement(&g, "design_record");
+            assert_eq!(r.status, DbtRequirementStatus::Unmet, "{state}");
+            assert_eq!(
+                r.summary,
+                format!("Design \"Sales\" is {state}, not approved.")
+            );
+            let a = &r.fix.as_ref().unwrap().action;
+            assert_eq!(a.kind, DbtGateActionKind::OpenDesign);
+            assert_eq!(a.target.as_deref(), Some("sales"));
+        }
+        // Approved: met, even when the head moved or the files are not loaded.
+        let mut i = approved_gate();
+        i.files = None;
+        i.linked_design = linked("approved");
+        let g = evaluate_merge_gate(&i);
+        let r = requirement(&g, "design_record");
+        assert_eq!(r.status, DbtRequirementStatus::Met);
+        assert_eq!(r.summary, "Design \"Sales\" is approved (revision 3).");
+    }
+
+    #[test]
+    fn require_changed_ignores_a_linked_design() {
+        let mut i = approved_gate();
+        i.policy.effective.design_gate.require = "changed".into();
+        i.linked_design = linked("approved");
+        assert_eq!(
+            st(&evaluate_merge_gate(&i), "design_record"),
+            DbtRequirementStatus::Unmet
         );
     }
 

@@ -397,6 +397,24 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Platform
     ),
     perm!(
+        "dbt:design:read",
+        "dbt Studio",
+        "View designs, their comments and history",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:design:write",
+        "dbt Studio",
+        "Create, edit, submit and comment on designs",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:design:approve",
+        "dbt Studio",
+        "Approve or request changes on designs",
+        Scope::Workspace
+    ),
+    perm!(
         "pipeline:manage",
         "dbt Studio",
         "Run, rerun, pause and resume pipelines",
