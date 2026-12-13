@@ -187,56 +187,109 @@ fn empty_totals() -> DbtHealthTotals {
 /// Days of partitions the Health grid shows.
 const GRID_DAYS: i64 = 7;
 
-/// The pipelines a release defines, each with its last `GRID_DAYS` partitions in `env`. A file
-/// that does not parse is no pipeline; one without a partition scheme has a row with no cells.
-async fn pipeline_rows(
-    st: &DbtState,
-    env: Uuid,
-    release: Option<Uuid>,
-) -> DbtResult<Vec<DbtHealthPartitionRow>> {
-    let Some(release) = release else {
-        return Ok(vec![]);
-    };
-    let stored = crate::pipeline_store::PipelineRepo::new(st.projects.db())
-        .list(release)
-        .await?;
-    let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
-    let mut rows = vec![];
-    for s in stored.iter().filter(|s| !s.invalid()) {
-        let keys = s
-            .spec
-            .as_ref()
-            .and_then(|p| p.partition.as_ref())
-            .and_then(|part| {
-                let tz: chrono_tz::Tz = part.timezone.parse().ok()?;
-                let to = Utc::now().with_timezone(&tz).date_naive();
-                let from = to
-                    .checked_sub_signed(Duration::days(GRID_DAYS - 1))
-                    .unwrap_or(NaiveDate::MIN);
-                crate::pipeline_state::keys(from, to, part.start).ok()
-            })
-            .unwrap_or_default();
-        let cells = state
-            .grid(env, &s.name, &keys)
-            .await?
-            .into_iter()
-            .map(|p| DbtPartitionCell {
-                key: p.key,
-                status: p.status,
-            })
-            .collect();
-        rows.push(DbtHealthPartitionRow {
-            pipeline: s.name.clone(),
-            cells,
-        });
-    }
-    Ok(rows)
+/// One pipeline of an environment as Health shows it.
+///
+/// **A pipeline is failing** when the latest finished run of that pipeline in the environment
+/// ended in `error` or `timed_out` within the last `GRID_DAYS` days, or when any partition of the last `GRID_DAYS` days is
+/// `failed`. The Home tile and the project row both read this one rule, so they cannot
+/// disagree; a pipeline without partitions is covered by its latest run.
+struct PipelineHealth {
+    row: DbtHealthPartitionRow,
+    failing: bool,
 }
 
-fn is_failing(r: &DbtHealthPartitionRow) -> bool {
-    r.cells
-        .iter()
-        .any(|c| c.status == DbtPartitionStatus::Failed)
+/// The last `GRID_DAYS` partition keys of a pipeline, oldest first, counted in the pipeline's own
+/// time zone at `now`. Empty when it has no partition scheme or its zone is unknown.
+fn window_keys(part: Option<&DbtPipelinePartition>, now: DateTime<Utc>) -> Vec<NaiveDate> {
+    part.and_then(|part| {
+        let tz: chrono_tz::Tz = part.timezone.parse().ok()?;
+        let to = now.with_timezone(&tz).date_naive();
+        let from = to
+            .checked_sub_signed(Duration::days(GRID_DAYS - 1))
+            .unwrap_or(NaiveDate::MIN);
+        crate::pipeline_state::keys(from, to, part.start).ok()
+    })
+    .unwrap_or_default()
+}
+
+/// The pipelines of each `(environment, pinned release)`, in a fixed number of queries however
+/// many environments and pipelines there are: one for the release files, one for the partition
+/// states, one for the latest runs. A file that does not parse is no pipeline; one without a
+/// partition scheme has a row with no cells.
+async fn pipeline_health(
+    st: &DbtState,
+    envs: &[(Uuid, Option<Uuid>)],
+    now: DateTime<Utc>,
+) -> DbtResult<HashMap<Uuid, Vec<PipelineHealth>>> {
+    let releases: Vec<Uuid> = envs.iter().filter_map(|e| e.1).collect();
+    if releases.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let db = st.projects.db();
+    let stored = crate::pipeline_store::PipelineRepo::new(db.clone())
+        .list_many(&releases)
+        .await?;
+    let ids: Vec<Uuid> = envs.iter().map(|e| e.0).collect();
+    let names: Vec<String> = stored
+        .values()
+        .flatten()
+        .filter(|s| !s.invalid())
+        .map(|s| s.name.clone())
+        .collect();
+    let windows: Vec<Vec<NaiveDate>> = stored
+        .values()
+        .flatten()
+        .filter(|s| !s.invalid())
+        .map(|s| window_keys(s.spec.as_ref().and_then(|p| p.partition.as_ref()), now))
+        .collect();
+    let first = windows.iter().filter_map(|w| w.first()).min().copied();
+    let last = windows.iter().filter_map(|w| w.last()).max().copied();
+    let state = crate::pipeline_state::PipelineStateRepo::new(db);
+    let cells = match (first, last) {
+        (Some(f), Some(l)) => state.statuses(&ids, &names, f, l).await?,
+        _ => HashMap::new(),
+    };
+    let last_failed = state
+        .last_run_failed(&ids, now - Duration::days(GRID_DAYS))
+        .await?;
+    let mut out: HashMap<Uuid, Vec<PipelineHealth>> = HashMap::new();
+    for (env, release) in envs {
+        let Some(release) = release else {
+            continue;
+        };
+        let mut rows = vec![];
+        for s in stored
+            .get(release)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| !s.invalid())
+        {
+            let known = cells.get(&(*env, s.name.clone()));
+            let cells: Vec<DbtPartitionCell> =
+                window_keys(s.spec.as_ref().and_then(|p| p.partition.as_ref()), now)
+                    .into_iter()
+                    .map(|k| {
+                        let key = k.to_string();
+                        let status = known
+                            .and_then(|m| m.get(&key).copied())
+                            .unwrap_or(DbtPartitionStatus::Missing);
+                        DbtPartitionCell { key, status }
+                    })
+                    .collect();
+            let failing = last_failed.contains(&(*env, s.name.clone()))
+                || cells.iter().any(|c| c.status == DbtPartitionStatus::Failed);
+            rows.push(PipelineHealth {
+                row: DbtHealthPartitionRow {
+                    pipeline: s.name.clone(),
+                    cells,
+                },
+                failing,
+            });
+        }
+        out.insert(*env, rows);
+    }
+    Ok(out)
 }
 
 pub async fn project_health(
@@ -266,7 +319,13 @@ pub async fn project_health(
     if scope.release_id.is_none() {
         return Ok(out);
     }
-    out.partitions = pipeline_rows(st, scope.env.id, scope.release_id).await?;
+    out.partitions = pipeline_health(st, &[(scope.env.id, scope.release_id)], Utc::now())
+        .await?
+        .remove(&scope.env.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.row)
+        .collect();
     // Freshness is the state now, whatever day is asked for.
     let fresh = freshness_items(st, ws, project, &scope).await?;
     out.freshness_total = total(fresh.len() as i64);
@@ -385,12 +444,15 @@ pub async fn health_summary(
             .map(|(e, f, w, t, b)| (e, (f, w, t, b)))
             .collect()
     };
-    let jobs: HashMap<Uuid, (i64, i64)> = h
+    let jobs: HashMap<Uuid, i64> = h
         .job_status(&ids)
         .await?
         .into_iter()
-        .map(|(e, t, f)| (e, (t, f)))
+        .map(|(e, _total, failing)| (e, failing))
         .collect();
+    let pins: Vec<(Uuid, Option<Uuid>)> =
+        envs.iter().map(|e| (e.2.env.id, e.2.release_id)).collect();
+    let mut pipelines = pipeline_health(st, &pins, Utc::now()).await?;
     let fresh = st.jobs.repo.freshness().counts(&ids).await?;
     let (mut tf, mut tw, mut tt) = (0, 0, 0);
     let (mut pt, mut pf) = (0usize, 0usize);
@@ -398,18 +460,19 @@ pub async fn health_summary(
     let mut projects = vec![];
     for (project_id, name, scope) in envs {
         let (f, w, t, b) = status.get(&scope.env.id).copied().unwrap_or_default();
-        let (_jt, jf) = jobs.get(&scope.env.id).copied().unwrap_or_default();
+        let jf = jobs.get(&scope.env.id).copied().unwrap_or_default();
         tf += f;
         tw += w;
         tt += t;
-        let rows = pipeline_rows(st, scope.env.id, scope.release_id).await?;
+        let rows = pipelines.remove(&scope.env.id).unwrap_or_default();
+        let failing_pipelines = rows.iter().filter(|r| r.failing).count();
         pt += rows.len();
-        pf += rows.iter().filter(|r| is_failing(r)).count();
+        pf += failing_pipelines;
         let (e, w2, c) = fresh.get(&scope.env.id).copied().unwrap_or_default();
         fe += e;
         fw += w2;
         fc += c;
-        let health = if b > 0 || jf > 0 {
+        let health = if b > 0 || jf > 0 || failing_pipelines > 0 {
             DbtHealthState::Failing
         } else if f > 0 || w > 0 {
             DbtHealthState::Degraded
@@ -1588,6 +1651,48 @@ mod tests {
         assert_eq!(median(vec![]), None);
         assert_eq!(change_pct(15.0, Some(10.0)), Some(50.0));
         assert_eq!(change_pct(5.0, Some(0.0)), None);
+    }
+
+    fn daily(tz: &str, start: &str) -> DbtPipelinePartition {
+        DbtPipelinePartition {
+            kind: DbtPartitionKind::Daily,
+            timezone: tz.into(),
+            start: start.parse().unwrap(),
+        }
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    /// The window is cut in the pipeline's own zone, at a fixed instant, so no test depends on
+    /// when it runs.
+    #[test]
+    fn the_grid_window_follows_the_time_zone_of_the_pipeline() {
+        // 20:00 UTC on the 10th is already the 11th in Ho Chi Minh and still the 10th in UTC.
+        let now = at("2026-12-10T20:00:00Z");
+        let last = |tz: &str| {
+            window_keys(Some(&daily(tz, "2020-01-01")), now)
+                .last()
+                .map(|d| d.to_string())
+        };
+        assert_eq!(last("UTC").as_deref(), Some("2026-12-10"));
+        assert_eq!(last("Asia/Ho_Chi_Minh").as_deref(), Some("2026-12-11"));
+        // 02:00 UTC on the 11th is still the 10th in New York.
+        let now = at("2026-12-11T02:00:00Z");
+        let keys = window_keys(Some(&daily("America/New_York", "2020-01-01")), now);
+        assert_eq!(keys.len(), 7);
+        assert_eq!(keys[0].to_string(), "2026-12-04");
+        assert_eq!(keys[6].to_string(), "2026-12-10");
+    }
+
+    #[test]
+    fn the_grid_window_is_empty_without_a_usable_partition_scheme() {
+        let now = at("2026-12-10T00:00:00Z");
+        assert!(window_keys(None, now).is_empty());
+        assert!(window_keys(Some(&daily("Not/AZone", "2020-01-01")), now).is_empty());
+        // A pipeline that starts two days ago has only three keys.
+        assert_eq!(window_keys(Some(&daily("UTC", "2026-12-08")), now).len(), 3);
     }
 
     #[test]
