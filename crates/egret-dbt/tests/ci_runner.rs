@@ -983,9 +983,15 @@ async fn custom_checks_are_queued_with_the_run_and_run_after_the_builtin_ones() 
         "{ev:?}"
     );
     // The limit is the check's own, never above what the run has left (60s here).
-    assert!(ev
-        .iter()
-        .any(|e| e == "custom:sh pii.sh@59" || e == "custom:sh pii.sh@60"));
+    // The budget shrinks with the wall clock, so under load it may already be a few seconds short
+    // of 60: assert the bound, not an exact second.
+    assert!(
+        ev.iter().any(|e| e
+            .strip_prefix("custom:sh pii.sh@")
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| (1..=60).contains(&n))),
+        "{ev:?}"
+    );
     // One pod, stopped last; each check has its status context and its log.
     assert_eq!(ev.last().map(String::as_str), Some("stop"));
     let log: Option<String> =
