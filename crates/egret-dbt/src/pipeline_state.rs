@@ -192,6 +192,37 @@ impl PipelineStateRepo {
         Ok((self.state(env, pipeline).await?, changed))
     }
 
+    /// Every paused pipeline of an environment, by name; a pipeline that is not in the map runs.
+    pub async fn paused_in(&self, env: Uuid) -> DbtResult<HashMap<String, DbtPipelinePauseState>> {
+        type NamedRow = (String, Option<Uuid>, Option<String>, Option<DateTime<Utc>>);
+        let rows: Vec<NamedRow> = sqlx::query_as(
+            "SELECT s.pipeline, s.paused_by, COALESCE(NULLIF(u.name, ''), u.email::text), \
+                        s.paused_at \
+                 FROM dbt.pipeline_env_state s LEFT JOIN users u ON u.id = s.paused_by \
+                 WHERE s.environment_id = $1 AND s.paused",
+        )
+        .bind(env)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, by, who, at)| {
+                (
+                    name,
+                    DbtPipelinePauseState {
+                        paused: true,
+                        paused_by: by.map(|id| DbtUserRef {
+                            id,
+                            display_name: who.unwrap_or_default(),
+                        }),
+                        paused_at: at,
+                    },
+                )
+            })
+            .collect())
+    }
+
     pub async fn state(&self, env: Uuid, pipeline: &str) -> DbtResult<DbtPipelinePauseState> {
         let row: Option<PauseRow> = sqlx::query_as(
             "SELECT s.paused, s.paused_by, COALESCE(NULLIF(u.name, ''), u.email::text), \

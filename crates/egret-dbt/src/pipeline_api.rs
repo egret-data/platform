@@ -64,7 +64,8 @@ async fn list_pipelines(
         return Ok(Json(empty_page()));
     };
     let stored = repo.list(at.release_id).await?;
-    Ok(Json(page_of(&at, &stored, &q)))
+    let live = list_state(&st, &at, &stored).await?;
+    Ok(Json(page_of(&at, &stored, &q, &live)))
 }
 #[utoipa::path(
     get,
@@ -107,7 +108,9 @@ async fn get_pipeline(
         .await?
         .ok_or_else(not_found)?;
     let mut envs = Vec::new();
+    let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
     for pin in repo.envs(ws, id).await? {
+        let pause = state.state(pin.env.id, &name).await?;
         let copy = match pin.release_id {
             Some(r) => repo.get(r, &name).await?,
             None => None,
@@ -120,9 +123,9 @@ async fn get_pipeline(
                 Some(_) => DbtPipelineStatus::Ok,
             },
             env: pin.env,
-            paused: false,
-            paused_by: None,
-            paused_at: None,
+            paused: pause.paused,
+            paused_by: pause.paused_by,
+            paused_at: pause.paused_at,
         });
     }
     Ok(Json(detail_of(&at, &stored, envs, q.env)))
@@ -2212,18 +2215,82 @@ fn empty_page() -> DbtPipelinePage {
     DbtPipelinePage {
         items: vec![],
         next_cursor: None,
-        summary: summary_of(&[]),
+        summary: summary_of(&[], &Live::default()),
     }
 }
 
-/// What needs attention. Runs, pauses and partitions arrive with the run PR, so only the counts a
-/// file alone can give are here; the rest are zero.
-fn summary_of(_items: &[DbtPipelineListItem]) -> DbtPipelineSummary {
+/// What the list shows from the environment it was asked for: the pause and the partition strip of
+/// each pipeline deployed there. Empty without `env`.
+#[derive(Default)]
+struct Live {
+    paused: std::collections::HashSet<String>,
+    strips: std::collections::HashMap<String, Vec<DbtPartitionCell>>,
+}
+
+/// The 14 newest partition keys of a pipeline, the default range of the partition grid.
+fn strip_keys(part: &DbtPipelinePartition) -> Option<Vec<NaiveDate>> {
+    let tz: chrono_tz::Tz = part.timezone.parse().ok()?;
+    let to = chrono::Utc::now().with_timezone(&tz).date_naive();
+    let from = to
+        .checked_sub_signed(chrono::Duration::days(13))
+        .unwrap_or(NaiveDate::MIN);
+    crate::pipeline_state::keys(from, to, part.start).ok()
+}
+
+async fn list_state(st: &DbtState, at: &Resolved, stored: &[Stored]) -> DbtResult<Live> {
+    let (Some(pin), true) = (at.env.as_ref(), deployed_in_env(at)) else {
+        return Ok(Live::default());
+    };
+    let repo = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
+    let mut live = Live {
+        paused: repo.paused_in(pin.env.id).await?.into_keys().collect(),
+        ..Live::default()
+    };
+    for s in stored.iter().filter(|s| !s.invalid()) {
+        let Some(keys) = s
+            .spec
+            .as_ref()
+            .and_then(|p| p.partition.as_ref())
+            .and_then(strip_keys)
+        else {
+            continue;
+        };
+        let cells = repo
+            .grid(pin.env.id, &s.name, &keys)
+            .await?
+            .into_iter()
+            .map(|p| DbtPartitionCell {
+                key: p.key,
+                status: p.status,
+            })
+            .collect();
+        live.strips.insert(s.name.clone(), cells);
+    }
+    Ok(live)
+}
+
+/// What needs attention. Failing and running pipelines arrive with the run PR; pauses and missing
+/// partitions come from the environment the list was asked for, and are zero without one.
+fn summary_of(items: &[DbtPipelineListItem], live: &Live) -> DbtPipelineSummary {
+    let missing = items
+        .iter()
+        .map(|i| {
+            i.partition_summary
+                .iter()
+                .rev()
+                .take(7)
+                .filter(|c| c.status == DbtPartitionStatus::Missing)
+                .count() as i32
+        })
+        .sum();
     DbtPipelineSummary {
         failing: 0,
         running: 0,
-        paused: 0,
-        missing_partitions_7d: 0,
+        paused: items
+            .iter()
+            .filter(|i| live.paused.contains(&i.name))
+            .count() as i32,
+        missing_partitions_7d: missing,
         backfills_running: 0,
     }
 }
@@ -2259,11 +2326,13 @@ fn deployed_in_env(at: &Resolved) -> bool {
         .is_some_and(|e| e.release_id == Some(at.release_id))
 }
 
-fn item_of(at: &Resolved, s: &Stored) -> DbtPipelineListItem {
+fn item_of(at: &Resolved, s: &Stored, live: &Live) -> DbtPipelineListItem {
     let status = if s.invalid() {
         DbtPipelineStatus::Invalid
     } else if at.env.is_some() && !deployed_in_env(at) {
         DbtPipelineStatus::NotDeployed
+    } else if live.paused.contains(&s.name) {
+        DbtPipelineStatus::Paused
     } else {
         DbtPipelineStatus::Ok
     };
@@ -2284,7 +2353,7 @@ fn item_of(at: &Resolved, s: &Stored) -> DbtPipelineListItem {
         status,
         release_id: (status != DbtPipelineStatus::NotDeployed).then_some(at.release_id),
         last_run: None,
-        partition_summary: vec![],
+        partition_summary: live.strips.get(&s.name).cloned().unwrap_or_default(),
         error: s.errors.first().map(|e| DbtPipelineError {
             code: e.code.clone(),
             message: e.message.clone(),
@@ -2292,9 +2361,9 @@ fn item_of(at: &Resolved, s: &Stored) -> DbtPipelineListItem {
     }
 }
 
-fn page_of(at: &Resolved, stored: &[Stored], q: &ListQuery) -> DbtPipelinePage {
-    let all: Vec<DbtPipelineListItem> = stored.iter().map(|s| item_of(at, s)).collect();
-    let summary = summary_of(&all);
+fn page_of(at: &Resolved, stored: &[Stored], q: &ListQuery, live: &Live) -> DbtPipelinePage {
+    let all: Vec<DbtPipelineListItem> = stored.iter().map(|s| item_of(at, s, live)).collect();
+    let summary = summary_of(&all, live);
     let mut rows: Vec<DbtPipelineListItem> = all
         .into_iter()
         .filter(|i| {
