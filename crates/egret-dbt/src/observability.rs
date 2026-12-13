@@ -324,6 +324,8 @@ enum Next {
     /// The value of a bare `key`: hidden only when it looks like a credential, so that
     /// `primary key: duplicate` reads as written.
     MaskIfKeylike,
+    /// The value of a weak label (`pass`, `session_id`): hidden unless it is a plain number.
+    MaskUnlessNumber,
 }
 
 /// Words still being hidden, after the one that opened the value.
@@ -331,7 +333,6 @@ enum Next {
 enum Skip {
     /// Up to the word that closes this quote.
     Quote(char),
-    Sep,
     Line,
 }
 
@@ -480,7 +481,12 @@ fn base64ish(word: &str) -> bool {
     let w =
         word.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | ';' | ')' | '(' | '…'));
     // A short value counts when it ends in `=` padding (`Basic YTpi=`).
-    (w.chars().count() >= 8 || (w.chars().count() >= 4 && w.ends_with('=')))
+    // Or 4 to 7 characters that are mixed case (`dTpw`) and not an acronym (`SQL`, `HTTP`).
+    let n = w.chars().count();
+    let short = (4..8).contains(&n)
+        && w.chars().any(|c| c.is_ascii_lowercase())
+        && w.chars().skip(1).any(|c| c.is_ascii_uppercase());
+    (n >= 8 || (n >= 4 && w.ends_with('=')) || short)
         && w.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
         && (w
@@ -491,11 +497,11 @@ fn base64ish(word: &str) -> bool {
 
 /// Where a value ends: the first separator, else the closing characters that trail it.
 fn value_tail(v: &str) -> &str {
-    if let Some(i) = v.find([';', '&', ',']) {
+    if let Some(i) = v.find([';', '&']) {
         return &v[i..];
     }
     let n = v
-        .trim_end_matches([')', ']', '}', '>', '.', '"', '\''])
+        .trim_end_matches([')', ']', '}', '>', '.', ',', '"', '\''])
         .len();
     &v[n..]
 }
@@ -526,12 +532,8 @@ fn mask_value(v: &str, mode: Mode) -> (String, Option<Skip>) {
             None => ("***".into(), Some(Skip::Quote(q))),
         };
     }
-    let tail = value_tail(v);
-    if !tail.is_empty() || mode == Mode::Word {
-        (format!("***{tail}"), None)
-    } else {
-        ("***".into(), Some(Skip::Sep))
-    }
+    // An unquoted value is one token: it ends at the next space (commas inside it are part of it).
+    (format!("***{}", value_tail(v)), None)
 }
 
 /// The first line of a run's error for the Health page: no paths (see `short_error`) and no value
@@ -582,10 +584,6 @@ fn run_error_short(error: &str) -> Option<String> {
             let tail = match sk {
                 Skip::Line => None,
                 Skip::Quote(q) => w.rfind(q).map(|i| &w[i + 1..]),
-                Skip::Sep => {
-                    let t = value_tail(w);
-                    (!t.is_empty()).then_some(t)
-                }
             };
             if let Some(t) = tail {
                 skip = None;
@@ -618,6 +616,14 @@ fn run_error_short(error: &str) -> Option<String> {
             }
             continue;
         }
+        if pending == Next::MaskUnlessNumber && !w.chars().all(|c| c.is_ascii_digit()) {
+            if !message_word(w) {
+                words.push((mask_value(w, Mode::Word).0, glued));
+            } else {
+                words.push((w.to_string(), glued));
+            }
+            continue;
+        }
         if pending == Next::MaskIfKeylike && keylike(w) {
             words.push((mask_keylike(w), glued));
             continue;
@@ -628,7 +634,25 @@ fn run_error_short(error: &str) -> Option<String> {
             continue;
         }
         if let Some((name, value)) = w.split_once(['=', ':']) {
-            let label = label_of(name, &before, true);
+            let mut label = label_of(name, &before, true);
+            // `PASS=3`, `pass=1 tests`, `session_id: 5 expired`: a count or an id is not a secret.
+            let weak = matches!(
+                name.to_ascii_lowercase()
+                    .replace(['_', '-', '.'], "")
+                    .as_str(),
+                "pass" | "pw" | "sessionid"
+            );
+            if weak && label == Label::Always {
+                if name.chars().all(|c| !c.is_ascii_lowercase())
+                    || (!value.is_empty() && value.chars().all(|c| c.is_ascii_digit()))
+                {
+                    label = Label::No;
+                } else if value.is_empty() {
+                    next = Next::MaskUnlessNumber;
+                    words.push((w.to_string(), glued));
+                    continue;
+                }
+            }
             if label != Label::No {
                 let delim = &w[name.len()..name.len() + 1];
                 let mode = if label == Label::Line {
@@ -661,6 +685,16 @@ fn run_error_short(error: &str) -> Option<String> {
                 } else {
                     words.push((w.to_string(), glued));
                 }
+                continue;
+            }
+        }
+        // `auth=Basic dTpw`, `x:Bearer abc`: a scheme after any name hides the credential after it.
+        if let Some((_, v)) = w.split_once(['=', ':']) {
+            if v.eq_ignore_ascii_case("bearer")
+                || (v.eq_ignore_ascii_case("basic") && base64ish(ahead))
+            {
+                next = Next::Mask(Mode::Word);
+                words.push((w.to_string(), glued));
                 continue;
             }
         } else if !w.contains('.') && label_of(w, &before, false) == Label::Always {
@@ -2040,7 +2074,7 @@ mod tests {
             ("password hunter2", Some("password ***")),
             ("password is hunter2 ok", Some("password is *** ok")),
             ("token: abc123def", Some("token: ***")),
-            ("token=x failed", Some("token=***")),
+            ("token=x failed", Some("token=*** failed")),
             ("db_password=x", Some("db_password=***")),
             (
                 "Authorization: Bearer abc.def",
@@ -2103,10 +2137,10 @@ mod tests {
             ("Bearer token abc", Some("Bearer token ***")),
             ("token: expired", Some("token: expired")),
             // A dotted or prefixed name ends in the label.
-            ("db.password=hunter2 x", Some("db.password=***")),
+            ("db.password=hunter2 x", Some("db.password=*** x")),
             ("db.password: hunter2", Some("db.password: ***")),
             ("sslpassword=hunter2", Some("sslpassword=***")),
-            ("sslpassword: hunter2 x", Some("sslpassword: ***")),
+            ("sslpassword: hunter2 x", Some("sslpassword: *** x")),
             ("ssl.key.password=hunter2", Some("ssl.key.password=***")),
             // The scheme may follow the colon with or without a space.
             (
@@ -2124,7 +2158,7 @@ mod tests {
             ),
             (
                 "Authorization: Basic SQL error",
-                Some("Authorization: Basic ***"),
+                Some("Authorization: Basic *** error"),
             ),
             // `Basic` alone is a credential only when a base64 value follows.
             ("Basic SQL error", Some("Basic SQL error")),
@@ -2154,19 +2188,48 @@ mod tests {
     }
 
     #[test]
-    fn run_error_short_hides_an_unquoted_value_with_spaces_up_to_where_it_ends() {
-        // Rule: an unquoted value after `=`/`:` runs to the next `;` `&` `,`, a closing bracket or
-        // quote, or the end of the line.
+    fn run_error_short_hides_an_unquoted_value_to_the_end_of_its_token() {
+        // Rule: an unquoted value is one token: it ends at the next space, or earlier at `;` or `&`.
+        // Commas inside it belong to it; the words after it are the message and stay.
         check(&[
-            ("password=hunter two", "password=***"),
-            ("password: hunter two bad", "password: ***"),
+            ("password=hunter two", "password=*** two"),
+            ("token=a,b c", "token=*** c"),
+            ("token=x failed", "token=*** failed"),
+            ("password=a,b", "password=***"),
+            ("password=hunter, retry", "password=***, retry"),
+            ("password=hunter; user=bob", "password=***; user=bob"),
+            ("token: a b & more", "token: *** b & more"),
+            ("x (password=hunter) y", "x (password=***) y"),
+            ("password: \"a b\" failed", "password: *** failed"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_keeps_counts_and_ids_after_weak_labels() {
+        check(&[
             (
-                "user=bob password=hunter two, retry",
-                "user=bob password=***, retry",
+                "Done. PASS=3 WARN=0 ERROR=1 SKIP=0 TOTAL=4",
+                "Done. PASS=3 WARN=0 ERROR=1 SKIP=0 TOTAL=4",
             ),
-            ("password=hunter two; user=bob", "password=***; user=bob"),
-            ("token: a b c & more", "token: ***& more"),
-            ("x (password=hunter two) y", "x (password=***) y"),
+            ("pass=1 tests", "pass=1 tests"),
+            ("pw=2 failed", "pw=2 failed"),
+            ("session_id: 5 expired", "session_id: 5 expired"),
+            ("session_id=5 expired", "session_id=5 expired"),
+            ("pass=hunter2 tests", "pass=*** tests"),
+            ("pass: hunter2 tests", "pass: *** tests"),
+            ("session_id: abc12 expired", "session_id: *** expired"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_short_basic_and_scheme_after_any_name() {
+        check(&[
+            ("auth=Basic dTpw", "auth=Basic ***"),
+            ("Basic dTpw", "Basic ***"),
+            ("Bearer x", "Bearer ***"),
+            ("hdr:Bearer abc failed", "hdr:Bearer *** failed"),
+            ("Basic SQL error", "Basic SQL error"),
+            ("Basic HTTP error", "Basic HTTP error"),
         ]);
     }
 
@@ -2177,7 +2240,7 @@ mod tests {
                 "Driver={x};Server=h;Pwd=s3cret;UID=u",
                 "Driver={x};Server=h;Pwd=***;UID=u",
             ),
-            ("DSN=x; PWD=a b; UID=u", "DSN=x; PWD=***; UID=u"),
+            ("DSN=x; PWD=a b; UID=u", "DSN=x; PWD=*** b; UID=u"),
             ("Server=h;Pwd=last", "Server=h;Pwd=***"),
             ("Server=h;Pwd=;UID=u", "Server=h;Pwd=;UID=u"),
             ("user=u&password=p&x=1", "user=u&password=***&x=1"),
@@ -2200,9 +2263,9 @@ mod tests {
             ("credentials missing", "credentials missing"),
             ("credentials: missing", "credentials: missing"),
             ("no cookie sent", "no cookie sent"),
-            // A short base64 value after `Basic` counts when it is padded.
+            // A short base64 value after `Basic` counts when it is padded or mixed case (`dTpw`).
             ("Basic YTpi= bad", "Basic *** bad"),
-            ("Basic YTpi bad", "Basic YTpi bad"),
+            ("Basic YTpi bad", "Basic *** bad"),
             ("Authorization: Basic YQ", "Authorization: Basic ***"),
         ]);
     }
