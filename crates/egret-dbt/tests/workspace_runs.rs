@@ -482,29 +482,56 @@ async fn qa_another_workspace_sees_none_of_these_runs() {
         .bind(e.project).bind("a".repeat(40)).execute(pool).await.unwrap();
     let a = e.runs_ok("kind=job&kind=backfill&kind=ci").await;
     let ids = Env::ids(&a);
-    assert!(ids.contains(&r1.to_string()) && ids.contains(&b.to_string()), "A must see its rows: {a}");
+    assert!(
+        ids.contains(&r1.to_string()) && ids.contains(&b.to_string()),
+        "A must see its rows: {a}"
+    );
 
     // workspace B with its own admin and the dbt feature on, but no project
-    let owner = UserRepo::new(e.fx.db.clone()).insert_local("qa-owner-b@egret.test", "B", "x").await.unwrap();
+    let owner = UserRepo::new(e.fx.db.clone())
+        .insert_local("qa-owner-b@egret.test", "B", "x")
+        .await
+        .unwrap();
     let slug_b = format!("qab{}", &Uuid::new_v4().simple().to_string()[..10]);
-    let ws_b = WorkspaceRepo::new(e.fx.db.clone()).create(&slug_b, "b", owner).await.unwrap();
+    let ws_b = WorkspaceRepo::new(e.fx.db.clone())
+        .create(&slug_b, "b", owner)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1,'dbt',true) ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = true")
         .bind(ws_b.id.0).execute(pool).await.unwrap();
-    let uid = UserRepo::new(e.fx.db.clone()).insert_local("qa-admin-b@egret.test", "B", "x").await.unwrap();
-    let token = common::sessions(&e.fx.db).create(uid, "t", "127.0.0.1").await.unwrap().token;
-    MemberRepo::new(e.fx.db.clone()).add(ws_b.id, "user", uid.0, "ws_admin", owner).await.unwrap();
+    let uid = UserRepo::new(e.fx.db.clone())
+        .insert_local("qa-admin-b@egret.test", "B", "x")
+        .await
+        .unwrap();
+    let token = common::sessions(&e.fx.db)
+        .create(uid, "t", "127.0.0.1")
+        .await
+        .unwrap()
+        .token;
+    MemberRepo::new(e.fx.db.clone())
+        .add(ws_b.id, "user", uid.0, "ws_admin", owner)
+        .await
+        .unwrap();
 
     let get = |slug: String, token: String, q: String| {
         let router = e.fx.router.clone();
         async move {
-            let req = Request::builder().method("GET")
+            let req = Request::builder()
+                .method("GET")
                 .uri(format!("/api/ws/{slug}/dbt/runs?{q}"))
                 .header("Cookie", format!("egret_session={token}; egret_csrf=c1"))
-                .header("x-egret-csrf", "c1").body(Body::empty()).unwrap();
+                .header("x-egret-csrf", "c1")
+                .body(Body::empty())
+                .unwrap();
             let resp = router.oneshot(req).await.unwrap();
             let st = resp.status();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-            (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                st,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
         }
     };
     let p1 = e.runs_ok("kind=job&kind=backfill&kind=ci&limit=1").await;
@@ -521,13 +548,24 @@ async fn qa_another_workspace_sees_none_of_these_runs() {
         "kind=backfill&status=queued".to_string(),
     ] {
         let (s, body) = get(slug_b.clone(), token.clone(), q.clone()).await;
-        eprintln!("B[{q}] -> {s} {}", body.to_string().chars().take(200).collect::<String>());
+        eprintln!(
+            "B[{q}] -> {s} {}",
+            body.to_string().chars().take(200).collect::<String>()
+        );
         assert_eq!(s, StatusCode::OK, "B should get 200 for `{q}`: {body}");
-        assert!(Env::ids(&body).is_empty(), "B sees A's rows for `{q}`: {body}");
-        if let Some(h) = body["hidden"]["ci"].as_i64() { assert_eq!(h, 0, "hidden.ci leaks A's CI count for `{q}`"); }
+        assert!(
+            Env::ids(&body).is_empty(),
+            "B sees A's rows for `{q}`: {body}"
+        );
+        if let Some(h) = body["hidden"]["ci"].as_i64() {
+            assert_eq!(h, 0, "hidden.ci leaks A's CI count for `{q}`");
+        }
     }
     // an A-only member cannot read through B's slug
     let (s, body) = get(slug_b.clone(), e.admin.token.clone(), String::new()).await;
     eprintln!("A-admin on B slug -> {s} {body}");
-    assert!(s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND, "{s} {body}");
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s} {body}"
+    );
 }
