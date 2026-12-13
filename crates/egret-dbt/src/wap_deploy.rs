@@ -291,7 +291,6 @@ impl Machine<'_, '_> {
             detail: line(&detail),
         };
         // ── granting ────────────────────────────────────────────────────────
-        self.event("grants_requested", None).await?;
         // The switch and the deployment refuse a StarRocks project when they are made, but a
         // deployment opened before the project's engine changed still gets here: stop it before
         // any grant is asked for.
@@ -309,6 +308,7 @@ impl Machine<'_, '_> {
                 "write-audit-publish is not available on this project's engine".into(),
             )));
         }
+        self.event("grants_requested", None).await?;
         if j.rollback {
             return self.rollback().await;
         }

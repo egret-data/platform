@@ -362,6 +362,15 @@ async fn a_deployment_opened_before_the_engine_became_starrocks_stops_before_any
     assert_eq!(d["status"], "failed", "{d}");
     assert_eq!(d["failed_phase"], "granting");
     assert_eq!(d["timeline"]["error"], "wap_unsupported_engine");
+    // The refusal comes before the first event: nothing says grants were asked for.
+    assert!(
+        !d["timeline"]["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "grants_requested"),
+        "{d}"
+    );
     let log = c.log.all();
     assert!(
         !log.iter()
