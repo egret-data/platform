@@ -387,6 +387,53 @@ impl PipelineRunRepo {
         retry_of: Option<Uuid>,
         asset: Option<&str>,
     ) -> DbtResult<Result<Uuid, Refused>> {
+        self.create_with(
+            project, env, name, on_overlap, plan, by, retry_of, asset, None,
+        )
+        .await
+    }
+
+    /// [`create`](Self::create) for a run a workflow execution drives (R1.5 PR 5a, `execution`):
+    /// the run is born `running` with `executor = 'engine'`, so the JobRunner never sees it as
+    /// queued. The overlap and partition rules are the same.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_for_engine(
+        &self,
+        project: Uuid,
+        env: Uuid,
+        name: &str,
+        on_overlap: DbtPipelineOverlap,
+        plan: &Plan,
+        by: RunBy,
+        execution: Uuid,
+    ) -> DbtResult<Result<Uuid, Refused>> {
+        self.create_with(
+            project,
+            env,
+            name,
+            on_overlap,
+            plan,
+            by,
+            None,
+            None,
+            Some(execution),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_with(
+        &self,
+        project: Uuid,
+        env: Uuid,
+        name: &str,
+        on_overlap: DbtPipelineOverlap,
+        plan: &Plan,
+        by: RunBy,
+        retry_of: Option<Uuid>,
+        asset: Option<&str>,
+        execution: Option<Uuid>,
+    ) -> DbtResult<Result<Uuid, Refused>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("dbt-pipeline-run:{env}:{name}"))
@@ -420,9 +467,13 @@ impl PipelineRunRepo {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
              triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of, \
-             triggered_asset) \
+             triggered_asset, executor, workflow_execution_id, status, started_at, claimed_by) \
              SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
-               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10 \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10, \
+               CASE WHEN $11::uuid IS NULL THEN 'jobrunner' ELSE 'engine' END, $11, \
+               CASE WHEN $11::uuid IS NULL THEN 'queued' ELSE 'running' END, \
+               CASE WHEN $11::uuid IS NULL THEN NULL ELSE now() END, \
+               CASE WHEN $11::uuid IS NULL THEN NULL ELSE 'engine' END \
              FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id",
         )
         .bind(project)
@@ -442,6 +493,7 @@ impl PipelineRunRepo {
             RunBy::Asset => "asset",
         })
         .bind(asset)
+        .bind(execution)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;

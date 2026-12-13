@@ -113,6 +113,21 @@ pub const TASK_TYPES: &[TaskTypeSpec] = &[
         references: &[],
     },
     TaskTypeSpec {
+        r#type: "io.egret.dbt.StartRun",
+        aliases: &[],
+        references: &[],
+    },
+    TaskTypeSpec {
+        r#type: "io.egret.dbt.RunStep",
+        aliases: &[],
+        references: &[],
+    },
+    TaskTypeSpec {
+        r#type: "io.egret.dbt.FinishRun",
+        aliases: &[],
+        references: &[],
+    },
+    TaskTypeSpec {
         r#type: "egret.sql",
         aliases: &[],
         references: &[RefField {

@@ -54,6 +54,20 @@ pub fn refuse_managed_only_tasks(
                 task.r#type
             ));
         }
+        if !is_hidden
+            && [
+                crate::worker::handlers::dbt_engine_run::START_TYPE_ID,
+                crate::worker::handlers::dbt_engine_run::STEP_TYPE_ID,
+                crate::worker::handlers::dbt_engine_run::FINISH_TYPE_ID,
+            ]
+            .contains(&task.r#type.as_str())
+        {
+            return Err(format!(
+                "task '{path}' has type {}, which only the flow egret creates for a dbt pipeline \
+                 schedule may use: flow_system_managed",
+                task.r#type
+            ));
+        }
         if task.r#type == crate::worker::handlers::dbt_run_pipeline::TYPE_ID && !is_hidden {
             return Err(format!(
                 "task '{path}' has type {}, which only the flow egret creates for a dbt pipeline \
@@ -336,6 +350,9 @@ pub fn pipeline_flow_id(environment: Uuid, pipeline: &str) -> String {
 /// The YAML of a pipeline's flow: one `Schedule` trigger per cron of the pinned file and one
 /// `io.egret.dbt.RunPipeline` task.
 pub fn pipeline_source(spec: &PipelineFlowSpec) -> String {
+    if spec.engine_runtime && !spec.steps.is_empty() {
+        return pipeline_source_engine(spec);
+    }
     let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
     let mut out = format!(
         "id: {id}\nnamespace: {ns}\ndescription: {desc}\ntasks:\n  - id: run\n    type: {task}\n    \
@@ -347,6 +364,64 @@ pub fn pipeline_source(spec: &PipelineFlowSpec) -> String {
         env = q(&spec.environment.to_string()),
         name = q(&spec.pipeline),
     );
+    push_triggers(&mut out, spec);
+    out
+}
+
+/// R1.5 PR 5a: `StartRun` -> a `Dag` of `RunStep` (one per step, chained in run order, as today's
+/// runner does one at a time) -> `FinishRun` in `afterExecution`. The `Dag` is skipped when
+/// `StartRun` records no run (paused, overlap), and `FinishRun` settles the run however the
+/// execution ended.
+// TODO(PR 3, G16): `retry:` per step from the spec. TODO(PR 4): `pool:` on RunStep.
+// TODO(5b): relax the chain to the steps' own `after` lists; `concurrency:` from `on_overlap`.
+fn pipeline_source_engine(spec: &PipelineFlowSpec) -> String {
+    use crate::worker::handlers::dbt_engine_run::{FINISH_TYPE_ID, START_TYPE_ID, STEP_TYPE_ID};
+    let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    let env = q(&spec.environment.to_string());
+    let name = q(&spec.pipeline);
+    let mut out = format!(
+        "id: {id}\nnamespace: {ns}\ndescription: {desc}\ninputs:\n  - id: run_id\n    type: STRING\n    \
+         required: false\n    defaults: \"\"\ntasks:\n  - id: start\n    type: {START_TYPE_ID}\n    environment: {env}\n    \
+         pipeline: {name}\n    run: {run}\n  - id: steps\n    type: io.kestra.plugin.core.flow.Dag\n    \
+         runIf: {skip}\n    tasks:\n",
+        id = pipeline_flow_id(spec.environment, &spec.pipeline),
+        ns = PIPELINE_NAMESPACE,
+        desc = q("Schedule of a dbt pipeline. Managed by egret: change the pipeline file, not this flow."),
+        run = q("{{ inputs.run_id ?? '' }}"),
+        skip = q("{{ outputs.start.skipped == false }}"),
+    );
+    let mut prev: Option<&str> = None;
+    for s in &spec.steps {
+        out.push_str(&format!(
+            "      - task:\n          id: {id}\n          type: {STEP_TYPE_ID}\n          \
+             environment: {env}\n          pipeline: {name}\n          run: {run}\n          \
+             step: {id}\n",
+            id = q(&s.id),
+            run = q("{{ outputs.start.run_id }}"),
+        ));
+        if let Some(t) = s.timeout_s {
+            out.push_str(&format!("          timeout: PT{t}S\n"));
+        }
+        if s.continue_on_failure {
+            out.push_str("          allowFailure: true\n");
+        }
+        if let Some(p) = prev {
+            out.push_str(&format!("        dependsOn:\n          - {}\n", q(p)));
+        }
+        prev = Some(&s.id);
+    }
+    out.push_str(&format!(
+        "afterExecution:\n  - id: finish\n    type: {FINISH_TYPE_ID}\n    run: {run}\n    state: {state}\n\
+         triggers:\n",
+        run = q("{{ outputs.start.run_id }}"),
+        state = q("{{ execution.state }}"),
+    ));
+    push_triggers(&mut out, spec);
+    out
+}
+
+fn push_triggers(out: &mut String, spec: &PipelineFlowSpec) {
+    let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
     for (i, (cron, tz)) in spec.schedules.iter().enumerate() {
         out.push_str(&format!(
             "  - id: {id}\n    type: io.kestra.plugin.core.trigger.Schedule\n    cron: {cron}\n    \
@@ -358,7 +433,6 @@ pub fn pipeline_source(spec: &PipelineFlowSpec) -> String {
             disabled = !spec.enabled,
         ));
     }
-    out
 }
 
 fn pipeline_trigger_id(i: usize) -> String {

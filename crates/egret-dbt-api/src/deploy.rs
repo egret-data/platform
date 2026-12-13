@@ -64,6 +64,9 @@ pub struct DbtEnvironmentDto {
     pub promotion_policy: crate::release::DbtPromotionPolicy,
     /// Write-audit-publish state (P4.2).
     pub wap: DbtWapState,
+    /// Scheduled pipelines of this environment run on the Workflows engine (R1.5). Off by default.
+    #[serde(default)]
+    pub engine_runtime: bool,
     /// `null` until a run has produced state (not available yet).
     pub state: Option<DbtEnvironmentState>,
     /// What the caller may do here; `null` when the route does not compute it (only the list and
@@ -124,6 +127,9 @@ pub struct DbtUpdateEnvironmentRequest {
     /// Needs `dbt:environment:set_run_as`, and must name a principal egret manages for this
     /// workspace (one of its environments' own principals).
     pub run_as: Option<DbtRunAs>,
+    /// Switch the scheduled pipelines of this environment to the Workflows engine (or back).
+    /// Needs `dbt:environment:manage`; the hidden flows follow within the reconciler's period.
+    pub engine_runtime: Option<bool>,
 }
 
 // ── Jobs ────────────────────────────────────────────────────────────────────

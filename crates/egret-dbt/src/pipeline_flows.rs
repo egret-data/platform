@@ -13,9 +13,12 @@ use async_trait::async_trait;
 use chrono::Utc;
 use egret_core::Result;
 use egret_dbt_api::ports::{
+    DbtEngineRunPort, ExecutionEnd, PipelineFlowStep, RunStart, StepRequest, StepResult,
+};
+use egret_dbt_api::ports::{
     DbtPipelinePort, PipelineFlowPort, PipelineFlowSpec, RunProgress, ScheduledStart,
 };
-use egret_dbt_api::{DbtPipelineSpec, DbtPipelineTrigger, DbtRunPipelineRequest};
+use egret_dbt_api::{DbtPipelineSpec, DbtPipelineTrigger, DbtRunPipelineRequest, DbtStepOnFailure};
 use egret_metastore::Db;
 use uuid::Uuid;
 
@@ -44,6 +47,30 @@ fn schedules(spec: &DbtPipelineSpec) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The steps of a pinned file in run order, as the engine-compiled flow needs them.
+fn flow_steps(spec: &DbtPipelineSpec) -> Vec<PipelineFlowStep> {
+    let (order, _cycle) = crate::pipeline_spec::topo_order(&spec.steps);
+    order
+        .into_iter()
+        .map(|i| {
+            let s = &spec.steps[i];
+            PipelineFlowStep {
+                id: s.id.clone(),
+                step_type: serde_json::to_value(s.step_type)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                timeout_s: s
+                    .params
+                    .get("timeout_s")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok()),
+                continue_on_failure: s.on_failure == DbtStepOnFailure::Continue,
+            }
+        })
+        .collect()
+}
+
 /// What an environment's pin holds for one pipeline.
 struct Wanted {
     workspace: Uuid,
@@ -51,6 +78,8 @@ struct Wanted {
     pipeline: String,
     schedules: Vec<(String, String)>,
     paused: bool,
+    engine_runtime: bool,
+    steps: Vec<PipelineFlowStep>,
 }
 
 type WantedRow = (
@@ -60,11 +89,12 @@ type WantedRow = (
     serde_json::Value,
     Option<bool>,
     Option<Uuid>,
+    bool,
 );
 
 async fn wanted(db: &Db, only: Option<(Uuid, &str)>) -> Result<Vec<Wanted>> {
     let rows: Vec<WantedRow> = sqlx::query_as(
-        "SELECT p.workspace_id, e.id, rp.name, rp.spec, st.paused, p.created_by \
+        "SELECT p.workspace_id, e.id, rp.name, rp.spec, st.paused, p.created_by, e.engine_runtime \
            FROM dbt.environments e \
            JOIN dbt.projects p ON p.id = e.project_id \
            JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id AND rp.project_id = e.project_id \
@@ -80,16 +110,20 @@ async fn wanted(db: &Db, only: Option<(Uuid, &str)>) -> Result<Vec<Wanted>> {
     .map_err(db_err)?;
     Ok(rows
         .into_iter()
-        .filter_map(|(workspace, environment, pipeline, spec, paused, _by)| {
-            let spec: DbtPipelineSpec = serde_json::from_value(spec).ok()?;
-            Some(Wanted {
-                workspace,
-                environment,
-                pipeline,
-                schedules: schedules(&spec),
-                paused: paused.unwrap_or(false),
-            })
-        })
+        .filter_map(
+            |(workspace, environment, pipeline, spec, paused, _by, engine_runtime)| {
+                let spec: DbtPipelineSpec = serde_json::from_value(spec).ok()?;
+                Some(Wanted {
+                    workspace,
+                    environment,
+                    pipeline,
+                    schedules: schedules(&spec),
+                    paused: paused.unwrap_or(false),
+                    engine_runtime,
+                    steps: flow_steps(&spec),
+                })
+            },
+        )
         .collect())
 }
 
@@ -100,6 +134,8 @@ async fn push(flows: &dyn PipelineFlowPort, w: &Wanted) -> Result<()> {
             environment: w.environment,
             pipeline: w.pipeline.clone(),
             schedules: w.schedules.clone(),
+            engine_runtime: w.engine_runtime,
+            steps: w.steps.clone(),
             enabled: !w.paused,
             by: None,
         })
@@ -206,15 +242,24 @@ impl ScheduledPipelines {
     }
 }
 
-#[async_trait]
-impl DbtPipelinePort for ScheduledPipelines {
-    async fn start_scheduled(
+/// What a start needs once the checks passed.
+struct Prepared {
+    project: Uuid,
+    spec: DbtPipelineSpec,
+    plan: crate::pipeline_run::Plan,
+}
+
+impl ScheduledPipelines {
+    /// The checks both starts share (the execution is the pipeline's hidden flow, a runner is
+    /// there, not paused, still deployed with a schedule, valid) and the plan of today's run.
+    /// `Ok(Err(why))`: nothing runs, and why.
+    async fn prepare(
         &self,
         ws: Uuid,
         env: Uuid,
         pipeline: &str,
         execution: Uuid,
-    ) -> Result<ScheduledStart> {
+    ) -> Result<std::result::Result<Prepared, String>> {
         if !self
             .is_pipeline_flow_execution(ws, env, pipeline, execution)
             .await?
@@ -222,9 +267,9 @@ impl DbtPipelinePort for ScheduledPipelines {
             return Err(egret_core::Error::Forbidden);
         }
         if !self.runner.enabled() {
-            return Ok(ScheduledStart::NotRunnable("no job executor".into()));
+            return Ok(Err("no job executor".into()));
         }
-        let skip = |why: &str| Ok(ScheduledStart::NotRunnable(why.into()));
+        let skip = |why: &str| Ok(Err(why.to_string()));
         // A pause that came after the fire (or before the flow was switched) still stops it.
         let state = PipelineStateRepo::new(self.db.clone());
         if state
@@ -282,6 +327,31 @@ impl DbtPipelinePort for ScheduledPipelines {
             Ok(p) => p,
             Err(_) => return skip("the pipeline cannot run as written"),
         };
+        Ok(Ok(Prepared {
+            project,
+            spec,
+            plan,
+        }))
+    }
+}
+
+#[async_trait]
+impl DbtPipelinePort for ScheduledPipelines {
+    async fn start_scheduled(
+        &self,
+        ws: Uuid,
+        env: Uuid,
+        pipeline: &str,
+        execution: Uuid,
+    ) -> Result<ScheduledStart> {
+        let Prepared {
+            project,
+            spec,
+            plan,
+        } = match self.prepare(ws, env, pipeline, execution).await? {
+            Ok(p) => p,
+            Err(why) => return Ok(ScheduledStart::NotRunnable(why)),
+        };
         let created = PipelineRunRepo::new(self.db.clone())
             .create(
                 project,
@@ -300,8 +370,12 @@ impl DbtPipelinePort for ScheduledPipelines {
                 let _ = self.runner.tick().await;
                 Ok(ScheduledStart::Queued(run))
             }
-            Err(Refused::Overlap) => skip("pipeline_overlap_skipped"),
-            Err(Refused::PartitionRunning) => skip("partition_running"),
+            Err(Refused::Overlap) => Ok(ScheduledStart::NotRunnable(
+                "pipeline_overlap_skipped".into(),
+            )),
+            Err(Refused::PartitionRunning) => {
+                Ok(ScheduledStart::NotRunnable("partition_running".into()))
+            }
         }
     }
 
@@ -323,5 +397,78 @@ impl DbtPipelinePort for ScheduledPipelines {
             self.runner.cancel(run).await?;
         }
         Ok(())
+    }
+}
+
+// ── Engine-driven runs (R1.5 PR 5a) ─────────────────────────────────────────────────────────
+
+#[async_trait]
+impl DbtEngineRunPort for ScheduledPipelines {
+    async fn start_run(
+        &self,
+        ws: Uuid,
+        env: Uuid,
+        pipeline: &str,
+        execution: Uuid,
+        run: Option<Uuid>,
+    ) -> Result<RunStart> {
+        // TODO(5b): bind a run created beforehand (manual, backfill, asset) instead of making one.
+        if run.is_some() {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                "binding a pre-created run is not supported yet"
+            )));
+        }
+        let Prepared {
+            project,
+            spec,
+            plan,
+        } = match self.prepare(ws, env, pipeline, execution).await? {
+            Ok(p) => p,
+            Err(why) => return Ok(RunStart::Skipped { run: None, why }),
+        };
+        let created = PipelineRunRepo::new(self.db.clone())
+            .create_for_engine(
+                project,
+                env,
+                pipeline,
+                spec.on_overlap,
+                &plan,
+                RunBy::Schedule,
+                execution,
+            )
+            .await
+            .map_err(|_| egret_core::Error::Internal(anyhow::anyhow!("creating the run")))?;
+        match created {
+            Ok(run) => Ok(RunStart::Started(run)),
+            Err(Refused::Overlap) => Ok(RunStart::Skipped {
+                run: None,
+                why: "pipeline_overlap_skipped".into(),
+            }),
+            Err(Refused::PartitionRunning) => Ok(RunStart::Skipped {
+                run: None,
+                why: "partition_running".into(),
+            }),
+        }
+    }
+
+    async fn run_step(&self, req: &StepRequest) -> Result<StepResult> {
+        self.runner.engine_step(req).await
+    }
+
+    async fn cancel_step(&self, _ws: Uuid, run: Uuid) -> Result<()> {
+        self.runner.engine_cancel_step(run).await
+    }
+
+    async fn finish_run(
+        &self,
+        ws: Uuid,
+        run: Uuid,
+        end: ExecutionEnd,
+        error: Option<&str>,
+    ) -> Result<()> {
+        if self.runner.repo.progress_of(ws, run).await?.is_none() {
+            return Ok(());
+        }
+        self.runner.engine_finish(run, end, error).await
     }
 }

@@ -51,6 +51,7 @@ struct EnvRow {
     release_id: Option<Uuid>,
     promotion_policy: serde_json::Value,
     wap: serde_json::Value,
+    engine_runtime: bool,
     state_run_id: Option<Uuid>,
     state_at: Option<DateTime<Utc>>,
     created_by: Option<Uuid>,
@@ -76,7 +77,7 @@ macro_rules! env_select {
     () => {
         "SELECT e.id, e.project_id, e.name, e.deployment_type, e.git_ref, \
      e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.run_as_principal, \
-     e.release_id, e.promotion_policy, e.wap, \
+     e.release_id, e.promotion_policy, e.wap, e.engine_runtime, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
      st.id AS state_run_id, st.at AS state_at, \
      e.created_by, e.created_at, e.updated_at \
@@ -139,6 +140,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             promotion_policy: serde_json::from_value(r.promotion_policy)
                 .unwrap_or_else(|_| default_promotion_policy()),
             wap: crate::wap::wap_state(&r.wap),
+            engine_runtime: r.engine_runtime,
             state: r
                 .state_run_id
                 .zip(r.state_at)
@@ -351,6 +353,34 @@ impl DeployRepo {
             return Err(Error::NotFound("dbt environment".into()).into());
         }
         Ok(self.get_environment(ws, project, env).await?)
+    }
+
+    /// Switch the scheduled pipelines of `env` to the Workflows engine (or back). The hidden
+    /// flows follow on the next reconcile; runs already in flight finish where they started.
+    pub async fn set_engine_runtime(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        on: bool,
+    ) -> Result<DbtEnvironmentDto> {
+        let n = sqlx::query(
+            "UPDATE dbt.environments e SET engine_runtime=$4, updated_at=now() \
+             FROM dbt.projects p WHERE p.id = e.project_id AND p.workspace_id = $1 \
+             AND p.id = $2 AND e.id = $3",
+        )
+        .bind(ws)
+        .bind(project)
+        .bind(env)
+        .bind(on)
+        .execute(&self.db.pool)
+        .await
+        .map_err(|e| Error::Internal(e.into()))?
+        .rows_affected();
+        if n == 0 {
+            return Err(Error::NotFound("dbt environment".into()));
+        }
+        self.get_environment(ws, project, env).await
     }
 
     /// Jobs that run in `env` or defer to it. A deletion is refused while there are any.

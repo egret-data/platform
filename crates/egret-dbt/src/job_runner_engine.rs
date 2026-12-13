@@ -1,0 +1,327 @@
+//! R1.5 PR 5a: what the JobRunner does for a run a workflow execution drives
+//! (`dbt.job_runs.executor = 'engine'`): one `RunStep` after another in the same pod, and a
+//! `FinishRun` that settles the run. The queue, claim, heartbeat and reaper never touch such a
+//! run (`run_store`), so the only things that move it are the methods here and
+//! [`JobRunner::sweep_engine_runs`].
+//!
+//! A child module of `job_runner` so it reaches the runner's private fields.
+//!
+//! TODO(refactor): the per-step body (token, profile, drain, `run_step`, nodes) is repeated from
+//! `drive`; once 5b settles the shape, cut both over to one `exec_step`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use egret_core::Result;
+use egret_dbt_api::ports::{ExecutionEnd, StepRequest, StepResult};
+use egret_dbt_api::DbtRunStatus;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{
+    one_line, redact, JobRunner, StepEnd, ARTIFACT_NAMES, ASSET_POLL, SERVICE_PRINCIPAL_PREFIX,
+};
+use crate::run_store::Deferral;
+
+fn result(status: &str, error: Option<String>, outputs: serde_json::Value) -> Result<StepResult> {
+    Ok(StepResult {
+        status: status.into(),
+        error,
+        outputs,
+    })
+}
+
+impl JobRunner {
+    /// Run one step of an engine-driven run and follow it until it ends. The first step makes the
+    /// pod; the next ones reuse it. A retry (`attempt` > 1) runs the step again in the same pod.
+    pub async fn engine_step(&self, req: &StepRequest) -> Result<StepResult> {
+        let Some(exec) = self.exec.clone() else {
+            return result("error", Some("no job executor".into()), json!({}));
+        };
+        let Some(plan) = self.repo.plan(req.run).await? else {
+            return result("error", Some("the run is gone".into()), json!({}));
+        };
+        if plan.workspace_id != req.workspace {
+            return Err(egret_core::Error::Forbidden);
+        }
+        let Some((idx, command, step_type, params)) =
+            self.repo.step_by_id(req.run, &req.step).await?
+        else {
+            return result(
+                "error",
+                Some(format!("step {} is not in the run", req.step)),
+                json!({}),
+            );
+        };
+        // A run settled already (killed, swept) takes no more steps.
+        if self
+            .repo
+            .progress_of(req.workspace, req.run)
+            .await?
+            .is_some_and(|(s, _)| !matches!(s.as_str(), "queued" | "running"))
+        {
+            return result("cancelled", None, json!({}));
+        }
+        // `notify` steps are settled when the run ends (`notify_steps`), not run.
+        if step_type.as_deref() == Some("notify") {
+            return result(
+                "success",
+                None,
+                json!({"skipped": "settled at the end of the run"}),
+            );
+        }
+        let mut budget = Duration::from_secs(plan.timeout_s.max(1) as u64);
+        if let Some(cap) = self.max_timeout {
+            budget = budget.min(cap);
+        }
+        // TODO(PR 5a follow-up): the deadline is the run's whole budget from this step's start;
+        // the engine's own task `timeout:` is what bounds a step (it calls `cancel_step`).
+        let deadline = Instant::now() + budget;
+        let _ = self
+            .repo
+            .step_attempt_start(req.run, idx, req.attempt)
+            .await;
+        if step_type.as_deref() == Some("wait_asset") {
+            let end = match &params {
+                Some(p) => {
+                    crate::pipeline_assets::wait(&self.repo, &plan, p, deadline, ASSET_POLL).await
+                }
+                None => Ok(()),
+            };
+            let (status, why) = match end {
+                Ok(()) => (DbtRunStatus::Success, None),
+                Err((s, why)) => (s, why),
+            };
+            let _ = self
+                .repo
+                .step_attempt_end(req.run, idx, status, None, why.as_deref())
+                .await;
+            return result(crate::run_store::status_str(status), why, json!({}));
+        }
+        if !plan.run_as_principal.starts_with(SERVICE_PRINCIPAL_PREFIX) {
+            return self
+                .engine_step_failed(req, idx, "the run-as principal is not valid".into())
+                .await;
+        }
+        let deferral = match self.repo.deferral_for(&plan).await {
+            Ok(d) => d,
+            Err(_) => {
+                return self
+                    .engine_step_failed(req, idx, "egret could not read the deferral state".into())
+                    .await
+            }
+        };
+        if matches!(deferral, Deferral::Missing) {
+            return self
+                .engine_step_failed(
+                    req,
+                    idx,
+                    "no_deferral_state: what the pipeline defers to has no successful run with a \
+                     manifest yet; run it first"
+                        .into(),
+                )
+                .await;
+        }
+        let pod = match self.repo.pod_of(req.run).await? {
+            Some(p) => p,
+            None => {
+                let git_ref = plan
+                    .pinned_sha
+                    .clone()
+                    .or_else(|| plan.git_ref.clone())
+                    .or_else(|| plan.env_git_ref.clone())
+                    .unwrap_or_default();
+                if let Some(planned) = exec.planned_pod_ref(&plan) {
+                    self.repo.set_pod(req.run, Some(&planned), None).await?;
+                }
+                match exec.start(&plan, &git_ref).await {
+                    Ok(s) => {
+                        self.repo
+                            .set_pod(req.run, Some(&s.pod_ref), Some(&s.git_sha))
+                            .await?;
+                        self.system_audit(
+                            Some(plan.workspace_id),
+                            "dbt.run.start",
+                            req.run,
+                            json!({"git_sha": s.git_sha, "run_as": plan.run_as_principal,
+                                   "executor": "engine"}),
+                        );
+                        s.pod_ref
+                    }
+                    Err(e) => {
+                        exec.abandon(&plan).await;
+                        let _ = self.repo.set_pod(req.run, None, None).await;
+                        return self.engine_step_failed(req, idx, one_line(&e)).await;
+                    }
+                }
+            }
+        };
+        // TODO(PR 5a follow-up): the state dir is put again for each step; keep it per run.
+        let state_dir = match &deferral {
+            Deferral::State(manifest) => match exec.put_state(&pod, manifest).await {
+                Ok(d) => Some(d),
+                Err(e) => return self.engine_step_failed(req, idx, one_line(&e)).await,
+            },
+            _ => None,
+        };
+        let command = match &state_dir {
+            Some(dir) => super::with_defer(&command, dir),
+            None => command,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let ident = match self
+            .tokens
+            .mint_service(&plan.run_as_principal, remaining.as_secs().max(1))
+            .await
+        {
+            Ok(i) => i,
+            Err(_) => {
+                return self
+                    .engine_step_failed(
+                        req,
+                        idx,
+                        "principal_inactive: the run-as principal cannot be used".into(),
+                    )
+                    .await
+            }
+        };
+        let engine = match self
+            .engines
+            .profile(
+                plan.workspace_id,
+                plan.engine_database_id,
+                &plan.target_catalog,
+                &plan.target_schema,
+                &ident,
+            )
+            .await
+        {
+            Ok(e) => e,
+            Err(_) => {
+                return self
+                    .engine_step_failed(req, idx, "the project's engine was not found".into())
+                    .await
+            }
+        };
+        let token = ident.token.clone();
+        let progress = Arc::new(std::sync::Mutex::new(crate::run_progress::Tally::default()));
+        let (tx, drain) = self.spawn_drain(req.run, idx, token.clone(), progress);
+        let end = exec
+            .run_step(&pod, idx as usize, &command, &engine, remaining, tx)
+            .await;
+        let denied = drain.await.unwrap_or(None);
+        drop(ident);
+        if !matches!(end, StepEnd::Cancelled) {
+            self.record_nodes(&exec, &pod, &plan).await;
+        }
+        let (status, why) = match end {
+            StepEnd::Success => (DbtRunStatus::Success, None),
+            StepEnd::Failed(why) => {
+                let mut msg = one_line(&redact(&why, &token));
+                if let Some(line) = denied {
+                    msg.push_str(&super::denial_hint(
+                        &plan.run_as_principal,
+                        &redact(&line, &token),
+                    ));
+                }
+                (DbtRunStatus::Error, Some(msg))
+            }
+            StepEnd::TimedOut => (DbtRunStatus::TimedOut, Some("the step timed out".into())),
+            StepEnd::Cancelled => (DbtRunStatus::Cancelled, None),
+        };
+        let outputs = json!({ "step": req.step, "attempt": req.attempt });
+        let _ = self
+            .repo
+            .step_attempt_end(req.run, idx, status, Some(&outputs), why.as_deref())
+            .await;
+        result(crate::run_store::status_str(status), why, outputs)
+    }
+
+    async fn engine_step_failed(
+        &self,
+        req: &StepRequest,
+        idx: i32,
+        why: String,
+    ) -> Result<StepResult> {
+        let _ = self
+            .repo
+            .step_attempt_end(req.run, idx, DbtRunStatus::Error, None, Some(&why))
+            .await;
+        result("error", Some(why), json!({}))
+    }
+
+    /// The engine stopped a step (a kill or the task's timeout): stop its command in the pod.
+    pub async fn engine_cancel_step(&self, run: Uuid) -> Result<()> {
+        if let (Some(exec), Some(pod)) = (&self.exec, self.repo.pod_of(run).await?) {
+            exec.cancel(&pod).await;
+        }
+        Ok(())
+    }
+
+    /// Settle an engine-driven run from how its execution ended. Idempotent: `finish` only moves
+    /// a run that is still active, and the follow-ups run only when it did.
+    pub async fn engine_finish(
+        &self,
+        run: Uuid,
+        end: ExecutionEnd,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let Some(plan) = self.repo.plan(run).await? else {
+            return Ok(());
+        };
+        let status = match end {
+            ExecutionEnd::Success => DbtRunStatus::Success,
+            ExecutionEnd::Killed => DbtRunStatus::Cancelled,
+            ExecutionEnd::Failed => DbtRunStatus::Error,
+        };
+        let why = match (status, error) {
+            (DbtRunStatus::Error, None) => Some("a step failed: see the steps"),
+            (_, e) => e,
+        };
+        // Artifacts are kept from a run that succeeded only (see `drive`).
+        if status == DbtRunStatus::Success {
+            if let (Some(exec), Ok(Some(pod))) = (&self.exec, self.repo.pod_of(run).await) {
+                for name in ARTIFACT_NAMES {
+                    let Some(bytes) = exec.artifact(&pod, name).await else {
+                        continue;
+                    };
+                    if bytes.len() as u64 > self.limits.artifact_bytes {
+                        continue;
+                    }
+                    if name == "manifest.json" && !super::is_manifest(&bytes).await {
+                        continue;
+                    }
+                    let _ = self.repo.put_artifact(run, name, &bytes).await;
+                }
+            }
+        }
+        self.end(&plan, status, why).await;
+        if status == DbtRunStatus::Success && !plan.freshness {
+            if let Err(e) = crate::pipeline_assets::published(self, run).await {
+                tracing::warn!(%run, error = %e, "dbt pipeline: publishing assets failed");
+            }
+        }
+        self.cleanup(run).await;
+        Ok(())
+    }
+
+    /// Settle engine runs whose execution ended without `FinishRun` having done it (a worker
+    /// died, or a kill landed while the after phase ran). Called by `reap`.
+    pub async fn sweep_engine_runs(&self, grace: Duration) -> Result<usize> {
+        let orphans = self
+            .repo
+            .engine_runs_orphaned(grace, self.only_workspace)
+            .await?;
+        for (run, state) in &orphans {
+            let end = crate::job_runner::end_of_state(state);
+            self.engine_finish(
+                *run,
+                end,
+                Some("the execution ended before the run was settled"),
+            )
+            .await?;
+            self.system_audit(None, "dbt.run.swept", *run, json!({"state": state}));
+        }
+        Ok(orphans.len())
+    }
+}

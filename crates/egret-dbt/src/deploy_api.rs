@@ -1083,10 +1083,16 @@ mod environments {
             env_vars,
             run_as_principal,
         };
-        let updated = r
+        let mut updated = r
             .update_environment(ws, project, env, &new)
             .await
             .map_err(write_err)?;
+        if let Some(on) = req.engine_runtime {
+            if on != cur.engine_runtime {
+                updated = r.set_engine_runtime(ws, project, env, on).await?;
+                changed.push("engine_runtime");
+            }
+        }
         audit(
             st,
             ctx,

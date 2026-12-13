@@ -2605,3 +2605,195 @@ async fn a_plan_counts_the_models_of_the_selector_in_the_pinned_manifest() {
     assert_eq!(s, StatusCode::OK, "{p}");
     assert_eq!(counts(&p), [0, 0, 0, 0, 0], "{p}");
 }
+
+// ── R1.5 PR 5a: runs the workflow engine drives ─────────────────────────────────────────────
+
+use egret_dbt_api::ports::{DbtEngineRunPort as _, ExecutionEnd, RunStart, StepRequest};
+
+async fn engine_run(w: &W, env: Uuid, name: &str) -> (Uuid, Uuid) {
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let ex = execution_of(w, env, name, "egret.dbt.pipeline", Some("release")).await;
+    let RunStart::Started(run) = port
+        .start_run(w.fx.ws.0, env, name, ex, None)
+        .await
+        .unwrap()
+    else {
+        panic!("not started")
+    };
+    (run, ex)
+}
+
+fn step_req(w: &W, env: Uuid, run: Uuid, ex: Uuid, step: &str, attempt: i32) -> StepRequest {
+    StepRequest {
+        workspace: w.fx.ws.0,
+        environment: env,
+        pipeline: "nightly".into(),
+        run,
+        step: step.into(),
+        execution: ex,
+        attempt,
+        vars: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn an_engine_run_is_recorded_running_and_the_job_runner_never_takes_it() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (st, executor, exe, by): (String, String, Option<Uuid>, Option<String>) = sqlx::query_as(
+        "SELECT status, executor, workflow_execution_id, claimed_by FROM dbt.job_runs WHERE id=$1",
+    )
+    .bind(run)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (st.as_str(), executor.as_str(), exe, by.as_deref()),
+        ("running", "engine", Some(ex), Some("engine"))
+    );
+    // The runner ticks and reaps with a lease of zero: still not its run.
+    w.fx.state.jobs.tick().await.unwrap();
+    w.fx.state.jobs.reap().await.unwrap();
+    assert_eq!(status(&w, run).await, "running");
+    // And a queued run of the old kind next to it is still claimed as before.
+    let manual = run_now(&w, w.staging, "manual", "").await;
+    assert_eq!(finished(&w, manual).await, "success");
+    // The same execution cannot hold two runs.
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let dup = sqlx::query("UPDATE dbt.job_runs SET workflow_execution_id = $2 WHERE id = $1")
+        .bind(manual)
+        .bind(ex)
+        .execute(&w.fx.db.pool)
+        .await;
+    assert!(dup.is_err(), "unique index on workflow_execution_id");
+    drop(port);
+}
+
+#[tokio::test]
+async fn run_step_runs_the_stamped_command_and_finish_settles_the_run() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let res = port
+        .run_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(res.status, "success", "{res:?}");
+    let (st, attempt): (String, i32) = sqlx::query_as(
+        "SELECT status, attempt FROM dbt.job_run_steps WHERE run_id=$1 AND step_id='a'",
+    )
+    .bind(run)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!((st.as_str(), attempt), ("success", 1));
+    let pod: Option<String> = sqlx::query_scalar("SELECT pod_ref FROM dbt.job_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(pod.is_some(), "the pod stays for the next step");
+    // A step of another workspace's run is refused.
+    let mut other = step_req(&w, w.staging, run, ex, "a", 2);
+    other.workspace = Uuid::new_v4();
+    assert!(port.run_step(&other).await.is_err());
+
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+    let pod: Option<String> = sqlx::query_scalar("SELECT pod_ref FROM dbt.job_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(pod, None, "the pod is removed at the end");
+    // Idempotent: a second finish (say, after the sweep) changes nothing.
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Failed, Some("late"))
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn a_killed_execution_ends_the_run_cancelled_and_a_failed_one_ends_it_error() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let (r1, _) = engine_run(&w, w.staging, "nightly").await;
+    port.finish_run(w.fx.ws.0, r1, ExecutionEnd::Killed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, r1).await, "cancelled");
+    let (r2, _) = engine_run(&w, w.production, "nightly").await;
+    port.finish_run(w.fx.ws.0, r2, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, r2).await, "error");
+}
+
+#[tokio::test]
+async fn the_sweep_settles_a_run_whose_execution_ended_without_finish_run() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    // The execution is still going: the sweep leaves the run alone.
+    assert_eq!(
+        w.fx.state
+            .jobs
+            .repo
+            .engine_runs_orphaned(Duration::from_secs(30), None)
+            .await
+            .unwrap(),
+        []
+    );
+    // It ended a minute ago (killed while the after phase ran), and nobody settled the run.
+    sqlx::query(
+        "UPDATE workflow.executions SET state='KILLED', ended_at = now() - interval '1 minute' \
+         WHERE id=$1",
+    )
+    .bind(ex)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let orphans =
+        w.fx.state
+            .jobs
+            .repo
+            .engine_runs_orphaned(Duration::from_secs(30), None)
+            .await
+            .unwrap();
+    assert_eq!(orphans, [(run, "KILLED".to_string())]);
+    w.fx.state.jobs.reap().await.unwrap();
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn the_switch_compiles_the_flow_to_the_engine_and_the_api_reads_and_writes_it() {
+    let (w, rec) = world().await;
+    egret_dbt::pipeline_flows::reconcile(&w.fx.db, &*rec)
+        .await
+        .unwrap();
+    let s = rec.last(w.staging, "nightly").unwrap();
+    assert!(!s.engine_runtime, "off by default");
+    assert_eq!(s.steps.len(), 1);
+    assert_eq!(s.steps[0].id, "a");
+
+    let (st, body) =
+        w.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}/environments/{}", w.project, w.staging),
+            Some(&w.admin),
+            true,
+            &json!({"engine_runtime": true}).to_string(),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["engine_runtime"], true);
+    egret_dbt::pipeline_flows::reconcile(&w.fx.db, &*rec)
+        .await
+        .unwrap();
+    assert!(rec.last(w.staging, "nightly").unwrap().engine_runtime);
+    assert!(
+        !rec.last(w.production, "nightly").unwrap().engine_runtime,
+        "only that environment"
+    );
+}

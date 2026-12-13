@@ -894,6 +894,16 @@ pub async fn handlers_for(
     handlers.add_publishable(Arc::new(
         crate::worker::handlers::dbt_run_pipeline::RunPipeline::new(),
     ));
+    // R1.5 PR 5a: the tasks of an engine-driven dbt pipeline run.
+    handlers.add_publishable(Arc::new(
+        crate::worker::handlers::dbt_engine_run::StartRun::new(),
+    ));
+    handlers.add_publishable(Arc::new(
+        crate::worker::handlers::dbt_engine_run::RunStep::new(),
+    ));
+    handlers.add_publishable(Arc::new(
+        crate::worker::handlers::dbt_engine_run::FinishRun::new(),
+    ));
     let kept_retention = kept_retention(cfg.kept_container_retention_days);
     let (kind, runner, sweep): (RunnerKind, Arc<dyn TaskRunner>, Arc<dyn OrphanSweep>) =
         match cfg.container_runner {
@@ -1153,6 +1163,10 @@ pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
         crate::worker::handlers::dbt_run_job::TYPE_ID,
         // `io.egret.dbt.RunPipeline` (P4.4 b2b).
         crate::worker::handlers::dbt_run_pipeline::TYPE_ID,
+        // `io.egret.dbt.StartRun`/`RunStep`/`FinishRun` (R1.5 PR 5a).
+        crate::worker::handlers::dbt_engine_run::START_TYPE_ID,
+        crate::worker::handlers::dbt_engine_run::STEP_TYPE_ID,
+        crate::worker::handlers::dbt_engine_run::FINISH_TYPE_ID,
     ];
     let mut out = std::collections::BTreeSet::new();
     let mut add_publishable = |type_id: &str| {
@@ -1342,8 +1356,8 @@ mod tests {
     /// executor-level, a script type a runner serves, or one of the two
     /// deferred `egret.*` types. A new row with no handler, or a deferred type
     /// that gains one, fails here -- and the counts the comments in
-    /// `spec::registry`, `worker::claim` and egret-bin's `main.rs` give (43 =
-    /// 33 + 4 + 4 + 2) are this test's, so they need not be restated.
+    /// `spec::registry`, `worker::claim` and egret-bin's `main.rs` give (46 =
+    /// 39 + 4 + 4 + 2) are this test's, so they need not be restated.
     #[tokio::test]
     async fn every_row_is_served_executor_level_a_script_or_deferred() {
         const DEFERRED: [&str; 2] = ["egret.dataapi.call", "egret.report.send"];
@@ -1373,7 +1387,7 @@ mod tests {
         }
         assert_eq!(
             (served, executor, script, deferred),
-            (36, 4, 4, 2),
+            (39, 4, 4, 2),
             "the counts the comments quote"
         );
         for removed in ["core.http", "core.slack", "egret.dataset.refresh"] {
