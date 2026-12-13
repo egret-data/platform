@@ -178,7 +178,7 @@ export function CodeTab({ ctx }: { ctx: EditorContext }) {
   useEffect(() => {
     if (!mounted || status === "loading") return;
     let cancelled = false;
-    import("@/components/workflows/editor/monacoYaml").then(
+    import("@/lib/monacoYaml").then(
       ({ configureFlowYaml }) => {
         if (cancelled) return;
         configureFlowYaml(mounted.monaco as Monaco, status === "ready"

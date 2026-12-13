@@ -8,17 +8,29 @@ import { PHONE_VIEWPORT_PX, SIDEBAR_RAIL_BELOW_PX, useIsNarrowViewport } from "@
 
 const STORAGE_KEY = "egret:sidebar-collapsed";
 
+// Node 25+ ships its own `localStorage` global that is undefined without --localstorage-file and
+// shadows jsdom's; a blocked storage (private mode, sandboxed iframe) throws. Neither may break the shell.
+function readCollapsed(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeCollapsed(collapsed: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(STORAGE_KEY, collapsed ? "1" : "0");
+  } catch {
+    // The preference just does not persist.
+  }
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, collapsed ? "1" : "0");
+    writeCollapsed(collapsed);
   }, [collapsed]);
 
   const narrow = useIsNarrowViewport(SIDEBAR_RAIL_BELOW_PX);

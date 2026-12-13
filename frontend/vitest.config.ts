@@ -6,6 +6,12 @@ import path from "node:path";
 // see CJS globals, and warns that it will become the default in a future major.
 const here = import.meta.dirname;
 
+// Node 25+ enables a built-in Web Storage whose `localStorage` getter is undefined without
+// --localstorage-file and hides jsdom's. Turn it off in the test workers; the flag exists from
+// Node 22.4 and older Node rejects unknown flags, so gate on the version (CI runs Node 20).
+const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+const webStorageFlag = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 4) ? ["--no-experimental-webstorage"] : [];
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -26,6 +32,7 @@ export default defineConfig({
   server: { fs: { allow: [path.resolve(here, "..")] } },
   test: {
     environment: "jsdom",
+    execArgv: webStorageFlag,
     globals: true,
     setupFiles: ["./vitest.setup.ts"],
     // 5 s is the right budget on an idle machine, not under load: a Radix form driven by real

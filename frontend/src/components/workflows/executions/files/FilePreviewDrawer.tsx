@@ -10,10 +10,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { formatBytes } from "@/lib/formatBytes";
 import {
   downloadHref,
   fileName,
-  formatBytes,
   isIonFile,
   isNotFound,
   NO_LONGER_AVAILABLE,

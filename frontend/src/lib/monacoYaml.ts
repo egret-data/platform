@@ -15,7 +15,13 @@
  */
 import type { Monaco } from "@monaco-editor/react";
 import { configureMonacoYaml, type JSONSchema, type MonacoYaml } from "monaco-yaml";
-import { FLOW_MODEL_GLOB } from "@/components/workflows/editor/flowModel";
+
+/**
+ * The models the flow schema attaches to. Same string as `FLOW_MODEL_GLOB` in
+ * `components/workflows/editor/flowModel.ts`, repeated here so this module (shared by the flow editor
+ * and dbt Studio) does not import the Workflows area; a test pins the two together.
+ */
+export const FLOW_MODEL_GLOB = "inmemory://egret/flow/*.yaml";
 
 let instance: MonacoYaml | null = null;
 /** The ETag the instance was last configured with; `undefined` before the first call. */

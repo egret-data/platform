@@ -47,7 +47,7 @@ import "monaco-editor/languages/definitions/python/register";
 import "monaco-editor/languages/definitions/yaml/register";
 
 // `monaco-yaml` asks for its worker by the label `yaml`
-// (`components/workflows/editor/monacoYaml.ts` configures it).
+// (`lib/monacoYaml.ts` configures it).
 self.MonacoEnvironment = {
   getWorker: (_moduleId: string, label: string) => (label === "yaml" ? new YamlWorker() : new EditorWorker()),
 };

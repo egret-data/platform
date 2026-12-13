@@ -49,4 +49,39 @@ test.describe("Pipelines app on the mock API", () => {
     await expect(page.getByRole("link", { name: "Explorer" }).or(page.getByLabel("Workspace")).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Pipelines" })).toHaveCount(0);
   });
+
+  const SHOTS = process.env.EGRET_E2E_SHOTS;
+  const shot = async (page: import("@playwright/test").Page, name: string) => {
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
+  };
+
+  test("Home shows the flow stepper and each step opens its page", async ({ page }) => {
+    await open(page, ["dbt:read", "dbt:run:read", "dbt:cr:read", "dbt:release:read"]);
+    await page.goto(`/pipelines/${WS}/home`);
+    const stepper = page.getByTestId("flow-stepper");
+    await expect(stepper).toBeVisible();
+    await expect(stepper.getByRole("listitem")).toHaveText([/Design/, /Develop/, /Changes/, /Deploy/, /Operate/]);
+    await shot(page, "pipelines-home-stepper");
+    await stepper.getByRole("link", { name: /Changes/ }).click();
+    await expect(page).toHaveURL(new RegExp(`/pipelines/${WS}/changes$`));
+  });
+
+  test("Connections lists databases read-only and links to workspace settings", async ({ page }) => {
+    await open(page, ["dbt:read", "workspace:manage_members"]);
+    await page.route(`**/api/ws/${WS}/databases`, (route) =>
+      route.fulfill({
+        json: [
+          { id: "d1", name: "core-pg", engine: "postgres", host: "core.internal", port: 5432, status: "ok", delegated: false },
+          { id: "d2", name: "starrocks-1", engine: "starrocks", host: "sr.internal", port: 9030, status: "ok", delegated: false },
+        ],
+      }),
+    );
+    await page.goto(`/pipelines/${WS}/connections`);
+    await expect(page.getByRole("heading", { name: "Connections" })).toBeVisible();
+    await expect(page.getByText("core-pg")).toBeVisible();
+    await expect(page.getByText("sr.internal:9030")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Connections" }).first()).toBeVisible();
+    await shot(page, "pipelines-connections");
+    await expect(page.getByRole("link", { name: "Manage connections" })).toHaveAttribute("href", `/explore/${WS}/settings/engines`);
+  });
 });
