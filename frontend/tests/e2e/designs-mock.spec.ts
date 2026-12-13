@@ -47,6 +47,7 @@ async function mockDesigns(page: Page, designs: D[], opts: { absent?: number } =
     if (req.method() === "POST" && m[2] === "approve") d.state = "approved";
     if (req.method() === "POST" && m[2] === "reject") { d.state = "rejected"; d.reason = JSON.parse(req.postData() ?? "{}").reason; }
     if (req.method() === "POST" && m[2] === "submit") d.state = "in_review";
+    if (m[2] === "export") return json({ path: `docs/designs/${d.name}.md`, content_md: `---\ntitle: ${d.title}\nstate: ${d.state}\n---\n\n${d.body_md}\n`, file_sha: "sha", state: d.state });
     if (m[2] === "comments" || m[2] === "history") return json({ items: [], next_cursor: null });
     return json(detail(d));
   });
@@ -135,5 +136,56 @@ test.describe("Designs on the mock API", () => {
     await page.goto(`/pipelines/${WS}/changes/p1/11`);
     await expect(page.getByTestId("cr-design-card").getByText("Approved as version 4 by Bo.")).toBeVisible();
     await page.getByTestId("cr-design-card").screenshot({ path: `${SHOTS}/cr-design-linked.png` });
+  });
+
+  test("Export downloads the design as docs/designs/<name>.md", async ({ page }) => {
+    const server = new FakeDbtServer({ permissions: PERMS });
+    await mockApi(page, server);
+    await mockDesigns(page, [{ name: "orders-daily", title: "Orders daily", state: "approved", revision: 2, body_md: "## Goal\n\nDaily orders.", reason: null }]);
+    await page.goto(`/pipelines/${WS}/designs/p1/orders-daily`);
+    await expect(page.getByRole("heading", { name: "Orders daily" })).toBeVisible();
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export" }).click()]);
+    expect(dl.suggestedFilename()).toBe("orders-daily.md");
+    const text = await (await import("node:fs/promises")).readFile((await dl.path())!, "utf8");
+    expect(text).toContain("title: Orders daily");
+    expect(text).toContain("Daily orders.");
+    mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: `${SHOTS}/design-export.png` });
+  });
+
+  test("the Stage chip on the pipelines list reads Designed, In review, Deployed, Failing", async ({ page }) => {
+    const server = new FakeDbtServer({ permissions: PERMS });
+    await mockApi(page, server);
+    await mockDesigns(page, []);
+    const row = (name: string, stage: string | null, design: unknown, status = "not_deployed") => ({
+      name, path: `pipelines/${name}.yml`, description: null, source: { ref: "release:12", sha: "9f3c2a1d0e" }, triggers: [{ kind: "manual" }], partition: null, pool: null,
+      status, release_id: status === "not_deployed" ? null : "rel-12", last_run: null, partition_summary: [], error: null, design, stage,
+    });
+    const ref = (name: string, title: string, state: string) => ({ name, title, state, project_id: "p1", approved_revision: state === "approved" ? 1 : null, approved_by: null, approved_at: null });
+    await page.route(`**/api/ws/${WS}/dbt/projects/*/pipelines?**`, (route) =>
+      route.fulfill({
+        status: 200, contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            row("orders_daily", "designing", ref("orders-daily", "Orders daily", "approved")),
+            row("revenue", "in_review", ref("revenue", "Revenue rollup", "in_review")),
+            row("events_hourly", "deployed", ref("events", "Hourly events", "approved"), "ok"),
+            row("daily_sales", "failing", null, "failing"),
+            row("adhoc", null, null),
+          ],
+          next_cursor: null, summary: { failing: 1, running: 0, paused: 0, missing_partitions_7d: 0, backfills_running: 0 },
+        }),
+      }));
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.goto(`/pipelines/${WS}`);
+    const tr = (n: string) => page.getByTestId(`pipeline-${n}`);
+    await expect(tr("orders_daily").getByText("Designed")).toBeVisible();
+    await expect(tr("revenue").getByText("In review")).toBeVisible();
+    await expect(tr("events_hourly").getByText("Deployed")).toBeVisible();
+    await expect(tr("daily_sales").getByText("Failing", { exact: true }).last()).toBeVisible();
+    await expect(tr("adhoc").getByLabel("No stage")).toBeVisible();
+    await expect(tr("orders_daily").getByRole("link", { name: "Designed" })).toHaveAttribute("href", `/pipelines/${WS}/designs/p1/orders-daily`);
+    mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: `${SHOTS}/pipelines-stage.png` });
   });
 });

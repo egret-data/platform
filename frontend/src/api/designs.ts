@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  dbtApproveDesign, dbtCreateDesign, dbtCreateDesignComment, dbtDeleteDesign, dbtListDesigns, dbtListProjectDesigns, dbtRejectDesign, dbtReopenDesign,
+  dbtApproveDesign, dbtCreateDesign, dbtCreateDesignComment, dbtDeleteDesign, dbtExportDesign, dbtListDesigns, dbtListProjectDesigns, dbtRejectDesign, dbtReopenDesign,
   dbtSubmitDesign, dbtUpdateChangeRequest, dbtUpdateDesign, dbtWithdrawDesign,
   getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, getDbtListChangeRequestsQueryKey,
   useDbtGetDesign, useDbtListDesignComments, useDbtListDesignHistory, useDbtListDesigns,
 } from "@/api/generated/dbt/dbt";
 import type {
   DbtApproveDesignRequest, DbtCreateDesignCommentRequest, DbtCreateDesignRequest, DbtDesignCommentPage,
-  DbtDesignDetailDto, DbtDesignHistoryPage, DbtDesignPage, DbtListDesignsParams, DbtRejectDesignRequest,
+  DbtDesignDetailDto, DbtDesignExportDto, DbtDesignHistoryPage, DbtDesignPage, DbtListDesignsParams, DbtRejectDesignRequest,
   DbtUpdateDesignRequest,
 } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
@@ -87,6 +87,11 @@ export function useDesignHistory(ws: string, project: string, name: string, enab
   return useDbtListDesignHistory(ws, project, name, undefined, {
     query: { ...keep, enabled, queryKey: designKeys.history(ws, project, name) as never, select: unwrap<DbtDesignHistoryPage> },
   });
+}
+
+/** The design as the file Studio commits (`docs/designs/<name>.md`): front matter and body. */
+export async function exportDesign(ws: string, project: string, name: string): Promise<DbtDesignExportDto> {
+  return unwrap<DbtDesignExportDto>(await dbtExportDesign(ws, project, name));
 }
 
 /** Any write invalidates every Designs query of the workspace (FE-ACTION-2). */

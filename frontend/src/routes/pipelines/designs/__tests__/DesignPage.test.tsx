@@ -13,9 +13,12 @@ const h = vi.hoisted(() => ({
   calls: [] as { m: string; path: string; body?: string }[],
   design: null as unknown,
   fail: null as unknown,
+  exportFail: null as unknown,
 }));
 vi.mock("@/hooks/useWorkspaceFeatures", () => ({ useWorkspacePermission: () => (p: string | undefined) => p === undefined || h.perms.has(p) }));
 vi.mock("@/components/dbt/studio/FilePreview", () => ({ MarkdownPreview: ({ text }: { text: string }) => <div data-testid="md">{text}</div> }));
+const dl = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/downloadTextFile", () => ({ downloadTextFile: dl }));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
   apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
@@ -23,6 +26,8 @@ vi.mock("@/api/client", async (orig) => ({
     h.calls.push({ m, path, body: init?.body as string | undefined });
     if (m !== "GET" && h.fail) throw h.fail;
     if (path.endsWith("/designs?limit=1")) return { items: [], next_cursor: null, counts: {} };
+    if (path.endsWith("/export") && h.exportFail) throw h.exportFail;
+    if (path.endsWith("/export")) return { path: "docs/designs/orders-daily.md", content_md: "---\ntitle: Orders daily\n---\n\nBody\n", content_sha: "s", state: "approved" };
     if (path.endsWith("/comments")) return { items: [{ id: "c1", kind: "comment", author: { id: "u2", display_name: "Bo" }, event: null, body_md: "Looks fine", data: null, created_at: "2026-12-12T10:00:00Z" }], next_cursor: null };
     if (path.endsWith("/history")) return { items: [{ at: "2026-12-12T10:00:00Z", actor: { id: "u1", display_name: "Ana" }, event: "submitted", revision: 3, content_sha: "abc", data: null }], next_cursor: null };
     return h.design;
@@ -158,5 +163,24 @@ describe("Design page — doing things", () => {
     await waitFor(() => expect(h.calls.some((c) => c.m === "POST" && c.path.endsWith("/comments"))).toBe(true));
     await userEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByText("submitted")).toBeInTheDocument();
+  });
+});
+
+describe("Design page — export", () => {
+  it("downloads the file the export endpoint returns, named after its path", async () => {
+    open(detail({ state: "approved" }, v({})));
+    await userEvent.click(await screen.findByRole("button", { name: "Export" }));
+    await waitFor(() => expect(dl).toHaveBeenCalledWith("orders-daily.md", "---\ntitle: Orders daily\n---\n\nBody\n"));
+    expect(h.calls.some((c) => c.path.endsWith("/designs/orders-daily/export"))).toBe(true);
+  });
+
+  it("says so when the export fails and downloads nothing", async () => {
+    dl.mockClear();
+    open(detail({ state: "draft" }, v({})));
+    h.exportFail = new ApiError(403, "no");
+    await userEvent.click(await screen.findByRole("button", { name: "Export" }));
+    await waitFor(() => expect(h.calls.some((c) => c.path.endsWith("/export"))).toBe(true));
+    expect(dl).not.toHaveBeenCalled();
+    h.exportFail = null;
   });
 });

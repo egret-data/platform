@@ -171,7 +171,7 @@ describe("Pipelines list", () => {
   it("lists pipelines with status, trigger, last run and the 14-day strip", async () => {
     setup(`/explore/${WS}/dbt/pipelines`);
     const row = await screen.findByTestId("pipeline-daily_sales", {}, LONG);
-    expect(within(row).getByText("Failing")).toBeTruthy();
+    expect(within(row).getAllByText("Failing")).toHaveLength(2); // the Status badge and the Stage chip
     expect(within(row).getByText(/Schedule|0 2 \* \* \*/)).toBeTruthy();
     expect(within(row).getByLabelText("Last 14 days").children).toHaveLength(14);
     expect(within(screen.getByTestId("pipeline-events_hourly")).getByText("Not partitioned")).toBeTruthy();

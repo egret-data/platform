@@ -1,5 +1,5 @@
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
-import type { DbtDesignState } from "@/api/generated/model";
+import type { DbtDesignState, DbtPipelineStage } from "@/api/generated/model";
 
 /** The word carries the state, never the colour alone (FE-A11Y-4). `rejected` reads "Changes requested". */
 export const DESIGN_STATE_LABEL: Record<DbtDesignState, string> = {
@@ -50,4 +50,23 @@ export function designErrorText(e: unknown, fallback: string): string {
     case "design_comment_too_long": return "The comment is too long. Shorten it.";
     default: return err?.message?.trim() || fallback;
   }
+}
+
+/** The lifecycle chip of a pipeline. `designing` reads "Designed": a design exists, the pipeline is not live yet. */
+export const PIPELINE_STAGE_LABEL: Record<DbtPipelineStage, string> = {
+  designing: "Designed",
+  in_review: "In review",
+  deployed: "Deployed",
+  failing: "Failing",
+};
+
+export const PIPELINE_STAGE_TONE: Record<DbtPipelineStage, StatusTone> = {
+  designing: "neutral",
+  in_review: "primary",
+  deployed: "success",
+  failing: "destructive",
+};
+
+export function PipelineStageBadge({ stage }: { stage: DbtPipelineStage }) {
+  return <StatusBadge tone={PIPELINE_STAGE_TONE[stage]}>{PIPELINE_STAGE_LABEL[stage]}</StatusBadge>;
 }

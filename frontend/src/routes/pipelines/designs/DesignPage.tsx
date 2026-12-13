@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import { Download } from "lucide-react";
+import { downloadTextFile } from "@/lib/downloadTextFile";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -19,7 +21,7 @@ import { personName } from "@/routes/dbt/deploy/deployStatus";
 import { fullTimestamp, timeAgo } from "@/lib/relativeTime";
 import { errorText } from "@/lib/errorText";
 import {
-  isApiStatus, useCreateDesignComment, useDeleteDesign, useDesign, useDesignAction, useDesignComments,
+  exportDesign, isApiStatus, useCreateDesignComment, useDeleteDesign, useDesign, useDesignAction, useDesignComments,
   useDesignHistory, useDesignsAvailable, useUpdateDesign, type DesignAction,
 } from "@/api/designs";
 import type { DbtDesignDetailDto } from "@/api/generated/model";
@@ -45,6 +47,7 @@ export default function DesignPage() {
   const del = useDeleteDesign(ws, projectId, name);
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [approving, setApproving] = useState(false);
   const [confirm, setConfirm] = useState<null | "reopen" | "delete">(null);
@@ -79,8 +82,19 @@ export default function DesignPage() {
       onError: (e) => toast.error(designErrorText(e, errorText(e, "Could not update the design."))),
     });
 
+  const onExport = () => {
+    setExporting(true);
+    exportDesign(ws, projectId, name)
+      .then((r) => { downloadTextFile(r.path.split("/").pop() || `${name}.md`, r.content_md); toast.success(`Exported ${r.path}.`); })
+      .catch((e) => toast.error(designErrorText(e, errorText(e, "Could not export the design."))))
+      .finally(() => setExporting(false));
+  };
+
   const actions = (
     <>
+      <Button variant="outline" disabled={exporting} title="Download the design as the file to commit under docs/designs" onClick={onExport}>
+        <Download className="mr-1 h-4 w-4" aria-hidden />Export
+      </Button>
       {d.state === "draft" || d.state === "rejected" ? (
         <Button variant="outline" disabled={!v.can_edit || editing} title={!v.can_edit ? (v.why_not_edit ?? "You can't edit this design.") : undefined} onClick={() => setEditing(true)}>Edit</Button>
       ) : null}
