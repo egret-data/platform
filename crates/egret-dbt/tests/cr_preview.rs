@@ -835,7 +835,9 @@ async fn a_path_mask_on_a_column_returns_it_as_null_unless_the_caller_is_exempt(
 }
 
 #[tokio::test]
-async fn a_starrocks_project_is_refused_with_400_before_any_sql_is_sent() {
+async fn a_starrocks_project_reaches_the_executor_it_is_given() {
+    // StarRocks has an executor now; the engine check no longer refuses it up front (the Trino
+    // executor still refuses it itself, see ci_cleanup.rs).
     let (c, rows, who, _cat, url) = column_ready().await;
     sqlx::query(
         "UPDATE query.databases SET engine = 'starrocks' \
@@ -846,13 +848,9 @@ async fn a_starrocks_project_is_refused_with_400_before_any_sql_is_sent() {
     .await
     .unwrap();
     let (s, b) = preview_status(&c, &who, &url).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
-    assert_eq!(
-        b["error"], "invalid input: SQL is not available for StarRocks projects yet",
-        "{b}"
-    );
+    assert_eq!(s, StatusCode::OK, "{b}");
     assert!(
-        rows.seen.lock().unwrap().is_empty(),
-        "the fake select was called"
+        !rows.seen.lock().unwrap().is_empty(),
+        "the executor was not called"
     );
 }

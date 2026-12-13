@@ -570,20 +570,17 @@ async fn only_a_trino_connection_is_runnable_and_a_missing_one_is_not_found() {
 }
 
 #[tokio::test]
-async fn a_starrocks_project_is_never_dropped_and_the_failure_is_recorded() {
+async fn a_starrocks_project_is_dropped_through_the_executor_it_is_given() {
+    // The early engine check accepts StarRocks (the adaptive executor has an adapter for it);
+    // what keeps Trino SQL off a StarRocks connection is `TrinoEngineSql`'s own gate, below.
     let r = rig(false).await;
     set_engine(&r, "starrocks").await;
     r.exec("UPDATE dbt.change_requests SET status = 'closed' WHERE id = $1")
         .await;
-    assert_eq!(r.cleaner.sweep(Some(r.pid)).await.unwrap(), 0);
-    let (st, attempts, _) = r.state().await;
-    assert_eq!((st.as_str(), attempts), ("drop_failed", 1));
-    assert!(
-        r.log.lock().unwrap().is_empty(),
-        "drop_schema must not be called: {:?}",
-        r.log.lock().unwrap()
-    );
-    assert!(r.guard.released.lock().unwrap().is_empty());
+    assert_eq!(r.cleaner.sweep(Some(r.pid)).await.unwrap(), 1);
+    let log = r.log.lock().unwrap().clone();
+    assert!(log[0].starts_with("drop:analytics.ci_"), "{log:?}");
+    assert_eq!(r.state().await, ("dropped".into(), 0, false));
 }
 
 #[tokio::test]
