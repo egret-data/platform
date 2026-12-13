@@ -10,7 +10,7 @@ Manual audit of the dbt part of Egret on a real running app, at `main` = `ba654c
 |---|---|---|
 | S1 | 3 | Blocks a core flow (issues #1145, #1146) |
 | S2 | 5 | Flow works with a detour or a confusing result |
-| S3 | 15 | Visible rough edge |
+| S3 | 16 | Visible rough edge |
 | S4 | 0 | (low items are folded into the S3 rows; none counted separately) |
 
 Not verified / not buildable (see §5–§9): a **green CI and merge** (Slim build fails on the demo stack with no log, F-21), therefore **Data diff**; a real freshness policy (the demo project has no source with `loaded_at_field`; rows were seeded by SQL); a real failed run (failure was simulated by SQL); 200 models in the catalog (the catalog follows the release manifest, which has 3 models); real run of a pipeline from the UI (F-03); mTLS (**chưa audit, chờ #961**, not blocking).
@@ -134,6 +134,7 @@ Accessibility (all pages in §3–§9 with a real screen): axe wcag2a/aa in ligh
 | F-21 | to open | CR → Checks → Slim build | 3 | S2 | hard to use | A failed Slim build shows only "dbt exited with status 1"; no log, no failing model, nothing stored in `dbt.ci_artifacts`; the user cannot fix it. Blocked green CI and merge on the demo stack (cause unknown; may be the demo setup). | [img](2026-12-13-dbt-product-audit/f3-cr-ci7-t20000.png) |
 | F-22 | to open | Backfill page | 5 | S3 | not polished | After Reject with a typed reason the page says only "Rejected by <name>."; the reason is not shown. | [img](2026-12-13-dbt-product-audit/f6-reject-after.png) |
 | F-23 | to open | Health | 6 | S3 | bug (unverified) | With 2 failed runs the card says "27 runs · 2 failed" and the body "Nothing failed (27 runs, 28 tests passed)". Failure here was seeded by SQL (run failed, no failed node), so it may not occur on real data. | [img](2026-12-13-dbt-product-audit/f7-large-health.png) |
+| F-24 | to open | Runs list | 5 | S3 | bug | A rejected backfill (0 of 0 partitions) shows as **Failed** in the Runs list, while its own page says Rejected. | [img](2026-12-13-dbt-product-audit/f6-reject-after.png) |
 
 ## 11. S1/S2 to fix before closing R1
 
