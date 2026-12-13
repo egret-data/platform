@@ -725,6 +725,7 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     assert_eq!(
         perms_of(edited.id.0),
         vec![
+            "alert:manage".to_string(),
             "dbt:ci:run".to_string(),
             "dbt:cr:create".to_string(),
             "dbt:cr:read".to_string(),
@@ -733,6 +734,7 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "dbt:job:read".to_string(),
             "dbt:read".to_string(),
             "dbt:run:read".to_string(),
+            "workflow:manage".to_string(),
             "workflow:read".to_string()
         ]
     );
@@ -763,6 +765,15 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             );
         }
     }
+    // #1151: the UI gates "Alert me", the secret picker and the Workflow engine page on these.
+    for key in ["alert:manage", "secret:use", "workflow:manage"] {
+        assert!(
+            every.iter().any(|p| p == key),
+            "admin must hold {key}: {every:?}"
+        );
+    }
+    // `secret:use` is an admin act (0257): an editor does not get it, and the UI must say so.
+    assert!(!perms_of(edited.id.0).iter().any(|p| p == "secret:use"));
 }
 
 /// The dbt Studio pages gate on these three keys (`Sidebar.tsx`, `SessionGate.tsx`,
@@ -776,6 +787,9 @@ fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
         "dbt:manage",
         "pipeline:manage",
         "pipeline:backfill",
+        "alert:manage",
+        "secret:use",
+        "workflow:manage",
     ] {
         assert!(
             egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),

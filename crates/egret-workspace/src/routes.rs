@@ -106,6 +106,10 @@ pub struct WorkspaceDto {
 ///   here, so a key missing from this list shows the page as forbidden to everybody.
 /// - `pipeline:manage`, `pipeline:backfill`: the Run now, Pause, Resume, Cancel, Edit and Backfill
 ///   buttons of dbt Pipelines (`egret-dbt`'s `DBT_PIPELINE_MANAGE`, `DBT_PIPELINE_BACKFILL`).
+/// - `alert:manage`: "Alert me" on a dbt model (editor and admin, migration 0110).
+/// - `secret:use`: binding a workspace secret to a dbt project (`ws_admin`, migration 0257); without it
+///   the project form tells everybody who is not a platform admin to ask for a secret they already can use.
+/// - `workflow:manage`: Workspace settings → Workflow engine (editor and admin, migration 0132).
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
 /// of a dependency on each module. `/api/me/workspaces` reports which of these
@@ -135,6 +139,9 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "dbt:ci:preview",
     "pipeline:manage",
     "pipeline:backfill",
+    "alert:manage",
+    "secret:use",
+    "workflow:manage",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

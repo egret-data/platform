@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, ExternalLink } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, RotateCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,19 +17,18 @@ import { projectTabPath } from "@/components/dbt/review/reviewStatus";
 /** Where a fix action sends the user inside the change request page. */
 export type CrTab = "overview" | "files" | "impact" | "reviews" | "checks" | "plan" | "preview";
 
-function FixButton({ fix, requirement, hostUrl, canRerun, rerun, onTab, ws, projectId }: {
+function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId }: {
   fix: DbtGateFix;
   requirement: DbtGateRequirement;
   hostUrl: string | null;
-  canRerun: boolean;
-  rerun: () => void;
   onTab: (t: CrTab) => void;
   ws: string;
   projectId: string;
 }) {
   const { kind, label } = fix.action;
   if (kind === "none") return null;
-  if (kind === "rerun_ci") return canRerun ? <Button size="sm" variant="outline" onClick={rerun}>{label}</Button> : null;
+  // One "Re-run checks" button for the whole bar, not one per unmet rule (F-05): see GateBar.
+  if (kind === "rerun_ci") return null;
   if (kind === "open_check") return <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>;
   if (kind === "request_review" || kind === "approve") return <Button size="sm" variant="outline" onClick={() => onTab("reviews")}>{label}</Button>;
   if (kind === "open_design_record") return <Button size="sm" variant="outline" onClick={() => onTab("files")}>{label}</Button>;
@@ -108,6 +107,8 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
   const settled = merged || closed;
   const openReqs = settled ? [] : gate.requirements.filter((r) => r.status !== "met");
   const metReqs = settled ? gate.requirements : gate.requirements.filter((r) => r.status === "met");
+  // Every unmet rule that is fixed by running CI again shares this one button.
+  const needsRerun = !settled && cr.viewer_can.rerun_ci && openReqs.some((r) => r.fix?.action.kind === "rerun_ci");
   const renderReq = (r: DbtGateRequirement) => (
     <GateRequirementRow
       key={r.id}
@@ -115,7 +116,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
       hideFixText={settled || r.fix?.text === gate.next_step?.text}
       action={
         r.fix && r.status !== "met" && !settled ? (
-          <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} canRerun={cr.viewer_can.rerun_ci} rerun={() => void doRerun()} onTab={onTab} ws={ws} projectId={projectId} />
+          <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} onTab={onTab} ws={ws} projectId={projectId} />
         ) : null
       }
     />
@@ -137,7 +138,14 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
             </p>
           ) : null}
         </div>
-        {cr.status === "open" ? <MergeControl ws={ws} projectId={projectId} cr={cr} gate={gate} /> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {needsRerun ? (
+            <Button size="sm" variant="outline" disabled={rerun.isPending} onClick={() => void doRerun()} data-testid="gate-rerun">
+              <RotateCw className="mr-1 h-4 w-4" aria-hidden /> Re-run checks
+            </Button>
+          ) : null}
+          {cr.status === "open" ? <MergeControl ws={ws} projectId={projectId} cr={cr} gate={gate} /> : null}
+        </div>
       </div>
 
       <ul className="divide-y" aria-label="Merge rules">
