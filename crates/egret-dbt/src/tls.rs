@@ -176,6 +176,7 @@ impl DbtCa {
         cn: &str,
         san: Option<&str>,
         eku: ExtendedKeyUsagePurpose,
+        ttl: chrono::Duration,
     ) -> Result<(String, String, DateTime<Utc>), String> {
         let key = KeyPair::generate().map_err(err("key"))?;
         let mut p = CertificateParams::new(vec![]).map_err(err("params"))?;
@@ -190,7 +191,7 @@ impl DbtCa {
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![eku];
         let now = Utc::now();
-        let not_after = now + self.ttl;
+        let not_after = now + ttl;
         p.not_before = odt(now - chrono::Duration::seconds(SKEW))?;
         p.not_after = odt(not_after)?;
         let cert = p.signed_by(&key, &self.issuer).map_err(err("sign"))?;
@@ -204,6 +205,7 @@ impl DbtCa {
             "egret-dbt-pod",
             Some(&host),
             ExtendedKeyUsagePurpose::ServerAuth,
+            self.ttl,
         )?;
         Ok(PodTls {
             host,
@@ -214,15 +216,22 @@ impl DbtCa {
         })
     }
 
-    /// Egret's client identity (cert then key, PEM), reissued when over half its life is gone.
+    /// Egret's client identity (cert then key, PEM). It is valid for twice `ttl` and replaced
+    /// after one `ttl`, so a client built from it at any time outlives a pod certificate issued
+    /// at the same moment (a `Runtime` keeps its client for the whole life of the pod).
     fn client_identity(&self) -> Result<String, String> {
         let mut g = self.client.lock().unwrap();
         if let Some((born, pem)) = g.as_ref() {
-            if Utc::now() - *born < self.ttl / 2 {
+            if Utc::now() - *born < self.ttl {
                 return Ok(pem.clone());
             }
         }
-        let (cert, key, _) = self.leaf("egret", None, ExtendedKeyUsagePurpose::ClientAuth)?;
+        let (cert, key, _) = self.leaf(
+            "egret",
+            None,
+            ExtendedKeyUsagePurpose::ClientAuth,
+            self.ttl * 2,
+        )?;
         let pem = format!("{cert}{key}");
         *g = Some((Utc::now(), pem.clone()));
         Ok(pem)
@@ -469,6 +478,22 @@ mod tests {
         assert!(DbtCa::from_config(&cfg).is_err());
         cfg.mode = "auto".into();
         assert!(DbtCa::from_config(&cfg).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_client_built_late_in_the_identitys_life_still_outlives_a_pod_certificate() {
+        // The identity is reused for one `ttl` after it is made and a Runtime keeps the client for
+        // its pod's whole life (up to `ttl`): so it must be valid for at least two `ttl`.
+        let ca = ca();
+        let pem = ca.client_identity().unwrap();
+        let (_, p) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
+        let end = p.parse_x509().unwrap().validity().not_after.timestamp();
+        let need = (Utc::now() + ca.ttl * 2).timestamp() - 60;
+        assert!(
+            end >= need,
+            "client certificate lives only {}h",
+            (end - Utc::now().timestamp()) / 3600
+        );
     }
 
     #[test]
