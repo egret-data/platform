@@ -90,7 +90,7 @@ export function shiftDay(day: string, by: number): string {
 export const isDay = (s: string | null | undefined): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 /** The run link of a project: the job-run page that exists today. */
-export const runPath = (ws: string, projectId: string, runId: string) => `/pipelines/${ws}/runs/${projectId}/${runId}`;
+export const runPath = (ws: string, projectId: string, runId: string) => `/pipelines/${ws}/runs/${projectId}/${encodeURIComponent(runId)}`;
 
 /** The catalog page of a node; `unique_id` holds dots and may hold slashes, so it is encoded. */
 export function catalogPath(ws: string, projectId: string, node: string, opts: { env?: string; tab?: string } = {}): string {

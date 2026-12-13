@@ -12,13 +12,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtCheckFreshness, dbtHealthFailures, dbtRerunRun } from "@/api/generated/dbt/dbt";
-import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
+import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtHealthLastRunFailed, DbtHealthPartitionRow, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { DBT_NOT_CONFIGURED_MESSAGE, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { catalogPath, hasCatalogPage, FAILURE_VIEW, FRESHNESS_VIEW, changeText, countText, policyText, runPath, secondsText, sortFreshness } from "@/routes/dbt/observability/obsModel";
 import { AlertMeButton } from "@/components/dbt/alerts/AlertMeButton";
 import { Spark } from "@/routes/dbt/observability/Spark";
-import type { PartitionRowWithLastRun } from "@/routes/dbt/observability/lastRunFailedTemp";
 
 const RERUN_WHY: Record<string, string> = {
   not_failed: "Nothing failed in this run.",
@@ -300,7 +299,7 @@ const CELL_CLS: Record<string, string> = {
 const CELL_WORD: Record<string, string> = { ready: "ready", running: "running", queued: "queued", failed: "failed", missing: "missing", waiting_asset: "waiting for data" };
 
 /** Why a pipeline is failing: its latest run (inside the 7 days) did not finish well. Plain text, one line. */
-function LastRunFailed({ ws, projectId, f }: { ws: string; projectId: string; f: NonNullable<PartitionRowWithLastRun["last_run_failed"]> }) {
+function LastRunFailed({ ws, projectId, f }: { ws: string; projectId: string; f: DbtHealthLastRunFailed }) {
   const timedOut = f.status === "timed_out";
   return (
     <div className="min-w-0 text-sm" data-testid="last-run-failed" data-status={f.status}>
@@ -315,7 +314,7 @@ function LastRunFailed({ ws, projectId, f }: { ws: string; projectId: string; f:
   );
 }
 
-export function PartitionsRegion({ ws, projectId, rows }: { ws: string; projectId: string; rows: PartitionRowWithLastRun[] }) {
+export function PartitionsRegion({ ws, projectId, rows }: { ws: string; projectId: string; rows: DbtHealthPartitionRow[] }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground" data-testid="partitions-empty">No pipeline has partitions in this environment.</p>;
   return (
     <ScrollX>

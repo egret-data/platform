@@ -2,12 +2,12 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { PartitionsRegion } from "@/routes/dbt/observability/HealthSections";
-import type { PartitionRowWithLastRun } from "@/routes/dbt/observability/lastRunFailedTemp";
+import type { DbtHealthPartitionRow } from "@/api/generated/model";
 
-const CELLS = [{ key: "2026-12-09", status: "ready" }, { key: "2026-12-10", status: "failed" }] as PartitionRowWithLastRun["cells"];
+const CELLS = [{ key: "2026-12-09", status: "ready" }, { key: "2026-12-10", status: "failed" }] as DbtHealthPartitionRow["cells"];
 const FINISHED = "2026-12-10T07:00:00Z";
 
-function show(rows: PartitionRowWithLastRun[]) {
+function show(rows: DbtHealthPartitionRow[]) {
   return render(
     <MemoryRouter>
       <PartitionsRegion ws="acme" projectId="p1" rows={rows} />
@@ -24,6 +24,11 @@ describe("Partitions region: why a pipeline is failing", () => {
     expect(msg).toHaveTextContent("Connection refused");
     expect(within(msg).getByRole("link", { name: "Open the run" })).toHaveAttribute("href", "/pipelines/acme/runs/p1/r-1");
     expect(within(row("nightly")).queryAllByRole("listitem").filter((li) => li.hasAttribute("data-status") && li.getAttribute("data-testid") !== "last-run-failed")).toHaveLength(0);
+  });
+
+  it("encodes the run id in the link", () => {
+    show([{ pipeline: "nightly", cells: [], last_run_failed: { run_id: "a/b?c", status: "error", finished_at: FINISHED, error_short: null } }]);
+    expect(screen.getByRole("link", { name: "Open the run" }).getAttribute("href")).toContain("a%2Fb%3Fc");
   });
 
   it("a timed-out run reads 'timed out'", () => {
