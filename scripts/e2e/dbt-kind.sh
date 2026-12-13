@@ -243,6 +243,24 @@ verify() {
   check "resources equal the chart's dbt.pod.resources (cpu 2 / 2Gi limit, 250m / 512Mi request)" \
     jqe '.spec.containers[0].resources=={"limits":{"cpu":"2","memory":"2Gi"},"requests":{"cpu":"250m","memory":"512Mi"}}' <<<"$json"
 
+  say "1b. mTLS to the session pod (dbt.pod.tls.mode=required, #961)"
+  local sname; sname="$(jq -r '.spec.volumes[] | select(.name=="tls") | .secret.secretName' <<<"$json")"
+  check "chart CA Secret egret-dbt-ca is in the release namespace and never in $DBT_NS" \
+    bash -c 'kubectl --context "$0" -n "$1" get secret egret-dbt-ca && ! kubectl --context "$0" -n "$2" get secret egret-dbt-ca' "$CTX" "$NS" "$DBT_NS"
+  check "readiness is an exec probe (egret_dbt_server.probe) on both containers, and both are ready" \
+    jqe '([.spec.containers[] | .readinessProbe.exec.command | join(" ") | test("egret_dbt_server.probe")] | all) and ([.status.containerStatuses[].ready] | all)' <<<"$json"
+  check "TLS volume projects only tls.crt/tls.key/ca.crt, mode 0440" \
+    jqe '[.spec.volumes[] | select(.name=="tls") | .secret | (.defaultMode==288 and ([.items[].key]|sort)==["ca.crt","tls.crt","tls.key"])] == [true]' <<<"$json"
+  check "pod fsGroup is 1000" jqe '.spec.securityContext.fsGroup==1000' <<<"$json"
+  check "/etc/egret-tls is mounted read-only in both containers" \
+    jqe '[.spec.containers[] | .volumeMounts[] | select(.mountPath=="/etc/egret-tls") | .readOnly] == [true,true]' <<<"$json"
+  check "the session Secret has tls.crt, tls.key, ca.crt and no CA key" \
+    jqe '(.data|keys) as $k | ($k|index("tls.key")) != null and ($k|index("ca.crt")) != null and ($k|index("ca.key"))==null' < <(k -n "$DBT_NS" get secret "$sname" -o json)
+  check "files on the mount are mode 440, group 1000" \
+    grep -qx '440 1000 440 1000' < <(k -n "$DBT_NS" exec "$pod" -c dbt -- sh -c 'echo $(stat -L -c "%a %g" /etc/egret-tls/tls.key /etc/egret-tls/ca.crt)')
+  check "the pod does not answer plain http" \
+    bash -c '! kubectl --context "$0" -n "$1" exec "$2" -c dbt -- python -c "import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8080/healthz\", timeout=4)"' "$CTX" "$DBT_NS" "$pod"
+
   say "2. proxy through BOTH replicas (the creator and the one that did not start it)"
   for port in 18081 18082; do
     check "files via :$port" test "$(code $port GET "$S/files")" = 200
@@ -301,6 +319,19 @@ verify() {
   check "proxy still works via the surviving replica" test "$(code 18081 GET "$S/files")" = 200
   k -n "$NS" rollout status deploy/egret --timeout=180s >/dev/null || true
   k -n "$ENG_NS" set env deploy/fake-trino DELAY=0 >/dev/null
+
+  say "6b. adopt after a backend restart: the CA is read from the Secret again, the TLS pod is taken over, not relaunched"
+  before="$(session_pod)"
+  k -n "$NS" rollout restart deploy/egret >/dev/null
+  k -n "$NS" rollout status deploy/egret --timeout=300s >/dev/null
+  # the old replicas may still be listed while they terminate: take one that is not
+  PA="$(k -n "$NS" get pods -l app=egret -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp==null and .status.phase=="Running")][0].metadata.name')"
+  wait_for 120 "new replica ready" k -n "$NS" wait --for=condition=Ready "pod/$PA" --timeout=5s
+  for pf in "${PF_PIDS[@]}"; do kill "$pf" 2>/dev/null || true; done; PF_PIDS=()
+  forward "$PA" 18081; login 18081
+  check "same session pod after the restart (adopted, not relaunched)" test "$(session_pod)" = "$before"
+  check "files through the new backend over mTLS" test "$(code 18081 GET "$S/files")" = 200
+  check "session reports ready" test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18081$S" | jq -r .state)" = ready
 
   say "7. stop deletes the pod"
   api 18081 DELETE "$S" >/dev/null
@@ -384,7 +415,10 @@ verify_volumes() {
   check "own orphan ($mine) is removed by the reaper (<= ~12 min, no code change)" wait_for 780 "reaped" pvc_gone "$mine"
   check "foreign-instance claim ($foreign) is kept" pvc_exists "$foreign"
   check "unlabelled (older) claim ($legacy) is kept" pvc_exists "$legacy"
-  d="$(audit_detail dbt_project:volumes_reaped "$(echo "$ghost3" | sed -E 's/(.{8})(.{4})(.{4})(.{4})(.{12})/\1-\2-\3-\4-\5/')")"
+  ghost3_id="$(echo "$ghost3" | sed -E 's/(.{8})(.{4})(.{4})(.{4})(.{12})/\1-\2-\3-\4-\5/')"
+  # the audit row is written just after the claim is deleted: wait for it instead of racing it
+  wait_for 60 "reaped audit" audit_has dbt_project:volumes_reaped "$ghost3_id" || true
+  d="$(audit_detail dbt_project:volumes_reaped "$ghost3_id")"
   echo "      audit: $d"
   check "audit dbt_project:volumes_reaped for the own orphan, volumes_removed >= 1" test "$(jq -r '.volumes_removed // 0' <<<"$d" 2>/dev/null)" -ge 1
   check "no reaped audit for the foreign claim" test -z "$(audit_detail dbt_project:volumes_reaped "$(echo "$ghost1" | sed -E 's/(.{8})(.{4})(.{4})(.{4})(.{12})/\1-\2-\3-\4-\5/')")"

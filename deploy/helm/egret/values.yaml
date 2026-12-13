@@ -266,6 +266,21 @@ dbt:
     removedUserSweepMinutes: 10  # how often grants of deleted/deactivated users are taken back (dbt.removed_user_sweep_minutes)
     startTimeoutSecs: 120   # cold start incl. image pull and PVC attach (dbt.start_timeout_secs); also the job pod's start budget: one source for both, the chart always renders it
     engineTokenTtlS: 3600   # lifetime of the per-command engine token; a longer command is stopped
+    # mTLS between egret and the session pods (config dbt.pod.tls.*). `required` (default): egret
+    # signs a short-lived cert per session pod from the CA below and only talks to pods that
+    # present one; plain pods are refused. `off`: plain http inside the cluster (use it when a
+    # service mesh already does mTLS; see the docs).
+    tls:
+      mode: required        # required | off  (`auto` is refused with the kubernetes launcher)
+      # Empty = the chart creates Secret `egret-dbt-ca` in the release namespace (keys ca.crt,
+      # ca.key; generated once, reused on every upgrade, kept on uninstall). Set a name to bring
+      # your own Secret with the same keys; the chart then creates none. The CA is never mounted
+      # into a dbt pod: only egret holds the key.
+      caSecret: ""
+      caValidityDays: 3650  # only for the generated CA
+      certTtlHours: 72      # lifetime of a pod certificate (2..720); the reaper stops a session before it lapses
+      # CA rotation: add the new CA's certificate as `ca-prev.crt` in the Secret and set this; see the runbook.
+      prevCa: false
     networkPolicy:
       enabled: true
       # REQUIRED (the render fails without them): the cluster's pod and service CIDRs, excepted from

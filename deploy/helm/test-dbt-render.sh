@@ -116,3 +116,46 @@ grep -q 'dbt.job.namespace must differ from dbt.pod.namespace' <<<"$out" || { ec
 out=$(helm template egret . -n egret --set dbt.jobExecutor=kubernetes 2>&1 || true)
 grep -q 'podCidr and serviceCidr must be set' <<<"$out" || { echo "job executor without CIDRs not rejected"; exit 1; }
 echo "job namespace guards OK"
+# mTLS to the session pods (#961): the CA Secret, its mount and the config keys
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+helm template egret . -n egret "${on[@]}" >"$tmp/on.yaml"
+ruby -ryaml -e '
+docs = YAML.load_stream(File.read(ARGV[0])).compact
+chk = ->(c, m) { raise "assert: #{m}" unless c }
+sec = docs.find { |d| d["kind"] == "Secret" && d["metadata"]["name"] == "egret-dbt-ca" } or raise "no egret-dbt-ca"
+chk.(sec["metadata"]["namespace"] == "egret", "CA Secret lives in the release namespace, not egret-dbt")
+chk.(sec["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep", "CA kept on uninstall")
+chk.(sec["stringData"].keys.sort == %w[ca.crt ca.key], "CA keys")
+File.write(ARGV[1], sec["stringData"]["ca.crt"]); File.write(ARGV[2], sec["stringData"]["ca.key"])
+dep = docs.find { |d| d["kind"] == "Deployment" && d["metadata"]["name"] == "egret" }
+sp = dep["spec"]["template"]["spec"]; c = sp["containers"][0]
+env = c["env"].to_h { |e| [e["name"], e["value"]] }
+chk.(env["EGRET_DBT__POD__TLS__MODE"] == "required", "default mode is required")
+chk.(env["EGRET_DBT__POD__TLS__CA_CERT_FILE"] == "/etc/egret-dbt-ca/ca.crt" && env["EGRET_DBT__POD__TLS__CA_KEY_FILE"] == "/etc/egret-dbt-ca/ca.key", "CA files")
+chk.(env["EGRET_DBT__POD__TLS__CERT_TTL_HOURS"] == "72" && !env.key?("EGRET_DBT__POD__TLS__CA_PREV_CERT_FILE"), "ttl, no prev by default")
+vol = sp["volumes"].find { |v| v["name"] == "dbt-ca" }
+chk.(vol["secret"]["secretName"] == "egret-dbt-ca" && vol["secret"]["defaultMode"] == 0o440 || vol["secret"]["defaultMode"] == 440, "mode 0440 #{vol}")
+chk.(vol["secret"]["items"].map { |i| i["key"] } == %w[ca.crt ca.key], "items")
+chk.(c["volumeMounts"] == [{ "name" => "dbt-ca", "mountPath" => "/etc/egret-dbt-ca", "readOnly" => true }], "mount")
+chk.(sp["securityContext"] == { "fsGroup" => 10001 }, "fsGroup for the image uid")
+' "$tmp/on.yaml" "$tmp/ca.crt" "$tmp/ca.key"
+# the CA egret loads: CA:TRUE, keyCertSign, and a PKCS#8 key (rcgen cannot read genCA's RSA PKCS#1)
+txt=$(openssl x509 -in "$tmp/ca.crt" -noout -text)
+grep -q 'CA:TRUE' <<<"$txt" || { echo "CA lacks basicConstraints CA:TRUE"; exit 1; }
+grep -q 'Certificate Sign' <<<"$txt" || { echo "CA lacks keyCertSign"; exit 1; }
+head -1 "$tmp/ca.key" | grep -q 'BEGIN PRIVATE KEY' || { echo "CA key is not PKCS#8"; exit 1; }
+echo "CA Secret OK"
+# the pod key is never rendered into the dbt namespace
+! grep -B2 -A8 'namespace: egret-dbt$' "$tmp/on.yaml" | grep -q 'ca.key' || { echo "CA key leaked into the dbt namespace"; exit 1; }
+# mode=off: no Secret, no mount, no CA keys, old behaviour
+helm template egret . -n egret "${on[@]}" --set dbt.pod.tls.mode=off >"$tmp/off.yaml"
+! grep -q 'egret-dbt-ca\|dbt-ca\|CA_KEY_FILE' "$tmp/off.yaml" || { echo "mode=off still renders the CA"; exit 1; }
+grep -q 'EGRET_DBT__POD__TLS__MODE, value: "off"' "$tmp/off.yaml" || { echo "mode=off not passed"; exit 1; }
+# own Secret: the chart creates none but mounts it; prevCa adds the second certificate
+helm template egret . -n egret "${on[@]}" --set dbt.pod.tls.caSecret=my-ca --set dbt.pod.tls.prevCa=true >"$tmp/own.yaml"
+! grep -q 'name: egret-dbt-ca' "$tmp/own.yaml" || { echo "chart created a CA next to a custom one"; exit 1; }
+grep -q 'secretName: my-ca' "$tmp/own.yaml" && grep -q 'CA_PREV_CERT_FILE, value: /etc/egret-dbt-ca/ca-prev.crt' "$tmp/own.yaml" && grep -q 'key: ca-prev.crt' "$tmp/own.yaml" || { echo "custom CA / prevCa not wired"; exit 1; }
+# launcher=none, job executor only: no session TLS at all
+helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes >"$tmp/job.yaml"
+! grep -q 'dbt-ca\|POD__TLS' "$tmp/job.yaml" || { echo "job executor alone renders session TLS"; exit 1; }
+echo "dbt mTLS render OK"
