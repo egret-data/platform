@@ -5,7 +5,7 @@ import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
 
 /**
  * The workspace Runs list in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
- * the real route is a 501 stub for now). Proves layout and the main flows; proves nothing about the real backend.
+ * the mock follows the real list contract of platform #1128). Proves layout and the main flows; proves nothing about the real backend.
  * Opt-in: EGRET_E2E_DBT_MOCK=1 with Vite on :5173. The clock is pinned to the mock's "now".
  * Screenshots go to EGRET_E2E_SHOTS (default /tmp/dbt-runs-shots), never into the repo.
  */
@@ -60,7 +60,8 @@ test.describe("dbt Runs list on the mock API", () => {
         await mockApi(page, fresh());
         await go(page, "runs", theme, width);
         await expect(page.getByTestId("run-row-r-running")).toBeVisible();
-        await expect(page.getByTestId("run-detail-r-waiting")).toHaveText("Waiting for pool lake_write, position 2");
+        await expect(page.getByTestId("run-detail-r-running")).toHaveText("build_marts, 4 of 14 models");
+        await expect(page.getByTestId("run-detail-r-nototal")).toHaveText("dbt run, 3 models");
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/runs-${theme}-${width}.png`, fullPage: true });
 
@@ -75,6 +76,25 @@ test.describe("dbt Runs list on the mock API", () => {
       });
     }
   }
+
+  test("model filter finds the runs that built a model", async ({ page }) => {
+    await mockApi(page, fresh());
+    await go(page, "runs?model=fct_revenue&since=all");
+    await expect(page.getByTestId("run-row-r-running")).toBeVisible();
+    await expect(page.getByTestId("run-row-r-failed")).toBeVisible();
+    await expect(page.getByTestId("run-row-r-ok")).toHaveCount(0);
+    await expect(page.getByLabel("Model")).toHaveValue("fct_revenue");
+    await page.screenshot({ path: `${SHOTS}/runs-model-filter.png`, fullPage: true });
+  });
+
+  test("a CI source without permission says so", async ({ page }) => {
+    const server = new FakeDbtServer({ permissions: ["dbt:read", "dbt:run:read"] });
+    server.wsRuns.seed();
+    await mockApi(page, server);
+    await go(page, "runs?ci=1");
+    await expect(page.getByTestId("runs-source-ci-forbidden")).toBeVisible();
+    await expect(page.getByTestId("run-row-r-running")).toBeVisible();
+  });
 
   test("a failing source keeps the other rows", async ({ page }) => {
     const server = fresh();

@@ -58,9 +58,12 @@ describe("Runs page", () => {
     const running = await screen.findByTestId("run-row-r-running", undefined, LONG);
     expect(within(running).getByText("Running")).toBeTruthy();
     expect(within(running).getByTestId("run-detail-r-running").textContent).toBe("build_marts, 4 of 14 models");
-    expect(within(screen.getByTestId("run-row-r-waiting")).getByText("Waiting")).toBeTruthy();
-    expect(screen.getByTestId("run-detail-r-waiting").textContent).toBe("Waiting for pool lake_write, position 2");
-    expect(screen.getByTestId("run-detail-r-asset").textContent).toBe("Waiting for asset raw_sales (Dec 8)");
+    // The server never says `waiting`: a run held back by a pool or an asset is plain Queued.
+    expect(within(screen.getByTestId("run-row-r-waiting")).getByText("Queued")).toBeTruthy();
+    expect(screen.queryByTestId("run-detail-r-waiting")).toBeNull();
+    expect(within(screen.getByTestId("run-row-r-asset")).getByText("Asset raw_sales")).toBeTruthy();
+    // `models_total` is null while the step has not counted its models yet.
+    expect(screen.getByTestId("run-detail-r-nototal").textContent).toBe("dbt run, 3 models");
     expect(screen.getByTestId("run-detail-r-failed").textContent).toBe('fct_revenue: Column "currency" not found');
     expect(within(screen.getByTestId("run-row-b1")).getByText("Backfill daily_sales")).toBeTruthy();
     expect(screen.getByTestId("run-detail-b1").textContent).toBe("4 of 7 partitions · 1 failed");
@@ -158,8 +161,34 @@ describe("Runs page", () => {
     expect(screen.queryByTestId("run-row-r-running")).toBeNull();
   });
 
-  it("says the server does not serve runs yet when it answers 501", async () => {
-    setup("runs", READ, (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/runs`, { status: 501, body: { error: { code: "not_implemented", message: "x" } } }));
-    expect(await screen.findByText(/not available on this server yet/, undefined, LONG)).toBeTruthy();
+  it("filters by a model the run built, not only by the one that failed", async () => {
+    setup("runs?model=dim_customers&since=all");
+    expect(await screen.findByTestId("run-row-r-ok", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByTestId("run-row-r-running")).toBeNull();
+    expect(last().query.get("model")).toBe("dim_customers");
+  });
+
+  it("never asks for status=waiting and has no Waiting choice", async () => {
+    setup();
+    await screen.findByTestId("run-row-r-running", undefined, LONG);
+    await userEvent.click(screen.getByRole("combobox", { name: "Status" }));
+    expect(await screen.findByRole("option", { name: "Queued" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /waiting/i })).toBeNull();
+    expect(runCalls().every((c) => !c.query.getAll("status").includes("waiting"))).toBe(true);
+  });
+
+  it("says CI runs are left out when the server marks that source forbidden", async () => {
+    setup("runs?ci=1", READ);
+    expect(await screen.findByTestId("runs-source-ci-forbidden", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByTestId("run-row-ci1")).toBeNull();
+    expect(screen.getByTestId("run-row-r-running")).toBeTruthy();
+  });
+
+  it("shows an error, not a 'not available yet' note, when the list fails", async () => {
+    setup("runs", READ, (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/runs`, { status: 500, body: { error: { code: "internal", message: "x" } } }));
+    await waitFor(() => expect(runCalls().length).toBeGreaterThan(0), LONG);
+    await waitFor(() => expect(screen.queryByText(/Loading/)).toBeNull(), LONG);
+    expect(screen.queryByText(/not available on this server yet/)).toBeNull();
+    expect(screen.queryByTestId("run-row-r-running")).toBeNull();
   });
 });

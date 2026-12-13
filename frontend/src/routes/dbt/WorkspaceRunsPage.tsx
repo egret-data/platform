@@ -19,7 +19,6 @@ import { dbtListWorkspaceRuns, useDbtListEnvironments, useDbtListProjects } from
 import type { DbtListWorkspaceRunsParams, DbtRunRowDto, DbtRunSource } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { crPath } from "@/routes/dbt/changes/crStatus";
 import {
   DEFAULT_SINCE,
@@ -194,8 +193,8 @@ export default function WorkspaceRunsPage() {
   const set = (key: string, v: string | null) =>
     setParams((prev) => { const n = new URLSearchParams(prev); if (v) n.set(key, v); else n.delete(key); return n; }, { replace: true });
   const filtered = isFiltered(f);
-  const notReady = dbtErrorKind(query.error) === "not_implemented";
   const broken = sources.filter((s) => s.status === "error");
+  const noCi = sources.some((s) => s.source === "ci" && s.status === "forbidden");
   const COLS = 8;
 
   const pick = (label: string, id: string, value: string, onChange: (v: string) => void, all: string, options: readonly { value: string; label: string }[], width = "w-44") => (
@@ -261,10 +260,16 @@ export default function WorkspaceRunsPage() {
           </Alert>
         ))}
 
+        {noCi ? (
+          <Alert data-testid="runs-source-ci-forbidden">
+            <AlertDescription>CI runs are not shown: you need the dbt:cr:read permission to see them.</AlertDescription>
+          </Alert>
+        ) : null}
+
         <ListStates
           isLoading={query.isLoading || projectsQ.isLoading}
           isError={query.isError}
-          error={notReady ? new Error("Runs are not available on this server yet.") : query.error}
+          error={query.error}
           errorText="Could not load runs."
           hasData={rows.length > 0}
           skeletonCols={6}

@@ -11,10 +11,10 @@ export const SINCE_OPTIONS = [
 export type Since = (typeof SINCE_OPTIONS)[number]["value"];
 export const DEFAULT_SINCE: Since = "24h";
 
-/** The status filter. "Queued" also covers runs that wait for a pool or an asset: the server has no separate status for them. */
+/** The status filter. The server has no `waiting` status: `status=waiting` is a 400, and a run that waits for a pool or an asset is just queued. */
 export const STATUS_FILTERS: { value: DbtRunStatus; label: string }[] = [
   { value: "running", label: "Running" },
-  { value: "queued", label: "Queued or waiting" },
+  { value: "queued", label: "Queued" },
   { value: "error", label: "Failed" },
   { value: "success", label: "Succeeded" },
   { value: "cancelled", label: "Cancelled" },
