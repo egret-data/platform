@@ -780,3 +780,173 @@ async fn pausing_twice_at_once_is_audited_once() {
         "once each"
     );
 }
+
+impl W {
+    async fn read(&self, path: &str) -> Value {
+        let (s, b) = self
+            .fx
+            .send_json(
+                "GET",
+                &format!("/projects/{}/pipelines{path}", self.project),
+                Some(&self.admin),
+                true,
+                "",
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        b
+    }
+    fn item<'a>(page: &'a Value, name: &str) -> &'a Value {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name)
+            .unwrap_or_else(|| panic!("{name} not in {page}"))
+    }
+}
+
+/// #1154: the detail and the list read the pause that was stored, per environment, and a resume
+/// clears it.
+#[tokio::test]
+async fn pause_shows_in_the_detail_and_the_list_and_resume_clears_it() {
+    let w = world().await;
+    let env_state = |d: &Value, env: Uuid| {
+        d["envs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["env"]["id"] == env.to_string())
+            .unwrap_or_else(|| panic!("env {env} not in {d}"))
+            .clone()
+    };
+    let d = w.read("/daily").await;
+    assert_eq!(env_state(&d, w.staging)["paused"], false);
+    let l = w.read(&format!("?env={}", w.staging)).await;
+    assert_eq!(l["summary"]["paused"], 0);
+
+    let (s, b) = w
+        .post(
+            &w.admin,
+            w.staging,
+            "daily",
+            "pause",
+            json!({"reason": "r"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let d = w.read("/daily").await;
+    let st = env_state(&d, w.staging);
+    assert_eq!(st["paused"], true, "{d}");
+    assert_eq!(st["paused_by"]["id"], w.admin.id.to_string());
+    assert_eq!(st["paused_at"], b["paused_at"]);
+    // Pausing staging leaves production alone.
+    assert_eq!(env_state(&d, w.production)["paused"], false);
+
+    let l = w.read(&format!("?env={}", w.staging)).await;
+    assert_eq!(l["summary"]["paused"], 1, "{l}");
+    assert_eq!(W::item(&l, "daily")["status"], "paused", "{l}");
+    assert_eq!(W::item(&l, "okpart")["status"], "ok", "{l}");
+    let l = w.read(&format!("?env={}", w.production)).await;
+    assert_eq!(l["summary"]["paused"], 0, "{l}");
+    assert_eq!(W::item(&l, "daily")["status"], "ok", "{l}");
+
+    let (s, _) = w
+        .post(&w.admin, w.staging, "daily", "resume", json!({}))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let d = w.read("/daily").await;
+    let st = env_state(&d, w.staging);
+    assert_eq!(st["paused"], false);
+    assert!(
+        st["paused_by"].is_null() && st["paused_at"].is_null(),
+        "{st}"
+    );
+    let l = w.read(&format!("?env={}", w.staging)).await;
+    assert_eq!(l["summary"]["paused"], 0);
+    assert_eq!(W::item(&l, "daily")["status"], "ok", "{l}");
+}
+
+/// #1155: a list row's `partition_summary` is the grid's default range (the 14 newest keys), so
+/// the two agree on how many partitions are missing, and a built one is `ready` in both.
+#[tokio::test]
+async fn the_list_partition_summary_matches_the_partition_grid() {
+    let w = world().await;
+    let strip = |l: &Value| -> Vec<(String, String)> {
+        W::item(l, "okpart")["partition_summary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["key"].as_str().unwrap().to_string(),
+                    c["status"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let grid = |g: &Value| -> Vec<(String, String)> {
+        g["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["key"].as_str().unwrap().to_string(),
+                    c["status"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let missing = |v: &[(String, String)]| v.iter().filter(|c| c.1 == "missing").count();
+
+    let l = w.read(&format!("?env={}", w.staging)).await;
+    let (s, g) = w
+        .grid(&w.admin, "okpart", &format!("env={}", w.staging))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(strip(&l), grid(&g));
+    assert_eq!(strip(&l).len(), 14);
+    assert_eq!(missing(&strip(&l)), 14);
+    // A pipeline without a partition has no strip.
+    assert!(W::item(&l, "daily")["partition_summary"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // 14 pipelines-days missing for each partitioned pipeline, 7 of them in the last 7 days.
+    let partitioned = l["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| !i["partition_summary"].as_array().unwrap().is_empty())
+        .count() as i64;
+    assert_eq!(l["summary"]["missing_partitions_7d"], 7 * partitioned);
+
+    // Build yesterday: ready in both, one fewer missing.
+    let day = (chrono::Utc::now().date_naive() - chrono::Duration::days(1)).to_string();
+    let (s, r) = w
+        .run(&w.admin, w.staging, "okpart", json!({"partition": day}))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    until(&w, r["id"].as_str().unwrap(), "success").await;
+    let l = w.read(&format!("?env={}", w.staging)).await;
+    let (_, g) = w
+        .grid(&w.admin, "okpart", &format!("env={}", w.staging))
+        .await;
+    assert_eq!(strip(&l), grid(&g));
+    assert_eq!(missing(&strip(&l)), 13);
+    assert!(strip(&l).contains(&(day, "ready".to_string())));
+    assert_eq!(
+        l["summary"]["missing_partitions_7d"],
+        7 * partitioned - 1,
+        "{l}"
+    );
+
+    // Without an environment there is no state to show.
+    let l = w.read("").await;
+    assert!(W::item(&l, "okpart")["partition_summary"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
