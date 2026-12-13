@@ -51,4 +51,4 @@ VALUES ('$PROJ', 'github', 'http://githost-stub:8099', '$SECRET')
 ON CONFLICT (project_id) DO UPDATE SET api_base_url = EXCLUDED.api_base_url, token_secret_id = EXCLUDED.token_secret_id;
 SQL
 echo "git host -> githost-stub (project $PROJ)"
-echo "dbt demo ready: $BASE/w/$WS (member-sso / Member12345!, reviewer@egret.local / Reviewer12345!, $EGRET_ADMIN_EMAIL)"
+echo "dbt demo ready: $BASE/pipelines/$WS (member-sso / Member12345!, reviewer@egret.local / Reviewer12345!, $EGRET_ADMIN_EMAIL)"
