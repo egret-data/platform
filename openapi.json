@@ -41134,7 +41134,7 @@
           "dbt"
         ],
         "summary": "Preview a model's data",
-        "description": "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`.",
+        "description": "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`. A project whose engine is not Trino (StarRocks has no SQL executor yet) is 400 `invalid input`, before any SQL is sent.",
         "operationId": "preview_change_request",
         "parameters": [
           {
@@ -41192,6 +41192,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DbtCrPreviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input: a limit outside 1..=100, or the project's engine is not one SQL can be sent to yet (StarRocks)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }

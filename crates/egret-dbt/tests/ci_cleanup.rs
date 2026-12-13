@@ -519,3 +519,126 @@ async fn a_release_that_fails_after_the_drop_is_retried_and_a_running_build_bloc
     assert!(cancel);
     let _ = (&r.c.repo, Value::Null);
 }
+
+async fn set_engine(r: &Rig, kind: &str) {
+    sqlx::query(
+        "UPDATE query.databases SET engine = $2 \
+          WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(r.pid)
+    .bind(kind)
+    .execute(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn only_a_trino_connection_is_runnable_and_a_missing_one_is_not_found() {
+    let fx = Fixture::new().await;
+    let ws = fx.ws.0;
+    let pool = &fx.db.pool;
+    let trino = engine(&fx, ws, "trino", None, 1).await;
+    let starrocks = engine(&fx, ws, "starrocks", None, 1).await;
+    assert_eq!(
+        egret_dbt::require_runnable_engine(pool, ws, trino).await,
+        Ok(())
+    );
+    assert_eq!(
+        egret_dbt::require_runnable_engine(pool, ws, starrocks).await,
+        Err("SQL is not available for StarRocks projects yet".to_string())
+    );
+    // `query.databases.engine` only allows trino and starrocks (CHECK), so another kind is the
+    // pure gate, no row.
+    assert_eq!(
+        egret_dbt::engine_gate(Some("postgres")),
+        Err("SQL is not available for the engine of this project")
+    );
+    assert_eq!(egret_dbt::engine_gate(Some("trino")), Ok(()));
+    assert_eq!(
+        egret_dbt::engine_gate(None),
+        Err("the engine of this project was not found")
+    );
+    assert_eq!(
+        egret_dbt::require_runnable_engine(pool, ws, Uuid::new_v4()).await,
+        Err("the engine of this project was not found".to_string())
+    );
+    // A connection of another workspace is not found here either.
+    assert_eq!(
+        egret_dbt::require_runnable_engine(pool, Uuid::new_v4(), trino).await,
+        Err("the engine of this project was not found".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_starrocks_project_is_never_dropped_and_the_failure_is_recorded() {
+    let r = rig(false).await;
+    set_engine(&r, "starrocks").await;
+    r.exec("UPDATE dbt.change_requests SET status = 'closed' WHERE id = $1")
+        .await;
+    assert_eq!(r.cleaner.sweep(Some(r.pid)).await.unwrap(), 0);
+    let (st, attempts, _) = r.state().await;
+    assert_eq!((st.as_str(), attempts), ("drop_failed", 1));
+    assert!(
+        r.log.lock().unwrap().is_empty(),
+        "drop_schema must not be called: {:?}",
+        r.log.lock().unwrap()
+    );
+    assert!(r.guard.released.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn trino_engine_sql_sends_nothing_to_a_starrocks_connection_on_any_path() {
+    use egret_dbt::{WapSql, WapTarget};
+    let fx = Fixture::new().await;
+    let ws = fx.ws.0;
+    let (port, seen) = fake_trino().await;
+    let db = engine(&fx, ws, "starrocks", None, port as i32).await;
+    sqlx::query(
+        "UPDATE query.databases SET options = '{\"http_scheme\":\"http\"}'::jsonb WHERE id = $1",
+    )
+    .bind(db)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let t = TrinoEngineSql::new(
+        egret_dbt::EngineDirectory::new(fx.db.clone()),
+        Arc::new(common::FakeTokens),
+    );
+    let target = WapTarget {
+        workspace: ws,
+        database: db,
+        catalog: "analytics".into(),
+        run_as: "svc_dbt_x".into(),
+    };
+    let want = "SQL is not available for StarRocks projects yet";
+    assert_eq!(t.execute(&target, "SELECT 1").await.unwrap_err(), want);
+    assert_eq!(t.tables_in(&target, "s").await.unwrap_err(), want);
+    assert_eq!(
+        t.drop_wap_schema(&target, "wap_ab__r1").await.unwrap_err(),
+        want
+    );
+    assert_eq!(
+        t.drop_schema(ws, db, "analytics", "ci_0123abcd_1", "svc_dbt_x")
+            .await
+            .unwrap_err(),
+        want
+    );
+    assert_eq!(
+        t.select(
+            ws,
+            db,
+            "analytics",
+            "ci_0123abcd_1",
+            "svc_dbt_x",
+            "SELECT 1",
+            1
+        )
+        .await
+        .unwrap_err(),
+        want
+    );
+    assert!(
+        seen.0.lock().unwrap().sql.is_empty(),
+        "no statement was sent"
+    );
+}

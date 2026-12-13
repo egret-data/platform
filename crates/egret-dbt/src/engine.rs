@@ -46,6 +46,10 @@ impl EngineDirectory {
         Self { db }
     }
 
+    pub(crate) fn pool(&self) -> &sqlx::PgPool {
+        &self.db.pool
+    }
+
     /// The `engine` object the session server expects. `workspace` scopes the lookup: a database
     /// of another workspace answers "not found".
     pub async fn profile(

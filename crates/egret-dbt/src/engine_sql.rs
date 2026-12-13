@@ -40,6 +40,43 @@ pub trait EngineSql: Send + Sync {
     ) -> Result<Selected, String>;
 }
 
+/// The engine kinds [`TrinoEngineSql`] can talk to, as a sentence that is safe to show. Only
+/// Trino has an executor; StarRocks (or any other) SQL must never go over the Trino protocol.
+/// `None` is a connection that does not exist in the workspace.
+pub fn engine_gate(kind: Option<&str>) -> Result<(), &'static str> {
+    match kind {
+        Some("trino") => Ok(()),
+        Some("starrocks") => Err("SQL is not available for StarRocks projects yet"),
+        Some(_) => Err("SQL is not available for the engine of this project"),
+        None => Err("the engine of this project was not found"),
+    }
+}
+
+/// Whether the connection `database` of `workspace` can be reached by [`TrinoEngineSql`] right now.
+/// The engine is read from `query.databases` each time (it can be edited after a project is
+/// made). `Err` is a sentence that is safe to show; the database error itself goes to the log.
+/// [`TrinoEngineSql`] itself calls this before every statement (CI cleanup, preview, data diff
+/// and the WAP statements all go through it), so callers that want to refuse earlier, before
+/// they do any work, can call it too.
+pub async fn require_runnable_engine(
+    pool: &sqlx::PgPool,
+    workspace: Uuid,
+    database: Uuid,
+) -> Result<(), String> {
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT engine FROM query.databases WHERE workspace_id = $1 AND id = $2",
+    )
+    .bind(workspace)
+    .bind(database)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "the engine of a project could not be read");
+        "the engine of this project could not be read".to_string()
+    })?;
+    engine_gate(kind.as_deref()).map_err(String::from)
+}
+
 /// Result of [`EngineSql::select`].
 #[derive(Debug, Clone, Default)]
 pub struct Selected {
@@ -84,6 +121,7 @@ impl TrinoEngineSql {
         sql: String,
         max_rows: usize,
     ) -> Result<Selected, String> {
+        require_runnable_engine(self.engines.pool(), workspace, database).await?;
         let ident = self
             .tokens
             .mint_service(run_as, self.limit.as_secs())

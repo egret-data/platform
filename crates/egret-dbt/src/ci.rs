@@ -1279,10 +1279,33 @@ impl CiRunner {
             let o = Outcome::new("skipped", "the build changed no model");
             return self.set_check(l, name, &o).await;
         }
+        // The dialect is the engine of the project's connection, never assumed.
+        let engine: Option<String> = match sqlx::query_scalar(
+            "SELECT engine FROM query.databases WHERE workspace_id = $1 AND id = $2",
+        )
+        .bind(l.workspace_id)
+        .bind(l.engine_database_id)
+        .fetch_optional(&self.db.pool)
+        .await
+        {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::error!(run = %l.id, error = %e, "ci data diff: the engine could not be read");
+                let o = Outcome::new("errored", "the engine of this project could not be read");
+                return self.set_check(l, name, &o).await;
+            }
+        };
+        let dialect = match dd::Dialect::runnable(engine.as_deref().unwrap_or("")) {
+            Ok(d) => d,
+            Err(why) => {
+                let o = Outcome::new("errored", why);
+                return self.set_check(l, name, &o).await;
+            }
+        };
         // The check has its own clock, inside what is left of the run's.
         let own = Instant::now() + Duration::from_secs(policy.timeout_s as u64);
         let input = dd::Input {
-            dialect: dd::Dialect::Trino,
+            dialect,
             workspace: l.workspace_id,
             database: l.engine_database_id,
             catalog: &plan.target_catalog,
