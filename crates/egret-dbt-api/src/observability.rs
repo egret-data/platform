@@ -213,6 +213,28 @@ pub struct DbtHealthPartitionRow {
     pub pipeline: String,
     /// The last 7 days.
     pub cells: Vec<DbtPartitionCell>,
+    /// Why the pipeline reads as failing: its latest finished run in this environment, when that
+    /// run ended in `error` or `timed_out` within the last 7 days. `null` otherwise.
+    #[serde(default)]
+    pub last_run_failed: Option<DbtHealthLastRunFailed>,
+}
+
+/// The run behind a failing pipeline on the Health page.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtHealthLastRunFailed {
+    pub run_id: Uuid,
+    pub status: DbtHealthLastRunStatus,
+    pub finished_at: DateTime<Utc>,
+    /// The first line of the run's error, at most 300 characters, without paths or tokens;
+    /// `null` when the run recorded none.
+    pub error_short: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtHealthLastRunStatus {
+    Error,
+    TimedOut,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

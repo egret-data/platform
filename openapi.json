@@ -88594,6 +88594,42 @@
           }
         }
       },
+      "DbtHealthLastRunFailed": {
+        "type": "object",
+        "description": "The run behind a failing pipeline on the Health page.",
+        "required": [
+          "run_id",
+          "status",
+          "finished_at"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtHealthLastRunStatus"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_short": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first line of the run's error, at most 300 characters, without paths or tokens;\n`null` when the run recorded none."
+          }
+        }
+      },
+      "DbtHealthLastRunStatus": {
+        "type": "string",
+        "enum": [
+          "error",
+          "timed_out"
+        ]
+      },
       "DbtHealthPartitionRow": {
         "type": "object",
         "required": [
@@ -88610,6 +88646,17 @@
               "$ref": "#/components/schemas/DbtPartitionCell"
             },
             "description": "The last 7 days."
+          },
+          "last_run_failed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtHealthLastRunFailed",
+                "description": "Why the pipeline reads as failing: its latest finished run in this environment, when that\nrun ended in `error` or `timed_out` within the last 7 days. `null` otherwise."
+              }
+            ]
           }
         }
       },

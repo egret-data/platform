@@ -3,7 +3,7 @@
 //! `dbt.partition_state` is written by a trigger on `dbt.job_runs` (migration 0276), so this
 //! module only reads it. A `missing` key is generated here, never stored.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::http::ApiError;
@@ -72,6 +72,25 @@ type PauseRow = (bool, Option<Uuid>, Option<String>, Option<DateTime<Utc>>);
 
 pub struct PipelineStateRepo {
     db: Db,
+}
+
+#[derive(sqlx::FromRow)]
+struct FailedRow {
+    environment_id: Uuid,
+    pipeline_name: String,
+    id: Uuid,
+    status: String,
+    finished_at: DateTime<Utc>,
+    error: Option<String>,
+}
+
+/// The latest finished run of a pipeline in an environment, when it failed.
+#[derive(Debug, Clone)]
+pub struct FailedRun {
+    pub run_id: Uuid,
+    pub timed_out: bool,
+    pub finished_at: DateTime<Utc>,
+    pub error: Option<String>,
 }
 
 impl PipelineStateRepo {
@@ -166,31 +185,45 @@ impl PipelineStateRepo {
     }
 
     /// The pipelines whose latest finished run in an environment ended in `error` or
-    /// `timed_out` and finished at or after `since`, one query for all of `envs`. A cancelled run
-    /// is neither a success nor a failure here, and a failure older than `since` that nothing
-    /// re-ran is no longer reported. The `environment_id` + `finished_at >= since` range is served by the
-    /// partial index `dbt_job_runs_pipeline_finished` (0289), so only the recent runs are sorted.
+    /// `timed_out` and finished at or after `since`, one query for all of `envs`, with that run.
+    /// A cancelled run is neither a success nor a failure here, and a failure older than `since`
+    /// that nothing re-ran is no longer reported. The `environment_id` + `finished_at >= since`
+    /// range is served by the partial index `dbt_job_runs_pipeline_finished` (0289), so only the
+    /// recent runs are sorted. `error` is the run's stored text, not yet made fit to show.
     pub async fn last_run_failed(
         &self,
         envs: &[Uuid],
         since: DateTime<Utc>,
-    ) -> DbtResult<HashSet<(Uuid, String)>> {
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT environment_id, pipeline_name FROM ( \
-                SELECT DISTINCT ON (environment_id, pipeline_name) \
-                       environment_id, pipeline_name, status \
-                FROM dbt.job_runs \
-                WHERE environment_id = ANY($1) AND pipeline_name IS NOT NULL \
-                  AND status IN ('success','error','timed_out') AND finished_at >= $2 \
-                ORDER BY environment_id, pipeline_name, finished_at DESC, id DESC) l \
-             WHERE status IN ('error','timed_out')",
+    ) -> DbtResult<HashMap<(Uuid, String), FailedRun>> {
+        let rows: Vec<FailedRow> = sqlx::query_as(
+            "SELECT environment_id, pipeline_name, id, status, finished_at, error FROM ( \
+                    SELECT DISTINCT ON (environment_id, pipeline_name) \
+                           environment_id, pipeline_name, id, status, finished_at, error \
+                    FROM dbt.job_runs \
+                    WHERE environment_id = ANY($1) AND pipeline_name IS NOT NULL \
+                      AND status IN ('success','error','timed_out') AND finished_at >= $2 \
+                    ORDER BY environment_id, pipeline_name, finished_at DESC, id DESC) l \
+                 WHERE status IN ('error','timed_out')",
         )
         .bind(envs)
         .bind(since)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
-        Ok(rows.into_iter().collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    (r.environment_id, r.pipeline_name),
+                    FailedRun {
+                        run_id: r.id,
+                        timed_out: r.status == "timed_out",
+                        finished_at: r.finished_at,
+                        error: r.error,
+                    },
+                )
+            })
+            .collect())
     }
 
     /// Pause. Already paused stays as it was (who and when are kept): the call is idempotent.

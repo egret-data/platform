@@ -277,12 +277,23 @@ async fn pipeline_health(
                         DbtPartitionCell { key, status }
                     })
                     .collect();
-            let failing = last_failed.contains(&(*env, s.name.clone()))
-                || cells.iter().any(|c| c.status == DbtPartitionStatus::Failed);
+            let last = last_failed.get(&(*env, s.name.clone()));
+            let failing =
+                last.is_some() || cells.iter().any(|c| c.status == DbtPartitionStatus::Failed);
             rows.push(PipelineHealth {
                 row: DbtHealthPartitionRow {
                     pipeline: s.name.clone(),
                     cells,
+                    last_run_failed: last.map(|f| DbtHealthLastRunFailed {
+                        run_id: f.run_id,
+                        status: if f.timed_out {
+                            DbtHealthLastRunStatus::TimedOut
+                        } else {
+                            DbtHealthLastRunStatus::Error
+                        },
+                        finished_at: f.finished_at,
+                        error_short: f.error.as_deref().and_then(run_error_short),
+                    }),
                 },
                 failing,
             });
@@ -290,6 +301,54 @@ async fn pipeline_health(
         out.insert(*env, rows);
     }
     Ok(out)
+}
+
+/// The first line of a run's error for the Health page: no paths (see `short_error`), no value
+/// that looks like a credential (`Bearer x`, `token=x`, a long unbroken key-like word), at most
+/// 300 characters.
+fn run_error_short(error: &str) -> Option<String> {
+    let line = crate::run_results::short_error(error)?;
+    let mut mask_next = false;
+    let words: Vec<String> = line
+        .split_whitespace()
+        .map(|w| {
+            if std::mem::take(&mut mask_next) {
+                return "***".to_string();
+            }
+            if w.eq_ignore_ascii_case("bearer") || w.eq_ignore_ascii_case("basic") {
+                mask_next = true;
+                return w.to_string();
+            }
+            if let Some((name, _)) = w.split_once(['=', ':']) {
+                let k = name.to_lowercase();
+                if [
+                    "token",
+                    "secret",
+                    "password",
+                    "passwd",
+                    "key",
+                    "authorization",
+                ]
+                .iter()
+                .any(|s| k.contains(s))
+                {
+                    return format!("{name}=***");
+                }
+            }
+            // The cut of `short_error` may end the last word with an ellipsis.
+            let bare = w.trim_end_matches('…');
+            let keylike = bare.chars().count() >= 24
+                && bare
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '='));
+            if keylike {
+                "***".to_string()
+            } else {
+                w.to_string()
+            }
+        })
+        .collect();
+    Some(words.join(" "))
 }
 
 pub async fn project_health(
