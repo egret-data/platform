@@ -1422,13 +1422,13 @@ const FRONTEND_DBT_ROUTES: &[&str] = &[
     ":projectId",
 ];
 
-/// `href` must be `/explore/{slug}/dbt/<path>` with `<path>` matching exactly one frontend route.
+/// `href` must be `/pipelines/{slug}/<path>` with `<path>` matching exactly one frontend route.
 /// When `DbtRoutes.tsx` already declares the deploy routes, the table above must be in it too, so
 /// the test proves the href against the real route file once the UI is on this branch.
 fn assert_frontend_route(href: &str, slug: &str) {
     let rest = href
-        .strip_prefix(&format!("/explore/{slug}/dbt/"))
-        .unwrap_or_else(|| panic!("{href} is not under /explore/{slug}/dbt/"));
+        .strip_prefix(&format!("/pipelines/{slug}/"))
+        .unwrap_or_else(|| panic!("{href} is not under /pipelines/{slug}/"));
     let segs: Vec<&str> = rest.split('/').collect();
     let matches = |route: &str| {
         let r: Vec<&str> = route.split('/').collect();
@@ -1484,7 +1484,7 @@ async fn inbox_lists_what_needs_the_caller() {
     assert_eq!(
         href,
         format!(
-            "/explore/{}/dbt/deploy/{}/deployments/{}",
+            "/pipelines/{}/deploy/{}/deployments/{}",
             c.fx.slug,
             c.project,
             id(&d)
@@ -1547,7 +1547,7 @@ async fn inbox_lists_what_needs_the_caller() {
     for r in &runs {
         let href = r["href"].as_str().unwrap();
         assert!(
-            href.starts_with(&format!("/explore/{}/dbt/{}/runs/", c.fx.slug, c.project)),
+            href.starts_with(&format!("/pipelines/{}/{}/runs/", c.fx.slug, c.project)),
             "{href}"
         );
         assert_frontend_route(href, &c.fx.slug);

@@ -584,7 +584,7 @@ async fn a_change_runs_its_checks_fences_before_the_build_and_defers_to_the_cach
         .await
         .unwrap();
     let want = format!(
-        "https://egret.example.test/explore/{}/dbt/changes/{pid}/{n}",
+        "https://egret.example.test/pipelines/{}/changes/{pid}/{n}",
         r.c.fx.slug
     );
     let t = common::targets(&r.c.repo);

@@ -77,7 +77,7 @@ impl StatusOutbox {
         self
     }
 
-    /// `<public_url>/explore/<slug>/dbt/changes/<project>/<n>` (the frontend route); `None` without a public URL or a run.
+    /// `<public_url>/pipelines/<slug>/changes/<project>/<n>` (the frontend route); `None` without a public URL or a run.
     async fn target_url(&self, d: &Due) -> Option<String> {
         if self.public_url.is_empty() {
             return None;

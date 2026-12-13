@@ -304,7 +304,7 @@ async fn open_incidents_fire_a_webhook_with_absolute_links(pool: sqlx::PgPool) {
     assert!(body.contains("\"state\":\"success\""), "{body}");
     assert!(
         body.contains(&format!(
-            "https://egret.internal/explore/{}/dbt/p1/runs/r0",
+            "https://egret.internal/pipelines/{}/p1/runs/r0",
             fx.slug
         )),
         "the incident links are absolute: {body}"

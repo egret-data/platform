@@ -136,7 +136,7 @@ async fn the_author_hears_about_reviews_and_a_host_block_with_a_link_to_the_chan
     assert_eq!(Ctx::statuses(&items), ["approved"]);
     assert_eq!(
         items[0]["href"],
-        json!(format!("/explore/{}/dbt/changes/{}/{n}", c.fx.slug, c.pid))
+        json!(format!("/pipelines/{}/changes/{}/{n}", c.fx.slug, c.pid))
     );
     // The reviewer is not told about their own review.
     assert!(Ctx::statuses(&c.inbox(&rv).await).is_empty());
@@ -245,7 +245,7 @@ async fn an_override_and_a_broken_policy_go_to_the_policy_managers_only() {
         .unwrap();
     assert_eq!(
         ov["href"],
-        json!(format!("/explore/{}/dbt/changes/{}/{n}", c.fx.slug, c.pid))
+        json!(format!("/pipelines/{}/changes/{}/{n}", c.fx.slug, c.pid))
     );
     let pi = seen
         .iter()
@@ -253,7 +253,7 @@ async fn an_override_and_a_broken_policy_go_to_the_policy_managers_only() {
         .unwrap();
     assert_eq!(
         pi["href"],
-        json!(format!("/explore/{}/dbt/{}", c.fx.slug, c.pid))
+        json!(format!("/pipelines/{}/{}", c.fx.slug, c.pid))
     );
     // An editor holds no `dbt:policy:manage`.
     assert!(c.inbox(&au).await.is_empty());

@@ -488,7 +488,7 @@ pub(crate) async fn inbox_items(
             waiting_on: None,
             updated_at: a.updated_at,
             href: format!(
-                "/explore/{slug}/dbt/health?project={}&env={}",
+                "/pipelines/{slug}/health?project={}&env={}",
                 a.project_id, a.environment_id
             ),
         })

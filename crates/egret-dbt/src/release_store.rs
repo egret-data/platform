@@ -36,22 +36,22 @@ fn core(e: Error) -> ApiError<DbtHttpError> {
 /// Where the frontend shows a deployment (`DeploymentPage`, route `deploy/:projectId/deployments/:depId`
 /// under `dbt/*`). The inbox hrefs must match the routes in `frontend/src/routes/dbt/DbtRoutes.tsx`.
 pub(crate) fn deployment_href(ws_slug: &str, project: Uuid, dep: Uuid) -> String {
-    format!("/explore/{ws_slug}/dbt/deploy/{project}/deployments/{dep}")
+    format!("/pipelines/{ws_slug}/deploy/{project}/deployments/{dep}")
 }
 
 /// Where the frontend shows a run (`RunPage`, route `:projectId/runs/:runId`).
 pub(crate) fn run_href(ws_slug: &str, project: Uuid, run: Uuid) -> String {
-    format!("/explore/{ws_slug}/dbt/{project}/runs/{run}")
+    format!("/pipelines/{ws_slug}/{project}/runs/{run}")
 }
 
 /// Where the frontend shows a change request (`ChangeRequestPage`, route `changes/:projectId/:n`).
 pub(crate) fn change_request_href(ws_slug: &str, project: Uuid, number: i32) -> String {
-    format!("/explore/{ws_slug}/dbt/changes/{project}/{number}")
+    format!("/pipelines/{ws_slug}/changes/{project}/{number}")
 }
 
 /// Where the frontend shows a project (`ProjectPage`, route `:projectId`).
 pub(crate) fn project_href(ws_slug: &str, project: Uuid) -> String {
-    format!("/explore/{ws_slug}/dbt/{project}")
+    format!("/pipelines/{ws_slug}/{project}")
 }
 
 #[cfg(test)]
@@ -67,11 +67,18 @@ mod href_tests {
             .collect()
     }
 
-    /// `/explore/<slug>/dbt/<rest>` matches a route pattern segment by segment (`:x` any one).
+    /// `/pipelines/<slug>/<rest>` or the legacy `/explore/<slug>/dbt/<rest>` (kept alive by the
+    /// frontend redirect) matches a route pattern segment by segment (`:x` any one).
     fn matches(href: &str) -> bool {
-        let Some((_, rest)) = href
-            .strip_prefix("/explore/")
-            .and_then(|r| r.split_once("/dbt/"))
+        let Some(rest) = href
+            .strip_prefix("/pipelines/")
+            .and_then(|r| r.split_once('/'))
+            .map(|(_, rest)| rest)
+            .or_else(|| {
+                href.strip_prefix("/explore/")
+                    .and_then(|r| r.split_once("/dbt/"))
+                    .map(|(_, rest)| rest)
+            })
         else {
             return false;
         };
@@ -105,6 +112,13 @@ mod href_tests {
         // The check can fail: a path the table does not have.
         assert!(!matches(&format!("/ws/acme/dbt/{p}/changes/1")));
         assert!(!matches(&format!("/explore/acme/dbt/{p}/changes/1")));
+        assert!(!matches(&format!("/pipelines/acme/{p}/changes/1")));
+        // Both shapes are recognised; the legacy one is what stored links still carry.
+        assert!(matches(&format!("/pipelines/acme/changes/{p}/1")));
+        assert!(matches(&format!("/explore/acme/dbt/changes/{p}/1")));
+        assert!(matches(&format!("/pipelines/acme/{p}/runs/{x}")));
+        assert!(matches(&format!("/explore/acme/dbt/{p}/runs/{x}")));
+        assert!(!matches("/pipelines/acme"));
     }
 }
 
