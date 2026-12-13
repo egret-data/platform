@@ -20472,15 +20472,10 @@ export type dbtListWorkspaceRunsResponse500 = {
   status: 500
 }
 
-export type dbtListWorkspaceRunsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListWorkspaceRunsResponseSuccess = (dbtListWorkspaceRunsResponse200) & {
   headers: Headers;
 };
-export type dbtListWorkspaceRunsResponseError = (dbtListWorkspaceRunsResponse400 | dbtListWorkspaceRunsResponse401 | dbtListWorkspaceRunsResponse403 | dbtListWorkspaceRunsResponse500 | dbtListWorkspaceRunsResponse501) & {
+export type dbtListWorkspaceRunsResponseError = (dbtListWorkspaceRunsResponse400 | dbtListWorkspaceRunsResponse401 | dbtListWorkspaceRunsResponse403 | dbtListWorkspaceRunsResponse500) & {
   headers: Headers;
 };
 
@@ -20511,7 +20506,7 @@ export const getDbtListWorkspaceRunsUrl = (workspace: string,
 }
 
 /**
- * Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. P4.4 contract: 501 until its PR lands.
+ * Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.
  * @summary List runs of every project in the workspace
  */
 export const dbtListWorkspaceRuns = async (workspace: string,
