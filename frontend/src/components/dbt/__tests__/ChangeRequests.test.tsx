@@ -343,6 +343,13 @@ describe("Data diff on the Checks tab", () => {
     expect(email.textContent).not.toMatch(/\d/);
   });
 
+  it("says a model whose values are all masked cannot be compared", async () => {
+    setup(checks(), ALL, (s) => s.seedDataDiff("masked"));
+    const m = await screen.findByTestId("data-diff-model-customers_pii", undefined, LONG);
+    expect(m.textContent).toContain("Values are masked for you, so they can't be compared.");
+    expect(m.textContent).not.toMatch(/^.*\bSkipped\.$/);
+  });
+
   it("shows only row counts, with the reason, for a model with a row filter", async () => {
     setup(checks(), ALL, (s) => s.seedDataDiff("ok"));
     const m = await screen.findByTestId("data-diff-model-customers", undefined, LONG);

@@ -700,9 +700,9 @@ export class FakeDbtServer {
    * Adds a `data-diff` check to the latest CI run of CR 12: `off`, `ok` (three models: keys, masked column, row filter),
    * `errored`, or `rich` (six models with removed rows, a dropped column and a type change; also puts a summary on the plan).
    */
-  seedDataDiff(mode: "off" | "ok" | "errored" | "rich" = "ok") {
+  seedDataDiff(mode: "off" | "ok" | "errored" | "rich" | "masked" = "ok") {
     const run = this.ciRuns.find((r) => r.change_request === 12)!;
-    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", rich: "6 models compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI" }[mode];
+    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", rich: "6 models compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI", masked: "0 compared, 0 changed, 1 skipped" }[mode];
     const status = mode === "off" ? "skipped" : mode === "errored" ? "errored" : "passed";
     run.checks.push({ name: "data-diff", status, started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary, log_url: null, counts: null });
     this.dataDiffMode = mode;
@@ -710,7 +710,7 @@ export class FakeDbtServer {
     if (mode === "rich" && plan) plan.data_diff_summary = { ci_run_id: run.id, status: "passed", compared: 6, changed: 2, skipped: 1 };
   }
 
-  dataDiffMode: "off" | "ok" | "errored" | "rich" = "off";
+  dataDiffMode: "off" | "ok" | "errored" | "rich" | "masked" = "off";
 
   /** The big data diff of CR 12: six models of every kind, with removed rows, a dropped column and a type change. */
   private richDataDiff(run: any) {
@@ -730,6 +730,10 @@ export class FakeDbtServer {
   private dataDiffBody(run: any) {
     const base = { ci_run_id: run.id, head_sha: run.head_sha, baseline: { release_id: "rel1", release_label: "r1" } };
     if (this.dataDiffMode === "rich") return this.richDataDiff(run);
+    if (this.dataDiffMode === "masked") {
+      const masked = { unique_id: "model.shop.customers_pii", name: "customers_pii", result: "skipped", skip_reason: "masked", primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 80, rows: { before: null, after: null } };
+      return { ...base, status: "passed", compared: 0, changed: 0, skipped: 1, models: [masked] };
+    }
     if (this.dataDiffMode !== "ok") return { ...base, status: this.dataDiffMode === "off" ? "skipped" : "errored", baseline: null, compared: 0, changed: 0, skipped: 0, models: [] };
     const model = (o: Record<string, any>) => ({ skip_reason: null, primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 120, ...o });
     return {
