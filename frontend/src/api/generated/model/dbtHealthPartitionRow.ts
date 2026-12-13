@@ -5,10 +5,12 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtHealthLastRunFailed } from './dbtHealthLastRunFailed';
 import type { DbtPartitionCell } from './dbtPartitionCell';
 
 export interface DbtHealthPartitionRow {
   pipeline: string;
   /** The last 7 days. */
   cells: DbtPartitionCell[];
+  last_run_failed?: null | DbtHealthLastRunFailed;
 }

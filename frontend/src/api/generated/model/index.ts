@@ -466,6 +466,8 @@ export * from './dbtHealthFailureKind';
 export * from './dbtHealthFailurePage';
 export * from './dbtHealthFailuresParams';
 export * from './dbtHealthFreshnessCounts';
+export * from './dbtHealthLastRunFailed';
+export * from './dbtHealthLastRunStatus';
 export * from './dbtHealthPartitionRow';
 export * from './dbtHealthPipelines';
 export * from './dbtHealthProjectRow';
