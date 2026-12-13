@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
 vi.mock("@/hooks/useWorkspaceFeatures", () => ({ useWorkspacePermission: () => (p: string | undefined) => p === undefined || h.perms.has(p) }));
 vi.mock("@/components/dbt/studio/FilePreview", () => ({ MarkdownPreview: ({ text }: { text: string }) => <div data-testid="md">{text}</div> }));
 const dl = vi.hoisted(() => vi.fn());
+const toastOk = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({ toast: { success: toastOk, error: vi.fn() } }));
 vi.mock("@/lib/downloadTextFile", () => ({ downloadTextFile: dl }));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
@@ -172,6 +174,7 @@ describe("Design page — export", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Export" }));
     await waitFor(() => expect(dl).toHaveBeenCalledWith("orders-daily.md", "---\ntitle: Orders daily\n---\n\nBody\n"));
     expect(h.calls.some((c) => c.path.endsWith("/designs/orders-daily/export"))).toBe(true);
+    expect(toastOk).toHaveBeenCalledWith("Downloaded docs/designs/orders-daily.md");
   });
 
   it("says so when the export fails and downloads nothing", async () => {

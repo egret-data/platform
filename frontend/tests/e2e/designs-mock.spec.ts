@@ -153,7 +153,7 @@ test.describe("Designs on the mock API", () => {
     await page.screenshot({ path: `${SHOTS}/design-export.png` });
   });
 
-  test("the Stage chip on the pipelines list reads Designed, In review, Deployed, Failing", async ({ page }) => {
+  test("the Stage chip on the pipelines list reads In design, In review, Deployed, Failing", async ({ page }) => {
     const server = new FakeDbtServer({ permissions: PERMS });
     await mockApi(page, server);
     await mockDesigns(page, []);
@@ -179,12 +179,12 @@ test.describe("Designs on the mock API", () => {
     await page.setViewportSize({ width: 1440, height: 800 });
     await page.goto(`/pipelines/${WS}`);
     const tr = (n: string) => page.getByTestId(`pipeline-${n}`);
-    await expect(tr("orders_daily").getByText("Designed")).toBeVisible();
+    await expect(tr("orders_daily").getByText("In design")).toBeVisible();
     await expect(tr("revenue").getByText("In review")).toBeVisible();
     await expect(tr("events_hourly").getByText("Deployed")).toBeVisible();
     await expect(tr("daily_sales").getByText("Failing", { exact: true }).last()).toBeVisible();
     await expect(tr("adhoc").getByLabel("No stage")).toBeVisible();
-    await expect(tr("orders_daily").getByRole("link", { name: "Designed" })).toHaveAttribute("href", `/pipelines/${WS}/designs/p1/orders-daily`);
+    await expect(tr("orders_daily").getByRole("link", { name: "In design" })).toHaveAttribute("href", `/pipelines/${WS}/designs/p1/orders-daily`);
     mkdirSync(SHOTS, { recursive: true });
     await page.screenshot({ path: `${SHOTS}/pipelines-stage.png` });
   });

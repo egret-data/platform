@@ -52,9 +52,9 @@ export function designErrorText(e: unknown, fallback: string): string {
   }
 }
 
-/** The lifecycle chip of a pipeline. `designing` reads "Designed": a design exists, the pipeline is not live yet. */
+/** The lifecycle chip of a pipeline. `designing` reads "In design": a design exists, the pipeline is not live yet. */
 export const PIPELINE_STAGE_LABEL: Record<DbtPipelineStage, string> = {
-  designing: "Designed",
+  designing: "In design",
   in_review: "In review",
   deployed: "Deployed",
   failing: "Failing",

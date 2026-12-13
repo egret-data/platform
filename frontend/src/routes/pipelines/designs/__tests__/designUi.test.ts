@@ -25,7 +25,7 @@ import { PIPELINE_STAGE_LABEL, PIPELINE_STAGE_TONE } from "@/routes/pipelines/de
 
 describe("pipeline stage chip", () => {
   it("names every stage the API can send, with a word of its own", () => {
-    expect(PIPELINE_STAGE_LABEL).toEqual({ designing: "Designed", in_review: "In review", deployed: "Deployed", failing: "Failing" });
+    expect(PIPELINE_STAGE_LABEL).toEqual({ designing: "In design", in_review: "In review", deployed: "Deployed", failing: "Failing" });
     expect(Object.keys(PIPELINE_STAGE_TONE).sort()).toEqual(Object.keys(PIPELINE_STAGE_LABEL).sort());
   });
 });

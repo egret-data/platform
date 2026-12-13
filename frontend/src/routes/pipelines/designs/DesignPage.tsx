@@ -85,7 +85,7 @@ export default function DesignPage() {
   const onExport = () => {
     setExporting(true);
     exportDesign(ws, projectId, name)
-      .then((r) => { downloadTextFile(r.path.split("/").pop() || `${name}.md`, r.content_md); toast.success(`Exported ${r.path}.`); })
+      .then((r) => { downloadTextFile(r.path.split("/").pop() || `${name}.md`, r.content_md); toast.success(`Downloaded ${r.path}`); })
       .catch((e) => toast.error(designErrorText(e, errorText(e, "Could not export the design."))))
       .finally(() => setExporting(false));
   };
