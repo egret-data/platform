@@ -3,7 +3,7 @@
 //! `dbt.partition_state` is written by a trigger on `dbt.job_runs` (migration 0276), so this
 //! module only reads it. A `missing` key is generated here, never stored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::http::ApiError;
@@ -133,6 +133,57 @@ impl PipelineStateRepo {
                 }
             })
             .collect())
+    }
+
+    /// The status of every stored partition of the given pipelines within `from..=to`, for
+    /// several environments in one query. A key that is not in the map was never run.
+    pub async fn statuses(
+        &self,
+        envs: &[Uuid],
+        pipelines: &[String],
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> DbtResult<HashMap<(Uuid, String), HashMap<String, DbtPartitionStatus>>> {
+        let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+            "SELECT environment_id, pipeline, partition_key, status FROM dbt.partition_state \
+             WHERE environment_id = ANY($1) AND pipeline = ANY($2) \
+               AND partition_key BETWEEN $3 AND $4",
+        )
+        .bind(envs)
+        .bind(pipelines)
+        .bind(from.to_string())
+        .bind(to.to_string())
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let mut out: HashMap<(Uuid, String), HashMap<String, DbtPartitionStatus>> = HashMap::new();
+        for (env, pipeline, key, status) in rows {
+            out.entry((env, pipeline))
+                .or_default()
+                .insert(key, status_of(&status));
+        }
+        Ok(out)
+    }
+
+    /// The pipelines whose latest finished run in an environment ended in `error` or
+    /// `timed_out` (a cancelled run is neither a success nor a failure here), one query for all
+    /// of `envs`.
+    pub async fn last_run_failed(&self, envs: &[Uuid]) -> DbtResult<HashSet<(Uuid, String)>> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT environment_id, pipeline_name FROM ( \
+                SELECT DISTINCT ON (environment_id, pipeline_name) \
+                       environment_id, pipeline_name, status \
+                FROM dbt.job_runs \
+                WHERE environment_id = ANY($1) AND pipeline_name IS NOT NULL \
+                  AND status IN ('success','error','timed_out') \
+                ORDER BY environment_id, pipeline_name, finished_at DESC, id DESC) l \
+             WHERE status IN ('error','timed_out')",
+        )
+        .bind(envs)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Pause. Already paused stays as it was (who and when are kept): the call is idempotent.

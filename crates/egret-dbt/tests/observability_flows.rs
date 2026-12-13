@@ -1705,11 +1705,14 @@ async fn freshness_snippet_and_check_need_their_permissions_and_stay_in_the_work
 #[tokio::test]
 async fn health_counts_the_pipelines_of_the_release_and_shows_their_partitions() {
     let e = Env::new().await;
+    // Days inside the window, not its edges: the test must not flake when UTC midnight passes
+    // between the inserts and the request.
     let today = Utc::now().date_naive();
-    for (key, status) in [
-        (today, "failed"),
-        (today - chrono::Duration::days(1), "ready"),
-    ] {
+    let (failed_day, ready_day) = (
+        today - chrono::Duration::days(3),
+        today - chrono::Duration::days(2),
+    );
+    for (key, status) in [(failed_day, "failed"), (ready_day, "ready")] {
         sqlx::query(
             "INSERT INTO dbt.partition_state \
              (environment_id, project_id, pipeline, partition_key, status, updated_at) \
@@ -1729,6 +1732,7 @@ async fn health_counts_the_pipelines_of_the_release_and_shows_their_partitions()
     assert_eq!(s, StatusCode::OK, "{sm}");
     assert_eq!(sm["pipelines"]["total"], 2);
     assert_eq!(sm["pipelines"]["failing"], 1);
+    assert_eq!(sm["projects"][0]["health"], "failing");
 
     let h = e.ok("/health").await;
     let rows = h["partitions"].as_array().unwrap();
@@ -1740,8 +1744,62 @@ async fn health_counts_the_pipelines_of_the_release_and_shows_their_partitions()
     assert_eq!(rows[0]["cells"].as_array().unwrap().len(), 0);
     let cells = rows[1]["cells"].as_array().unwrap();
     assert_eq!(cells.len(), 7);
-    assert_eq!(cells[6]["key"], today.to_string());
-    assert_eq!(cells[6]["status"], "failed");
-    assert_eq!(cells[5]["status"], "ready");
+    let status_of = |d: chrono::NaiveDate| {
+        cells
+            .iter()
+            .find(|c| c["key"] == d.to_string())
+            .map(|c| c["status"].clone())
+    };
+    assert_eq!(status_of(failed_day), Some(json!("failed")));
+    assert_eq!(status_of(ready_day), Some(json!("ready")));
     assert_eq!(cells[0]["status"], "missing");
+}
+
+/// #1176: a pipeline without partitions is failing when its latest finished run failed, and the
+/// tile and the project row follow the same rule, so they cannot disagree.
+#[tokio::test]
+async fn a_pipeline_without_partitions_is_failing_when_its_latest_run_failed() {
+    let e = Env::new().await;
+    let run = |status: &'static str, ago_min: i32| {
+        let (pool, project, env, release) = (e.fx.db.pool.clone(), e.project, e.env, e.release);
+        async move {
+            sqlx::query(
+                "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
+                 status, triggered_kind, started_at, finished_at) \
+                 VALUES ($1, $2, 'adhoc', $3, $4, 'user', now() - make_interval(mins => $5), \
+                 now() - make_interval(mins => $5))",
+            )
+            .bind(project)
+            .bind(env)
+            .bind(release)
+            .bind(status)
+            .bind(ago_min)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let read = || async {
+        let (s, sm) =
+            e.fx.send_json("GET", "/health/summary", Some(&e.admin), true, "")
+                .await;
+        assert_eq!(s, StatusCode::OK, "{sm}");
+        sm
+    };
+    // Nothing ran: nothing is failing.
+    let sm = read().await;
+    assert_eq!(sm["pipelines"]["failing"], 0);
+    assert_eq!(sm["projects"][0]["health"], "ok");
+
+    run("error", 10).await;
+    let sm = read().await;
+    assert_eq!(sm["pipelines"]["total"], 2);
+    assert_eq!(sm["pipelines"]["failing"], 1);
+    assert_eq!(sm["projects"][0]["health"], "failing");
+
+    // A later success ends it.
+    run("success", 1).await;
+    let sm = read().await;
+    assert_eq!(sm["pipelines"]["failing"], 0);
+    assert_eq!(sm["projects"][0]["health"], "ok");
 }

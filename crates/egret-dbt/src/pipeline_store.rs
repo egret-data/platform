@@ -2,6 +2,8 @@
 //! (`dbt.release_pipelines`) and the reads that serve it. Every query joins `dbt.projects` on
 //! `workspace_id`, so a project or release of another workspace is a 404, never data.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use egret_core::http::ApiError;
 use egret_core::Error;
@@ -106,6 +108,13 @@ pub async fn insert(
         .map_err(internal)?;
     }
     Ok(())
+}
+
+#[derive(FromRow)]
+struct ReleaseRow {
+    release_id: Uuid,
+    #[sqlx(flatten)]
+    row: Row,
 }
 
 #[derive(FromRow)]
@@ -297,6 +306,23 @@ impl PipelineRepo {
         .await
         .map_err(internal)?;
         Ok(rows.into_iter().map(Stored::from).collect())
+    }
+
+    /// Every pipeline of several releases in one query, by release, each list by name.
+    pub async fn list_many(&self, releases: &[Uuid]) -> DbtResult<HashMap<Uuid, Vec<Stored>>> {
+        let rows: Vec<ReleaseRow> = sqlx::query_as(
+            "SELECT release_id, name, path, blob_sha, spec, source_yaml, errors, created_at \
+             FROM dbt.release_pipelines WHERE release_id = ANY($1) ORDER BY release_id, name",
+        )
+        .bind(releases)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let mut out: HashMap<Uuid, Vec<Stored>> = HashMap::new();
+        for r in rows {
+            out.entry(r.release_id).or_default().push(r.row.into());
+        }
+        Ok(out)
     }
 
     pub async fn get(&self, release: Uuid, name: &str) -> DbtResult<Option<Stored>> {
