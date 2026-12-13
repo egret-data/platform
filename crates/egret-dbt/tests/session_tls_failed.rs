@@ -67,21 +67,38 @@ async fn a_pod_signed_by_another_ca_is_a_503_session_tls_failed_and_fails_the_se
     let r = rig_with(tls_launcher(port), false, "ranger").await;
     r.fx.studio.as_ref().unwrap().set_ca(mine);
     r.start(&r.dev).await;
-    assert_eq!(r.settle(&r.dev).await["state"], "ready");
+    // The clone at ready (#1172) is the first call into the pod, so the TLS failure now fails
+    // the session by itself shortly after it became ready, with no user call needed.
+    let mut sess = r.settle(&r.dev).await;
+    for _ in 0..200 {
+        if sess["state"] != "ready" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        sess = r.get(&r.dev).await.1;
+    }
+    assert_eq!(sess["state"], "failed", "{sess}");
 
+    // Whoever calls into the pod first gets 503 `session_tls_failed`; a later call finds the
+    // session over. Either way nothing about the certificates reaches the client.
     let path = format!("/projects/{}/session/files", r.project);
     let (s, b) = r.fx.send_json("GET", &path, Some(&r.dev), false, "").await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
-    assert_eq!(b["code"], "session_tls_failed");
-    let msg = b["error"].as_str().unwrap_or_default().to_lowercase();
-    for leak in [
-        "certificate",
-        "unknownissuer",
-        "x509",
-        "rustls",
-        "127.0.0.1",
-    ] {
-        assert!(!msg.contains(leak), "{msg}");
+    assert!(
+        (s == StatusCode::SERVICE_UNAVAILABLE && b["code"] == "session_tls_failed")
+            || (s == StatusCode::CONFLICT && b["code"] == "session_not_ready"),
+        "{s} {b}"
+    );
+    for msg in [&b["error"], &sess["error"]] {
+        let msg = msg.as_str().unwrap_or_default().to_lowercase();
+        for leak in [
+            "certificate",
+            "unknownissuer",
+            "x509",
+            "rustls",
+            "127.0.0.1",
+        ] {
+            assert!(!msg.contains(leak), "{msg}");
+        }
     }
 
     let (_, sess) = r.get(&r.dev).await;
