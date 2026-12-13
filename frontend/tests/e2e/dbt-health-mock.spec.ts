@@ -55,14 +55,24 @@ test.describe("dbt Health on the mock API", () => {
     await shootToast(page, "health-check-now-done");
   });
 
-  test("Check now on a server that has not built the route yet says so in plain words", async ({ page }) => {
+  test("Check now on a server without a job executor says so in plain words", async ({ page }) => {
     const server = fresh();
-    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 501, body: { error: "not implemented", code: "not_implemented" } });
+    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 503, body: { error: "no job executor is configured on this server", code: "dbt_not_configured" } });
     await mockApi(page, server);
     await go(page, "health");
     await page.getByRole("button", { name: "Check raw.orders now" }).click();
-    await expect(page.getByText("Check now is not available on this server yet.")).toBeVisible();
+    await expect(page.getByText(/dbt Studio is not switched on for this server/)).toBeVisible();
     await shootToast(page, "health-check-now-unavailable");
+  });
+
+  test("Check now on a source without a freshness rule says there is nothing to check", async ({ page }) => {
+    const server = fresh();
+    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 409, body: { error: "None of these nodes has a freshness policy.", code: "freshness_not_configured" } });
+    await mockApi(page, server);
+    await go(page, "health");
+    await page.getByRole("button", { name: "Check raw.orders now" }).click();
+    await expect(page.getByText("This source has no freshness rule, so there is nothing to check.")).toBeVisible();
+    await shootToast(page, "health-check-now-no-rule");
   });
 
   test("a clean day is one line, not an empty page", async ({ page }) => {
