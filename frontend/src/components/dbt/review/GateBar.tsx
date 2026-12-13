@@ -15,25 +15,43 @@ import { MergeControl } from "@/components/dbt/review/MergeControl";
 import { gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
 import { GateRequirementRow } from "@/components/dbt/review/GateRequirementRow";
 import { projectTabPath } from "@/components/dbt/review/reviewStatus";
+import type { DbtDesignRefDto, DbtGateDesignActionKind } from "@/api/designs.contract";
+import { designPath } from "@/routes/pipelines/designs/designUi";
 
 /** Where a fix action sends the user inside the change request page. */
 export type CrTab = "overview" | "files" | "impact" | "reviews" | "checks" | "plan" | "preview";
 
-function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId }: {
+function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId, design, onLinkDesign }: {
   fix: DbtGateFix;
   requirement: DbtGateRequirement;
   hostUrl: string | null;
   onTab: (t: CrTab) => void;
   ws: string;
   projectId: string;
+  design?: DbtDesignRefDto | null;
+  onLinkDesign?: () => void;
 }) {
-  const { kind, label } = fix.action;
+  const { kind: rawKind, label } = fix.action;
+  const kind: string = rawKind;
   if (kind === "none") return null;
   // One "Re-run checks" button for the whole bar, not one per unmet rule (F-05): see GateBar. A failed
   // check (open_check) also gets it there, since its fix text says "push a fix, or rerun CI" (S3 audit).
   if (kind === "rerun_ci") return null;
   if (kind === "open_check") return <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>;
   if (kind === "request_review" || kind === "approve") return <Button size="sm" variant="outline" onClick={() => onTab("reviews")}>{label}</Button>;
+  // Designs API (PR 22): not in the generated kind list yet, so compared as strings.
+  if ((kind as DbtGateDesignActionKind) === "link_design") {
+    return <Button size="sm" variant="outline" onClick={() => (onLinkDesign ? onLinkDesign() : onTab("overview"))}>{label}</Button>;
+  }
+  if ((kind as DbtGateDesignActionKind) === "open_design") {
+    return design ? (
+      <Button size="sm" variant="outline" asChild>
+        <Link to={designPath(ws, design.project_id, design.name)}>{label}</Link>
+      </Button>
+    ) : (
+      <Button size="sm" variant="outline" onClick={() => onTab("overview")}>{label}</Button>
+    );
+  }
   if (kind === "open_design_record") return <Button size="sm" variant="outline" onClick={() => onTab("files")}>{label}</Button>;
   if (kind === "open_policy") {
     return (
@@ -58,7 +76,13 @@ function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId }: {
  * The merge status of one change request: the next thing worth doing, every rule with its state and the
  * way to fix it, and the Merge control. It reads `GET …/gate` only; Merge sends its own request.
  */
-export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; projectId: string; cr: DbtChangeRequestDto; hostUrl: string | null; onTab: (t: CrTab) => void }) {
+export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesign }: {
+  ws: string; projectId: string; cr: DbtChangeRequestDto; hostUrl: string | null; onTab: (t: CrTab) => void;
+  /** The design this change links, if any, for the `open_design` fix. */
+  design?: DbtDesignRefDto | null;
+  /** Opens the Link a design picker (`link_design`). */
+  onLinkDesign?: () => void;
+}) {
   const qc = useQueryClient();
   const q = useDbtGetGate(ws, projectId, cr.number, { query: { retry: false, refetchInterval: cr.ci.state === "queued" || cr.ci.state === "running" ? 4000 : false } });
   const rerun = useDbtCreateCiRun();
@@ -122,7 +146,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
       hideFixText={settled || r.fix?.text === gate.next_step?.text}
       action={
         r.fix && r.status !== "met" && !settled ? (
-          <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} onTab={onTab} ws={ws} projectId={projectId} />
+          <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} onTab={onTab} ws={ws} projectId={projectId} design={design} onLinkDesign={onLinkDesign} />
         ) : null
       }
     />

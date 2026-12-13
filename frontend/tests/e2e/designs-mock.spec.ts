@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
 import { FakeDbtServer, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { mockApi, noHScroll } from "./dbtMock";
 
@@ -11,6 +12,7 @@ import { mockApi, noHScroll } from "./dbtMock";
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const PERMS = ["dbt:read", "dbt:cr:read", "dbt:cr:create", "dbt:design:read", "dbt:design:write", "dbt:design:approve"];
 const U = { id: "u2", display_name: "Bo" };
+const SHOTS = process.env.EGRET_E2E_SHOTS ?? `${process.env.HOME}/tmp-p22/shots`;
 
 type D = { name: string; title: string; state: "draft" | "in_review" | "approved" | "rejected"; revision: number; body_md: string; reason: string | null };
 
@@ -95,5 +97,43 @@ test.describe("Designs on the mock API", () => {
     await expect(page.getByRole("link", { name: /Designs/ })).not.toHaveAttribute("href", /.+/);
     await page.goto(`/pipelines/${WS}/designs`);
     await expect(page.getByText(/not found/i).first()).toBeVisible();
+  });
+
+  test("screenshots for the docs: list, each state, the CR card", async ({ page }) => {
+    mkdirSync(SHOTS, { recursive: true });
+    const server = new FakeDbtServer({ permissions: PERMS });
+    server.seedChangeRequests();
+    const designs: D[] = [
+      { name: "orders-daily", title: "Orders daily", state: "in_review", revision: 2, body_md: "## Goal\n\nDaily orders per customer for finance.\n\n## Sources\n\n- `raw.orders`\n- `raw.customers`\n\n## Target models and grain\n\n`fct_orders`, one row per order.", reason: null },
+      { name: "revenue", title: "Revenue rollup", state: "draft", revision: 1, body_md: "## Goal\n\nMonthly revenue by region.", reason: null },
+      { name: "customers", title: "Customer 360", state: "approved", revision: 4, body_md: "## Goal\n\nOne row per customer with lifetime value.", reason: null },
+      { name: "churn", title: "Churn signals", state: "rejected", revision: 3, body_md: "## Goal\n\nFlag customers likely to churn.", reason: "Add the grain of the target model and the refresh cadence." },
+    ];
+    await mockApi(page, server);
+    await mockDesigns(page, designs);
+    await page.clock.install({ time: new Date("2026-12-12T12:00:00Z") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/pipelines/${WS}/designs`);
+    await expect(page.getByRole("link", { name: "Orders daily" })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/designs-list.png` });
+    for (const [name, title, file] of [["revenue", "Revenue rollup", "design-draft"], ["orders-daily", "Orders daily", "design-in-review"], ["customers", "Customer 360", "design-approved"], ["churn", "Churn signals", "design-rejected"]] as const) {
+      await page.goto(`/pipelines/${WS}/designs/p1/${name}`);
+      await expect(page.getByRole("heading", { name: title })).toBeVisible();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${SHOTS}/${file}.png` });
+    }
+    const cr = server.changeRequests.find((c) => c.number === 11)!;
+    await page.goto(`/pipelines/${WS}/changes/p1/11`);
+    const card = page.getByTestId("cr-design-card");
+    await expect(card).toBeVisible();
+    await expect(card.getByRole("button", { name: "Link a design" })).toBeVisible();
+    await card.screenshot({ path: `${SHOTS}/cr-design-empty.png` });
+    await card.getByRole("button", { name: "Link a design" }).click();
+    await page.getByRole("dialog").screenshot({ path: `${SHOTS}/cr-design-picker.png` });
+    await page.keyboard.press("Escape");
+    (cr as unknown as { design: unknown }).design = { name: "customers", title: "Customer 360", state: "approved", project_id: "p1", approved_revision: 4, approved_by: U, approved_at: "2026-12-12T09:00:00Z" };
+    await page.goto(`/pipelines/${WS}/changes/p1/11`);
+    await expect(page.getByTestId("cr-design-card").getByText("Approved as version 4 by Bo.")).toBeVisible();
+    await page.getByTestId("cr-design-card").screenshot({ path: `${SHOTS}/cr-design-linked.png` });
   });
 });

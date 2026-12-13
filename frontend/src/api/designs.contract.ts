@@ -129,3 +129,11 @@ export type DbtDesignListParams = {
   limit?: number;
   cursor?: string;
 };
+
+/**
+ * Gate fix actions the Designs API adds (contract D-gate): `link_design` opens the picker on the change request,
+ * `open_design` goes to the linked design. The generated `DbtGateActionKind` has neither yet, so GateBar compares
+ * the kind as a string. `DbtDesignGatePolicy.require` also gains `approved` next to `changed` and `exists`.
+ */
+export type DbtGateDesignActionKind = "link_design" | "open_design";
+export type DbtDesignGateRequire = "changed" | "exists" | "approved";

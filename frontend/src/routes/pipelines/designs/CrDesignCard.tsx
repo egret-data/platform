@@ -18,11 +18,17 @@ import { DesignStateBadge, designErrorText, designPath } from "./designUi";
  * Designs API, so a build ahead of the backend shows no trace of it. The generated CR type has no `design`
  * yet, so the caller passes it from a cast (`(cr as { design?: DbtDesignRefDto | null }).design`).
  */
-export function CrDesignCard({ ws, projectId, n, design }: { ws: string; projectId: string; n: number; design: DbtDesignRefDto | null | undefined }) {
+export function CrDesignCard({ ws, projectId, n, design, pickerOpen, onPickerOpenChange }: {
+  ws: string; projectId: string; n: number; design: DbtDesignRefDto | null | undefined;
+  /** Controlled picker, so the merge gate's "Link a design" can open it. Uncontrolled when omitted. */
+  pickerOpen?: boolean; onPickerOpenChange?: (open: boolean) => void;
+}) {
   const available = useDesignsAvailable(ws);
   const can = useWorkspacePermission();
   const link = useLinkDesign(ws, projectId, n);
-  const [picking, setPicking] = useState(false);
+  const [own, setOwn] = useState(false);
+  const picking = pickerOpen ?? own;
+  const setPicking = (o: boolean) => (onPickerOpenChange ? onPickerOpenChange(o) : setOwn(o));
   const [unlinking, setUnlinking] = useState(false);
   if (!available) return null;
   const canLink = can("dbt:cr:create");

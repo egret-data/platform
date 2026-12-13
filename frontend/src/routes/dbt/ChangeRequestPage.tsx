@@ -86,6 +86,7 @@ export default function ChangeRequestPage() {
   const [params, setParams] = useSearchParams();
   const tab = TABS.find((t) => t === params.get("tab")) ?? "overview";
   const [closing, setClosing] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // `dbt.preview_enabled` is not visible to the client; the first 404 from the preview route switches the tab off for this session.
   const previewOffKey = `egret.dbt.previewOff.${ws}`;
@@ -213,7 +214,15 @@ export default function ChangeRequestPage() {
         </Alert>
       ) : null}
 
-      <GateBar ws={ws} projectId={projectId} cr={cr} hostUrl={hostUrl} onTab={(t) => setTab(t)} />
+      <GateBar
+        ws={ws}
+        projectId={projectId}
+        cr={cr}
+        hostUrl={hostUrl}
+        onTab={(t) => setTab(t)}
+        design={(cr as { design?: DbtDesignRefDto | null }).design}
+        onLinkDesign={() => { setTab("overview"); setLinkOpen(true); }}
+      />
 
       <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
         <div className="flex items-center gap-x-4 border-b">
@@ -258,7 +267,7 @@ export default function ChangeRequestPage() {
               </>
             ) : null}
           </dl>
-          <CrDesignCard ws={ws} projectId={projectId} n={n} design={(cr as { design?: DbtDesignRefDto | null }).design} />
+          <CrDesignCard ws={ws} projectId={projectId} n={n} design={(cr as { design?: DbtDesignRefDto | null }).design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
           <section aria-labelledby="cr-timeline" className="space-y-3">
             <h2 id="cr-timeline" className="text-base font-semibold">
               Timeline
