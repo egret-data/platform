@@ -11,6 +11,24 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// A pod that answers every call with `200 {"cloned": true}` (`/init`, the sidecar's `/grants`,
+/// whatever else). A ready session clones its working copy on its own (#1172), so a launcher
+/// without an endpoint still needs something to talk to; the clone then takes the production path
+/// instead of failing against a closed port and taking the session down with it.
+fn stub_pod() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the stub pod");
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let app = axum::Router::new().fallback(|| async {
+        axum::Json(serde_json::json!({"cloned": true, "dbt_version": "1.10.23"}))
+    });
+    tokio::spawn(async move {
+        let l = tokio::net::TcpListener::from_std(l).unwrap();
+        axum::serve(l, app).await.unwrap();
+    });
+    url
+}
+
 #[derive(Default)]
 pub struct FakeLauncher {
     pub launches: AtomicUsize,
@@ -21,7 +39,7 @@ pub struct FakeLauncher {
     /// While true, `stop` fails (the pod cannot be killed).
     pub stop_fails: std::sync::atomic::AtomicBool,
     pub survives: bool,
-    /// Where the "pod" listens; defaults to a closed port.
+    /// Where the "pod" listens; defaults to a stub that answers every call 200.
     pub endpoint: Mutex<Option<String>>,
     /// When set, the "pod" is a TLS server on this local port: the launch returns a TLS route
     /// (`https://dbt-s-<session>...:port`, pinned to 127.0.0.1), as a real TLS pod would.
@@ -68,7 +86,7 @@ impl DbtSessionLauncher for FakeLauncher {
             .lock()
             .unwrap()
             .clone()
-            .unwrap_or_else(|| "http://127.0.0.1:9".into());
+            .unwrap_or_else(stub_pod);
         let tls_port = *self.tls_port.lock().unwrap();
         let (endpoint, tls) = match tls_port {
             Some(port) => {

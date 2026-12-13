@@ -145,6 +145,37 @@ pub(crate) async fn resolve(
     Ok(t)
 }
 
+/// How long [`init_when_ready`] waits for a start to reach `ready` (launch plus provisioning).
+const INIT_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Clones the working copy as soon as the session is `ready`, so a project that cannot be opened
+/// as configured (missing subdirectory or branch, no access) fails the session at Start and not at
+/// the first file read (#1172). [`resolve`] does the work and fails the session itself; every other
+/// outcome (the session stopped or failed meanwhile, a replica restart) is left to the lazy
+/// clone of the first call, which stays as the fallback.
+pub(crate) async fn init_when_ready(st: DbtState, ctx: WorkspaceContext, project: Uuid) {
+    let Ok(mgr) = manager(&st) else { return };
+    let user = ctx.principal.user_id.0;
+    let deadline = std::time::Instant::now() + INIT_WAIT;
+    loop {
+        match mgr.current(project, user).await {
+            Ok(Some(s)) => match s.state {
+                DbtSessionState::Ready => {
+                    let _ = resolve(&st, &ctx, project, false).await;
+                    return;
+                }
+                DbtSessionState::Starting | DbtSessionState::Provisioning => {}
+                _ => return,
+            },
+            _ => return,
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
 /// Registers the credential and the address the egress guard approved with the pod's git sidecar
 /// and returns the opaque grant the session server passes back to it (#1002). The credential goes
 /// egret -> sidecar directly, with the sidecar's own token; the session server container, which
