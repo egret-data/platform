@@ -269,13 +269,27 @@ impl JobRunner {
         let Some(plan) = self.repo.plan(run).await? else {
             return Ok(());
         };
-        let status = match end {
+        let mut status = match end {
             ExecutionEnd::Success => DbtRunStatus::Success,
             ExecutionEnd::Killed => DbtRunStatus::Cancelled,
             ExecutionEnd::Failed => DbtRunStatus::Error,
         };
+        // A failed run says why: the first failed step's own error, and `timed_out` when that step timed out.
+        let mut failed_why: Option<String> = None;
+        if status == DbtRunStatus::Error {
+            if let Ok(Some((step_status, step_error))) = self.repo.first_failed_step(run).await {
+                if step_status == "timed_out" {
+                    status = DbtRunStatus::TimedOut;
+                }
+                failed_why = step_error;
+            }
+        }
         let why = match (status, error) {
-            (DbtRunStatus::Error, None) => Some("a step failed: see the steps"),
+            (DbtRunStatus::Error | DbtRunStatus::TimedOut, None) => Some(
+                failed_why
+                    .as_deref()
+                    .unwrap_or("a step failed: see the steps"),
+            ),
             (_, e) => e,
         };
         // Artifacts are kept from a run that succeeded only (see `drive`).

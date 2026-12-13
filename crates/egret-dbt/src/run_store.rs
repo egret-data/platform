@@ -1037,6 +1037,18 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// The first step of `run` that ended in error or timed out: `(status, one-line failure)`.
+    pub async fn first_failed_step(&self, run: Uuid) -> Result<Option<(String, Option<String>)>> {
+        sqlx::query_as(
+            "SELECT status, error FROM dbt.job_run_steps \
+              WHERE run_id = $1 AND status IN ('error','timed_out') ORDER BY idx LIMIT 1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     pub async fn step_finish(&self, run: Uuid, idx: i32, status: DbtRunStatus) -> Result<()> {
         sqlx::query(
             "UPDATE dbt.job_run_steps SET status=$3, finished_at=now() \

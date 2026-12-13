@@ -2732,6 +2732,40 @@ async fn a_killed_execution_ends_the_run_cancelled_and_a_failed_one_ends_it_erro
 }
 
 #[tokio::test]
+async fn a_failed_run_carries_its_first_failed_steps_error_and_a_timeout_makes_it_timed_out() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    for (env, step_status, run_status, err) in [
+        (w.staging, "error", "error", "model orders failed"),
+        (w.production, "timed_out", "timed_out", "the step timed out"),
+    ] {
+        let (run, ex) = engine_run(&w, env, "nightly").await;
+        port.run_step(&step_req(&w, env, run, ex, "a", 1))
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status=$2, error=$3 WHERE run_id=$1 AND step_id='a'",
+        )
+        .bind(run)
+        .bind(step_status)
+        .bind(err)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+        port.finish_run(w.fx.ws.0, run, ExecutionEnd::Failed, None)
+            .await
+            .unwrap();
+        let (st, why): (String, Option<String>) =
+            sqlx::query_as("SELECT status, error FROM dbt.job_runs WHERE id=$1")
+                .bind(run)
+                .fetch_one(&w.fx.db.pool)
+                .await
+                .unwrap();
+        assert_eq!((st.as_str(), why.as_deref()), (run_status, Some(err)));
+    }
+}
+
+#[tokio::test]
 async fn the_sweep_settles_a_run_whose_execution_ended_without_finish_run() {
     let (w, _rec) = world().await;
     let (run, ex) = engine_run(&w, w.staging, "nightly").await;

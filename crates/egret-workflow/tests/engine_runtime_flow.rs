@@ -27,6 +27,12 @@ struct Fake {
     failing: Vec<String>,
     calls: Mutex<Vec<String>>,
     finished: Mutex<Vec<ExecutionEnd>>,
+    /// Step ids whose `run_step` never answers (until the execution is killed).
+    hang: Mutex<Vec<String>>,
+    /// Step ids `cancel_step` was called for.
+    cancels: Mutex<Vec<Uuid>>,
+    /// Woken by `cancel_step`: what stopping the dbt command does to a running `run_step`.
+    stop: tokio::sync::Notify,
     run: Uuid,
 }
 
@@ -38,6 +44,9 @@ impl Fake {
             failing: failing.iter().map(|s| s.to_string()).collect(),
             calls: Default::default(),
             finished: Default::default(),
+            hang: Default::default(),
+            cancels: Default::default(),
+            stop: Default::default(),
             run,
         })
     }
@@ -61,6 +70,14 @@ impl DbtEngineRunPort for Fake {
             .lock()
             .unwrap()
             .push(format!("step {} run={}", req.step, req.run));
+        if self.hang.lock().unwrap().contains(&req.step) {
+            self.stop.notified().await;
+            return Ok(StepResult {
+                status: "cancelled".into(),
+                error: None,
+                outputs: json!({}),
+            });
+        }
         let bad = self.failing.contains(&req.step);
         Ok(StepResult {
             status: if bad { "error" } else { "success" }.into(),
@@ -68,7 +85,9 @@ impl DbtEngineRunPort for Fake {
             outputs: json!({ "step": req.step }),
         })
     }
-    async fn cancel_step(&self, _: Uuid, _: Uuid) -> egret_core::Result<()> {
+    async fn cancel_step(&self, _: Uuid, run: Uuid) -> egret_core::Result<()> {
+        self.cancels.lock().unwrap().push(run);
+        self.stop.notify_one();
         Ok(())
     }
     async fn finish_run(
@@ -247,5 +266,88 @@ fn the_flow_compiles_to_the_engine_only_when_the_switch_is_on() {
     assert!(
         off.contains("io.egret.dbt.RunPipeline") && !off.contains("StartRun"),
         "{off}"
+    );
+}
+
+/// A kill of a run whose step is running: the step's `cancel_step` reaches the dbt side, the next step never
+/// starts, and the execution is KILLED. `FinishRun` is NOT guaranteed in this case (a kill that lands in the
+/// after phase stops the phase), which is what the dbt-side sweep is for.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_kill_cancels_the_running_step_and_starts_no_next_one(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = egret_metastore::Db { pool: pool.clone() };
+    let (ws, _) = common::seed_workspace(&db).await;
+    let fake = Fake::new(None, &[]);
+    fake.hang.lock().unwrap().push("a".into());
+    let src = egret_workflow::managed::pipeline_source(&spec(ws, Uuid::new_v4(), true));
+    let h = Arc::new(Handlers {
+        start: StartRun::with_port(fake.clone()),
+        step: RunStep::with_port(fake.clone()),
+        finish: FinishRun::with_port(fake.clone()),
+    });
+    let ex = egret_workflow::worker::start_execution(&pool, ws, None, &src, json!({}))
+        .await
+        .expect("start execution");
+    let worker = {
+        let (pool, h) = (pool.clone(), h.clone());
+        tokio::spawn(async move {
+            for _ in 0..80 {
+                egret_workflow::worker::tick(&pool, 64, &*h)
+                    .await
+                    .expect("tick");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+    };
+    let a_state = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM workflow.task_runs WHERE execution_id = $1 AND task_id = 'a'",
+        )
+        .bind(ex)
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+    for _ in 0..80 {
+        if a_state().await.as_deref() == Some("RUNNING") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(a_state().await.as_deref(), Some("RUNNING"));
+    // RUNNING is written at the claim: wait until the handler is inside `run_step` (and so registered for cancel).
+    for _ in 0..80 {
+        if fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("step a"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    egret_workflow::worker::kill_execution(&pool, ws, ex, true)
+        .await
+        .expect("kill");
+    let _ = worker.await;
+    let exec: String = sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+        .bind(ex)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(exec, "KILLED");
+    assert_eq!(a_state().await.as_deref(), Some("KILLED"));
+    assert_eq!(
+        *fake.cancels.lock().unwrap(),
+        [fake.run],
+        "the dbt side was told to cancel"
+    );
+    let calls = fake.calls.lock().unwrap().clone();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("step b")),
+        "the next step never started: {calls:?}"
     );
 }
