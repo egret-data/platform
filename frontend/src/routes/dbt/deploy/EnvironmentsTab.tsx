@@ -24,6 +24,7 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { EnvironmentAccessDialog } from "@/components/dbt/review/EnvironmentAccess";
 import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
 import { PromotionPolicyDialog } from "@/routes/dbt/deploy/PromotionPolicyDialog";
+import { ENGINE_RUNTIME_EXPLAINER, EngineRuntimeSwitch } from "@/routes/dbt/deploy/EngineRuntimeSwitch";
 import { WAP_EXPLAINER, WapSwitch } from "@/routes/dbt/deploy/WapSwitch";
 import { RUNNING_HEAD, RUNNING_HEAD_HINT, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
@@ -153,6 +154,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                       <span className="font-medium">{e.name}</span>
                       <Badge variant={e.deployment_type === "production" ? "default" : "secondary"}>{e.deployment_type}</Badge>
                     </div>
+                    <div className="mt-1">
+                      <EngineRuntimeSwitch ws={ws} projectId={projectId} env={e} canChange={canManage} />
+                    </div>
                     <div className="mt-2 space-y-2 min-[1024px]:hidden" data-testid={`env-details-${e.name}`}>
                       <div>{target}</div>
                       <div>
@@ -210,6 +214,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
         </Table>
         <p className="text-sm text-muted-foreground" data-testid="wap-explainer">
           {WAP_EXPLAINER}
+        </p>
+        <p className="text-sm text-muted-foreground" data-testid="engine-runtime-explainer">
+          {ENGINE_RUNTIME_EXPLAINER}
         </p>
       </ListStates>
       {editing ? (
