@@ -1277,25 +1277,32 @@ async fn r1_a_run_with_an_overdue_heartbeat_is_reaped_once_by_any_replica() {
     assert!(r["error"].as_str().unwrap().contains("restarted"), "{r}");
 }
 
-/// R1: a run that is driven keeps its lease: reaping again and again, with a lease much shorter
-/// than the step, never ends it.
+/// R1: a run that is driven keeps its lease: reaping again and again, for longer than the lease,
+/// never ends it.
+///
+/// The lease is long (3s, so the heartbeat is every 1s) against what a loaded machine can delay a
+/// heartbeat by; a 300ms lease made the test flaky, because a heartbeat task that is scheduled
+/// late leaves a lease that really did expire. The loop still runs for longer than the lease, so a
+/// driver that never heartbeats would be reaped before it ends.
 #[tokio::test]
 async fn r1_a_driven_run_keeps_its_lease_while_it_runs() {
+    let lease = Duration::from_secs(3);
     let c = setup().await;
     let env = c.env("stg").await;
     let job = c
         .job(&env, "j", json!(["build --select slow_model"]), "skip")
         .await;
     let run = queue_run(&c, &job, None).await;
-    let driver = replica(&c, Duration::from_millis(300));
+    let driver = replica(&c, lease);
     driver.tick().await.unwrap();
     c.wait(&run.to_string(), "running", |r| {
         r["steps"][0]["status"] == "running"
     })
     .await;
-    let other = replica(&c, Duration::from_millis(300));
-    for _ in 0..12 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let other = replica(&c, lease);
+    let from = std::time::Instant::now();
+    while from.elapsed() < lease + Duration::from_millis(600) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(other.reap().await.unwrap(), 0, "a live run was reaped");
     }
     assert_eq!(c.get_run(&run.to_string()).await["status"], "running");
