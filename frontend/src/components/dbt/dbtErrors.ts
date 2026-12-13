@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 
 /**
  * The refusals the dbt API sends with a `code` (spec §6.1). The Studio reacts
@@ -211,6 +212,7 @@ function forbiddenText(error: unknown): string {
 
 /** What to tell the user, in words that say what to do (FE-COPY-2). */
 export function dbtErrorMessage(error: unknown, fallback: string): string {
+  if (isNetworkError(error)) return NETWORK_ERROR_TEXT;
   switch (dbtErrorKind(error)) {
     case "session_not_ready":
       return "The session is still starting. It will be ready in a moment; then try again.";

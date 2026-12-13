@@ -1,3 +1,4 @@
+import { isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 import { useEffect } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -76,6 +77,7 @@ export default function HealthPage() {
       { replace: true },
     );
 
+  if (projectsError && isForbidden(projectsErr)) return <Forbidden reason={refusalReason(projectsErr, "You need the dbt:read permission to see health.")} />;
   if (summary.isError && isForbidden(summary.error) && health.isError && isForbidden(health.error)) {
     return <Forbidden reason={refusalReason(health.error, "You need the dbt:read and dbt:run:read permissions to see health.")} />;
   }
@@ -120,7 +122,8 @@ export default function HealthPage() {
           summary={summary.data}
           isLoading={summary.isLoading}
           isError={summary.isError}
-          errorText={notImplemented(summary.error) ? "The health summary is not available on this server yet." : isForbidden(summary.error) ? "You need the dbt:run:read permission to see the summary." : summary.error instanceof ApiError && summary.error.code === "day_invalid" ? "That day is not valid." : "Could not load the health summary."}
+          onRetry={() => void summary.refetch()}
+          errorText={notImplemented(summary.error) ? "The health summary is not available on this server yet." : isForbidden(summary.error) ? "You need the dbt:run:read permission to see the summary." : summary.error instanceof ApiError && summary.error.code === "day_invalid" ? "That day is not valid." : isNetworkError(summary.error) ? NETWORK_ERROR_TEXT : "Could not load the health summary."}
         />
         {summary.data && summary.data.projects.length > 1 ? (
           <ul className="mt-3 flex flex-wrap gap-2" aria-label="Projects" data-testid="project-health">

@@ -142,11 +142,13 @@ export function EnvironmentFormDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="env-catalog">Target catalog</Label>
-              <Input id="env-catalog" value={catalog} onChange={(e) => setCatalog(e.target.value)} />
+              <Input id="env-catalog" value={catalog} onChange={(e) => setCatalog(e.target.value)} placeholder="e.g. analytics" />
+              <p className="text-xs text-muted-foreground">The engine catalog this environment builds models into.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="env-schema">Target schema</Label>
-              <Input id="env-schema" value={schema} onChange={(e) => setSchema(e.target.value)} />
+              <Input id="env-schema" value={schema} onChange={(e) => setSchema(e.target.value)} placeholder="e.g. prod" />
+              <p className="text-xs text-muted-foreground">The schema inside that catalog, unless a model sets its own.</p>
             </div>
           </div>
           <div className="space-y-1.5">
@@ -214,7 +216,7 @@ export function EnvironmentFormDialog({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
-          <DialogFooter>
+          <DialogFooter className="sticky bottom-0 -mx-6 -mb-6 border-t bg-background px-6 py-3">
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>

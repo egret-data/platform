@@ -23,3 +23,10 @@ test("a 403 with an empty or bare 'forbidden' message gets the plain sentence", 
     expect(errorText(new ApiError(403, m))).toMatch(/permission/);
   }
 });
+
+test("a request that never got an answer says so, not the browser's 'Failed to fetch'", () => {
+  for (const m of ["Failed to fetch", "NetworkError when attempting to fetch resource.", "Load failed"]) {
+    expect(errorText(new TypeError(m))).toMatch(/Could not reach the server/);
+  }
+  expect(errorText(new TypeError("x is not a function"), "fallback")).toBe("x is not a function");
+});

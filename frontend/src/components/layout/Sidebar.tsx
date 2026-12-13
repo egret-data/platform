@@ -343,6 +343,7 @@ export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {collapsed ? <span className="sr-only">{label}</span> : label}
+              {collapsed ? null : <span aria-hidden className="ml-auto rounded border px-1.5 text-xs font-normal">Soon</span>}
             </span>
           </TooltipTrigger>
           <TooltipContent side="right">{label}: {disabledReason}</TooltipContent>

@@ -98,6 +98,12 @@ export default function ProjectForm() {
   if (editing && existing.isLoading) return <ListSkeleton rows={6} cols={2} />;
 
   const valid = name.trim() !== "" && repoUrl.trim() !== "" && engineId !== "" && devCatalog.trim() !== "";
+  const missingFields = [
+    name.trim() === "" ? "Name" : null,
+    repoUrl.trim() === "" ? "Repository URL" : null,
+    engineId === "" ? "Engine" : null,
+    devCatalog.trim() === "" ? "Development catalog" : null,
+  ].filter((f): f is string => f !== null);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -288,9 +294,14 @@ export default function ProjectForm() {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" disabled={!valid || saving}>
+          <Button type="submit" disabled={!valid || saving} aria-describedby={valid ? undefined : "project-missing"}>
             {saving ? "Saving…" : editing ? "Save" : "Create project"}
           </Button>
+          {valid ? null : (
+            <span id="project-missing" className="text-xs text-muted-foreground" data-testid="project-missing">
+              Fill in: {missingFields.join(", ")}.
+            </span>
+          )}
           <Button asChild variant="ghost">
             <Link to={editing ? `../${projectId}` : ".."} relative="path">
               Cancel

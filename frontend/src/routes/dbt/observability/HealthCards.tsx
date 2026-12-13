@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,12 +48,14 @@ export function HealthCards({
   isLoading,
   isError,
   errorText,
+  onRetry,
   hide = [],
 }: {
   summary: DbtHealthSummary | undefined;
   isLoading: boolean;
   isError: boolean;
   errorText?: string;
+  onRetry?: () => void;
   /** Card ids to leave out, for a page that already shows them (Home has its own pipeline cards). */
   hide?: string[];
 }) {
@@ -72,9 +75,14 @@ export function HealthCards({
   }
   if (isError || !summary) {
     return (
-      <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground" data-testid="health-cards-error">
-        {errorText ?? "Health is not available right now."}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4 text-sm text-muted-foreground" data-testid="health-cards-error">
+        <p>{errorText ?? "Health is not available right now."}</p>
+        {onRetry ? (
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        ) : null}
+      </div>
     );
   }
   if (summary.projects.length === 0) {

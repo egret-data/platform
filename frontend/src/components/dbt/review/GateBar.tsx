@@ -30,7 +30,15 @@ function FixButton({ fix, requirement, hostUrl, canRerun, rerun, onTab, ws, proj
   const { kind, label } = fix.action;
   if (kind === "none") return null;
   if (kind === "rerun_ci") return canRerun ? <Button size="sm" variant="outline" onClick={rerun}>{label}</Button> : null;
-  if (kind === "open_check") return <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>;
+  // The server's text says "fix the cause and push, or rerun CI": offer the rerun beside the check.
+  if (kind === "open_check") {
+    return (
+      <>
+        <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>
+        {canRerun ? <Button size="sm" variant="ghost" onClick={rerun}>Rerun CI</Button> : null}
+      </>
+    );
+  }
   if (kind === "request_review" || kind === "approve") return <Button size="sm" variant="outline" onClick={() => onTab("reviews")}>{label}</Button>;
   if (kind === "open_design_record") return <Button size="sm" variant="outline" onClick={() => onTab("files")}>{label}</Button>;
   if (kind === "open_policy") {
