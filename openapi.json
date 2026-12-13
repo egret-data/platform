@@ -43962,6 +43962,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [

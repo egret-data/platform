@@ -10257,10 +10257,15 @@ export type dbtCheckFreshnessResponse500 = {
   status: 500
 }
 
+export type dbtCheckFreshnessResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
 export type dbtCheckFreshnessResponseSuccess = (dbtCheckFreshnessResponse202) & {
   headers: Headers;
 };
-export type dbtCheckFreshnessResponseError = (dbtCheckFreshnessResponse401 | dbtCheckFreshnessResponse403 | dbtCheckFreshnessResponse404 | dbtCheckFreshnessResponse409 | dbtCheckFreshnessResponse500) & {
+export type dbtCheckFreshnessResponseError = (dbtCheckFreshnessResponse401 | dbtCheckFreshnessResponse403 | dbtCheckFreshnessResponse404 | dbtCheckFreshnessResponse409 | dbtCheckFreshnessResponse500 | dbtCheckFreshnessResponse503) & {
   headers: Headers;
 };
 

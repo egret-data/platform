@@ -385,6 +385,7 @@ async fn list_freshness(
         (status = 404, description = "Environment not found", body = ErrorBody),
         (status = 409, description = "`freshness_not_configured`, `freshness_check_running` or `not_pinned`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)", body = ErrorBody),
     ),
 )]
 async fn check_freshness(
