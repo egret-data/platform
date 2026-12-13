@@ -133,6 +133,16 @@ describe("Change request page", () => {
     await waitFor(() => expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/12/ci-runs") === false && c.path.endsWith("/11/ci-runs"))).toBe(true));
   });
 
+  it("offers Rerun CI next to Open check on a failed check, and only with dbt:ci:run", async () => {
+    setup("changes/p1/11");
+    expect(await screen.findByRole("button", { name: "Rerun CI" }, LONG)).toBeTruthy();
+    cleanup();
+    setup("changes/p1/11", ["dbt:read", "dbt:cr:read"]);
+    await screen.findByTestId("ci-checks", undefined, LONG).catch(() => null);
+    await screen.findAllByText(/slim-build|Open the failed check/i, undefined, LONG);
+    expect(screen.queryByRole("button", { name: "Rerun CI" })).toBeNull();
+  });
+
   it("hides Re-run and Cancel without dbt:ci:run (guard: viewer_can.rerun_ci)", async () => {
     setup("changes/p1/11?tab=checks", ["dbt:read", "dbt:cr:read"]);
     await screen.findByTestId("ci-checks", undefined, LONG);

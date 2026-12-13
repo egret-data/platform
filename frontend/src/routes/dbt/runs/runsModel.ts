@@ -143,6 +143,7 @@ export function durationText(r: DbtRunRowDto, now: number): string {
   let s = r.duration_s ?? null;
   if (s === null && r.started_at && r.status === "running") s = Math.max(0, Math.round((now - Date.parse(r.started_at)) / 1000));
   if (s === null || !Number.isFinite(s)) return "";
+  s = Math.round(s); // the API sends fractional seconds (`26m 6.489000000000033s`)
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;

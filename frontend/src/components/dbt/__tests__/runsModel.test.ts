@@ -64,6 +64,8 @@ describe("row text", () => {
   it("formats durations, counting a running run up to now", () => {
     expect(durationText(run({ duration_s: 45 }), NOW)).toBe("45s");
     expect(durationText(run({ duration_s: 192 }), NOW)).toBe("3m 12s");
+    expect(durationText(run({ duration_s: 1566.489000000000033 }), NOW)).toBe("26m 06s");
+    expect(durationText(run({ duration_s: 12.6 }), NOW)).toBe("13s");
     expect(durationText(run({ duration_s: 3725 }), NOW)).toBe("1h 02m");
     expect(durationText(run({ status: "running", started_at: "2026-12-10T09:58:00Z" }), NOW)).toBe("2m 00s");
     expect(durationText(run({}), NOW)).toBe("");

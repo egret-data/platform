@@ -49,6 +49,11 @@ const sent = (method: string, suffix: string) => server.calls.filter((c) => c.me
 const nodePath = (id: string, q = "") => `catalog/p1/${encodeURIComponent(id)}${q}`;
 
 describe("Catalog list", () => {
+  it("shows the 403 page when the project list is refused", async () => {
+    open("catalog", undefined, (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/projects`, { status: 403, body: { error: "forbidden" } }));
+    expect(await screen.findByText(/dbt:read permission to see the catalog/, undefined, LONG)).toBeTruthy();
+  });
+
   it("lists the nodes of the production release with how each is doing", async () => {
     open("catalog");
     const row = await screen.findByTestId(`node-${CAT_ORDERS}`, undefined, LONG);
