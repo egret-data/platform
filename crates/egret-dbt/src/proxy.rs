@@ -161,7 +161,23 @@ pub(crate) async fn init_when_ready(st: DbtState, ctx: WorkspaceContext, project
         match mgr.current(project, user).await {
             Ok(Some(s)) => match s.state {
                 DbtSessionState::Ready => {
-                    let _ = resolve(&st, &ctx, project, false).await;
+                    match resolve(&st, &ctx, project, false).await {
+                        Ok(_) => {}
+                        // The project cannot be opened: `resolve` already failed the session
+                        // with the reason, which is what the user sees.
+                        Err(ApiError::Domain(
+                            DbtHttpError::SubdirectoryNotFound
+                            | DbtHttpError::DefaultBranchNotFound
+                            | DbtHttpError::CloneFailed(_),
+                        )) => {}
+                        // Anything else (pod unreachable, session gone) is left to the lazy
+                        // clone of the first call, but not silently.
+                        Err(e) => tracing::warn!(
+                            %project,
+                            error = ?e,
+                            "dbt session: the clone at ready did not finish; the first call will retry"
+                        ),
+                    }
                     return;
                 }
                 DbtSessionState::Starting | DbtSessionState::Provisioning => {}

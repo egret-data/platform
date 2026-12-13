@@ -13,6 +13,28 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// `ready_rig_with`, then waits for what the ready session does on its own (the clone at ready,
+/// #1172, and the summary poll after it) and forgets it, so a test about what ELSE reaches the pod
+/// starts from an empty record and nothing of the session's own is still in flight.
+async fn ready_rig_with(launcher: FakeLauncher) -> (Rig, Pod) {
+    let (r, pod) = common::pod::ready_rig_with(launcher).await;
+    for _ in 0..400 {
+        if !pod.calls("POST", "/init").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    for _ in 0..200 {
+        r.pcall(&r.dev, "GET", "", "").await;
+        if !pod.calls("GET", "/git/status").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    pod.seen.lock().unwrap().clear();
+    (r, pod)
+}
+
 fn survivor() -> FakeLauncher {
     FakeLauncher {
         survives: true,
@@ -101,6 +123,34 @@ async fn a_failed_adopt_is_a_409_and_backs_off() {
     assert_eq!(session_owner(&r).await.1, "ready");
     let (s, _) = r.pcall(&r.dev, "GET", "/git/status", "").await;
     assert_eq!(s, StatusCode::OK);
+}
+
+/// The clone at ready (#1172) does not happen on a replica that did not start the session, so its
+/// first file call is the lazy fallback: the same refusals reach the caller as 422 with the code.
+#[tokio::test]
+async fn the_lazy_clone_of_the_first_call_answers_422_when_the_project_cannot_be_opened() {
+    for (code, error) in [
+        ("subdirectory_not_found", "no such directory"),
+        ("git_failed", "fatal: repository 'x' not found"),
+    ] {
+        let (r, pod) = ready_rig_with(survivor()).await;
+        // A cloned at ready; B never did, and the pod now refuses the project.
+        pod.reply("POST /init", 422, json!({"error": error, "code": code}));
+        let (router_b, _lb) = replica_b(&r, survivor());
+        let path = format!("/projects/{}/session/files", r.project);
+        let (s, b) = r.fx.send_via(&router_b, "GET", &path, &r.dev, "").await;
+        let want = if code == "git_failed" {
+            "git_clone_failed"
+        } else {
+            code
+        };
+        assert_eq!(
+            (s, b["code"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some(want)),
+            "{b}"
+        );
+        assert_eq!(pod.calls("POST", "/init").len(), 1);
+    }
 }
 
 #[tokio::test]
