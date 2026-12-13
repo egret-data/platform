@@ -1390,10 +1390,17 @@ fn failure_summary(step_text: &str, log: &str, fallback: &str) -> String {
             continue;
         };
         let node = l[head.len()..].trim();
+        // dbt prints `Failure in model x (p)` and then, indented, `Database Error in model x (p)`
+        // for the same node: that second line is a heading again, not the reason.
         let why = lines[i + 1..]
             .iter()
             .map(|x| x.trim())
-            .find(|x| !x.is_empty())
+            .filter(|x| !x.is_empty())
+            .find(|x| {
+                !FAILURE_HEADS
+                    .iter()
+                    .any(|h| x.strip_prefix(h).is_some_and(|rest| rest.trim() == node))
+            })
             .unwrap_or("");
         return clip(if why.is_empty() {
             format!("{}{node}", head)
@@ -1497,6 +1504,36 @@ mod failure_summary_tests {
             "stg_orders.sql)\u{1b}[0m\n\u{1b}[0m09:12:03  \n",
         );
         assert_eq!(failure_summary("dbt exited with status 1", &gap, "x"), want);
+    }
+
+    /// The summary section of a real dbt run: `Failure in model` is followed by the same node
+    /// under its error kind, and only then by the reason.
+    #[test]
+    fn a_heading_repeated_for_the_same_node_is_not_the_reason() {
+        let log = "\u{1b}[0m09:12:03  \u{1b}[31mFailure in model stg_orders (models/stg_orders.sql)\u{1b}[0m\n\
+            \u{1b}[0m09:12:03    Database Error in model stg_orders (models/stg_orders.sql)\n\
+            \u{1b}[0m09:12:03    TrinoUserError(type=USER_ERROR, name=COLUMN_NOT_FOUND, message=\"line 3:5: Column 'no_such_col' cannot be resolved\")\n\
+            \u{1b}[0m09:12:03    compiled code at target/compiled/p/models/stg_orders.sql\n";
+        assert_eq!(
+            failure_summary("dbt exited with status 1", log, "x"),
+            "Failure in model stg_orders (models/stg_orders.sql): TrinoUserError(type=USER_ERROR, name=COLUMN_NOT_FOUND, message=\"line 3:5: Column 'no_such_col' cannot be resolved\")"
+        );
+        // A compile error of a node: same shape.
+        let log = "Failure in model m (models/m.sql)\n  Compilation Error in model m (models/m.sql)\n    Model 'model.p.m' depends on a node named 'gone' which was not found\n";
+        assert_eq!(
+            failure_summary("e", log, "x"),
+            "Failure in model m (models/m.sql): Model 'model.p.m' depends on a node named 'gone' which was not found"
+        );
+        // A test has no second heading.
+        let log =
+            "Failure in test t (models/schema.yml)\n  Got 2 results, configured to fail if != 0\n";
+        assert_eq!(
+            failure_summary("e", log, "x"),
+            "Failure in test t (models/schema.yml): Got 2 results, configured to fail if != 0"
+        );
+        // Two different failed nodes: the second heading is not skipped as a repeat.
+        let log = "Database Error in model a (models/a.sql)\nDatabase Error in model b (models/b.sql)\n  boom\n";
+        assert!(failure_summary("e", log, "x").starts_with("Database Error in model a"));
     }
 
     #[test]
