@@ -184,6 +184,12 @@ describe("Runs page", () => {
     expect(screen.getByTestId("run-row-r-running")).toBeTruthy();
   });
 
+  it("does not warn about CI permission when the reader did not ask for CI runs", async () => {
+    setup("runs", READ);
+    await screen.findByTestId("run-row-r-running", undefined, LONG);
+    expect(screen.queryByTestId("runs-source-ci-forbidden")).toBeNull();
+  });
+
   it("shows an error, not a 'not available yet' note, when the list fails", async () => {
     setup("runs", READ, (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/runs`, { status: 500, body: { error: { code: "internal", message: "x" } } }));
     await waitFor(() => expect(runCalls().length).toBeGreaterThan(0), LONG);

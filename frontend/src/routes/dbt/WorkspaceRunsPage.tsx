@@ -194,7 +194,7 @@ export default function WorkspaceRunsPage() {
     setParams((prev) => { const n = new URLSearchParams(prev); if (v) n.set(key, v); else n.delete(key); return n; }, { replace: true });
   const filtered = isFiltered(f);
   const broken = sources.filter((s) => s.status === "error");
-  const noCi = sources.some((s) => s.source === "ci" && s.status === "forbidden");
+  const noCi = sources.some((s) => s.source === "ci" && s.status === "forbidden") && f.ci;
   const COLS = 8;
 
   const pick = (label: string, id: string, value: string, onChange: (v: string) => void, all: string, options: readonly { value: string; label: string }[], width = "w-44") => (
