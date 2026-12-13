@@ -14,6 +14,7 @@ import { useDbtInbox } from "@/api/generated/dbt/dbt";
 import type { DbtInboxItem, DbtInboxKind } from "@/api/generated/model";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { FlowStepper } from "@/routes/dbt/FlowStepper";
 import { HomeHealth } from "@/routes/dbt/HomeHealth";
 import { HealthCards, useHealthSummary } from "@/routes/dbt/observability/HealthCards";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -87,6 +88,7 @@ export default function DbtHome() {
         ) : undefined
       }
     >
+      <FlowStepper />
       <HomeHealth />
       {showHealth ? (
         <div className="mb-4" data-testid="home-health-strip">

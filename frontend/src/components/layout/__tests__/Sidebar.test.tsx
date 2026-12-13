@@ -772,7 +772,7 @@ describe("Sidebar – workspace feature entitlements", () => {
 });
 
 describe("Sidebar – Pipelines app", () => {
-  const LABELS = ["Home", "Develop", "Changes", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Settings"];
+  const LABELS = ["Home", "Develop", "Changes", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Connections", "Settings"];
   const current = () => LABELS.filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
 
   it("has three groups in the flow order, each item under /pipelines/:ws", () => {
@@ -789,6 +789,7 @@ describe("Sidebar – Pipelines app", () => {
       "/pipelines/eng/runs",
       "/pipelines/eng/health",
       "/pipelines/eng/catalog",
+      "/pipelines/eng/connections",
       "/pipelines/eng/settings",
     ]);
     // Order in the DOM: Develop, Changes, Deploy, then Operate.
@@ -818,6 +819,7 @@ describe("Sidebar – Pipelines app", () => {
     ["/pipelines/eng/runs/p1/r1", ["Runs"]],
     ["/pipelines/eng/health", ["Health"]],
     ["/pipelines/eng/catalog/p1/model.shop.orders", ["Assets & catalog"]],
+    ["/pipelines/eng/connections", ["Connections"]],
     ["/pipelines/eng/settings", ["Settings"]],
     ["/pipelines/eng/p1/nightly", ["Pipelines"]],
     ["/pipelines/eng/p1/nightly/edit", ["Pipelines"]],

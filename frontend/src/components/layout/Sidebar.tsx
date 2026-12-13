@@ -5,7 +5,7 @@ import {
   Activity, HeartPulse, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
   PanelLeftClose, PanelLeftOpen, PencilRuler, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
-  Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
+  Cable, Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
 } from "lucide-react";
 import {
   Tooltip,
@@ -40,7 +40,7 @@ type NavItem = {
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
-type PipelinesSection = "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "settings";
+type PipelinesSection = "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "connections" | "settings";
 
 /**
  * Which one Pipelines sidebar item a path belongs to, so a route lights exactly one. Under
@@ -61,6 +61,7 @@ export function pipelinesSection(pathname: string, base: string): PipelinesSecti
     case "runs":
     case "health":
     case "catalog":
+    case "connections":
     case "settings":
       return first;
     case "projects":
@@ -131,8 +132,8 @@ const EXPLORE_GROUPS: NavGroup[] = [
 // Pipelines = where data engineers work; its own app (`/pipelines/:workspace`), not an Explore
 // module. A Pipelines overview heading (Home) plus three groups in the order the work flows: Build
 // (Develop -> Changes -> Deploy), Operate (what runs), Setup. Headings are distinct from every other app's (the collapsed-group key is shared).
-// Gated by the `dbt` entitlement and the page's `dbt:*` permission, as the dbt group was. Designs and
-// Connections have no page yet: Designs is listed disabled with its reason; Connections arrives with its page.
+// Gated by the `dbt` entitlement and the page's `dbt:*` permission, as the dbt group was. Designs has
+// no page yet: it is listed disabled with its reason.
 const PIPELINES_GROUPS: NavGroup[] = [
   {
     heading: "Pipelines",
@@ -158,7 +159,10 @@ const PIPELINES_GROUPS: NavGroup[] = [
   },
   {
     heading: "Setup",
-    items: [{ label: "Settings", icon: Settings, to: "settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" }],
+    items: [
+      { label: "Connections", icon: Cable, to: "connections", section: "connections", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Settings", icon: Settings, to: "settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
+    ],
   },
 ];
 
