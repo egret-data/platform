@@ -34,14 +34,14 @@ fn core(e: Error) -> ApiError<DbtHttpError> {
 }
 
 /// Where the frontend shows a deployment (`DeploymentPage`, route `deploy/:projectId/deployments/:depId`
-/// under `dbt/*`). The inbox hrefs must match the routes in `frontend/src/routes/dbt/DbtRoutes.tsx`.
+/// under `/pipelines/:ws`). The inbox hrefs must match the routes in `frontend/src/routes/pipelines/PipelinesRoutes.tsx`.
 pub(crate) fn deployment_href(ws_slug: &str, project: Uuid, dep: Uuid) -> String {
     format!("/pipelines/{ws_slug}/deploy/{project}/deployments/{dep}")
 }
 
-/// Where the frontend shows a run (`RunPage`, route `:projectId/runs/:runId`).
+/// Where the frontend shows a run (`RunPage`, route `runs/:projectId/:runId`).
 pub(crate) fn run_href(ws_slug: &str, project: Uuid, run: Uuid) -> String {
-    format!("/pipelines/{ws_slug}/{project}/runs/{run}")
+    format!("/pipelines/{ws_slug}/runs/{project}/{run}")
 }
 
 /// Where the frontend shows a change request (`ChangeRequestPage`, route `changes/:projectId/:n`).
@@ -49,49 +49,66 @@ pub(crate) fn change_request_href(ws_slug: &str, project: Uuid, number: i32) -> 
     format!("/pipelines/{ws_slug}/changes/{project}/{number}")
 }
 
-/// Where the frontend shows a project (`ProjectPage`, route `:projectId`).
+/// Where the frontend shows a project (`ProjectPage`, route `projects/:projectId`).
 pub(crate) fn project_href(ws_slug: &str, project: Uuid) -> String {
-    format!("/pipelines/{ws_slug}/{project}")
+    format!("/pipelines/{ws_slug}/projects/{project}")
 }
 
 #[cfg(test)]
 mod href_tests {
     use super::*;
 
-    /// The route patterns of `DbtRoutes.tsx` (`path="..."`), the table the hrefs must hit.
-    fn routes() -> Vec<String> {
-        let src = include_str!("../../../frontend/src/routes/dbt/DbtRoutes.tsx");
+    /// The `path="..."` patterns of a frontend route file.
+    fn patterns(src: &str) -> Vec<String> {
         src.split("path=\"")
             .skip(1)
             .filter_map(|r| r.split('"').next().map(String::from))
             .collect()
     }
 
-    /// `/pipelines/<slug>/<rest>` or the legacy `/explore/<slug>/dbt/<rest>` (kept alive by the
-    /// frontend redirect) matches a route pattern segment by segment (`:x` any one).
-    fn matches(href: &str) -> bool {
-        let Some(rest) = href
-            .strip_prefix("/pipelines/")
-            .and_then(|r| r.split_once('/'))
-            .map(|(_, rest)| rest)
-            .or_else(|| {
-                href.strip_prefix("/explore/")
-                    .and_then(|r| r.split_once("/dbt/"))
-                    .map(|(_, rest)| rest)
-            })
-        else {
-            return false;
-        };
+    /// Routes of the Pipelines app, relative to `/pipelines/:workspace`: what every new href must hit.
+    fn routes() -> Vec<String> {
+        patterns(include_str!(
+            "../../../frontend/src/routes/pipelines/PipelinesRoutes.tsx"
+        ))
+    }
+
+    /// Routes of the old `/explore/:workspace/dbt/*` table (legacy, no longer mounted): what a link
+    /// already stored in an inbox or an alert still carries; the frontend redirects it.
+    fn legacy_routes() -> Vec<String> {
+        patterns(include_str!(
+            "../../../frontend/src/routes/dbt/DbtRoutes.tsx"
+        ))
+    }
+
+    fn hits(table: &[String], rest: &str) -> bool {
         let got: Vec<&str> = rest.split('/').collect();
-        routes().iter().any(|p| {
+        table.iter().any(|p| {
             let want: Vec<&str> = p.split('/').collect();
-            want.len() == got.len()
+            p != "*"
+                && want.len() == got.len()
                 && want
                     .iter()
                     .zip(&got)
                     .all(|(w, g)| w.starts_with(':') || w == g)
-                && p != "*"
         })
+    }
+
+    /// `/pipelines/<slug>/<rest>` against the new table, `/explore/<slug>/dbt/<rest>` against the legacy one.
+    fn matches(href: &str) -> bool {
+        if let Some((_, rest)) = href
+            .strip_prefix("/pipelines/")
+            .and_then(|r| r.split_once('/'))
+        {
+            return hits(&routes(), rest);
+        }
+        match href
+            .strip_prefix("/explore/")
+            .and_then(|r| r.split_once("/dbt/"))
+        {
+            Some((_, rest)) => hits(&legacy_routes(), rest),
+            None => false,
+        }
     }
 
     #[test]
@@ -105,20 +122,20 @@ mod href_tests {
         ] {
             assert!(
                 matches(&h),
-                "{h} is not a route of DbtRoutes.tsx: {:?}",
+                "{h} is not a route of PipelinesRoutes.tsx: {:?}",
                 routes()
             );
         }
-        // The check can fail: a path the table does not have.
+        // The check can fail: paths the tables do not have.
         assert!(!matches(&format!("/ws/acme/dbt/{p}/changes/1")));
         assert!(!matches(&format!("/explore/acme/dbt/{p}/changes/1")));
         assert!(!matches(&format!("/pipelines/acme/{p}/changes/1")));
-        // Both shapes are recognised; the legacy one is what stored links still carry.
-        assert!(matches(&format!("/pipelines/acme/changes/{p}/1")));
-        assert!(matches(&format!("/explore/acme/dbt/changes/{p}/1")));
-        assert!(matches(&format!("/pipelines/acme/{p}/runs/{x}")));
-        assert!(matches(&format!("/explore/acme/dbt/{p}/runs/{x}")));
         assert!(!matches("/pipelines/acme"));
+        // The old project and run shapes are not routes of the new area (the legacy table has them).
+        assert!(!matches(&format!("/pipelines/acme/{p}/runs/{x}")));
+        assert!(!matches(&format!("/pipelines/acme/{p}")));
+        assert!(matches(&format!("/explore/acme/dbt/{p}/runs/{x}")));
+        assert!(matches(&format!("/explore/acme/dbt/changes/{p}/1")));
     }
 }
 

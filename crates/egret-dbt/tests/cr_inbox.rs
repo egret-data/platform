@@ -253,7 +253,7 @@ async fn an_override_and_a_broken_policy_go_to_the_policy_managers_only() {
         .unwrap();
     assert_eq!(
         pi["href"],
-        json!(format!("/pipelines/{}/{}", c.fx.slug, c.pid))
+        json!(format!("/pipelines/{}/projects/{}", c.fx.slug, c.pid))
     );
     // An editor holds no `dbt:policy:manage`.
     assert!(c.inbox(&au).await.is_empty());

@@ -1414,16 +1414,16 @@ async fn deployment_list_filters_and_pages() {
     }
 }
 
-/// The routes of the frontend's `dbt/*` area that an inbox link may point at (`DbtRoutes.tsx`).
+/// The routes of the frontend's `dbt/*` area that an inbox link may point at (`PipelinesRoutes.tsx`).
 const FRONTEND_DBT_ROUTES: &[&str] = &[
     "deploy/:projectId/deployments/:depId",
-    ":projectId/runs/:runId",
+    "runs/:projectId/:runId",
     "changes/:projectId/:n",
-    ":projectId",
+    "projects/:projectId",
 ];
 
 /// `href` must be `/pipelines/{slug}/<path>` with `<path>` matching exactly one frontend route.
-/// When `DbtRoutes.tsx` already declares the deploy routes, the table above must be in it too, so
+/// When `PipelinesRoutes.tsx` already declares the deploy routes, the table above must be in it too, so
 /// the test proves the href against the real route file once the UI is on this branch.
 fn assert_frontend_route(href: &str, slug: &str) {
     let rest = href
@@ -1440,12 +1440,12 @@ fn assert_frontend_route(href: &str, slug: &str) {
     let hits: Vec<_> = FRONTEND_DBT_ROUTES.iter().filter(|r| matches(r)).collect();
     assert_eq!(hits.len(), 1, "{href} matches {hits:?}");
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontend/src/routes/dbt/DbtRoutes.tsx");
+        .join("../../frontend/src/routes/pipelines/PipelinesRoutes.tsx");
     if let Ok(src) = std::fs::read_to_string(file) {
         if src.contains("deploy/:projectId") {
             assert!(
                 src.contains(&format!("path=\"{}\"", hits[0])),
-                "DbtRoutes.tsx has no route {}",
+                "PipelinesRoutes.tsx has no route {}",
                 hits[0]
             );
         }
@@ -1547,7 +1547,7 @@ async fn inbox_lists_what_needs_the_caller() {
     for r in &runs {
         let href = r["href"].as_str().unwrap();
         assert!(
-            href.starts_with(&format!("/pipelines/{}/{}/runs/", c.fx.slug, c.project)),
+            href.starts_with(&format!("/pipelines/{}/runs/{}/", c.fx.slug, c.project)),
             "{href}"
         );
         assert_frontend_route(href, &c.fx.slug);
