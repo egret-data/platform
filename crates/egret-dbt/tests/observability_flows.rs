@@ -120,6 +120,9 @@ fn results(rows: &[(&str, &str, f64, Option<i64>, &str)]) -> Vec<u8> {
     serde_json::to_vec(&json!({"results": r})).unwrap()
 }
 
+const ORDERS_PIPELINE: &str = "name: orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2020-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const ADHOC_PIPELINE: &str = "name: adhoc\nsteps:\n  - id: a\n    type: dbt.build\n";
+
 struct Env {
     fx: Fixture,
     admin: User,
@@ -150,7 +153,13 @@ impl Env {
         assert_eq!(s, StatusCode::CREATED, "{p}");
         let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
         let sha = "c".repeat(40);
-        set_pipelines(&sha, &[]);
+        set_pipelines(
+            &sha,
+            &[
+                ("orders.yml", ORDERS_PIPELINE),
+                ("adhoc.yml", ADHOC_PIPELINE),
+            ],
+        );
         let (s, r) = fx
             .send_json(
                 "POST",
@@ -387,8 +396,8 @@ async fn a_failed_run_still_records_its_nodes_and_health_shows_it() {
     assert_eq!(sm["tests"]["failing"], 1);
     assert_eq!(sm["tests"]["warn"], 1);
     assert_eq!(sm["tests"]["total"], 2);
-    assert_eq!(sm["pipelines"]["total"], 1);
-    assert_eq!(sm["pipelines"]["failing"], 1);
+    assert_eq!(sm["pipelines"]["total"], 2, "the pipelines of the release");
+    assert_eq!(sm["pipelines"]["failing"], 0, "no partition has failed");
     let row = sm["projects"]
         .as_array()
         .unwrap()
@@ -1689,4 +1698,50 @@ async fn freshness_snippet_and_check_need_their_permissions_and_stay_in_the_work
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}
+
+/// F-18: Health counted jobs as pipelines and never filled the partition grid, so a production
+/// environment with pipelines read "0 of 0" and "No pipeline has partitions".
+#[tokio::test]
+async fn health_counts_the_pipelines_of_the_release_and_shows_their_partitions() {
+    let e = Env::new().await;
+    let today = Utc::now().date_naive();
+    for (key, status) in [
+        (today, "failed"),
+        (today - chrono::Duration::days(1), "ready"),
+    ] {
+        sqlx::query(
+            "INSERT INTO dbt.partition_state \
+             (environment_id, project_id, pipeline, partition_key, status, updated_at) \
+             VALUES ($1, $2, 'orders', $3, $4, now())",
+        )
+        .bind(e.env)
+        .bind(e.project)
+        .bind(key.to_string())
+        .bind(status)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let (s, sm) =
+        e.fx.send_json("GET", "/health/summary", Some(&e.admin), true, "")
+            .await;
+    assert_eq!(s, StatusCode::OK, "{sm}");
+    assert_eq!(sm["pipelines"]["total"], 2);
+    assert_eq!(sm["pipelines"]["failing"], 1);
+
+    let h = e.ok("/health").await;
+    let rows = h["partitions"].as_array().unwrap();
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|r| r["pipeline"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["adhoc", "orders"]);
+    assert_eq!(rows[0]["cells"].as_array().unwrap().len(), 0);
+    let cells = rows[1]["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 7);
+    assert_eq!(cells[6]["key"], today.to_string());
+    assert_eq!(cells[6]["status"], "failed");
+    assert_eq!(cells[5]["status"], "ready");
+    assert_eq!(cells[0]["status"], "missing");
 }
