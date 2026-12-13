@@ -1,6 +1,10 @@
 # egret-dbt session image pins (P1a-3b, lint/format P2). dbt-trino 1.10.x declares dbt-core>=1.8; 1.12 would force dbt-core>=1.12.
 dbt-core>=1.10.23,<1.11
 dbt-trino>=1.10.6,<1.11
+# StarRocks projects (G7a, decision D3): 1.12.3 is the only release with `openid_token_file` (per-user JWT
+# over the MySQL protocol). It runs on dbt-core 1.10 (Python < 3.14). An exact pin, so a project's behaviour never
+# moves under it; G7c relaxes the one-version limit.
+dbt-starrocks==1.12.3
 # Lint and format are exact pins: their output is user-visible, so an upgrade is a reviewed change.
 # The sqlfluff dbt templater is not installed: lint uses the jinja templater (see egret_dbt_server/lint.py).
 sqlfluff==4.6.0

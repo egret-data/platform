@@ -248,6 +248,58 @@ if __name__ == "__main__":
     unittest.main()
 
 
+SR_ENGINE = {"adapter": "starrocks", "host": "starrocks-fe.example", "port": 9030, "user": "u1",
+             "catalog": "default_catalog", "schema": "s", "token": TOKEN, "verify": True,
+             "tls_cert": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"}
+
+
+class StarRocks(Base):
+    """G7a (D1): dbt-starrocks reads the user's JWT from a file; it must stay out of the profile,
+    the log and the downloadable artifacts."""
+
+    def test_the_profile_points_at_a_token_file_and_never_holds_the_token(self):
+        r = self.step("build --select srleak", engine=SR_ENGINE)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        msgs = " ".join(m["message"] for m in self.lines(r))
+        self.assertIn('"type": "starrocks"', msgs)
+        self.assertIn('"auth_plugin": "authentication_openid_connect_client"', msgs)
+        self.assertIn('"openid_token_file"', msgs)
+        self.assertIn('"ssl_ca"', msgs)
+        self.assertIn("SR_TOKEN_FILE_MODE 0o600", msgs)
+        self.assertNotIn("jwt_token", msgs)
+        self.assertNotIn("password\": \"" + TOKEN, msgs)
+
+    def test_the_log_shows_stars_instead_of_the_token(self):
+        r = self.step("build --select srleak", engine=SR_ENGINE)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("SR_TOKEN ***", " ".join(m["message"] for m in self.lines(r)))
+        self.assertNotIn(TOKEN, r.stdout.decode() + r.stderr.decode())
+
+    def test_a_downloaded_artifact_does_not_carry_the_token(self):
+        r = self.step("build --select srleak", engine=SR_ENGINE)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        a = self.run_job("artifact", extra=["run_results.json"])
+        self.assertEqual(a.returncode, 0)
+        self.assertNotIn(TOKEN.encode(), a.stdout)
+        self.assertIn(b"***", a.stdout)
+
+    def test_no_token_or_profile_is_left_on_disk_after_the_step(self):
+        r = self.step("build --select srleak", engine=SR_ENGINE)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        for dp, _, fs in os.walk(self.work):
+            for fn in fs:
+                p = os.path.join(dp, fn)
+                if "target" in p:
+                    continue
+                self.assertNotIn(TOKEN.encode(), open(p, "rb").read(), p)
+        self.assertEqual(os.listdir(os.path.join(self.work, ".egret-profiles")), [])
+
+    def test_a_starrocks_step_without_a_token_is_refused(self):
+        eng = {k: v for k, v in SR_ENGINE.items() if k != "token"}
+        r = self.step("build", engine=eng)
+        self.assertEqual(r.returncode, 2)
+
+
 class ProfileCert(unittest.TestCase):
     """dbt-trino warns "SSL certificate validation is disabled by default" whenever `cert` is left
     unset (it then reads its legacy behavior flag). Setting it explicitly silences that without

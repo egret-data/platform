@@ -27,6 +27,17 @@ if "leak" in (argv[argv.index("--select") + 1] if "--select" in argv else ""):
     log("LEAK " + os.environ.get("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", ""))
 prof = os.path.join(opt("--profiles-dir"), "profiles.yml")
 log("PROFILE " + open(prof).read())
+if "srleak" in (argv[argv.index("--select") + 1] if "--select" in argv else ""):
+    # what a macro could do: read the token file the profile points at, print it and keep it in target/
+    import re
+    tf = re.search(r'"openid_token_file": "([^"]+)"', open(prof).read()).group(1)
+    tok = open(tf).read()
+    log("SR_TOKEN " + tok)
+    log("SR_TOKEN_FILE_MODE " + oct(os.stat(tf).st_mode & 0o777))
+    os.makedirs(os.path.join(opt("--project-dir"), "target"), exist_ok=True)
+    with open(os.path.join(opt("--project-dir"), "target", "run_results.json"), "w") as f:
+        f.write(json.dumps({"results": [], "leak": tok}))
+    sys.exit(0)
 log("a plain text line that is not json") if False else None
 select = opt("--select") or ""
 if "noise" in select:

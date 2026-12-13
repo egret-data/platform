@@ -264,9 +264,12 @@ def _emit(level, message):
 
 
 def step(req):
-    # The token is never here: dbt talks to the pod's engine proxy, which adds it.
-    engine = profile.parse_engine(req.get("engine"), need_token=False)
-    token = None
+    # Trino: the token is never here, dbt talks to the pod's engine proxy which adds it.
+    # StarRocks speaks the MySQL protocol, so its token is here (stdin, never argv) and goes only
+    # to a private file the profile points at; every line dbt prints is redacted below.
+    adapter = (req.get("engine") or {}).get("adapter") if isinstance(req.get("engine"), dict) else None
+    engine = profile.parse_engine(req.get("engine"), need_token=adapter == "starrocks")
+    token = engine["token"] if adapter == "starrocks" else None
     sdir = state_dir()
     args = build_args(req.get("command") or "", sdir)
     timeout = req.get("timeout_s")
@@ -318,10 +321,40 @@ def step(req):
         code = proc.wait()
         done.set()
         kill_group()  # anything dbt left running dies with the step
+        if token:
+            scrub_target(proj, token)
     if timed_out.is_set():
         _emit("error", "the step timed out")
         return 124
     return code
+
+
+def scrub_target(proj, token):
+    """Replace the engine token in every regular file under `target/` (run_results, compiled SQL,
+    logs a user's macro wrote): the artifacts a later request downloads must not carry it. Links
+    are not followed; the token itself only ever lives in the private profile directory."""
+    needle = token.encode()
+    for dp, dns, fns in os.walk(os.path.join(proj, "target"), followlinks=False):
+        dns[:] = [d for d in dns if not os.path.islink(os.path.join(dp, d))]
+        for fn in fns:
+            path = os.path.join(dp, fn)
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                with os.fdopen(fd, "r+b", closefd=False) as f:
+                    data = f.read()
+                    if needle in data:
+                        f.seek(0)
+                        f.truncate()
+                        f.write(data.replace(needle, b"***"))
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
 
 
 def _open_dir_nofollow(path_parts, flags):

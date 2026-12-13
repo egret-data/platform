@@ -103,6 +103,9 @@ fn plain(v: &Value, key: &str, extra: &str) -> Result<String, String> {
 /// Write `<pod>/profiles/profiles.yml` (JSON is valid YAML) and return the directory. The JWT
 /// is referenced through `env_var`, never written.
 fn write_profile(pod_dir: &Path, engine: &Value) -> Result<PathBuf, String> {
+    if engine.get("adapter").and_then(Value::as_str) == Some("starrocks") {
+        return write_starrocks_profile(pod_dir, engine);
+    }
     let host = plain(engine, "host", ":[]")?;
     let user = plain(engine, "user", "")?;
     let catalog = plain(engine, "catalog", "")?;
@@ -145,6 +148,66 @@ fn write_profile(pod_dir: &Path, engine: &Value) -> Result<PathBuf, String> {
     let doc = serde_json::json!({"egret": {"target": "dev", "outputs": {"dev": out}}});
     std::fs::write(dir.join("profiles.yml"), doc.to_string())
         .map_err(|_| "the profile could not be written".to_string())?;
+    Ok(dir)
+}
+
+/// The file the StarRocks adapter reads the JWT from, relative to the pod directory. It sits
+/// outside the checkout (`work`), the profile directory and `target`, so no artifact, saved
+/// profile or `git` command can pick it up (decision D1 of the R1.5 plan).
+pub(crate) const TOKEN_FILE: &str = "secrets/engine_token";
+
+/// StarRocks: the profile names the token *file*, never the token. The file is written 0600 in a
+/// 0700 directory and goes away with the pod directory; TLS to the FE is required and verified.
+fn write_starrocks_profile(pod_dir: &Path, engine: &Value) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let fail = || "the profile could not be written".to_string();
+    let host = plain(engine, "host", ":[]")?;
+    let user = plain(engine, "user", "")?;
+    let catalog = plain(engine, "catalog", "")?;
+    let schema = plain(engine, "schema", "")?;
+    let port = engine
+        .get("port")
+        .and_then(Value::as_u64)
+        .filter(|p| (1..=65535).contains(p))
+        .ok_or("engine.port is missing or invalid")?;
+    let token = engine
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty() && t.len() <= 16384 && !t.contains('\n'))
+        .ok_or("engine.token is missing or invalid")?;
+    let secrets = pod_dir.join("secrets");
+    std::fs::create_dir_all(&secrets).map_err(|_| fail())?;
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| fail())?;
+    let token_path = pod_dir.join(TOKEN_FILE);
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&token_path)
+            .map_err(|_| fail())?;
+        f.write_all(token.as_bytes()).map_err(|_| fail())?;
+    }
+    let dir = pod_dir.join("profiles");
+    std::fs::create_dir_all(&dir).map_err(|_| fail())?;
+    let mut out = serde_json::json!({
+        "type": "starrocks",
+        "host": host, "port": port, "username": user, "password": "",
+        "catalog": catalog, "schema": schema, "threads": 4,
+        "auth_plugin": "authentication_openid_connect_client",
+        "openid_token_file": token_path.to_string_lossy(),
+        "ssl_verify_cert": engine.get("verify").and_then(Value::as_bool) != Some(false),
+    });
+    if let Some(pem) = engine.get("tls_cert").and_then(Value::as_str) {
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, pem).map_err(|_| fail())?;
+        out["ssl_ca"] = ca.to_string_lossy().into();
+    }
+    let doc = serde_json::json!({"egret": {"target": "dev", "outputs": {"dev": out}}});
+    std::fs::write(dir.join("profiles.yml"), doc.to_string()).map_err(|_| fail())?;
     Ok(dir)
 }
 
@@ -387,8 +450,11 @@ impl ProcessJobExecutor {
                 }
             }
         }
-        if let Some(t) = engine.get("token").and_then(Value::as_str) {
-            cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
+        // The StarRocks adapter reads a file (above); only Trino's profile asks for the variable.
+        if engine.get("adapter").and_then(Value::as_str) != Some("starrocks") {
+            if let Some(t) = engine.get("token").and_then(Value::as_str) {
+                cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
+            }
         }
         if shell.is_some() {
             // Set last, so a run variable cannot replace them.
@@ -639,6 +705,85 @@ mod tests {
             assert!(!out.contains(bad), "{bad} reached the check: {out}");
         }
         assert!(out.contains("PROJECT_VAR=ok\n"), "{out}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// StarRocks (G7a, decision D1): dbt reads the JWT from a file. The profile names the file and
+    /// never holds the token, the file is 0600 in a 0700 directory outside the checkout and the
+    /// profile directory, the environment does not carry it, and a run for another adapter is
+    /// not affected.
+    #[tokio::test]
+    async fn a_starrocks_token_is_in_one_private_file_and_not_in_the_profile_or_environment() {
+        let root = std::env::temp_dir().join(format!("egret-proc-sr-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        let pod_dir = root.join(&pod);
+        std::fs::create_dir_all(pod_dir.join("work")).unwrap();
+        let script = root.join("fake-dbt");
+        // Prints the profile and the environment as dbt would see them.
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprev=; for a in \"$@\"; do [ \"$prev\" = --profiles-dir ] && cat $a/profiles.yml; prev=$a; done\nenv\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec = ProcessJobExecutor::new(root.clone(), script.to_str().unwrap());
+        let token = "SR-JWT-SECRET-0123456789";
+        let engine = serde_json::json!({"adapter": "starrocks", "host": "sr-fe", "port": 9030,
+            "user": "alice", "catalog": "default_catalog", "schema": "sch", "token": token,
+            "verify": true, "tls_cert": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"});
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = exec
+            .run_step(&pod, 0, "build", &engine, Duration::from_secs(20), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        // The profile (as dbt printed it) and the environment: no token.
+        assert!(
+            !out.contains(token),
+            "the token reached the profile or env: {out}"
+        );
+        assert!(out.contains("\"type\":\"starrocks\""), "{out}");
+        assert!(
+            out.contains("authentication_openid_connect_client"),
+            "{out}"
+        );
+        assert!(out.contains("openid_token_file"), "{out}");
+        assert!(out.contains("\"ssl_verify_cert\":true"), "{out}");
+        assert!(out.contains("ssl_ca"), "{out}");
+        assert!(!out.contains("ENGINE_TOKEN"), "{out}");
+        // The file: exactly the token, 0600, in a 0700 directory.
+        let file = pod_dir.join(TOKEN_FILE);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), token);
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+        // Nothing else on disk holds it: not the checkout (where `target/` artifacts go), not
+        // the profile directory.
+        fn holds(dir: &std::path::Path, needle: &str) -> bool {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    let p = e.path();
+                    if p.is_dir() {
+                        holds(&p, needle)
+                    } else {
+                        std::fs::read_to_string(&p).is_ok_and(|c| c.contains(needle))
+                    }
+                })
+        }
+        assert!(!holds(&pod_dir.join("work"), token));
+        assert!(!holds(&pod_dir.join("profiles"), token));
+        // A token that could break out of its file is refused rather than written.
+        let mut bad = engine.clone();
+        bad["token"] = "a\nb".into();
+        assert!(write_profile(&pod_dir, &bad).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

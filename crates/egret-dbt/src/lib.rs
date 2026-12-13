@@ -120,7 +120,10 @@ pub fn ci_status_max_attempts() -> i32 {
 }
 pub use ci_store::CiRepo;
 pub use cr_api::{reconcile_all, reconcile_project, spawn_cr_reconciler};
-pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
+pub use engine::{
+    Adapter, DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX,
+    STARROCKS_ADAPTER_PIN,
+};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use git::{
     BranchProbe, CommitInspector, CommitMeta, CommitReport, GitBranchProbe, GitCommitInspector,
