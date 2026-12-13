@@ -15,8 +15,9 @@ export interface DbtDesignCrRef {
   title: string;
   status: DbtChangeRequestStatus;
   /**
-     * The design requirement of the merge gate; `null` when the project policy does not ask for
-     * an approved design.
+     * Whether the merge gate's design requirement is met by this design (it is `approved`).
+     * `null` unless the project policy has the design gate enabled with `require: approved`;
+     * with `require: changed` the gate does not read the design's state.
      * @nullable
      */
   gate_met: boolean | null;

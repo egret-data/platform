@@ -14,6 +14,10 @@ import type { DbtDesignState } from './dbtDesignState';
 export interface DbtDesignExportDto {
   path: string;
   content_md: string;
-  content_sha: string;
+  /**
+     * sha256 of `content_md` (front matter and body). Not the `content_sha` of the design detail,
+     * which hashes the normalized body only.
+     */
+  file_sha: string;
   state: DbtDesignState;
 }

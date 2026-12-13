@@ -10495,7 +10495,7 @@ export const getDbtExportDesignUrl = (workspace: string,
 }
 
 /**
- * The file text for `docs/designs/<name>.md`: YAML front matter (`title`, `state`, `owners` as display names, `deadline`, `pipelines`, `revision`) and the current body. `content_sha` is the sha256 of `content_md`. Studio commits it to `path`; the API never writes to the repository.
+ * The file text for `docs/designs/<name>.md`: YAML front matter (`title`, `state`, `owners` as display names, `deadline`, `pipelines`, `revision`) and the current body. `file_sha` is the sha256 of `content_md` (front matter and body); it differs from the `content_sha` of the design detail, which hashes the normalized body only. Studio commits it to `path`; the API never writes to the repository.
  * @summary Export a design as a file
  */
 export const dbtExportDesign = async (workspace: string,
