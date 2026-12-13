@@ -10,6 +10,8 @@ pub mod alert_port;
 mod argv;
 pub mod backfill;
 mod backfill_store;
+#[doc(hidden)]
+pub use backfill_store::insert_error as backfill_insert_error;
 mod change_api;
 mod change_inbox;
 mod change_store;

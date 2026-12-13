@@ -16,6 +16,21 @@ use crate::error::{DbtHttpError, DbtResult};
 use crate::pipeline_run::{PipelineRunRepo, Refused, RunBy};
 use crate::pipeline_store::PipelineRepo;
 
+/// What a failed `INSERT INTO dbt.backfills` means. The project row is locked and the token is
+/// looked up first, so a replay normally never gets here; if one does (another writer, a lock
+/// taken elsewhere), the unique index on `plan_token_id` still says it is a used token, not a 500.
+pub fn insert_error(e: sqlx::Error) -> ApiError<DbtHttpError> {
+    match &e {
+        sqlx::Error::Database(d)
+            if d.is_unique_violation()
+                && d.constraint().is_some_and(|c| c.contains("plan_token_id")) =>
+        {
+            ApiError::Domain(DbtHttpError::PlanTokenUsed)
+        }
+        _ => internal(e),
+    }
+}
+
 fn internal(e: sqlx::Error) -> ApiError<DbtHttpError> {
     ApiError::from(egret_core::Error::Internal(e.into()))
 }
@@ -279,7 +294,7 @@ impl BackfillRepo {
         .bind(nb.plan_token)
         .fetch_one(&mut *tx)
         .await
-        .map_err(internal)?;
+        .map_err(insert_error)?;
         for p in &nb.partitions {
             let (status, reason) = match (p.action, p.reason) {
                 (DbtPlanAction::Build, _) => ("queued", None),
