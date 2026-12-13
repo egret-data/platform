@@ -254,7 +254,7 @@ export class FakeBackfills {
       if (!reason) return err(400, "validation", "A reason is required to reject");
       if (x.created_by.id === this.userId) return err(403, "self_approval", "You requested this backfill, so you cannot reject it.");
       x.status = "rejected";
-      x.approval = { ...x.approval, rejected_by: { id: this.userId, display_name: "You" }, reason };
+      x.approval = { ...x.approval, rejected_by: { id: this.userId, display_name: "You" }, reject_reason: reason, rejected_at: new Date().toISOString() };
       x.partitions.forEach((p) => { if (p.status === "queued") p.status = "cancelled"; });
       this.recount(x);
       return { status: 200, body: x };

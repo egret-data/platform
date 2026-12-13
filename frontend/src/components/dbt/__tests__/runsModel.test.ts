@@ -32,6 +32,10 @@ describe("row text", () => {
     expect(rowStatus(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } })).label).toBe("Queued");
     expect(rowStatus(run({ status: "queued" })).label).toBe("Queued");
     expect(rowStatus(run({ status: "error" }))).toEqual({ label: "Failed", tone: "destructive" });
+    // F-24: the server maps a rejected backfill to `error`; only raw_status tells it apart.
+    expect(rowStatus(run({ kind: "backfill", status: "error", raw_status: "rejected" })).label).toBe("Rejected");
+    expect(rowStatus(run({ kind: "backfill", status: "error", raw_status: "failed" })).label).toBe("Failed");
+    expect(detailText(run({ kind: "backfill", status: "error", raw_status: "rejected", error_short: "too wide" }))?.text).toBe("Rejected: too wide");
     expect(detailText(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } }))).toBeNull();
   });
 

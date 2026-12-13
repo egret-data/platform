@@ -112,4 +112,19 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
       });
     }
   }
+
+  test("a rejected backfill shows who rejected it, when, and why", async ({ page }) => {
+    const server = new FakeDbtServer({ permissions: PERMS });
+    server.wsRuns.seed();
+    server.seedPipelineRuns();
+    server.backfills.seedAwaitingApproval();
+    await mockApi(page, server);
+    await go(page, `backfills/${PROJECT}/bf-wait`, "light", 1440);
+    await page.getByTestId("bf-reject").click();
+    await page.getByTestId("bf-reject-reason").fill("The range starts before the pipeline did.");
+    await page.getByTestId("bf-reject-confirm").click();
+    await expect(page.getByTestId("rejected-note")).toContainText("Rejected by");
+    await expect(page.getByTestId("rejected-reason")).toHaveText("The range starts before the pipeline did.");
+    await page.screenshot({ path: `${SHOTS}/backfill-rejected-light-1440.png`, clip: { x: 0, y: 0, width: 1440, height: 700 } });
+  });
 });

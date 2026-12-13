@@ -68,6 +68,10 @@ describe("Runs page", () => {
     expect(within(screen.getByTestId("run-row-b1")).getByText("Backfill daily_sales")).toBeTruthy();
     expect(screen.getByTestId("run-detail-b1").textContent).toBe("4 of 7 partitions · 1 failed");
     expect(within(screen.getByTestId("run-row-b1")).getByText("Dec 3 to Dec 9")).toBeTruthy();
+    // F-24: a rejected backfill reads Rejected, not Failed.
+    expect(within(screen.getByTestId("run-row-b-rej")).getByText("Rejected")).toBeTruthy();
+    expect(within(screen.getByTestId("run-row-b-rej")).queryByText("Failed")).toBeNull();
+    expect(screen.getByTestId("run-detail-b-rej").textContent).toBe("Rejected: Range too wide");
     // CI is not in the default list.
     expect(screen.queryByTestId("run-row-ci1")).toBeNull();
   });

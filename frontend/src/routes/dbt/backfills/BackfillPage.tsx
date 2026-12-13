@@ -1,3 +1,4 @@
+import { fullTimestamp, timeAgo } from "@/lib/relativeTime";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -154,7 +155,7 @@ export default function BackfillPage() {
           Waiting for {b.approval?.needed ?? 1} approval{(b.approval?.needed ?? 1) > 1 ? "s" : ""} ({b.approval?.approved ?? 0} so far). No day runs until then. Someone who can deploy to {b.env.name} approves it from the inbox.
         </AlertDescription></Alert>
       ) : null}
-      {b.status === "rejected" && b.approval?.rejected_by ? <Alert variant="destructive" className="mb-4"><AlertDescription>Rejected by {b.approval.rejected_by.display_name}.</AlertDescription></Alert> : null}
+      {b.status === "rejected" && b.approval?.rejected_by ? <Alert variant="destructive" className="mb-4"><AlertDescription data-testid="rejected-note">Rejected by {b.approval.rejected_by.display_name}{b.approval.rejected_at ? <> <span title={fullTimestamp(b.approval.rejected_at)}>{timeAgo(b.approval.rejected_at)}</span></> : null}.{b.approval.reject_reason ? <> Reason: <span className="whitespace-pre-wrap break-words" data-testid="rejected-reason">{b.approval.reject_reason}</span></> : null}</AlertDescription></Alert> : null}
 
       <section aria-labelledby="prog-h" className="mb-6 space-y-2">
         <h2 id="prog-h" className="sr-only">Progress</h2>

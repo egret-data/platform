@@ -300,7 +300,9 @@ describe("Backfill approval and cancel", () => {
     expect(go.disabled).toBe(false);
     await user().click(go);
     await waitFor(() => expect(posts("/reject")[0].body).toEqual({ reason: "Wrong range" }), LONG);
-    expect(await screen.findByText("Rejected by You.", undefined, LONG)).toBeTruthy();
+    expect((await screen.findByTestId("rejected-note", undefined, LONG)).textContent).toContain("Rejected by You");
+    expect(screen.getByTestId("rejected-reason").textContent).toBe("Wrong range");
+    expect(screen.getByTestId("rejected-note").textContent).toMatch(/ago\. Reason:/);
   });
 
   it("the Reject dialog does not promise the requester sees the reason", async () => {
