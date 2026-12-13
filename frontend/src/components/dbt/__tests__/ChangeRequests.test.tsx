@@ -129,7 +129,8 @@ describe("Change request page", () => {
     await userEvent.click(within(screen.getByTestId("ci-check-slim-build")).getByRole("button", { name: /Slim build/ }));
     const log = (await screen.findByRole("textbox", { name: "Slim build log" })) as HTMLTextAreaElement;
     expect(log.value).toContain('column "customer_id" does not exist');
-    await userEvent.click(screen.getByRole("button", { name: /Re-run checks/ }));
+    // The Checks tab's own button; the gate bar has a second one for the same failed check (F-05).
+    await userEvent.click(screen.getAllByRole("button", { name: /Re-run checks/ }).find((b) => b.dataset.testid !== "gate-rerun")!);
     await waitFor(() => expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/12/ci-runs") === false && c.path.endsWith("/11/ci-runs"))).toBe(true));
   });
 
