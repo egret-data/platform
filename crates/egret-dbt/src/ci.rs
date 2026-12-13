@@ -759,7 +759,7 @@ impl CiRunner {
                 codes::CI_ENVIRONMENT_MISSING,
                 "the project has no environment to run CI in",
                 "create an environment for the project and pick it as the CI environment in the \
-                 project's CI settings, then Rerun CI",
+                 project's CI settings, then Re-run checks",
             );
             self.skip_rest(l, 0, "errored", &msg).await;
             return ("errored", Some(msg));
@@ -777,7 +777,7 @@ impl CiRunner {
                         "the CI session could not be started ({})",
                         first_line(&e).chars().take(300).collect::<String>()
                     ),
-                    "check that dbt Studio's launcher is running and has capacity, then Rerun CI",
+                    "check that dbt Studio's launcher is running and has capacity, then Re-run checks",
                 );
                 self.skip_rest(l, 0, "errored", &msg).await;
                 return ("errored", Some(msg));
@@ -1098,7 +1098,7 @@ impl CiRunner {
                              session ({})",
                             first_line(&e)
                         ),
-                        "check that the defer environment still has its release, then Rerun CI",
+                        "check that the defer environment still has its release, then Re-run checks",
                     );
                     self.set_check(l, "slim-build", &Outcome::new("errored", msg.clone()))
                         .await;
@@ -1269,7 +1269,7 @@ impl CiRunner {
                 coded(
                     codes::CI_MANIFEST_UNREADABLE,
                     "the head or baseline manifest could not be parsed",
-                    "Rerun CI; if it repeats, the baseline release's manifest is damaged, so \
+                    "Re-run checks; if it repeats, the baseline release's manifest is damaged, so \
                      redeploy the baseline",
                 ),
             );
@@ -1379,7 +1379,7 @@ fn timed_out() -> String {
     coded(
         codes::CI_TIMED_OUT,
         "the run did not finish within the CI time limit of 30 minutes",
-        "split the change into smaller ones or narrow what it rebuilds, then Rerun CI",
+        "split the change into smaller ones or narrow what it rebuilds, then Re-run checks",
     )
 }
 
@@ -1392,7 +1392,7 @@ fn explain_fence_failure(e: &str, catalog: &str) -> String {
         coded(
             codes::GRANT_NOT_EFFECTIVE,
             "the CI schema could not be fenced yet: the engine has not loaded its access policy in time, so the build did not start",
-            "Rerun CI; if it repeats, check that the engine's Ranger plugin is running and reaching egret",
+            "Re-run checks; if it repeats, check that the engine's Ranger plugin is running and reaching egret",
         )
     } else if low.contains("is not attached to the engine") {
         coded(
@@ -1403,14 +1403,14 @@ fn explain_fence_failure(e: &str, catalog: &str) -> String {
             ),
             &format!(
                 "attach `{catalog}` to the engine (in the engine's catalog settings), or set the \
-                 CI environment's target catalog to a catalog that is attached, then Rerun CI"
+                 CI environment's target catalog to a catalog that is attached, then Re-run checks"
             ),
         )
     } else if low.contains("run-as account does not exist") {
         coded(
             codes::CI_RUN_AS_MISSING,
             "the CI schema could not be fenced because the CI environment's service account does not exist on the engine",
-            "open the CI environment and save it again so egret provisions its service account, then Rerun CI",
+            "open the CI environment and save it again so egret provisions its service account, then Re-run checks",
         )
     } else if low.contains("belongs to another workspace") {
         coded(
@@ -1433,7 +1433,7 @@ fn explain_fence_failure(e: &str, catalog: &str) -> String {
         coded(
             codes::CI_SCHEMA_NOT_FENCED,
             &format!("the CI schema could not be fenced ({line})"),
-            "Rerun CI; if it repeats, ask an administrator to check the engine's access-control service and the egret logs",
+            "Re-run checks; if it repeats, ask an administrator to check the engine's access-control service and the egret logs",
         )
     }
 }
@@ -1633,7 +1633,7 @@ mod fence_text_tests {
             (
                 "grant_not_effective: the CI schema's access policy was written but the engine has not loaded it yet",
                 "grant_not_effective",
-                "Rerun CI",
+                "Re-run checks",
             ),
             ("database error", "ci_schema_not_fenced", "(database error)"),
         ];
