@@ -26,6 +26,10 @@ pub struct WapTarget {
 /// [`crate::EngineSql`], whose statements are the CI ones.
 #[async_trait::async_trait]
 pub trait WapSql: Send + Sync {
+    /// The engine's SQL dialect; adoption is written for Trino only.
+    async fn dialect(&self, _t: &WapTarget) -> Result<crate::data_diff::Dialect, String> {
+        Ok(crate::data_diff::Dialect::Trino)
+    }
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String>;
     /// Names of the tables in `schema` (lowercase).
     async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String>;
@@ -54,6 +58,8 @@ pub enum WapError {
     BadName(String),
     /// The engine refused a statement; the message is its first line.
     Engine(String),
+    /// The project's engine cannot do what adoption needs.
+    Unsupported(&'static str),
 }
 
 impl std::fmt::Display for WapError {
@@ -61,6 +67,7 @@ impl std::fmt::Display for WapError {
         match self {
             Self::BadName(n) => write!(f, "refusing the name {n:?}"),
             Self::Engine(m) => write!(f, "the engine refused the statement: {m}"),
+            Self::Unsupported(m) => write!(f, "{m}"),
         }
     }
 }
@@ -99,6 +106,13 @@ pub async fn adopt(
     models: &[String],
     retry: Retry,
 ) -> Result<WapAdopted, WapError> {
+    if sql.dialect(t).await.map_err(WapError::Engine)? != crate::data_diff::Dialect::Trino {
+        // Adoption moves tables between schemas with `ALTER TABLE … RENAME TO <schema>.<table>`;
+        // StarRocks renames only inside one database (G0/G7 open: no safe equivalent yet).
+        return Err(WapError::Unsupported(
+            "WAP adoption is not available on StarRocks: a table cannot be moved to another database",
+        ));
+    }
     let catalog = ident(&t.catalog)?;
     let base = ident(schema)?;
     let target = wap_schema_name(base, release);
@@ -216,10 +230,18 @@ mod tests {
         /// How many `CREATE … VIEW` statements fail before one succeeds.
         view_failures: Mutex<u32>,
         fail_rename: bool,
+        starrocks: bool,
     }
 
     #[async_trait::async_trait]
     impl WapSql for Fake {
+        async fn dialect(&self, _t: &WapTarget) -> Result<crate::data_diff::Dialect, String> {
+            Ok(if self.starrocks {
+                crate::data_diff::Dialect::StarRocks
+            } else {
+                crate::data_diff::Dialect::Trino
+            })
+        }
         async fn execute(&self, _t: &WapTarget, sql: &str) -> Result<(), String> {
             self.log.lock().unwrap().push(sql.to_string());
             if sql.starts_with("CREATE OR REPLACE VIEW") {
@@ -260,6 +282,19 @@ mod tests {
 
     fn models() -> Vec<String> {
         vec!["orders".into(), "customers".into()]
+    }
+
+    #[tokio::test]
+    async fn adoption_is_refused_on_starrocks_before_any_statement() {
+        let f = Fake {
+            starrocks: true,
+            ..Fake::default()
+        };
+        let e = adopt(&f, &target(), "mart", 7, &models(), fast())
+            .await
+            .unwrap_err();
+        assert!(matches!(e, WapError::Unsupported(_)), "{e}");
+        assert!(f.log.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

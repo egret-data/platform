@@ -427,20 +427,24 @@ pub async fn preview(
         audit(true);
         return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
     }
-    // The engine can be edited after the project was made: Trino SQL only goes to Trino.
+    // The engine can be edited after the project was made: SQL only goes to an engine with an executor.
     if let Err(why) =
-        crate::engine_sql::require_runnable_engine(st.ci.pool(), ws, p.engine_database_id).await
+        crate::engine_sql::require_supported_engine(st.ci.pool(), ws, p.engine_database_id).await
     {
         return Err(egret_core::Error::InvalidInput(why).into());
     }
+    let dialect = sql.dialect(ws, p.engine_database_id).await.map_err(|e| {
+        tracing::warn!(error = %e, "dbt preview: the engine's dialect is unknown");
+        ApiError::Domain(DbtHttpError::PreviewFailed)
+    })?;
     let q = format!(
-        "SELECT * FROM \"{catalog}\".\"{schema}\".\"{}\" LIMIT {}",
-        req.model,
+        "SELECT * FROM {} LIMIT {}",
+        dialect.table(&catalog, &schema, &req.model),
         limit + 1
     );
     let out = run_select(
         SELECT_TIMEOUT,
-        sql.select(
+        sql.select_within(
             ws,
             p.engine_database_id,
             &catalog,
@@ -448,6 +452,7 @@ pub async fn preview(
             &run_as,
             &q,
             limit as usize,
+            SELECT_TIMEOUT,
         ),
     )
     .await?;

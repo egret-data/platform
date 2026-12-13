@@ -802,6 +802,29 @@ impl ReleaseRepo {
 
     // ── deployments ─────────────────────────────────────────────────────────
 
+    /// `wap_unsupported_engine` when the project's engine is StarRocks: it cannot move a table
+    /// into another database, so the adoption and the release schemas cannot work.
+    async fn refuse_unsupported_wap_engine(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        project: Uuid,
+    ) -> DbtResult<()> {
+        let engine: Option<String> = sqlx::query_scalar(
+            "SELECT d.engine FROM dbt.projects p \
+               JOIN query.databases d ON d.id = p.engine_database_id WHERE p.id = $1",
+        )
+        .bind(project)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(internal)?;
+        if engine
+            .is_some_and(|e| crate::engine::Adapter::of(&e) == crate::engine::Adapter::StarRocks)
+        {
+            return Err(domain(DbtHttpError::WapUnsupportedEngine));
+        }
+        Ok(())
+    }
+
     /// Turns write-audit-publish on or off for an environment. `None` when nothing changed.
     pub async fn set_wap(
         &self,
@@ -814,6 +837,7 @@ impl ReleaseRepo {
         lock_project(&mut tx, ws, project).await?;
         let cur = env_lite(&mut tx, project, env).await?;
         if enabled {
+            self.refuse_unsupported_wap_engine(&mut tx, project).await?;
             // The Iceberg catalog name must be the same on every engine: a catalog the engine
             // knows under another name would make the published views unreadable there.
             let attached: Vec<String> = sqlx::query_scalar(
@@ -902,6 +926,11 @@ impl ReleaseRepo {
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
+        // Before any grant or rename: an environment switched on before the engine changed (or
+        // already `adopted`) is refused too.
+        if crate::wap::wap_state(&wap).enabled {
+            self.refuse_unsupported_wap_engine(&mut tx, project).await?;
+        }
         if crate::wap::needs_adoption_confirmation(crate::wap::wap_state(&wap), req.confirm_adopt) {
             return Err(domain(DbtHttpError::WapAdoptionRequired));
         }

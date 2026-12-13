@@ -379,6 +379,14 @@ fn split_engine(engine: &Value) -> Option<(Value, Value)> {
     Some((to_gate, Value::Object(to_dbt)))
 }
 
+/// A StarRocks engine connection egret can hand to dbt: host, MySQL port and a token.
+fn direct_engine_ok(engine: &Value) -> bool {
+    let tok = engine.get("token").and_then(Value::as_str);
+    engine.get("host").and_then(Value::as_str).is_some()
+        && engine.get("port").and_then(Value::as_u64).is_some()
+        && tok.is_some_and(|t| !t.is_empty())
+}
+
 fn cut(s: &str) -> String {
     let mut end = s.len().min(MAX_LOG_LINE);
     while !s.is_char_boundary(end) {
@@ -597,16 +605,28 @@ impl JobExecutor for KubernetesJobExecutor {
         }
         // The token goes to the gate (its own uid), on stdin, and dbt is pointed at the gate's
         // proxy without one: nothing dbt's uid can read holds it.
-        let Some((to_gate, to_dbt)) = split_engine(engine) else {
-            return StepEnd::Failed("the engine connection is incomplete".into());
+        // StarRocks (G7a, D1) speaks the MySQL protocol, which the gate's HTTP proxy cannot carry:
+        // dbt gets the engine with the token on this step's stdin (not argv, not the pod spec),
+        // and the job writes it to a private file that is removed when the step ends.
+        let direct = engine.get("adapter").and_then(Value::as_str) == Some("starrocks");
+        let to_dbt = if direct {
+            if !direct_engine_ok(engine) {
+                return StepEnd::Failed("the engine connection is incomplete".into());
+            }
+            engine.clone()
+        } else {
+            let Some((to_gate, to_dbt)) = split_engine(engine) else {
+                return StepEnd::Failed("the engine connection is incomplete".into());
+            };
+            if self
+                .gate(pod_ref, "engine", to_gate.to_string().into_bytes())
+                .await
+                .is_err()
+            {
+                return StepEnd::Failed("the engine proxy could not be configured".into());
+            }
+            to_dbt
         };
-        if self
-            .gate(pod_ref, "engine", to_gate.to_string().into_bytes())
-            .await
-            .is_err()
-        {
-            return StepEnd::Failed("the engine proxy could not be configured".into());
-        }
         let stdin = json!({
             "command": command,
             "engine": to_dbt,
@@ -650,7 +670,9 @@ impl JobExecutor for KubernetesJobExecutor {
         };
         let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
         // The token does not outlive the step (the pod may be gone: the error is not interesting).
-        let _ = self.gate(pod_ref, "clear", Vec::new()).await;
+        if !direct {
+            let _ = self.gate(pod_ref, "clear", Vec::new()).await;
+        }
         match end {
             _ if self.was_cancelled(pod_ref) => StepEnd::Cancelled,
             StepEnd::TimedOut => {
@@ -866,6 +888,20 @@ fn exit_code(st: Option<k8s_openapi::apimachinery::pkg::apis::meta::v1::Status>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_starrocks_connection_needs_host_port_and_token() {
+        let ok = json!({"adapter": "starrocks", "host": "fe", "port": 9030, "token": "t"});
+        assert!(direct_engine_ok(&ok));
+        for k in ["host", "port", "token"] {
+            let mut bad = ok.clone();
+            bad.as_object_mut().unwrap().remove(k);
+            assert!(!direct_engine_ok(&bad), "{k}");
+        }
+        let mut empty = ok.clone();
+        empty["token"] = "".into();
+        assert!(!direct_engine_ok(&empty));
+    }
+
     use super::*;
     use k8s_openapi::api::core::v1::PodStatus;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;

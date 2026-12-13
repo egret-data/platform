@@ -424,6 +424,23 @@ fn redact(text: &str, secret: &str) -> String {
     }
 }
 
+#[cfg(test)]
+mod redaction_tests {
+    use super::redact;
+
+    /// The step's JWT is replaced wherever dbt prints it (a connection error echoing the token,
+    /// a compiled-SQL line, a path-less message), on every line stored for the run.
+    #[test]
+    fn the_engine_token_is_replaced_in_a_log_line() {
+        let t = "eyJhbGciOiJSUzI1NiJ9.payload.sig";
+        let line = format!("Database Error: 1045 (28000): bad token {t} for alice; again {t}");
+        let out = redact(&line, t);
+        assert!(!out.contains(t) && out.matches("***").count() == 2, "{out}");
+        assert_eq!(redact("nothing here", t), "nothing here");
+        assert_eq!(redact("keeps all", ""), "keeps all");
+    }
+}
+
 impl JobRunner {
     pub fn new(
         repo: RunRepo,

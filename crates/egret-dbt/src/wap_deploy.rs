@@ -291,6 +291,23 @@ impl Machine<'_, '_> {
             detail: line(&detail),
         };
         // ── granting ────────────────────────────────────────────────────────
+        // The switch and the deployment refuse a StarRocks project when they are made, but a
+        // deployment opened before the project's engine changed still gets here: stop it before
+        // any grant is asked for.
+        let engine: Option<String> =
+            sqlx::query_scalar("SELECT engine FROM query.databases WHERE id = $1")
+                .bind(j.database)
+                .fetch_optional(d.pool)
+                .await?;
+        if engine
+            .is_some_and(|e| crate::engine::Adapter::of(&e) == crate::engine::Adapter::StarRocks)
+        {
+            return Ok(Err(stop(
+                "granting",
+                "wap_unsupported_engine",
+                "write-audit-publish is not available on this project's engine".into(),
+            )));
+        }
         self.event("grants_requested", None).await?;
         if j.rollback {
             return self.rollback().await;

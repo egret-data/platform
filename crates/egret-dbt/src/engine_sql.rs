@@ -16,6 +16,17 @@ use std::sync::Arc;
 #[allow(clippy::too_many_arguments)]
 #[async_trait::async_trait]
 pub trait EngineSql: Send + Sync {
+    /// The spelling of the SQL a caller builds for this project's engine (quoting, `LIMIT`).
+    /// Trino unless the engine is StarRocks.
+    /// An error when the engine cannot be told: a guess would send Trino SQL to StarRocks.
+    async fn dialect(
+        &self,
+        _workspace: Uuid,
+        _database: Uuid,
+    ) -> Result<crate::data_diff::Dialect, String> {
+        Ok(crate::data_diff::Dialect::Trino)
+    }
+
     /// `DROP SCHEMA IF EXISTS "<catalog>"."<schema>" CASCADE` on the project's engine.
     async fn drop_schema(
         &self,
@@ -25,6 +36,23 @@ pub trait EngineSql: Send + Sync {
         schema: &str,
         run_as: &str,
     ) -> Result<(), String>;
+
+    /// [`select`](Self::select) that the engine itself stops after `limit` (the caller also
+    /// stops waiting then). Engines without a server-side cap ignore `limit`.
+    async fn select_within(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+        _limit: std::time::Duration,
+    ) -> Result<Selected, String> {
+        self.select(workspace, database, catalog, schema, run_as, sql, max_rows)
+            .await
+    }
 
     /// One read-only `SELECT` as the run-as account: columns, at most `max_rows` rows, and
     /// whether the engine had more.
@@ -77,6 +105,31 @@ pub async fn require_runnable_engine(
     engine_gate(kind.as_deref()).map_err(String::from)
 }
 
+/// Like [`require_runnable_engine`], for callers that go through [`crate::AdaptiveEngineSql`]:
+/// StarRocks has an executor too, so only an engine with neither is refused. The Trino executor
+/// still gates itself with [`require_runnable_engine`] before each statement.
+pub async fn require_supported_engine(
+    pool: &sqlx::PgPool,
+    workspace: Uuid,
+    database: Uuid,
+) -> Result<(), String> {
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT engine FROM query.databases WHERE workspace_id = $1 AND id = $2",
+    )
+    .bind(workspace)
+    .bind(database)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "the engine of a project could not be read");
+        "the engine of this project could not be read".to_string()
+    })?;
+    match kind.as_deref() {
+        Some("starrocks") => Ok(()),
+        k => engine_gate(k).map_err(String::from),
+    }
+}
+
 /// Result of [`EngineSql::select`].
 #[derive(Debug, Clone, Default)]
 pub struct Selected {
@@ -102,7 +155,7 @@ impl TrinoEngineSql {
     }
 }
 
-fn plain(s: &str) -> bool {
+pub(crate) fn plain(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.bytes()

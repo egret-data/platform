@@ -1295,15 +1295,19 @@ impl CiRunner {
                 return self.set_check(l, name, &o).await;
             }
         };
-        let dialect = match dd::Dialect::runnable(engine.as_deref().unwrap_or("")) {
+        if let Err(why) = dd::Dialect::runnable(engine.as_deref().unwrap_or("")) {
+            let o = Outcome::new("errored", why);
+            return self.set_check(l, name, &o).await;
+        }
+        // The check has its own clock, inside what is left of the run's.
+        let own = Instant::now() + Duration::from_secs(policy.timeout_s as u64);
+        let dialect = match sql.dialect(l.workspace_id, l.engine_database_id).await {
             Ok(d) => d,
-            Err(why) => {
-                let o = Outcome::new("errored", why);
+            Err(e) => {
+                let o = Outcome::new("errored", e);
                 return self.set_check(l, name, &o).await;
             }
         };
-        // The check has its own clock, inside what is left of the run's.
-        let own = Instant::now() + Duration::from_secs(policy.timeout_s as u64);
         let input = dd::Input {
             dialect,
             workspace: l.workspace_id,

@@ -155,6 +155,12 @@ async fn check_secret(st: &DbtState, ws: Uuid, id: Uuid) -> Result<(), Error> {
 }
 
 /// The engine must exist here, be Trino, and be able to enforce a personal schema.
+///
+/// This is the one gate that keeps StarRocks off: the adapter, the job pod profile and the CI,
+/// preview and data-diff SQL for StarRocks are in place, but no project can be bound to a
+/// StarRocks connection (here and in `update`) until the Studio session path and the
+/// project form support it. Switching it on is a change to this function and its test
+/// (`engine_must_be_a_ranger_trino_connection_of_this_workspace`).
 async fn check_engine(st: &DbtState, ws: Uuid, id: Uuid) -> DbtResult<EngineInfo> {
     let info = st.projects.engine_info(ws, id).await?.ok_or_else(|| {
         Error::InvalidInput("engine_database_id: no such connection in this workspace".into())

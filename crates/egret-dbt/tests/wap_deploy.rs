@@ -343,6 +343,43 @@ async fn the_happy_path_runs_every_phase_in_order_and_pins_after_publish() {
     assert_eq!(refs, 2);
 }
 
+/// A deployment opened while the project was on another engine is stopped before a grant is
+/// asked for or anything is written.
+#[tokio::test]
+async fn a_deployment_opened_before_the_engine_became_starrocks_stops_before_any_grant() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    sqlx::query(
+        "UPDATE query.databases SET engine = 'starrocks' \
+         WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    c.run(dep, None, false, false, &[]).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "granting");
+    assert_eq!(d["timeline"]["error"], "wap_unsupported_engine");
+    // The refusal comes before the first event: nothing says grants were asked for.
+    assert!(
+        !d["timeline"]["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "grants_requested"),
+        "{d}"
+    );
+    let log = c.log.all();
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("protect:") || l.starts_with("write:")),
+        "{log:?}"
+    );
+    assert_eq!(c.env_release(env).await, None);
+}
+
 #[tokio::test]
 async fn a_grant_that_never_takes_effect_fails_before_anything_is_written() {
     let c = setup().await;
@@ -865,4 +902,88 @@ async fn enabling_wap_fails_closed_when_the_engine_reports_no_attachments() {
     let (s, b) = c.enable(env).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
     assert_eq!(b["code"], "wap_catalog_mismatch");
+}
+
+/// StarRocks cannot rename a table into another database, so write-audit-publish is refused for
+/// it where it is switched on and where a deployment would use it, adopted or not.
+#[tokio::test]
+async fn wap_is_refused_on_a_starrocks_project_at_the_switch_and_at_the_deployment() {
+    let c = setup().await;
+    // An environment already switched on and adopted (on Trino), then the project's engine is
+    // StarRocks.
+    c.attach("analytics").await;
+    let (s, e) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "qa", "deployment_type": "staging",
+            "target_catalog": "analytics", "target_schema": "mart"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env = e["id"].as_str().unwrap().to_string();
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{adopted}', 'true') WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&env).unwrap())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, r) = c
+        .call("POST", "/releases", json!({"sha": "a".repeat(40)}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    sqlx::query(
+        "UPDATE query.databases SET engine = 'starrocks' \
+         WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let (s, d) = c
+        .call(
+            "POST",
+            &format!("/environments/{env}/deployments"),
+            json!({"release_id": r["id"], "kind": "promote", "confirm_adopt": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{d}");
+    assert_eq!(d["code"], "wap_unsupported_engine");
+    let (s, e2) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "dev2", "deployment_type": "staging",
+            "target_catalog": "analytics", "target_schema": "mart2"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e2}");
+    let (s, b) = c
+        .call(
+            "PUT",
+            &format!("/environments/{}/wap", e2["id"].as_str().unwrap()),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "wap_unsupported_engine");
+    // Off is never refused.
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
 }

@@ -31,6 +31,14 @@ def parse_engine(engine, need_token=True):
     if not isinstance(engine, dict):
         raise _bad("engine is required")
     out = {}
+    adapter = engine.get("adapter", "trino")
+    if adapter not in ("trino", "starrocks"):
+        raise _bad("engine.adapter must be trino or starrocks")
+    out["adapter"] = adapter
+    if adapter == "starrocks":
+        # The MySQL driver reads the JWT itself (decision D1): it is required, and there is no
+        # HTTP scheme. Nothing here ever lands in the profile, only in a private file.
+        need_token = True
     for key, rx in (("host", _HOST), ("user", _IDENT), ("catalog", _IDENT), ("schema", _IDENT)):
         v = engine.get(key)
         if not isinstance(v, str) or not rx.fullmatch(v):
@@ -41,6 +49,8 @@ def parse_engine(engine, need_token=True):
         raise _bad("engine.port is missing or invalid")
     out["port"] = port
     scheme = engine.get("http_scheme", "https")
+    if adapter == "starrocks":
+        scheme = "https"  # TLS to the FE is not optional
     if scheme not in ("http", "https"):
         raise _bad("engine.http_scheme must be http or https")
     out["http_scheme"] = scheme
@@ -96,6 +106,9 @@ class ProfileDir:
         self.path = tempfile.mkdtemp(prefix="p-", dir=root)
         os.chmod(self.path, 0o700)
         e = engine
+        if e.get("adapter") == "starrocks":
+            self._starrocks(e)
+            return
         cert = e["verify"]
         if e["tls_cert"] and e["http_scheme"] == "https":
             ca = os.path.join(self.path, "ca.pem")
@@ -125,6 +138,37 @@ class ProfileDir:
             json.dump(doc, f)
         # No token (a job pod: the proxy adds it): nothing secret reaches dbt's environment.
         self.env = {TOKEN_ENV: e["token"]} if e["token"] else {}
+
+    def _starrocks(self, e):
+        """dbt-starrocks 1.12.3 profile: the token is read from a 0600 file in this private
+        directory (outside the checkout, so no artifact or git command sees it); the profile holds
+        only its path. The directory is removed with the step."""
+        token_path = os.path.join(self.path, "engine_token")
+        fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(e["token"])
+        out = {
+            "type": "starrocks",
+            "host": e["host"],
+            "port": e["port"],
+            "username": e["user"],
+            "password": "",
+            "catalog": e["catalog"],
+            "schema": e["schema"],
+            "threads": self.threads,
+            "auth_plugin": "authentication_openid_connect_client",
+            "openid_token_file": token_path,
+            "ssl_verify_cert": bool(e["verify"]),
+        }
+        if e["tls_cert"]:
+            ca = os.path.join(self.path, "ca.pem")
+            with open(ca, "w") as f:
+                f.write(e["tls_cert"])
+            out["ssl_ca"] = ca
+        doc = {PROFILE_NAME: {"target": TARGET, "outputs": {TARGET: out}}}
+        with open(os.path.join(self.path, "profiles.yml"), "w") as f:
+            json.dump(doc, f)
+        self.env = {}
 
     def close(self):
         shutil.rmtree(self.path, ignore_errors=True)

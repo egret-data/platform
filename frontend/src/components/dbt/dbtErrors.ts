@@ -54,6 +54,7 @@ export type DbtErrorKind =
   | "grant_not_effective"
   | "wap_macro_conflict"
   | "wap_catalog_mismatch"
+  | "wap_unsupported_engine"
   | "release_data_gone"
   | "gate_not_satisfied"
   | "merge_head_changed"
@@ -145,6 +146,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "grant_not_effective":
     case "wap_macro_conflict":
     case "wap_catalog_mismatch":
+    case "wap_unsupported_engine":
     case "release_data_gone":
     case "gate_not_satisfied":
     case "merge_head_changed":
@@ -354,6 +356,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This project overrides generate_schema_name; safe publish can't be enabled.";
     case "wap_catalog_mismatch":
       return "The environment's catalog is not attached to the engine under that name. Safe publish needs the same catalog name on every engine.";
+    case "wap_unsupported_engine":
+      return "Write-audit-publish (safe publish) is not available on StarRocks projects: StarRocks cannot move a table into another schema.";
     case "release_data_gone":
       return "The data of this release was already removed (only the active release and the 2 before it are kept), so you can't roll back to it. Deploy it again instead.";
     case "wap_adoption_required":
