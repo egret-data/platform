@@ -212,12 +212,14 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
             })}
           </TableBody>
         </Table>
-        <p className="text-sm text-muted-foreground" data-testid="wap-explainer">
-          {WAP_EXPLAINER}
-        </p>
-        <p className="text-sm text-muted-foreground" data-testid="engine-runtime-explainer">
-          {ENGINE_RUNTIME_EXPLAINER}
-        </p>
+        <div className="mt-4 space-y-3">
+          <p className="text-sm text-muted-foreground" data-testid="wap-explainer">
+            {WAP_EXPLAINER}
+          </p>
+          <p className="text-sm text-muted-foreground" data-testid="engine-runtime-explainer">
+            {ENGINE_RUNTIME_EXPLAINER}
+          </p>
+        </div>
       </ListStates>
       {editing ? (
         <EnvironmentFormDialog

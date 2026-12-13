@@ -9,7 +9,7 @@ export const ENGINE_RUNTIME_LABEL = "Run scheduled pipelines on the Workflows en
 
 /** The plain-words explanation shown under the table. */
 export const ENGINE_RUNTIME_EXPLAINER =
-  "Run scheduled pipelines on the Workflows engine: off by default. When it is on, the schedule of a pipeline in that environment runs on the Workflows engine. Run now, backfills and asset runs keep running the way they did.";
+  "Run scheduled pipelines on the Workflows engine: off by default. When it is on, the schedule of a pipeline in that environment runs on the Workflows engine; a change takes effect within a few minutes. Run now, backfills and asset runs keep running the way they did.";
 
 /**
  * The Workflows engine switch of one environment. Everyone who sees the environments sees the state;
@@ -24,7 +24,7 @@ export function EngineRuntimeSwitch({ ws, projectId, env, canChange }: { ws: str
     try {
       await update.mutateAsync({ workspace: ws, id: projectId, env: env.id, data: { engine_runtime: next } });
       await qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) });
-      toast.success(next ? `Scheduled pipelines of ${env.name} now run on the Workflows engine` : `Scheduled pipelines of ${env.name} no longer run on the Workflows engine`);
+      toast.success(next ? `Saved. Scheduled pipelines of ${env.name} will run on the Workflows engine within a few minutes.` : `Saved. Scheduled pipelines of ${env.name} will stop running on the Workflows engine within a few minutes.`);
     } catch (err) {
       toast.error(dbtErrorMessage(err, "Could not change the Workflows engine setting."));
     }

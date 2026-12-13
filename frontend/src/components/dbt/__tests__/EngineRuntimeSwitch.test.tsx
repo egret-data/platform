@@ -97,7 +97,7 @@ describe("Workflows engine switch on the Environments tab", () => {
     await userEvent.click(sw);
     await waitFor(() => expect(patches()).toHaveLength(1), LONG);
     expect(patches()[0].body).toEqual({ engine_runtime: true });
-    expect(await screen.findByText(/now run on the Workflows engine/, undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText(/will run on the Workflows engine within a few minutes/, undefined, LONG)).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("switch", { name: LABEL })).toHaveAttribute("aria-checked", "true"), LONG);
   });
 
@@ -108,7 +108,7 @@ describe("Workflows engine switch on the Environments tab", () => {
     await userEvent.click(sw);
     await waitFor(() => expect(patches()).toHaveLength(1), LONG);
     expect(patches()[0].body).toEqual({ engine_runtime: false });
-    expect(await screen.findByText(/no longer run on the Workflows engine/, undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText(/will stop running on the Workflows engine within a few minutes/, undefined, LONG)).toBeTruthy();
   });
 
   it("a failed save toasts the server's reason and leaves the switch where it was", async () => {

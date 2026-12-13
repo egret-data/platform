@@ -122,7 +122,7 @@ test.describe("dbt safe publish on the mock API", () => {
     const sw = page.getByRole("switch", { name: /Run scheduled pipelines on the Workflows engine in prod/ });
     await expect(sw).toHaveAttribute("aria-checked", "false");
     await sw.click();
-    await expect(page.getByText(/now run on the Workflows engine/)).toBeVisible();
+    await expect(page.getByText(/will run on the Workflows engine within a few minutes/)).toBeVisible();
     await expect(sw).toHaveAttribute("aria-checked", "true");
     const patches = server.calls.filter((c) => c.method === "PATCH" && c.path.endsWith("/environments/env1"));
     expect(patches).toHaveLength(1);
