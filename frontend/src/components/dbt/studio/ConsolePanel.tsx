@@ -14,6 +14,7 @@ import { toProblems } from "../lintMarkers";
 import { modelNameFromPath } from "../modelRef";
 import { MAX_LIMIT, type StudioRuns } from "./useStudioRuns";
 import { LogViewer } from "./LogViewer";
+import { UpstreamNotBuilt } from "./UpstreamNotBuilt";
 import type { LintState } from "./useStudioLint";
 
 /** The graph is its own chunk: xyflow and dagre load when the Lineage tab opens. */
@@ -206,6 +207,8 @@ function ResultsTab({ runs }: { runs: StudioRuns }) {
           <p className="p-4 text-sm text-muted-foreground">
             Run Preview (Ctrl/Cmd-Enter) to see the rows this model returns. Select part of the SQL to preview just that.
           </p>
+        ) : r.status === "error" && r.kind === "upstream_not_built" && r.missing ? (
+          <UpstreamNotBuilt runs={runs} missing={r.missing} buildSelect={r.buildSelect ?? r.missing.map((m) => `+${m}`).join(" ")} />
         ) : (
           <ResultsGrid
             page={page}

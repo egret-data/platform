@@ -177,6 +177,40 @@ describe("dbt Studio", () => {
     expect(call?.body).not.toHaveProperty("path");
   });
 
+  describe("Build upstream", () => {
+    const previewStaging = async () => {
+      await openFile("models/staging/stg_orders.sql");
+      const box = (await editor("models/staging/stg_orders.sql")) as HTMLTextAreaElement;
+      await waitFor(() => expect(box.value).not.toBe(""), LONG);
+      await userEvent.click(screen.getByRole("button", { name: /Preview/ }));
+    };
+
+    it("explains the refusal, lists the missing models, builds them and previews again by itself", async () => {
+      renderStudio({ upstreamMissing: ["stg_orders", "raw_orders"] });
+      await previewStaging();
+      const panel = await screen.findByTestId("upstream-not-built", undefined, LONG);
+      expect(within(panel).getByText("stg_orders")).toBeTruthy();
+      expect(within(panel).getByText("raw_orders")).toBeTruthy();
+      expect(panel).toHaveTextContent("dbt build --select +stg_orders +raw_orders");
+      await userEvent.click(within(panel).getByRole("button", { name: "Build upstream" }));
+      expect(await screen.findByTestId("upstream-progress", undefined, LONG)).toHaveTextContent("Building 2 models");
+      expect(server.calls.find((c) => c.path.endsWith("/session/build-upstream"))?.body).toEqual({ models: ["stg_orders", "raw_orders"] });
+      expect(await screen.findByText("Customer 1", undefined, LONG)).toBeTruthy();
+      expect(screen.queryByTestId("upstream-not-built")).toBeNull();
+      expect(server.calls.filter((c) => c.path.endsWith("/session/preview"))).toHaveLength(2);
+    });
+
+    it("says in plain words that the build failed and lets the user try again", async () => {
+      renderStudio({ upstreamMissing: ["stg_orders"], upstreamBuildFails: true });
+      await previewStaging();
+      await userEvent.click(await screen.findByRole("button", { name: "Build upstream" }, LONG));
+      const alert = await screen.findByTestId("upstream-failed", undefined, LONG);
+      expect(alert).toHaveTextContent("The build failed: stopped: the engine token expired.");
+      expect(alert).toHaveTextContent("stopped: the engine token expired");
+      expect(screen.getByRole("button", { name: "Build upstream again" })).toBeEnabled();
+    });
+  });
+
   it("Preview and Compile send the editor's text as `sql` and no `path` (the server wants exactly one)", async () => {
     renderStudio();
     await openFile("models/staging/stg_orders.sql");
