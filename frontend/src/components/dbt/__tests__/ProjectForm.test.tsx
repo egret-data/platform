@@ -25,7 +25,7 @@ afterEach(() => {
 
 const meWith = (permissions: string[], platform_roles: string[] = []) => ({ user_id: "u1", email: "u1@example.com", platform_roles, permissions }) as unknown as Me;
 
-function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0], me: Me | null = null) {
+function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0], me: Me | null = null, path = `${PROJECT}/settings`) {
   server = new FakeDbtServer(opts);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -33,7 +33,7 @@ function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0], me
     <AuthContext.Provider value={{ me, isLoading: false }}>
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${PROJECT}/settings`]}>
+        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${path}`]}>
           <Routes>
             <Route
               path="/explore/:workspace/dbt/*"
@@ -235,5 +235,14 @@ describe("deleting a project", () => {
     const dialog = await open();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(server.projectDeleted).toBe(false);
+  });
+});
+
+describe("new project form", () => {
+  it("names what is missing beside the disabled Create button", async () => {
+    renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] }, null, "new");
+    const hint = await screen.findByTestId("project-missing", undefined, LONG);
+    expect(hint.textContent).toMatch(/^Fill in: .*Name/);
+    expect(screen.getByRole("button", { name: /^Create/ })).toBeDisabled();
   });
 });

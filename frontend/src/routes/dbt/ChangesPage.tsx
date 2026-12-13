@@ -103,7 +103,7 @@ export default function ChangesPage() {
             <Tabs value={status} onValueChange={(v) => set("status", v === "open" ? null : v)}>
               <TabsList variant="underline" aria-label="Status">
                 {CR_STATUSES.map((s) => (
-                  <TabsTrigger key={s} value={s} data-testid={`changes-tab-${s}`}>
+                  <TabsTrigger key={s} value={s} data-testid={`changes-tab-${s}`} aria-controls={undefined /* no TabsContent: the list below is the panel, a dangling id fails axe */}>
                     {CR_STATUS_LABEL[s]}
                     <span className="ml-1.5 text-xs tabular-nums text-muted-foreground" data-testid={`changes-count-${s}`}>
                       {{ open, merged, closed }[s].count}

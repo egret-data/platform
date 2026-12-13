@@ -112,6 +112,7 @@ export default function CatalogPage() {
   const filtered = !!(q || type || status || owner || layer);
   const owners = [...new Set(items.map((i) => i.owner).filter((o): o is string => !!o))].sort();
 
+  if (projectsError && isForbidden(projectsErr)) return <Forbidden reason={refusalReason(projectsErr, "You need the dbt:read permission to see the catalog.")} />;
   if (list.isError && isForbidden(list.error)) return <Forbidden reason={refusalReason(list.error, "You need the dbt:read permission to see the catalog.")} />;
   const notImplemented = dbtErrorKind(list.error) === "not_implemented";
 

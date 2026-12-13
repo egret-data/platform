@@ -105,7 +105,7 @@ export function buildResults(raw: unknown): { rows: ResultRow[]; seconds: number
       id: str(o.unique_id),
       status: str(o.status),
       seconds: typeof o.execution_time === "number" ? o.execution_time : null,
-      rows: typeof rowsAffected === "number" ? rowsAffected : null,
+      rows: typeof rowsAffected === "number" && rowsAffected >= 0 ? rowsAffected : null, // dbt reports -1 when the adapter does not know
       message: str(o.message),
     };
   });

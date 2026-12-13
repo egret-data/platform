@@ -133,6 +133,17 @@ describe("Change request page", () => {
     await waitFor(() => expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/12/ci-runs") === false && c.path.endsWith("/11/ci-runs"))).toBe(true));
   });
 
+  // F-05 (#1158): the gate bar has one "Re-run checks" button instead of a "Rerun CI" beside every failed check.
+  it("offers one Re-run checks on the gate bar for a failed check, and only with dbt:ci:run", async () => {
+    setup("changes/p1/11");
+    expect(await screen.findByTestId("gate-rerun", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Rerun CI" })).toBeNull();
+    cleanup();
+    setup("changes/p1/11", ["dbt:read", "dbt:cr:read"]);
+    await screen.findAllByText(/slim-build|Open the failed check/i, undefined, LONG);
+    expect(screen.queryByTestId("gate-rerun")).toBeNull();
+  });
+
   it("hides Re-run and Cancel without dbt:ci:run (guard: viewer_can.rerun_ci)", async () => {
     setup("changes/p1/11?tab=checks", ["dbt:read", "dbt:cr:read"]);
     await screen.findByTestId("ci-checks", undefined, LONG);

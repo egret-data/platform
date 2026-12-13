@@ -1,3 +1,4 @@
+import { errorText, isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 import { useEffect } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -76,6 +77,7 @@ export default function HealthPage() {
       { replace: true },
     );
 
+  if (projectsError && isForbidden(projectsErr)) return <Forbidden reason={refusalReason(projectsErr, "You need the dbt:read permission to see health.")} />;
   if (summary.isError && isForbidden(summary.error) && health.isError && isForbidden(health.error)) {
     return <Forbidden reason={refusalReason(health.error, "You need the dbt:read and dbt:run:read permissions to see health.")} />;
   }
@@ -120,7 +122,8 @@ export default function HealthPage() {
           summary={summary.data}
           isLoading={summary.isLoading}
           isError={summary.isError}
-          errorText={notImplemented(summary.error) ? "The health summary is not available on this server yet." : isForbidden(summary.error) ? "You need the dbt:run:read permission to see the summary." : summary.error instanceof ApiError && summary.error.code === "day_invalid" ? "That day is not valid." : "Could not load the health summary."}
+          onRetry={() => void summary.refetch()}
+          errorText={notImplemented(summary.error) ? "The health summary is not available on this server yet." : isForbidden(summary.error) ? "You need the dbt:run:read permission to see the summary." : summary.error instanceof ApiError && summary.error.code === "day_invalid" ? "That day is not valid." : isNetworkError(summary.error) ? NETWORK_ERROR_TEXT : "Could not load the health summary."}
         />
         {summary.data && summary.data.projects.length > 1 ? (
           <ul className="mt-3 flex flex-wrap gap-2" aria-label="Projects" data-testid="project-health">
@@ -148,7 +151,7 @@ export default function HealthPage() {
       ) : projectsError || !project ? (
         projectsError ? (
           <Alert variant="destructive">
-            <AlertDescription>{(projectsErr as unknown as Error | null)?.message || "Could not load projects."}</AlertDescription>
+            <AlertDescription>{errorText(projectsErr, "Could not load projects.")}</AlertDescription>
           </Alert>
         ) : (
           <EmptyState icon={HeartPulse} variant="dashed" title="No dbt project yet" description="Health shows what runs in a project's environments." action={<Button asChild><Link to={`/explore/${ws}/dbt/new`}>Create a project</Link></Button>} />
@@ -157,7 +160,7 @@ export default function HealthPage() {
         <Alert variant="destructive" data-testid="health-error">
           <AlertDescription className="flex items-center justify-between gap-3">
             <span>
-              {isForbidden(health.error) ? "You need the dbt:read and dbt:run:read permissions to see this project's health." : notImplemented(health.error) ? "Health is not available on this server yet." : (health.error as unknown as Error).message || "Could not load health."}
+              {isForbidden(health.error) ? "You need the dbt:read and dbt:run:read permissions to see this project's health." : notImplemented(health.error) ? "Health is not available on this server yet." : errorText(health.error, "Could not load health.")}
             </span>
             <Button size="sm" variant="outline" onClick={() => void health.refetch()}>
               Retry

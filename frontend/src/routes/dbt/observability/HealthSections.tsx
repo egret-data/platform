@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { errorText } from "@/lib/errorText";
 import { Link } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -134,7 +135,11 @@ export function FailuresRegion({ ws, projectId, envId, day, health }: { ws: stri
     return (
       <p className="flex items-center gap-2 text-sm" data-testid="nothing-failed">
         <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
-        {t.runs === 0 ? "No runs on this day." : `Nothing failed (${t.runs} runs, ${t.tests_passed} tests passed).`}
+        {t.runs === 0
+          ? "No runs on this day."
+          : t.failed_runs > 0
+            ? `${t.failed_runs} of ${t.runs} runs failed, but no model or test failure was recorded for them. Open Runs to see why.`
+            : `Nothing failed (${t.runs} runs, ${t.tests_passed} tests passed).`}
       </p>
     );
   }
@@ -162,7 +167,7 @@ export function FailuresRegion({ ws, projectId, envId, day, health }: { ws: stri
       {all && q.isLoading ? <Skeleton className="mt-2 h-8 w-full" /> : null}
       {all && q.isError ? (
         <Alert variant="destructive" className="mt-2">
-          <AlertDescription>{(q.error as Error).message}</AlertDescription>
+          <AlertDescription>{errorText(q.error, "Could not load the failures.")}</AlertDescription>
         </Alert>
       ) : null}
       <div className="mt-3 flex items-center gap-3 text-sm text-muted-foreground">
@@ -192,7 +197,7 @@ function checkNowError(e: unknown): string {
   if (e instanceof ApiError && e.code === "freshness_check_running") return "A freshness check is already running here.";
   if (e instanceof ApiError && e.code === "freshness_not_configured") return "This source has no freshness rule, so there is nothing to check.";
   if (e instanceof ApiError && e.status === 501) return "Check now is not available on this server yet.";
-  return (e as Error).message;
+  return errorText(e, "Could not start the check.");
 }
 
 function CheckNow({ ws, projectId, envId, f }: { ws: string; projectId: string; envId: string; f: DbtFreshnessDto }) {

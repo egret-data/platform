@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { vi } from "vitest";
 import { ApiError } from "@/api/client";
 import { ListStates } from "@/components/explore/ListStates";
 
@@ -79,5 +80,16 @@ describe("ListStates plain-word errors", () => {
     expect(screen.getByText(/don’t have permission/)).toBeInTheDocument();
     rerender(<ListStates {...props} error={new ApiError(500, "")}>x</ListStates>);
     expect(screen.getByText(/server had a problem/)).toBeInTheDocument();
+  });
+
+  it("offers Retry on an error when onRetry is given", () => {
+    const onRetry = vi.fn();
+    render(
+      <ListStates isLoading={false} isError error={new Error("boom")} errorText="x" hasData={false} skeletonCols={5} empty={empty} onRetry={onRetry}>
+        <p>rows</p>
+      </ListStates>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

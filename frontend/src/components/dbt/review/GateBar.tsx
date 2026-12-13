@@ -29,7 +29,8 @@ function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId }: {
 }) {
   const { kind, label } = fix.action;
   if (kind === "none") return null;
-  // One "Re-run checks" button for the whole bar, not one per unmet rule (F-05): see GateBar.
+  // One "Re-run checks" button for the whole bar, not one per unmet rule (F-05): see GateBar. A failed
+  // check (open_check) also gets it there, since its fix text says "push a fix, or rerun CI" (S3 audit).
   if (kind === "rerun_ci") return null;
   if (kind === "open_check") return <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>;
   if (kind === "request_review" || kind === "approve") return <Button size="sm" variant="outline" onClick={() => onTab("reviews")}>{label}</Button>;
@@ -113,7 +114,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
   const openReqs = settled ? [] : gate.requirements.filter((r) => r.status !== "met");
   const metReqs = settled ? gate.requirements : gate.requirements.filter((r) => r.status === "met");
   // Every unmet rule that is fixed by running CI again shares this one button.
-  const needsRerun = !settled && cr.viewer_can.rerun_ci && openReqs.some((r) => r.fix?.action.kind === "rerun_ci");
+  const needsRerun = !settled && cr.viewer_can.rerun_ci && openReqs.some((r) => r.fix?.action.kind === "rerun_ci" || r.fix?.action.kind === "open_check");
   const renderReq = (r: DbtGateRequirement) => (
     <GateRequirementRow
       key={r.id}

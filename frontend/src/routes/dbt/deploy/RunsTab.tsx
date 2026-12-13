@@ -26,7 +26,7 @@ import {
   triggerText,
   shortSha,
 } from "@/routes/dbt/deploy/runStatus";
-import { RUNNING_HEAD, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
+import { RUNNING_HEAD, RUNNING_HEAD_HINT, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const ALL = "all";
 const PAGE = 25;
@@ -190,6 +190,7 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
                     ) : (
                       <span className="inline-flex items-center gap-1" title="The environment had no release pinned, so this run used the branch head.">
                         <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
+                                <span className="text-xs font-normal text-muted-foreground">{RUNNING_HEAD_HINT}</span>
                         {r.git_sha ? <span className="font-mono text-xs"> {shortSha(r.git_sha)}</span> : null}
                       </span>
                     )}

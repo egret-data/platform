@@ -147,7 +147,7 @@ export function BackfillWizard(p: Props) {
               <div className="space-y-1">
                 <Label htmlFor="bf-par">Max parallel</Label>
                 <Input id="bf-par" inputMode="numeric" value={parallel} onChange={(e) => edit(setParallel)(e.target.value)} aria-invalid={!!parProblem} />
-                {parProblem ? <p className="text-xs text-destructive" role="alert">{parProblem}</p> : <p className="text-xs text-muted-foreground">The pool lets this many days run at once.</p>}
+                {parProblem ? <p className="text-xs text-destructive" role="alert">{parProblem}</p> : <p className="text-xs text-muted-foreground">How many days of this backfill run at the same time (max_parallel).</p>}
               </div>
               <div className="flex items-end gap-2 pb-2">
                 <Checkbox id="bf-full" checked={full} onCheckedChange={(v) => edit(setFull)(v === true)} />

@@ -19,7 +19,7 @@ export default function ProjectsList() {
   const ws = useParams().workspace!;
   const can = useWorkspacePermission();
   const canManage = can("dbt:manage");
-  const { data: envelope, isLoading, isError, error } = useDbtListProjects(ws, { query: { retry: false } });
+  const { data: envelope, isLoading, isError, error, refetch } = useDbtListProjects(ws, { query: { retry: false } });
   const projects = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
 
   if (isError && isForbidden(error)) {
@@ -45,6 +45,7 @@ export default function ProjectsList() {
         isError={isError}
         error={dbtErrorKind(error) === "not_implemented" ? new Error("The dbt service is not available yet on this server.") : error}
         errorText="Could not load dbt projects."
+        onRetry={() => void refetch()}
         hasData={projects.length > 0}
         skeletonCols={5}
         empty={
