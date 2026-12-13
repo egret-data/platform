@@ -58,7 +58,7 @@ fn tls_launcher(port: u16) -> FakeLauncher {
 }
 
 #[tokio::test]
-async fn a_pod_signed_by_another_ca_is_a_503_session_tls_failed_and_fails_the_session() {
+async fn a_pod_signed_by_another_ca_fails_the_session_at_ready() {
     let (mine, theirs) = (
         Arc::new(DbtCa::generate(chrono::Duration::hours(72)).unwrap()),
         DbtCa::generate(chrono::Duration::hours(72)).unwrap(),
@@ -67,6 +67,71 @@ async fn a_pod_signed_by_another_ca_is_a_503_session_tls_failed_and_fails_the_se
     let r = rig_with(tls_launcher(port), false, "ranger").await;
     r.fx.studio.as_ref().unwrap().set_ca(mine);
     r.start(&r.dev).await;
+    // The clone at ready (#1172) is the first call into the pod, so the TLS failure now fails
+    // the session by itself shortly after it became ready, with no user call needed.
+    let mut sess = r.settle(&r.dev).await;
+    for _ in 0..200 {
+        if sess["state"] != "ready" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        sess = r.get(&r.dev).await.1;
+    }
+    assert_eq!(sess["state"], "failed", "{sess}");
+
+    // The session is over by now, so a user call finds no session to proxy to: 409. The 503
+    // `session_tls_failed` is for a user call that is the first into the pod (next test).
+    let path = format!("/projects/{}/session/files", r.project);
+    let (s, b) = r.fx.send_json("GET", &path, Some(&r.dev), false, "").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "session_not_ready");
+    for msg in [&b["error"], &sess["error"]] {
+        let msg = msg.as_str().unwrap_or_default().to_lowercase();
+        for leak in [
+            "certificate",
+            "unknownissuer",
+            "x509",
+            "rustls",
+            "127.0.0.1",
+        ] {
+            assert!(!msg.contains(leak), "{msg}");
+        }
+    }
+
+    let (_, sess) = r.get(&r.dev).await;
+    assert_eq!(sess["state"], "failed", "{sess}");
+    assert!(
+        sess["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("session_tls_failed:"),
+        "{sess}"
+    );
+    assert!(
+        !r.launcher.stops.lock().unwrap().is_empty(),
+        "the pod is stopped"
+    );
+}
+
+/// A user request that is the first call into a pod signed by another CA gets 503
+/// `session_tls_failed`, the session fails, and nothing about the certificates is said. The
+/// session is started on the manager, not through the API, so the clone at ready (#1172) does
+/// not run and the user request is the first call.
+#[tokio::test]
+async fn a_first_user_call_into_a_pod_signed_by_another_ca_is_a_503_session_tls_failed() {
+    let (mine, theirs) = (
+        Arc::new(DbtCa::generate(chrono::Duration::hours(72)).unwrap()),
+        DbtCa::generate(chrono::Duration::hours(72)).unwrap(),
+    );
+    let port = foreign_pod(&theirs).await;
+    let r = rig_with(tls_launcher(port), false, "ranger").await;
+    let mgr = r.fx.studio.as_ref().unwrap();
+    mgr.set_ca(mine);
+    let project = r.fx.state.projects.get(r.fx.ws.0, r.project).await.unwrap();
+    mgr.start(r.fx.ws.0, &project, r.dev.id, &r.dev.email)
+        .await
+        .unwrap();
+    // `GET` of the session never calls into the pod before the first proxied call.
     assert_eq!(r.settle(&r.dev).await["state"], "ready");
 
     let path = format!("/projects/{}/session/files", r.project);

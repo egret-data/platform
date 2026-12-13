@@ -632,7 +632,7 @@ async fn stop_session(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/session/files",
     summary = "List dbt project files",
-    description = "Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `default_branch_not_found`.",
+    description = "Flat listing with git status flags; the client builds the tree. The repository is cloned when the session becomes ready, so a missing subdirectory or branch fails the session at Start (`error` names them); a call that still reaches the first clone reports `subdirectory_not_found` and `default_branch_not_found`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -646,7 +646,7 @@ async fn stop_session(
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
-        (status = 422, description = "`subdirectory_not_found` or `default_branch_not_found`: the project subdirectory or default branch is not in the repository (the session is then `failed`; fix the project and start again). Reported by the first call after a start, which clones the repository", body = ErrorBody),
+        (status = 422, description = "`subdirectory_not_found` or `default_branch_not_found`: the project subdirectory or default branch is not in the repository (the session is then `failed`; fix the project and start again). The session fails at Start when it becomes ready; a call that reaches the first clone first reports it too", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)", body = ErrorBody),
     ),

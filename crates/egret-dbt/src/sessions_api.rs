@@ -59,6 +59,12 @@ pub async fn start(
     let s = mgr.start(ws, &p, user, &ctx.principal.email).await?;
     if before.map(|b| b.id) != Some(s.id) {
         audit(st, ctx, "dbt_session:start", &s, "user");
+        // Clone as soon as it is ready: a missing subdirectory or branch fails the Start (#1172).
+        tokio::spawn(crate::proxy::init_when_ready(
+            st.clone(),
+            ctx.clone(),
+            project,
+        ));
     }
     Ok(s)
 }

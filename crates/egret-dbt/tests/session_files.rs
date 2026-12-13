@@ -121,6 +121,53 @@ async fn ready_rig() -> (Rig, Pod) {
     (r, pod)
 }
 
+/// A rig whose pod answers `POST /init` with `init` from the first call, with the session started.
+/// The clone happens when the session becomes ready (#1172), so the answer has to be there first.
+async fn started_with_init(init: Option<(u16, Value)>) -> (Rig, Pod) {
+    let (pod, url) = spawn_pod().await;
+    if let Some((status, body)) = init {
+        pod.reply("POST /init", status, body);
+    }
+    let launcher = FakeLauncher::default();
+    *launcher.endpoint.lock().unwrap() = Some(url);
+    let r = rig_with(launcher, false, "ranger").await;
+    r.start(&r.dev).await;
+    (r, pod)
+}
+
+/// Polls the session until `done` accepts it; panics with the last answer.
+async fn wait_session(r: &Rig, done: impl Fn(&Value) -> bool) -> Value {
+    let mut now = json!(null);
+    for _ in 0..400 {
+        now = r.get(&r.dev).await.1;
+        if done(&now) {
+            return now;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the session never reached the expected state: {now}");
+}
+
+/// Waits for the clone (`/grants` and `/init`) the ready session makes on its own (#1172), then for the summary poll
+/// that follows it (`/git/status`), and forgets them all, so a test about what ELSE reaches the pod starts from an
+/// empty record and nothing of the session's own is still in flight.
+async fn forget_the_clone(r: &Rig, pod: &Pod) {
+    for _ in 0..400 {
+        if !pod.calls("/init").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    for _ in 0..200 {
+        r.call(&r.dev, "GET", "", "").await;
+        if !pod.calls("/git/status").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    pod.seen.lock().unwrap().clear();
+}
+
 impl Rig {
     async fn call(&self, who: &User, m: &str, rest: &str, body: &str) -> (StatusCode, Value) {
         let path = format!("/projects/{}/session{rest}", self.project);
@@ -149,9 +196,10 @@ async fn files_need_a_session_that_is_ready() {
         (s, b["code"].as_str()),
         (StatusCode::CONFLICT, Some("session_not_ready"))
     );
+    let seen = pod.seen.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
     gate.notify_one();
     r.settle(&r.dev).await;
-    assert!(pod.seen.lock().unwrap().is_empty());
     // Ready: served. Stopped: 409 again.
     pod.reply("GET /fs/list", 200, json!({"path":"","entries":[]}));
     let (s, _) = r.call(&r.dev, "GET", "/files", "").await;
@@ -228,6 +276,7 @@ async fn the_working_copy_is_cloned_once_and_calls_carry_the_bearer_and_context(
 #[tokio::test]
 async fn another_users_session_is_never_reached() {
     let (r, pod) = ready_rig().await;
+    forget_the_clone(&r, &pod).await;
     let other = r.fx.member("ws_editor").await;
     for (m, rest) in [
         ("GET", "/files"),
@@ -243,15 +292,17 @@ async fn another_users_session_is_never_reached() {
             .await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{m} {rest}");
     }
+    let seen = pod.seen.lock().unwrap().clone();
     assert!(
-        pod.seen.lock().unwrap().is_empty(),
-        "no request reached the owner's pod"
+        seen.is_empty(),
+        "a request reached the owner's pod: {seen:?}"
     );
 }
 
 #[tokio::test]
 async fn a_viewer_cannot_use_session_routes() {
     let (r, pod) = ready_rig().await;
+    forget_the_clone(&r, &pod).await;
     let viewer = r.fx.member("ws_viewer").await;
     for (m, rest) in [
         ("GET", "/files"),
@@ -261,7 +312,8 @@ async fn a_viewer_cannot_use_session_routes() {
         let (s, _) = r.call(&viewer, m, rest, "{}").await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{m} {rest}");
     }
-    assert!(pod.seen.lock().unwrap().is_empty());
+    let seen = pod.seen.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
 }
 
 #[tokio::test]
@@ -360,7 +412,9 @@ async fn pod_errors_become_the_documented_api_errors() {
 
 #[tokio::test]
 async fn a_dead_pod_fails_the_session_and_answers_not_ready_without_the_endpoint() {
-    let r = rig().await; // the fake launcher points at a closed port
+    let launcher = FakeLauncher::default();
+    *launcher.endpoint.lock().unwrap() = Some("http://127.0.0.1:9".into()); // a closed port
+    let r = rig_with(launcher, false, "ranger").await;
     r.start(&r.dev).await;
     r.settle(&r.dev).await;
     let (s, b) = r.call(&r.dev, "GET", "/git/status", "").await;
@@ -623,28 +677,13 @@ async fn git_secrets_list_names_and_ids_only() {
 
 #[tokio::test]
 async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code() {
-    for (status, code, http) in [
-        (
+    for code in ["subdirectory_not_found", "default_branch_not_found"] {
+        let (r, _pod) = started_with_init(Some((
             422,
-            "subdirectory_not_found",
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            422,
-            "default_branch_not_found",
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-    ] {
-        let (r, pod) = ready_rig().await;
-        pod.reply(
-            "POST /init",
-            status,
-            json!({"error": "the project subdirectory is not in the repository", "code": code}),
-        );
-        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
-        assert_eq!((s, b["code"].as_str()), (http, Some(code)), "{b}");
-        let (_, now) = r.get(&r.dev).await;
-        assert_eq!(now["state"], "failed", "{now}");
+            json!({"error": "the project cannot be opened", "code": code}),
+        )))
+        .await;
+        let now = wait_session(&r, |v| v["state"] == "failed").await;
         assert!(
             now["error"].as_str().unwrap_or("").starts_with(code),
             "the session says why: {now}"
@@ -662,6 +701,30 @@ async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code
             (StatusCode::CONFLICT, Some("session_not_ready"))
         );
     }
+}
+
+/// #1172: the clone happens when the session becomes ready, so a missing subdirectory fails the
+/// Start and names the subdirectory and the branch; no file call is needed to find out.
+#[tokio::test]
+async fn a_missing_subdirectory_fails_at_start_and_names_it_with_the_branch() {
+    let (r, pod) = started_with_init(Some((
+        422,
+        json!({"error": "no such directory", "code": "subdirectory_not_found"}),
+    )))
+    .await;
+    let now = wait_session(&r, |v| v["state"] == "failed").await;
+    let err = now["error"].as_str().unwrap_or("");
+    assert!(err.starts_with("subdirectory_not_found"), "{now}");
+    let init = &pod.calls("/init")[0];
+    let (sub, branch) = (
+        init.body["subdirectory"].as_str().unwrap(),
+        init.body["branch"].as_str().unwrap(),
+    );
+    assert!(
+        err.contains(&format!("'{sub}'")) && err.contains(&format!("'{branch}'")),
+        "the error names the subdirectory and the branch: {now}"
+    );
+    assert_eq!(pod.calls("/init").len(), 1, "no file call was needed");
 }
 
 #[tokio::test]
@@ -724,26 +787,11 @@ async fn a_failed_clone_fails_the_session_with_a_redacted_reason() {
         ("fatal: something else entirely", "git clone failed"),
     ];
     for (raw, told) in cases {
-        let (r, pod) = ready_rig().await;
-        pod.reply(
-            "POST /init",
-            422,
-            json!({"error": raw, "code": "git_failed"}),
-        );
-        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
-        assert_eq!(
-            (s, b["code"].as_str(), b["error"].as_str()),
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some("git_clone_failed"),
-                Some(told)
-            ),
-            "{raw}: {b}"
-        );
-        let (_, now) = r.get(&r.dev).await;
-        assert_eq!(now["state"], "failed", "{raw}: {now}");
+        let (r, _pod) =
+            started_with_init(Some((422, json!({"error": raw, "code": "git_failed"})))).await;
+        let now = wait_session(&r, |v| v["state"] == "failed").await;
         assert_eq!(now["error"], format!("git_clone_failed: {told}"), "{now}");
-        let all = format!("{b}{now}");
+        let all = format!("{now}");
         for leak in [
             "Username",
             "ghp_SECRET",
@@ -758,15 +806,15 @@ async fn a_failed_clone_fails_the_session_with_a_redacted_reason() {
 
 #[tokio::test]
 async fn a_pending_default_branch_leaves_the_session_ready_and_shows_the_warning() {
-    let (r, pod) = ready_rig().await;
     let warning = "default_branch_pending: the default branch is now main but the working copy \
                    is on feat and a.sql would be lost or overwritten; commit or discard them, \
                    then restart the session";
-    pod.reply(
-        "POST /init",
+    let (r, pod) = started_with_init(Some((
         200,
         json!({"cloned": false, "dbt_version": "1.9.0", "warning": warning}),
-    );
+    )))
+    .await;
+    wait_session(&r, |v| v["state"] == "ready" && v["warning"] == warning).await;
     pod.reply("GET /git/status", 200, status_body());
     pod.reply("GET /fs/list", 200, json!({"path":"","entries":[]}));
     let (s, b) = r.call(&r.dev, "GET", "/files", "").await;

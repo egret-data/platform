@@ -50865,7 +50865,7 @@
           "dbt"
         ],
         "summary": "List dbt project files",
-        "description": "Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `default_branch_not_found`.",
+        "description": "Flat listing with git status flags; the client builds the tree. The repository is cloned when the session becomes ready, so a missing subdirectory or branch fails the session at Start (`error` names them); a call that still reaches the first clone reports `subdirectory_not_found` and `default_branch_not_found`.",
         "operationId": "list_files",
         "parameters": [
           {
@@ -50966,7 +50966,7 @@
             }
           },
           "422": {
-            "description": "`subdirectory_not_found` or `default_branch_not_found`: the project subdirectory or default branch is not in the repository (the session is then `failed`; fix the project and start again). Reported by the first call after a start, which clones the repository",
+            "description": "`subdirectory_not_found` or `default_branch_not_found`: the project subdirectory or default branch is not in the repository (the session is then `failed`; fix the project and start again). The session fails at Start when it becomes ready; a call that reaches the first clone first reports it too",
             "content": {
               "application/json": {
                 "schema": {
