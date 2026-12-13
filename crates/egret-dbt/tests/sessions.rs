@@ -44,17 +44,22 @@ async fn start_is_audited_once() {
     let r = rig().await;
     r.start(&r.dev).await;
     r.start(&r.dev).await;
-    r.settle(&r.dev).await;
-    let starts = r
-        .fx
-        .drain_audit()
-        .await
-        .into_iter()
-        .filter(|e| {
-            matches!(e, egret_audit::AuditEvent::Mutation { action, .. } if action == "dbt_session:start")
+    let ready = r.settle(&r.dev).await;
+    let ev = r.fx.drain_audit().await;
+    let starts: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation { action, detail, .. }
+                if action == "dbt_session:start" =>
+            {
+                Some(detail)
+            }
+            _ => None,
         })
-        .count();
-    assert_eq!(starts, 1);
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0]["reason"], "user");
+    assert_eq!(starts[0]["session_id"], ready["id"]);
 }
 
 #[tokio::test]
