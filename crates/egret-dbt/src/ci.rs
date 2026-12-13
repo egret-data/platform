@@ -1333,13 +1333,51 @@ const FAILURE_HEADS: [&str; 5] = [
 /// why, read from dbt's own log (`Database Error in model x (models/x.sql)` and the line after
 /// it). The step's own text (`dbt exited with status 1`) is only what is left when the log names
 /// nothing, and is then followed by the first error line of the log, if there is one.
+/// One log line as plain text: colour codes (with or without their ESC byte, which a log store
+/// may have dropped) and the leading `HH:MM:SS` of dbt's log format are not part of the message.
+fn clean_log_line(l: &str) -> String {
+    let b: Vec<char> = l.chars().collect();
+    let mut out = String::with_capacity(l.len());
+    let mut i = 0;
+    while i < b.len() {
+        let esc = b[i] == '\u{1b}';
+        let at = if esc { i + 1 } else { i };
+        if at < b.len() && b[at] == '[' {
+            let mut j = at + 1;
+            while j < b.len() && (b[j].is_ascii_digit() || b[j] == ';') {
+                j += 1;
+            }
+            if j < b.len() && b[j] == 'm' && (esc || j > at + 1) {
+                i = j + 1;
+                continue;
+            }
+        }
+        if !esc {
+            out.push(b[i]);
+        }
+        i += 1;
+    }
+    let t = out.trim();
+    match t.split_once(char::is_whitespace) {
+        Some((ts, rest)) if is_clock(ts) => rest.trim().to_string(),
+        None if is_clock(t) => String::new(),
+        _ => t.to_string(),
+    }
+}
+
+fn is_clock(t: &str) -> bool {
+    t.len() == 8 && t.matches(':').count() == 2 && t.chars().all(|c| c.is_ascii_digit() || c == ':')
+}
+
 fn failure_summary(step_text: &str, log: &str, fallback: &str) -> String {
     let first = step_text
         .lines()
         .next()
         .filter(|l| !l.is_empty())
         .unwrap_or(fallback);
-    let lines: Vec<&str> = log.lines().collect();
+    let lines: Vec<String> = log.lines().map(clean_log_line).collect();
+    let first = clean_log_line(first);
+    let first = first.as_str();
     let clip = |t: String| -> String {
         let mut out: String = t.chars().take(300).collect();
         if out.len() < t.len() {
@@ -1347,18 +1385,7 @@ fn failure_summary(step_text: &str, log: &str, fallback: &str) -> String {
         }
         out
     };
-    // `10:42:07  Database Error in model x (…)`: the time of day is not part of it.
-    let body = |l: &str| -> String {
-        let l = l.trim();
-        match l.split_once(char::is_whitespace) {
-            Some((t, rest)) if t.len() == 8 && t.matches(':').count() == 2 => {
-                rest.trim().to_string()
-            }
-            _ => l.to_string(),
-        }
-    };
-    for (i, raw) in lines.iter().enumerate() {
-        let l = body(raw);
+    for (i, l) in lines.iter().enumerate() {
         let Some(head) = FAILURE_HEADS.iter().find(|h| l.starts_with(**h)) else {
             continue;
         };
@@ -1378,7 +1405,6 @@ fn failure_summary(step_text: &str, log: &str, fallback: &str) -> String {
     // first line that says what went wrong.
     match lines
         .iter()
-        .map(|l| body(l))
         .find(|l| l.contains("Error") && !l.starts_with("Done."))
     {
         Some(l) => clip(format!("{first}: {l}")),
@@ -1445,6 +1471,32 @@ mod failure_summary_tests {
             failure_summary("dbt exited with status 1", log, "dbt failed"),
             "Database Error in model stg_orders (models/stg_orders.sql): Schema 'ci_ab_0' does not exist"
         );
+    }
+
+    /// dbt 1.10 with colours on: ESC `[0m` before every time of day, the failing node in red, the
+    /// reason on the next line (also stamped), and a stamped empty line before it.
+    #[test]
+    fn a_coloured_dbt_log_gives_the_node_and_the_reason_without_codes_or_times() {
+        let log = "\u{1b}[0m09:12:01  Running with dbt=1.10.23\n\
+            \u{1b}[0m09:12:03  \u{1b}[31mCompleted with 1 error, 0 partial successes, and 0 warnings:\u{1b}[0m\n\
+            \u{1b}[0m09:12:03  \n\
+            \u{1b}[0m09:12:03  \u{1b}[31mDatabase Error in model stg_orders (models/staging/stg_orders.sql)\u{1b}[0m\n\
+            \u{1b}[0m09:12:03    Catalog Error: Table with name raw_orders does not exist!\n\
+            \u{1b}[0m09:12:03    Did you mean \"raw_order\"?\n";
+        let want = "Database Error in model stg_orders (models/staging/stg_orders.sql): Catalog Error: Table with name raw_orders does not exist!";
+        assert_eq!(failure_summary("dbt exited with status 1", log, "x"), want);
+        // A log store that dropped the ESC bytes leaves the same text behind.
+        let bare = log.replace('\u{1b}', "");
+        assert_eq!(
+            failure_summary("dbt exited with status 1", &bare, "x"),
+            want
+        );
+        // The same lines with an empty stamped line between the node and the reason.
+        let gap = log.replace(
+            "stg_orders.sql)\u{1b}[0m\n",
+            "stg_orders.sql)\u{1b}[0m\n\u{1b}[0m09:12:03  \n",
+        );
+        assert_eq!(failure_summary("dbt exited with status 1", &gap, "x"), want);
     }
 
     #[test]
