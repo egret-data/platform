@@ -193,7 +193,7 @@ export default function HealthPage() {
             <FreshnessRegion ws={ws} projectId={project.id} envId={env?.id} health={h} canCheck={can("dbt:job:run")} />
           </Region>
           <Region id="partitions" title="Partitions and runs" hint="Last 7 days." open={!section || section === "partitions"}>
-            <PartitionsRegion rows={h.partitions} />
+            <PartitionsRegion ws={ws} projectId={project.id} rows={h.partitions} />
           </Region>
           <Region id="slowest" title="Slowest models" hint="Build time today against the 14-day median." open={!section || section === "slowest"}>
             <SlowestRegion rows={h.slowest} />

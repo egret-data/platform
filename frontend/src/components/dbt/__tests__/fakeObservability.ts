@@ -86,7 +86,7 @@ const projectHealth = (s: FakeDbtServer, env: Rec): Rec => {
     failures_total: failures.length,
     freshness: o.freshness.slice(0, 20),
     freshness_total: o.freshness.length,
-    partitions: env.release_id && !o.noRuns ? [{ pipeline: "daily_sales", cells: cells(["ready", "ready", "ready", "failed", "ready", "missing", "running"]) }, { pipeline: "hourly_events", cells: cells(["ready", "ready", "ready", "ready", "ready", "ready", "queued"]) }] : [],
+    partitions: env.release_id && !o.noRuns ? [{ pipeline: "daily_sales", cells: cells(["ready", "ready", "ready", "failed", "ready", "missing", "running"]) }, { pipeline: "hourly_events", cells: cells(["ready", "ready", "ready", "ready", "ready", "ready", "queued"]) }, { pipeline: "nightly_load", cells: [], last_run_failed: { run_id: "run-nl-1", status: "error", finished_at: "2026-12-10T07:00:00Z", error_short: "Connection refused by warehouse" } }] : [],
     slowest: o.noRuns
       ? []
       : [

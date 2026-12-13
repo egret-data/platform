@@ -46,6 +46,17 @@ test.describe("dbt Health on the mock API", () => {
     }
   }
 
+  test("a pipeline whose latest run failed says why in Partitions, with a link to the run", async ({ page }) => {
+    await mockApi(page, fresh());
+    await go(page, "health");
+    const msg = page.getByTestId("region-partitions").getByTestId("last-run-failed");
+    await expect(msg).toContainText("Latest run failed");
+    await expect(msg).toContainText("Connection refused by warehouse");
+    await expect(msg.getByRole("link", { name: "Open the run" })).toHaveAttribute("href", /\/runs\/[^/]+\/run-nl-1$/);
+    await page.getByTestId("region-partitions").scrollIntoViewIfNeeded();
+    await page.getByTestId("region-partitions").screenshot({ path: `${SHOTS}/health-partitions-failed.png` });
+  });
+
   test("Check now turns a late source fresh", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, "health");
