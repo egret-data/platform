@@ -456,3 +456,78 @@ async fn backfills_and_ci_runs_are_rows_and_ci_needs_its_own_permission() {
         .iter()
         .any(|s| s["source"] == "ci" && s["status"] == "forbidden"));
 }
+
+#[tokio::test]
+async fn qa_another_workspace_sees_none_of_these_runs() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use egret_auth::users::UserRepo;
+    use egret_workspace::members::MemberRepo;
+    use egret_workspace::workspaces::WorkspaceRepo;
+    use tower::ServiceExt;
+    let e = Env::new().await;
+    let pool = &e.fx.db.pool;
+    let job = e.job().await;
+    let r1 = e.run(&job, "build").await;
+    let b: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.backfills (project_id, environment_id, pipeline, release_id, status, \
+           from_day, to_day, mode, max_parallel, created_by, started_at) \
+         VALUES ($1,$2,'daily',$3,'active','2026-12-01','2026-12-02','all',1,$4,now()) RETURNING id",
+    )
+    .bind(e.project).bind(e.env).bind(e.release).bind(e.admin.id)
+    .fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO dbt.change_requests (project_id, number, title, head_branch, base_branch, head_sha, host_url, author_login) VALUES ($1, 7, 't', 'f', 'main', $2, 'u', 'a')")
+        .bind(e.project).bind("a".repeat(40)).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO dbt.ci_runs (project_id, cr_id, head_sha, trigger, status, schema_name) SELECT $1, id, $2, 'manual', 'passed', 'ci_7' FROM dbt.change_requests WHERE project_id = $1")
+        .bind(e.project).bind("a".repeat(40)).execute(pool).await.unwrap();
+    let a = e.runs_ok("kind=job&kind=backfill&kind=ci").await;
+    let ids = Env::ids(&a);
+    assert!(ids.contains(&r1.to_string()) && ids.contains(&b.to_string()), "A must see its rows: {a}");
+
+    // workspace B with its own admin and the dbt feature on, but no project
+    let owner = UserRepo::new(e.fx.db.clone()).insert_local("qa-owner-b@egret.test", "B", "x").await.unwrap();
+    let slug_b = format!("qab{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let ws_b = WorkspaceRepo::new(e.fx.db.clone()).create(&slug_b, "b", owner).await.unwrap();
+    sqlx::query("INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1,'dbt',true) ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = true")
+        .bind(ws_b.id.0).execute(pool).await.unwrap();
+    let uid = UserRepo::new(e.fx.db.clone()).insert_local("qa-admin-b@egret.test", "B", "x").await.unwrap();
+    let token = common::sessions(&e.fx.db).create(uid, "t", "127.0.0.1").await.unwrap().token;
+    MemberRepo::new(e.fx.db.clone()).add(ws_b.id, "user", uid.0, "ws_admin", owner).await.unwrap();
+
+    let get = |slug: String, token: String, q: String| {
+        let router = e.fx.router.clone();
+        async move {
+            let req = Request::builder().method("GET")
+                .uri(format!("/api/ws/{slug}/dbt/runs?{q}"))
+                .header("Cookie", format!("egret_session={token}; egret_csrf=c1"))
+                .header("x-egret-csrf", "c1").body(Body::empty()).unwrap();
+            let resp = router.oneshot(req).await.unwrap();
+            let st = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            (st, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    let p1 = e.runs_ok("kind=job&kind=backfill&kind=ci&limit=1").await;
+    let cur = p1["next_cursor"].as_str().unwrap_or("").to_string();
+    assert!(!cur.is_empty(), "need a cursor from A: {p1}");
+    for q in [
+        String::new(),
+        "kind=job&kind=backfill&kind=ci".to_string(),
+        format!("kind=job&kind=backfill&kind=ci&cursor={cur}"),
+        format!("project_id={}", e.project),
+        format!("job_id={job}"),
+        "model=orders".to_string(),
+        "kind=ci".to_string(),
+        "kind=backfill&status=queued".to_string(),
+    ] {
+        let (s, body) = get(slug_b.clone(), token.clone(), q.clone()).await;
+        eprintln!("B[{q}] -> {s} {}", body.to_string().chars().take(200).collect::<String>());
+        assert_eq!(s, StatusCode::OK, "B should get 200 for `{q}`: {body}");
+        assert!(Env::ids(&body).is_empty(), "B sees A's rows for `{q}`: {body}");
+        if let Some(h) = body["hidden"]["ci"].as_i64() { assert_eq!(h, 0, "hidden.ci leaks A's CI count for `{q}`"); }
+    }
+    // an A-only member cannot read through B's slug
+    let (s, body) = get(slug_b.clone(), e.admin.token.clone(), String::new()).await;
+    eprintln!("A-admin on B slug -> {s} {body}");
+    assert!(s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND, "{s} {body}");
+}
