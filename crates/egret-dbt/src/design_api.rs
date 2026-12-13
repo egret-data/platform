@@ -1081,7 +1081,7 @@ async fn delete_design(
     .await
     .map_err(internal)?;
     if !linked.is_empty() {
-        return Err(in_use(&linked));
+        return Err(in_use(&linked, w.cr_read));
     }
     if !w.is_editor(&d) {
         return Err(not_editor());
@@ -1093,7 +1093,9 @@ async fn delete_design(
     match gone {
         Ok(_) => {}
         // A change request linked it between the check and the delete: the database refuses.
-        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => return Err(in_use(&[])),
+        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => {
+            return Err(in_use(&[], w.cr_read))
+        }
         Err(e) => return Err(internal(e)),
     }
     tx.commit().await.map_err(internal)?;
@@ -1107,7 +1109,10 @@ async fn delete_design(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn in_use(crs: &[i32]) -> DbtApiError {
+/// The change requests that link the design are listed only for someone who may read change
+/// requests (`dbt:cr:read`); for anyone else the list is empty, as in `cr_refs`.
+fn in_use(crs: &[i32], cr_read: bool) -> DbtApiError {
+    let crs: &[i32] = if cr_read { crs } else { &[] };
     refuse(
         StatusCode::CONFLICT,
         codes::DESIGN_IN_USE,
@@ -1179,17 +1184,16 @@ async fn transition(
             }
             _ => {}
         },
-        Act::Approve => {
+        Act::Approve
             if note
                 .as_deref()
-                .is_some_and(|n| n.chars().count() > MAX_NOTE)
-            {
-                return Err(invalid(
-                    codes::DESIGN_COMMENT_TOO_LONG,
-                    "the comment is up to 2000 characters",
-                    "comment",
-                ));
-            }
+                .is_some_and(|n| n.chars().count() > MAX_NOTE) =>
+        {
+            return Err(invalid(
+                codes::DESIGN_COMMENT_TOO_LONG,
+                "the comment is up to 2000 characters",
+                "comment",
+            ));
         }
         _ => {}
     }
@@ -1474,7 +1478,9 @@ struct CommentRow {
     created_at: DateTime<Utc>,
 }
 
-fn page_args(raw: Option<&str>) -> DbtResult<(i64, Option<(DateTime<Utc>, Uuid)>)> {
+type PageCursor = Option<(DateTime<Utc>, Uuid)>;
+
+fn page_args(raw: Option<&str>) -> DbtResult<(i64, PageCursor)> {
     let q = parse_list(raw, false)?;
     Ok((q.limit, q.cursor))
 }

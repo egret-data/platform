@@ -1462,3 +1462,52 @@ async fn a_viewer_without_cr_read_does_not_see_the_linked_change_requests() {
     let (_, d) = c.get(&c.url("sales", ""), &c.admin).await;
     assert_eq!(d["change_requests"][0]["number"], n);
 }
+
+/// `design_in_use` names the linking change requests only to someone who may read them.
+#[tokio::test]
+async fn design_in_use_hides_the_change_request_numbers_from_a_viewer_without_cr_read() {
+    let c = setup().await;
+    c.make(&c.author, "sales").await;
+    let n = c.open_cr(&c.author, "feat-a").await;
+    let (s, b) = c.link(&c.author, n, json!("sales")).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let writer = role(&c.fx, &["dbt:read", "dbt:design:read", "dbt:design:write"]).await;
+    let (s, e) = c
+        .call("DELETE", &c.url("sales", ""), &writer, json!({}))
+        .await;
+    assert_eq!(
+        (s, e["code"].as_str()),
+        (StatusCode::CONFLICT, Some("design_in_use")),
+        "{e}"
+    );
+    assert_eq!(e["details"]["change_requests"], json!([]), "{e}");
+    assert!(!e.to_string().contains(&n.to_string()), "{e}");
+
+    // Someone who reads change requests gets them.
+    let (s, e) = c
+        .call("DELETE", &c.url("sales", ""), &c.admin, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["details"]["change_requests"], json!([n]), "{e}");
+}
+
+/// A policy that cannot be loaded is a 500 on the list and on the detail, never a quiet
+/// "the gate asks for nothing" (`gate_asks`).
+#[tokio::test]
+async fn a_policy_that_cannot_be_loaded_is_a_500_on_the_list_and_the_detail() {
+    let c = setup().await;
+    c.make(&c.author, "sales").await;
+    let (s, _) = c.get(&c.base(), &c.admin).await;
+    assert_eq!(s, StatusCode::OK);
+    // Each test has its own database: take the policy table away.
+    sqlx::query("ALTER TABLE dbt.project_policy RENAME TO project_policy_gone")
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    for path in [c.base(), c.url("sales", "")] {
+        let (s, e) = c.get(&path, &c.admin).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {e}");
+        assert!(!e.to_string().contains("project_policy"), "{path}: {e}");
+    }
+}
