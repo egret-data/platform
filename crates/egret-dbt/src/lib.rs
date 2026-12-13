@@ -77,6 +77,7 @@ mod webhook;
 pub use release_store::{AuditNote, ReleaseRepo};
 mod replica;
 mod routes;
+mod run_progress;
 pub mod run_results;
 mod run_store;
 mod runs;
@@ -93,6 +94,7 @@ mod wap_adopt;
 mod wap_build;
 pub mod wap_deploy;
 mod wap_gc;
+mod ws_runs;
 
 pub use alert_port::DbtAlerts;
 pub use change_api::dbt_webhook_router;

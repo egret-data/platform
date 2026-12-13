@@ -819,7 +819,7 @@ async fn rerun_run(
     get,
     path = "/api/ws/{workspace}/dbt/runs",
     summary = "List runs of every project in the workspace",
-    description = "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. P4.4 contract: 501 until its PR lands.",
+    description = "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -841,19 +841,18 @@ async fn rerun_run(
         (status = 200, description = "OK", body = DbtWorkspaceRunPage),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 400, description = "`invalid_cursor` or `kind_not_supported`", body = ErrorBody),
+        (status = 400, description = "`invalid_cursor`, or a filter that cannot be read (`status=waiting`, an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_workspace_runs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
     Path(_ws): Path<String>,
-    RawQuery(_raw): RawQuery,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtWorkspaceRunPage>> {
     need_to(&st, &ctx, DBT_RUN_READ, "list runs").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::ws_runs::list(&st, &ctx, raw.as_deref()).await?))
 }
 
 /// Everything a plan and a create share: who may ask, the pipeline of the pinned release, the

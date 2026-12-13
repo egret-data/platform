@@ -861,6 +861,21 @@ impl RunRepo {
         Ok(())
     }
 
+    /// What a running step has finished so far (see `run_progress`). Only a running run takes it.
+    pub async fn set_progress(&self, run: Uuid, done: i32, total: Option<i32>) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_runs SET models_done = $2, models_total = $3 \
+             WHERE id = $1 AND status = 'running'",
+        )
+        .bind(run)
+        .bind(done)
+        .bind(total)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
     pub async fn pod_of(&self, run: Uuid) -> Result<Option<String>> {
         sqlx::query_scalar("SELECT pod_ref FROM dbt.job_runs WHERE id = $1")
             .bind(run)
