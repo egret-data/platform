@@ -59,14 +59,13 @@ function startRefused() {
 /** The server is back: the next start works. */
 function recover(server: FakeDbtServer) {
   server.failAlways.clear();
-  (server as unknown as { openFailed: string | null }).openFailed = null;
+  server.setSessionFailed(null);
 }
 
 /** Case B: the session exists and its phase is `failed` with an error that starts with the code. */
 function phaseFailed() {
   const server = new FakeDbtServer();
-  // `openFailed` is private on the fake: it makes every GET of the session answer `failed` with this error.
-  (server as unknown as { openFailed: string | null }).openFailed = "session_tls_failed: handshake failed: certificate verify failed";
+  server.setSessionFailed("session_tls_failed: handshake failed: certificate verify failed");
   return server;
 }
 
