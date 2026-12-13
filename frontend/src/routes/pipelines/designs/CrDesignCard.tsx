@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmActionDialog } from "@/components/explore/ConfirmActionDialog";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useDesigns, useDesignsAvailable, useLinkDesign } from "@/api/designs";
-import type { DbtDesignRefDto } from "@/api/designs.contract";
+import type { DbtDesignRefDto } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
 import { DesignStateBadge, designErrorText, designPath } from "./designUi";

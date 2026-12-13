@@ -15,7 +15,7 @@ import { MergeControl } from "@/components/dbt/review/MergeControl";
 import { gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
 import { GateRequirementRow } from "@/components/dbt/review/GateRequirementRow";
 import { projectTabPath } from "@/components/dbt/review/reviewStatus";
-import type { DbtDesignRefDto, DbtGateDesignActionKind } from "@/api/designs.contract";
+import type { DbtDesignRefDto } from "@/api/generated/model";
 import { designPath } from "@/routes/pipelines/designs/designUi";
 
 /** Where a fix action sends the user inside the change request page. */
@@ -39,11 +39,10 @@ function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId, design, on
   if (kind === "rerun_ci") return null;
   if (kind === "open_check") return <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>;
   if (kind === "request_review" || kind === "approve") return <Button size="sm" variant="outline" onClick={() => onTab("reviews")}>{label}</Button>;
-  // Designs API (PR 22): not in the generated kind list yet, so compared as strings.
-  if ((kind as DbtGateDesignActionKind) === "link_design") {
+  if (kind === "link_design") {
     return <Button size="sm" variant="outline" onClick={() => (onLinkDesign ? onLinkDesign() : onTab("overview"))}>{label}</Button>;
   }
-  if ((kind as DbtGateDesignActionKind) === "open_design") {
+  if (kind === "open_design") {
     return design ? (
       <Button size="sm" variant="outline" asChild>
         <Link to={designPath(ws, design.project_id, design.name)}>{label}</Link>

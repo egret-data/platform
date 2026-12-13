@@ -1,17 +1,25 @@
-import { getDbtGetChangeRequestQueryKey, getDbtListChangeRequestsQueryKey, getDbtGetGateQueryKey } from "@/api/generated/dbt/dbt";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, apiJson } from "@/api/client";
-import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import {
+  dbtApproveDesign, dbtCreateDesign, dbtCreateDesignComment, dbtDeleteDesign, dbtListDesigns, dbtListProjectDesigns, dbtRejectDesign, dbtReopenDesign,
+  dbtSubmitDesign, dbtUpdateChangeRequest, dbtUpdateDesign, dbtWithdrawDesign,
+  getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, getDbtListChangeRequestsQueryKey,
+  useDbtGetDesign, useDbtListDesignComments, useDbtListDesignHistory, useDbtListDesigns,
+} from "@/api/generated/dbt/dbt";
 import type {
   DbtApproveDesignRequest, DbtCreateDesignCommentRequest, DbtCreateDesignRequest, DbtDesignCommentPage,
-  DbtDesignDetailDto, DbtDesignExportDto, DbtDesignHistoryPage, DbtDesignListParams, DbtDesignPage,
-  DbtRejectDesignRequest, DbtUpdateDesignRequest,
-} from "@/api/designs.contract";
+  DbtDesignDetailDto, DbtDesignHistoryPage, DbtDesignPage, DbtListDesignsParams, DbtRejectDesignRequest,
+  DbtUpdateDesignRequest,
+} from "@/api/generated/model";
+import { ApiError } from "@/api/client";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 /**
- * TEMPORARY adapter over `apiJson` for the Designs API (see `designs.contract.ts`). Replace with the orval
- * hooks once the server publishes the operations; keep `designKeys` and `useDesignsAvailable`.
+ * Designs hooks over the generated client (FE-DATA-2). The wrappers keep the page code on plain DTOs: a 2xx
+ * answer is unwrapped, anything else is thrown by the fetcher as an `ApiError`. `designKeys` is the key factory
+ * the pages and the writes below share, so one invalidation reaches every Designs query of a workspace.
  */
+
+export type DbtDesignListParams = DbtListDesignsParams;
 
 export const designKeys = {
   all: (ws: string) => ["designs", ws] as const,
@@ -22,17 +30,8 @@ export const designKeys = {
   history: (ws: string, project: string, name: string) => ["designs", ws, "history", project, name] as const,
 };
 
-const base = (ws: string) => `/ws/${encodeURIComponent(ws)}/dbt`;
-const one = (ws: string, project: string, name: string) => `${base(ws)}/projects/${encodeURIComponent(project)}/designs/${encodeURIComponent(name)}`;
-
-function qs(params: Record<string, unknown>): string {
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "" && v !== false) sp.set(k, String(v));
-  const s = sp.toString();
-  return s ? `?${s}` : "";
-}
-
-const json = (body: unknown): RequestInit => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const keep = { retry: false } as const;
+const unwrap = <T,>(r: { data: unknown }) => r.data as T;
 
 /**
  * The one switch that hides Designs. The feature is on only when the workspace-wide list answers 2xx for a
@@ -43,90 +42,95 @@ const json = (body: unknown): RequestInit => ({ method: "POST", headers: { "Cont
 export function useDesignsAvailable(ws: string | undefined, enabled = true): boolean {
   const can = useWorkspacePermission();
   const allowed = can("dbt:design:read");
-  const q = useQuery({
-    queryKey: designKeys.available(ws ?? ""),
-    queryFn: () => apiJson<DbtDesignPage>(`${base(ws!)}/designs?limit=1`),
-    enabled: enabled && Boolean(ws) && allowed,
-    retry: false,
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
+  const q = useDbtListDesigns(ws ?? "", { limit: 1 }, {
+    query: {
+      queryKey: designKeys.available(ws ?? "") as never,
+      enabled: enabled && Boolean(ws) && allowed,
+      retry: false,
+      staleTime: 5 * 60_000,
+      refetchOnWindowFocus: false,
+    },
   });
   return enabled && allowed && q.isSuccess;
 }
 
 export const isApiStatus = (e: unknown, status: number) => e instanceof ApiError && e.status === status;
 
+/** The workspace-wide list, or one project's list when `project` is set (the same key factory serves both). */
 export function useDesigns(ws: string, params: DbtDesignListParams, project?: string) {
   return useQuery({
     queryKey: designKeys.list(ws, project, params),
-    queryFn: () =>
-      apiJson<DbtDesignPage>(project ? `${base(ws)}/projects/${encodeURIComponent(project)}/designs${qs(params)}` : `${base(ws)}/designs${qs(params)}`),
+    queryFn: async ({ signal }) => {
+      if (project) {
+        const { project: _p, ...rest } = params;
+        return unwrap<DbtDesignPage>(await dbtListProjectDesigns(ws, project, rest, { signal }));
+      }
+      return unwrap<DbtDesignPage>(await dbtListDesigns(ws, params, { signal }));
+    },
     retry: false,
   });
 }
 
 export function useDesign(ws: string, project: string, name: string, revision?: number) {
-  return useQuery({
-    queryKey: [...designKeys.detail(ws, project, name), revision ?? "head"],
-    queryFn: () => apiJson<DbtDesignDetailDto>(`${one(ws, project, name)}${qs({ revision })}`),
-    retry: false,
+  return useDbtGetDesign(ws, project, name, revision === undefined ? undefined : { revision }, {
+    query: { ...keep, queryKey: [...designKeys.detail(ws, project, name), revision ?? "head"] as never, select: unwrap<DbtDesignDetailDto> },
   });
 }
 
 export function useDesignComments(ws: string, project: string, name: string) {
-  return useQuery({
-    queryKey: designKeys.comments(ws, project, name),
-    queryFn: () => apiJson<DbtDesignCommentPage>(`${one(ws, project, name)}/comments`),
-    retry: false,
+  return useDbtListDesignComments(ws, project, name, undefined, {
+    query: { ...keep, queryKey: designKeys.comments(ws, project, name) as never, select: unwrap<DbtDesignCommentPage> },
   });
 }
 
 export function useDesignHistory(ws: string, project: string, name: string, enabled: boolean) {
-  return useQuery({
-    queryKey: designKeys.history(ws, project, name),
-    queryFn: () => apiJson<DbtDesignHistoryPage>(`${one(ws, project, name)}/history`),
-    enabled,
-    retry: false,
+  return useDbtListDesignHistory(ws, project, name, undefined, {
+    query: { ...keep, enabled, queryKey: designKeys.history(ws, project, name) as never, select: unwrap<DbtDesignHistoryPage> },
   });
-}
-
-export function exportDesign(ws: string, project: string, name: string) {
-  return apiJson<DbtDesignExportDto>(`${one(ws, project, name)}/export`);
 }
 
 /** Any write invalidates every Designs query of the workspace (FE-ACTION-2). */
 function useInvalidating<V, R>(ws: string, fn: (v: V) => Promise<R>) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: fn, onSuccess: () => qc.invalidateQueries({ queryKey: designKeys.all(ws) }) });
+  return useMutation({
+    mutationFn: async (v: V) => {
+      const r = await fn(v);
+      return (r && typeof r === "object" && "data" in r ? (r as { data: unknown }).data : r) as never as DbtDesignDetailDto;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: designKeys.all(ws) }),
+  });
 }
 
 export type DesignAction = "submit" | "withdraw" | "reopen" | "approve" | "reject";
 
 export const useCreateDesign = (ws: string, project: string) =>
-  useInvalidating(ws, (body: DbtCreateDesignRequest) => apiJson<DbtDesignDetailDto>(`${base(ws)}/projects/${encodeURIComponent(project)}/designs`, json(body)));
+  useInvalidating(ws, (body: DbtCreateDesignRequest) => dbtCreateDesign(ws, project, body));
 
 export const useUpdateDesign = (ws: string, project: string, name: string) =>
-  useInvalidating(ws, (body: DbtUpdateDesignRequest) =>
-    apiJson<DbtDesignDetailDto>(one(ws, project, name), { ...json(body), method: "PUT" }));
+  useInvalidating(ws, (body: DbtUpdateDesignRequest) => dbtUpdateDesign(ws, project, name, body));
 
 export const useDeleteDesign = (ws: string, project: string, name: string) =>
-  useInvalidating(ws, () => apiJson<void>(one(ws, project, name), { method: "DELETE" }));
+  useInvalidating(ws, () => dbtDeleteDesign(ws, project, name));
 
 export const useDesignAction = (ws: string, project: string, name: string) =>
-  useInvalidating(ws, (v: { action: DesignAction; body?: DbtApproveDesignRequest | DbtRejectDesignRequest }) =>
-    apiJson<DbtDesignDetailDto>(`${one(ws, project, name)}/${v.action}`, json(v.body ?? {})));
+  useInvalidating(ws, (v: { action: DesignAction; body?: DbtApproveDesignRequest | DbtRejectDesignRequest }) => {
+    switch (v.action) {
+      case "submit": return dbtSubmitDesign(ws, project, name, {});
+      case "withdraw": return dbtWithdrawDesign(ws, project, name, {});
+      case "reopen": return dbtReopenDesign(ws, project, name, {});
+      case "approve": return dbtApproveDesign(ws, project, name, (v.body ?? {}) as DbtApproveDesignRequest);
+      case "reject": return dbtRejectDesign(ws, project, name, v.body as DbtRejectDesignRequest);
+    }
+  });
 
 export const useCreateDesignComment = (ws: string, project: string, name: string) =>
-  useInvalidating(ws, (body: DbtCreateDesignCommentRequest) => apiJson(`${one(ws, project, name)}/comments`, json(body)));
+  useInvalidating(ws, (body: DbtCreateDesignCommentRequest) => dbtCreateDesignComment(ws, project, name, body));
 
-/** Link (`name`) or unlink (`null`) a design on a change request. The generated PATCH body has no `design` yet. */
+/** Link (`name`) or unlink (`null`) a design on a change request. */
 export const useLinkDesign = (ws: string, project: string, n: number) => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (design: string | null) =>
-      apiJson(`${base(ws)}/projects/${encodeURIComponent(project)}/change-requests/${n}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ design }),
-      }),
+    mutationFn: (design: string | null) => dbtUpdateChangeRequest(ws, project, n, { design }),
     onSuccess: () =>
       Promise.all([
         qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, project, n) }),

@@ -17,6 +17,8 @@ export const DbtGateActionKind = {
   undraft: 'undraft',
   open_conflicts: 'open_conflicts',
   open_design_record: 'open_design_record',
+  link_design: 'link_design',
+  open_design: 'open_design',
   open_policy: 'open_policy',
   none: 'none',
 } as const;

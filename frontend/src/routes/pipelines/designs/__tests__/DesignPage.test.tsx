@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import DesignPage from "@/routes/pipelines/designs/DesignPage";
 import { ApiError } from "@/api/client";
-import type { DbtDesignDetailDto, DbtDesignViewer } from "@/api/designs.contract";
+import type { DbtDesignDetailDto, DbtDesignViewer } from "@/api/generated/model";
 import { detail } from "./fixtures";
 
 const h = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({ useWorkspacePermission: () => (
 vi.mock("@/components/dbt/studio/FilePreview", () => ({ MarkdownPreview: ({ text }: { text: string }) => <div data-testid="md">{text}</div> }));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
-  apiJson: async (path: string, init?: RequestInit) => {
+  apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
     const m = init?.method ?? "GET";
     h.calls.push({ m, path, body: init?.body as string | undefined });
     if (m !== "GET" && h.fail) throw h.fail;
@@ -26,7 +26,7 @@ vi.mock("@/api/client", async (orig) => ({
     if (path.endsWith("/comments")) return { items: [{ id: "c1", kind: "comment", author: { id: "u2", display_name: "Bo" }, event: null, body_md: "Looks fine", data: null, created_at: "2026-12-12T10:00:00Z" }], next_cursor: null };
     if (path.endsWith("/history")) return { items: [{ at: "2026-12-12T10:00:00Z", actor: { id: "u1", display_name: "Ana" }, event: "submitted", revision: 3, content_sha: "abc", data: null }], next_cursor: null };
     return h.design;
-  },
+  }),
 }));
 
 function open(d: DbtDesignDetailDto) {

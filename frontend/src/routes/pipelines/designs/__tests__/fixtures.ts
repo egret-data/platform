@@ -1,4 +1,4 @@
-import type { DbtDesignDetailDto, DbtDesignListItemDto, DbtDesignViewer } from "@/api/designs.contract";
+import type { DbtDesignDetailDto, DbtDesignListItemDto, DbtDesignViewer } from "@/api/generated/model";
 
 export const NO_VIEWER: DbtDesignViewer = {
   can_edit: false, can_submit: false, can_withdraw: false, can_decide: false, can_reopen: false, can_delete: false,

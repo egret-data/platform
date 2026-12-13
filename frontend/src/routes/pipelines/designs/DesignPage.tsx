@@ -22,7 +22,7 @@ import {
   isApiStatus, useCreateDesignComment, useDeleteDesign, useDesign, useDesignAction, useDesignComments,
   useDesignHistory, useDesignsAvailable, useUpdateDesign, type DesignAction,
 } from "@/api/designs";
-import type { DbtDesignDetailDto } from "@/api/designs.contract";
+import type { DbtDesignDetailDto } from "@/api/generated/model";
 import { DesignStateBadge, designErrorText } from "./designUi";
 
 const DONE: Record<DesignAction, string> = {

@@ -7,11 +7,11 @@ import { FlowStepper } from "@/routes/dbt/FlowStepper";
 const held = vi.hoisted(() => ({ perms: new Set<string>(), designs: null as null | "ok" | number }));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
-  apiJson: async () => {
+  apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async () => {
     if (held.designs === "ok") return { items: [], next_cursor: null, counts: {} };
     const { ApiError: E } = await vi.importActual<typeof import("@/api/client")>("@/api/client");
     throw new E(held.designs ?? 404, "nope");
-  },
+  }),
 }));
 vi.mock("@/hooks/useWorkspaceFeatures", () => ({ useWorkspacePermission: () => (p: string) => held.perms.has(p) }));
 

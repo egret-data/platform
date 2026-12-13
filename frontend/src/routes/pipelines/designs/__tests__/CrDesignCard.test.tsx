@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router-dom";
 import { CrDesignCard } from "@/routes/pipelines/designs/CrDesignCard";
-import type { DbtDesignRefDto } from "@/api/designs.contract";
+import type { DbtDesignRefDto } from "@/api/generated/model";
 import { item, page } from "./fixtures";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>(), probe: "ok" as "ok" | number, calls: [] as { m: string; path: string; body?: string }[] }));
@@ -14,7 +14,7 @@ vi.mock("@/api/client", async (orig) => {
   const real = await orig<typeof import("@/api/client")>();
   return {
     ...real,
-    apiJson: async (path: string, init?: RequestInit) => {
+    apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
       const m = init?.method ?? "GET";
       h.calls.push({ m, path, body: init?.body as string | undefined });
       if (path.endsWith("/dbt/designs?limit=1")) {
@@ -23,7 +23,7 @@ vi.mock("@/api/client", async (orig) => {
       }
       if (path.includes("/projects/p1/designs")) return page([item({ name: "orders-daily", title: "Orders daily", state: "approved" })]);
       return {};
-    },
+    }),
   };
 });
 

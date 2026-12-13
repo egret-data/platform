@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GateBar } from "@/components/dbt/review/GateBar";
 import { PolicyPanel } from "@/components/dbt/review/PolicyPanel";
-import type { DbtDesignRefDto } from "@/api/designs.contract";
+import type { DbtDesignRefDto } from "@/api/generated/model";
 
 const h = vi.hoisted(() => ({ gate: null as unknown, policy: null as unknown }));
 vi.mock("@/api/generated/dbt/dbt", async (orig) => ({

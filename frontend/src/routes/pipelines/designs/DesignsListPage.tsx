@@ -18,7 +18,7 @@ import { NotFound } from "@/routes/NotFound";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useDbtListProjects } from "@/api/generated/dbt/dbt";
 import { isApiStatus, useCreateDesign, useDesigns, useDesignsAvailable } from "@/api/designs";
-import type { DbtDesignState } from "@/api/designs.contract";
+import type { DbtDesignState } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
 import { DESIGN_STATE_LABEL, DesignStateBadge, NAME_RE, designErrorText, designPath } from "./designUi";

@@ -12,6 +12,7 @@ import type { DbtCrHost } from './dbtCrHost';
 import type { DbtCrSchema } from './dbtCrSchema';
 import type { DbtCrSync } from './dbtCrSync';
 import type { DbtCrViewerCan } from './dbtCrViewerCan';
+import type { DbtDesignRefDto } from './dbtDesignRefDto';
 import type { DbtUserRef } from './dbtUserRef';
 
 /**
@@ -51,4 +52,5 @@ export interface DbtChangeRequestDto {
   /** Releases that contain this change request (after it merged). */
   release_ids: string[];
   viewer_can: DbtCrViewerCan;
+  design?: null | DbtDesignRefDto;
 }

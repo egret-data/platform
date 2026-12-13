@@ -10,6 +10,9 @@ export interface DbtDesignGatePolicy {
   enabled: boolean;
   path: string;
   status: string;
-  /** `changed` or `exists`. */
+  /**
+     * `changed` (a design file under `path` changes with status `status`) or `approved` (the
+     * change request links a design that is approved). `exists` is not supported yet.
+     */
   require: string;
 }

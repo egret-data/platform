@@ -18,12 +18,12 @@ vi.mock("@/api/generated/dbt/dbt", async (orig) => ({
 }));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
-  apiJson: async (path: string, init?: RequestInit) => {
+  apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
     h.calls.push(`${init?.method ?? "GET"} ${path}`);
     const r = h.reply(path, init);
     if (r instanceof Error) throw r;
     return r;
-  },
+  }),
 }));
 
 function renderPage() {

@@ -95,7 +95,7 @@ export function PolicyPanel({ ws, projectId }: { ws: string; projectId: string }
         <Row k="Protected paths">{e.protected_paths.length ? <span className="font-mono text-xs">{e.protected_paths.join(", ")}</span> : "None"}</Row>
         <Row k="Design record">
           {e.design_gate.enabled ? (
-            (e.design_gate.require as string) === "approved"
+            e.design_gate.require === "approved"
               ? "A design linked to the change must be approved"
               : <>Required in <span className="font-mono text-xs">{e.design_gate.path}</span> with status {e.design_gate.status}</>
           ) : "Not required"}
