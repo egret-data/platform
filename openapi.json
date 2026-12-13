@@ -83274,7 +83274,8 @@
           "new_model",
           "too_large",
           "timed_out",
-          "error"
+          "error",
+          "masked"
         ]
       },
       "DbtDataDiffSummary": {

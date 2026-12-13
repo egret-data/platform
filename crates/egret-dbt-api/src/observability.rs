@@ -494,6 +494,9 @@ pub enum DbtDataDiffSkipReason {
     TooLarge,
     TimedOut,
     Error,
+    /// For this caller every compared column is masked, so no value can be compared and the
+    /// counts that remain show no change either way. The model is neither changed nor unchanged.
+    Masked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

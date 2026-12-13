@@ -743,6 +743,28 @@ pub enum Access {
 
 /// Cuts one model down to what `access` allows. Idempotent.
 pub fn redact(m: &mut DbtDataDiffModel, access: &Access) {
+    cut(m, access);
+    // When nothing is left to compare, "unchanged" would be a claim the caller cannot check:
+    // say the values cannot be compared. A change that shows (other row counts, a schema
+    // change, a key that came or went) still stands.
+    let visible_change = m.rows.before != m.rows.after
+        || !m.columns_added.is_empty()
+        || !m.columns_removed.is_empty()
+        || !m.type_changes.is_empty()
+        || m.keys
+            .as_ref()
+            .is_some_and(|k| k.added > 0 || k.removed > 0 || k.changed > 0);
+    if m.result != DbtDataDiffResult::Skipped
+        && !m.columns.is_empty()
+        && m.columns.iter().all(|c| c.masked)
+        && !visible_change
+    {
+        m.result = DbtDataDiffResult::Skipped;
+        m.skip_reason = Some(DbtDataDiffSkipReason::Masked);
+    }
+}
+
+fn cut(m: &mut DbtDataDiffModel, access: &Access) {
     let hide = |c: &mut DbtDataDiffColumn| {
         c.changed_rows = None;
         c.changed_pct = None;
@@ -759,7 +781,7 @@ pub fn redact(m: &mut DbtDataDiffModel, access: &Access) {
         {
             // The filter reads a column this caller may not read (or is not one we can read):
             // even its row counts would tell something about it.
-            redact(m, &Access::Filtered);
+            cut(m, &Access::Filtered);
             m.rows = DbtDataDiffRows {
                 before: None,
                 after: None,
@@ -917,6 +939,9 @@ pub async fn read(
         let access = view.map(|v| v.access(&cols)).unwrap_or(Access::Denied);
         redact(m, &access);
     }
+    // The totals are the caller's: a model whose values this caller cannot compare is skipped
+    // for them, not "unchanged".
+    (out.compared, out.changed, out.skipped) = counts(&out.models);
     Ok(out)
 }
 
@@ -1124,6 +1149,55 @@ mod tests {
             .iter()
             .all(|c| c.masked && c.changed_rows.is_none() && c.changed_pct.is_none()));
         assert!(m.warnings.contains(&DbtDataDiffWarning::Filtered));
+    }
+
+    /// QA on the demo stack: the only change was in a masked column, every column showed as
+    /// masked, and the diff said `unchanged` / 0 changed.
+    #[test]
+    fn when_every_column_is_masked_the_diff_does_not_say_unchanged() {
+        let mut m = model();
+        m.rows.after = m.rows.before;
+        m.columns_added.clear();
+        m.keys = Some(DbtDataDiffKeys {
+            added: 0,
+            removed: 0,
+            changed: 0,
+            unchanged: 10,
+            duplicate_after: 0,
+        });
+        m.result = DbtDataDiffResult::Unchanged;
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["amount".to_string(), "email".to_string()].into(),
+            },
+        );
+        assert_eq!(m.result, DbtDataDiffResult::Skipped);
+        assert_eq!(m.skip_reason, Some(DbtDataDiffSkipReason::Masked));
+        // A row filter on the model is the same.
+        let mut f = model();
+        f.rows.after = f.rows.before;
+        f.columns_added.clear();
+        f.result = DbtDataDiffResult::Changed;
+        redact(&mut f, &Access::Filtered);
+        assert_eq!(f.skip_reason, Some(DbtDataDiffSkipReason::Masked));
+        // Idempotent.
+        redact(&mut f, &Access::Filtered);
+        assert_eq!(f.result, DbtDataDiffResult::Skipped);
+    }
+
+    #[test]
+    fn a_change_that_still_shows_is_not_hidden_by_masked_columns() {
+        let mut m = model();
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["amount".to_string(), "email".to_string()].into(),
+            },
+        );
+        // rows 10 -> 12 and a column added: still a change.
+        assert_eq!(m.result, DbtDataDiffResult::Changed);
+        assert!(m.skip_reason.is_none());
     }
 
     #[test]
