@@ -29,6 +29,7 @@ import type {
   DbtBackfillPage,
   DbtBackfillPlan,
   DbtBackfillPlanRequest,
+  DbtBuildUpstreamRequest,
   DbtCancelBackfillRequest,
   DbtCatalogLineage,
   DbtCatalogLineageParams,
@@ -16666,6 +16667,129 @@ export const useDbtStopSession = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtStopSessionMutationOptions(options), queryClient);
+    }
+    export type dbtBuildUpstreamResponse202 = {
+  data: DbtInvocationDto
+  status: 202
+}
+
+export type dbtBuildUpstreamResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtBuildUpstreamResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtBuildUpstreamResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtBuildUpstreamResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtBuildUpstreamResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtBuildUpstreamResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtBuildUpstreamResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type dbtBuildUpstreamResponseSuccess = (dbtBuildUpstreamResponse202) & {
+  headers: Headers;
+};
+export type dbtBuildUpstreamResponseError = (dbtBuildUpstreamResponse400 | dbtBuildUpstreamResponse401 | dbtBuildUpstreamResponse403 | dbtBuildUpstreamResponse404 | dbtBuildUpstreamResponse409 | dbtBuildUpstreamResponse500 | dbtBuildUpstreamResponse503) & {
+  headers: Headers;
+};
+
+export type dbtBuildUpstreamResponse = (dbtBuildUpstreamResponseSuccess | dbtBuildUpstreamResponseError)
+
+export const getDbtBuildUpstreamUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/session/build-upstream`
+}
+
+/**
+ * Starts `dbt build --select +a +b` in the caller's personal schema for the models a preview listed in `upstream_not_built` (`details.missing`). Each name is checked; the answer is the invocation, to follow like any other (`GET …/session/invocations/{inv}`). When it succeeds, preview again.
+ * @summary Build the upstream models a preview needs
+ */
+export const dbtBuildUpstream = async (workspace: string,
+    id: string,
+    dbtBuildUpstreamRequest: DbtBuildUpstreamRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtBuildUpstreamResponse> => {
+
+  return customInstance<dbtBuildUpstreamResponse>(getDbtBuildUpstreamUrl(workspace,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtBuildUpstreamRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtBuildUpstreamMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtBuildUpstream>>, TError,{workspace: string;id: string;data: DbtBuildUpstreamRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtBuildUpstream>>, TError,{workspace: string;id: string;data: DbtBuildUpstreamRequest}, TContext> => {
+
+const mutationKey = ['dbtBuildUpstream'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtBuildUpstream>>, {workspace: string;id: string;data: DbtBuildUpstreamRequest}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dbtBuildUpstream(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtBuildUpstreamMutationResult = NonNullable<Awaited<ReturnType<typeof dbtBuildUpstream>>>
+    export type DbtBuildUpstreamMutationBody = DbtBuildUpstreamRequest
+    export type DbtBuildUpstreamMutationError = ErrorBody
+
+    /**
+ * @summary Build the upstream models a preview needs
+ */
+export const useDbtBuildUpstream = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtBuildUpstream>>, TError,{workspace: string;id: string;data: DbtBuildUpstreamRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtBuildUpstream>>,
+        TError,
+        {workspace: string;id: string;data: DbtBuildUpstreamRequest},
+        TContext
+      > => {
+      return useMutation(getDbtBuildUpstreamMutationOptions(options), queryClient);
     }
     export type dbtCompileResponse200 = {
   data: DbtCompileResponse

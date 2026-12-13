@@ -19,7 +19,7 @@ import shutil
 import threading
 import time
 
-from . import profile
+from . import manifest, profile
 from .errors import ApiError
 
 OVERRIDES_SRC = os.environ.get("EGRET_DBT_OVERRIDES", "/opt/egret-dbt/packages/egret_overrides")
@@ -242,6 +242,21 @@ def _type_name(t):
             "datetime": "timestamp", "timedelta": "interval"}.get(n, "varchar")
 
 
+_MISSING_REL = re.compile(r"(?:table|view|relation)\s+'([^']+)'\s+does not exist", re.I)
+_MISSING_SCHEMA = re.compile(r"schema\s+'([^']+)'\s+does not exist", re.I)
+
+
+def _missing_upstream(msg, project_dir, body):
+    """The models to build first when the engine says a relation or schema is missing."""
+    rel = _MISSING_REL.search(msg)
+    sch = _MISSING_SCHEMA.search(msg)
+    if not (rel or sch):
+        return []
+    return manifest.upstream_models(
+        project_dir, path=body.get("path") and _clean_path(body["path"]), sql=body.get("sql"),
+        relation=rel and rel.group(1), schema=sch and sch.group(1))
+
+
 def _hint(msg):
     low = msg.lower()
     if "does not exist" in low or "not found" in low or "cannot be resolved" in low:
@@ -333,6 +348,13 @@ class Runner:
         finally:
             self.gate.release()
         if not res.success:
+            msg = profile.redact(str(res.exception) if res.exception else "", eng["token"])
+            missing = _missing_upstream(msg, project_dir, body)
+            if missing:
+                raise ApiError(
+                    409, "upstream_not_built",
+                    "upstream models are not built in your personal schema: " + ", ".join(missing),
+                    {"missing": missing})
             self._fail(res, "preview", eng["token"])
         r = _first(res)
         table = getattr(r, "agate_table", None)

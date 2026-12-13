@@ -79,6 +79,16 @@ const ORDER: [&str; 6] = [
     "threads",
 ];
 
+/// A dbt model, seed or snapshot name as a selector token: letters, digits, `_`, `-` and `.`,
+/// at most 100 characters, not starting with `-` or `.`.
+pub(crate) fn is_model_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 100
+        && !n.starts_with(['-', '.'])
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 pub(crate) fn check_select(v: &str, what: &str) -> Result<(), String> {
     let ok_chars = !v.is_empty()
         && v.len() <= 500

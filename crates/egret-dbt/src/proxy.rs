@@ -307,10 +307,28 @@ impl Target {
         {
             return Ok(json!({"nodes": [], "macros": []}));
         }
+        let code = v.get("code").and_then(Value::as_str).unwrap_or("");
+        // The pod names the models a preview needs built first.
+        if (status, code) == (409, "upstream_not_built") {
+            let missing: Vec<String> = v
+                .get("missing")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|n| crate::argv::is_model_name(n))
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !missing.is_empty() {
+                return Err(ApiError::Domain(DbtHttpError::UpstreamNotBuilt(missing)));
+            }
+        }
         Err(map_error(
             path,
             status,
-            v.get("code").and_then(Value::as_str).unwrap_or(""),
+            code,
             v.get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("request failed"),

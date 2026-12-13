@@ -588,3 +588,53 @@ class Manifest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreviewUpstream(Preview):
+    """F-06: an engine that says a relation or schema is missing names the models to build."""
+
+    def put_manifest(self):
+        nodes = {
+            "model.p.a": {"resource_type": "model", "name": "a", "schema": "dbt_ann",
+                          "original_file_path": "models/a.sql", "config": {"materialized": "view"}},
+            "model.p.stg": {"resource_type": "model", "name": "stg", "schema": "dbt_ann_staging",
+                            "config": {"materialized": "table"}},
+            "model.p.raw": {"resource_type": "model", "name": "raw", "schema": "dbt_ann",
+                            "config": {"materialized": "table"}},
+            "model.p.eph": {"resource_type": "model", "name": "eph", "schema": "dbt_ann",
+                            "config": {"materialized": "ephemeral"}},
+            "source.p.s.t": {"resource_type": "source", "name": "t"},
+        }
+        parents = {"model.p.a": ["model.p.stg", "model.p.eph"], "model.p.stg": ["model.p.raw"],
+                   "model.p.eph": ["source.p.s.t"], "model.p.raw": []}
+        d = os.path.join(self.ws, "repo", "proj", "target")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump({"nodes": nodes, "parent_map": parents}, f)
+
+    def test_a_missing_schema_names_the_upstream_in_that_schema(self):
+        self.put_manifest()
+        self.fail = "Schema 'dbt_ann_staging' does not exist"
+        s, b = self.pv(path="models/a.sql")
+        self.assertEqual((s, b["code"]), (409, "upstream_not_built"), b)
+        self.assertEqual(b["missing"], ["stg"])
+
+    def test_a_missing_table_names_that_model_for_inline_sql(self):
+        self.put_manifest()
+        self.fail = "Table 'dev.dbt_ann.raw' does not exist"
+        s, b = self.pv(sql="select * from {{ ref('stg') }}")
+        self.assertEqual((s, b["code"]), (409, "upstream_not_built"), b)
+        self.assertEqual(b["missing"], ["raw"])
+
+    def test_ephemeral_models_are_never_listed_and_unknown_files_keep_the_old_error(self):
+        self.put_manifest()
+        self.fail = "Schema 'x' does not exist"
+        s, b = self.pv(path="models/a.sql")
+        self.assertEqual(b["missing"], ["raw", "stg"])
+        s, b = self.pv(path="models/nope.sql")
+        self.assertEqual((s, b["code"]), (400, "preview_failed"))
+
+    def test_no_manifest_keeps_the_old_error(self):
+        self.fail = "Schema 'x' does not exist"
+        s, b = self.pv(path="models/a.sql")
+        self.assertEqual((s, b["code"]), (400, "preview_failed"))

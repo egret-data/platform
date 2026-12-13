@@ -198,3 +198,52 @@ def index(project_dir):
             "arguments": [a.get("name") for a in (mac.get("arguments") or []) if a.get("name")],
         })
     return {"nodes": nodes, "macros": macros}
+
+
+_REF = re.compile(r"""ref\(\s*(?:['"][\w.\-]+['"]\s*,\s*)?['"]([\w.\-]+)['"]""")
+_BUILT_TYPES = {"model", "seed", "snapshot"}
+
+
+def upstream_models(project_dir, path=None, sql=None, relation=None, schema=None):
+    """Names of the models, seeds and snapshots a file (or inline SQL) reads, directly or not.
+
+    `relation` (`catalog.schema.table`) or `schema`, when the engine named what is missing,
+    narrow the answer to the nodes that live there; if nothing matches, every ancestor is
+    returned. Ephemeral models are never built, so they are left out. An empty list means the
+    manifest is missing or the file is not in it."""
+    try:
+        m, _ = load(project_dir)
+    except ApiError:
+        return []
+    nodes = m.get("nodes") or {}
+    parents = m.get("parent_map") or {
+        u: ((n.get("depends_on") or {}).get("nodes") or []) for u, n in nodes.items()}
+    if path is not None:
+        p = path.lstrip("./")
+        first = [par for u, n in nodes.items()
+                 if n.get("resource_type") in NODE_TYPES
+                 and (n.get("original_file_path") or "").endswith(p)
+                 for par in parents.get(u, [])]
+    else:
+        names = set(_REF.findall(sql or ""))
+        first = [u for u, n in nodes.items()
+                 if n.get("resource_type") in _BUILT_TYPES and n.get("name") in names]
+    seen, todo, found = set(), list(first), []
+    while todo:
+        u = todo.pop()
+        n = nodes.get(u)
+        if n is None or u in seen:
+            continue
+        seen.add(u)
+        todo.extend(parents.get(u, []))
+        if n.get("resource_type") in _BUILT_TYPES and \
+                (n.get("config") or {}).get("materialized") != "ephemeral":
+            found.append(n)
+    if relation or schema:
+        parts = (relation or "").split(".")
+        keep = [n for n in found
+                if (relation and (n.get("alias") or n.get("name")) == parts[-1]
+                    and (len(parts) < 2 or n.get("schema") == parts[-2]))
+                or (not relation and n.get("schema") == schema)]
+        found = keep or found
+    return sorted({n["name"] for n in found if n.get("name")})
