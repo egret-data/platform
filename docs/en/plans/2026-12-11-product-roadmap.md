@@ -18,7 +18,7 @@
 ## 2. State on 2026-12-11 (verified from repo and GitHub)
 
 - Built: BI/Explore, Data API, Data Apps, Workflows (Kestra parity rows 1-20 done; only realtime plugin triggers remain), governance (Cedar, Ranger, audit), engine provisioning, SSO.
-- dbt Studio: P0-P4.3 merged. P4.4 pipelines partly merged (Runs, run detail); backfill and P4.5 (health, data diff, freshness, alert) are open or draft PRs.
+- dbt Studio: P0-P4.3 merged. P4.4 pipelines partly merged (Runs, run detail); P4.5 (health, catalog, freshness, alerts, data diff; #1136) and the R1 batch with backfill model counts (#1140) are merged.
 - Known issues: 64 open (0 S1, 17 S2, 47 S3). Data Lineage (KI-015) is a placeholder page.
 - Helm and Compose are dev tooling, not a production topology (README).
 - dbt security issues open: #1027, #961, #1107.
@@ -31,7 +31,7 @@ Principle: finish one thing properly before the next. dbt is finished first, the
 | Phase | Content | Exit bar |
 |---|---|---|
 | R1 dbt finish | Finish P4.4 and P4.5 (backfill, health, data diff, freshness, alert); close #1107, #1027, #961; e2e, docs and screenshots | Every dbt screen and API complete, documented, no open S2 KI in dbt |
-| R1.5 Migrate from Airflow + Cosmos | Parity with what Airflow 3 + Cosmos give a data engineer, plus a migration path. P0: migration importer/guide, dbt inside larger Workflows flows, assets from outside dbt with AND/OR conditions, wait-until steps, automatic retries, deadline alerts, pools, StarRocks adapter and dbt version choice, `run-operation`. Then P1 (partitions beyond daily, parallel steps, Slack notify, OpenLineage/artifact export, Iceberg maintenance). Gaps: `docs/en/reviews/2026-12-13-dbt-data-engineer-gap-analysis.md` | A migration conformance suite runs nightly with Airflow off: Cosmos's own example projects, a partitioned asset-driven project (`viethqb/demo-dwh`) and one project per Egret engine (Trino, StarRocks), with the same results as on Airflow |
+| R1.5 Migrate from Airflow + Cosmos | Parity with what Airflow 3 + Cosmos give a data engineer, plus a migration path. P0: a manual migration guide (the automatic Cosmos converter is in Later), non-dbt step types in pipelines (SQL, script, HTTP, wait-until, notify, sub-pipeline) run as a parallel graph with fan-out, assets from outside dbt with AND/OR conditions, wait-until steps, automatic retries, deadline alerts, pools, StarRocks adapter and dbt version choice, `run-operation`. Then P1 (partitions beyond daily, Runs grid, design approval, Slack notify, OpenLineage/artifact export, Iceberg maintenance). Gaps: `docs/en/reviews/2026-12-13-dbt-data-engineer-gap-analysis.md`; plan: `docs/en/plans/2026-12-13-r1.5-airflow-migration-plan.md` | A migration conformance suite runs nightly with Airflow off: Cosmos's own example projects, a partitioned asset-driven project (`viethqb/demo-dwh`) and one project per Egret engine (Trino, StarRocks), with the same results as on Airflow |
 | R2 Polish pass, area by area | For each area: Explore (SQL Lab, datasets, charts, dashboards), alerts/reports, Data API, Data Apps, Workflows, Governance (incl. real Data Lineage, KI-015), Control plane, Workspace settings. Per area: UX audit per role (DE, DA, DG, biz, dev), fix all its open KI (S2 and S3), consistent UI, docs and screenshots refreshed | Area audit report signed off by PO; zero open KI in that area |
 | R3 Production-ready | Production Helm topology, HA/replicas, backup/restore, upgrade guide, hardening, observability; CI free of flakes | Documented production install verified end to end |
 | R4 Community | 10-minute first run (KI-137/138), contributor guide, good-first-issues, public roadmap, docs per role | A new user reaches a first dashboard and a first dbt run from the README alone |
@@ -57,7 +57,7 @@ MVP scope (to be detailed into user stories before R5 starts):
 - Formulas: a documented subset of Excel functions, computed server-side; derived columns and filters.
 - Pivot and chart from a sheet, reusing Explore's pivot and chart components.
 - Every read goes through the user's engine identity; masking and row filters apply; every open, refresh and export is audited.
-- Share with users or groups (Cedar); export needs a new `sheet:export` permission and an admin row cap. Full product design: `docs/en/specs/2026-12-12-egret-sheets-product-design.md`.
+- Share with users or groups (Cedar); export needs a new `sheet:export` permission and an admin row cap. Full product design: a separate spec (not yet in the repo).
 - Scheduled refresh through Workflows.
 
 Out of MVP: write-back to Iceberg tables through WAP (first phase after v1, owner 2026-12-12), Python cells (later, via the Data Apps runtime), real-time co-editing, AI assistant, Excel macros, XLSX round-trip beyond import/export.
