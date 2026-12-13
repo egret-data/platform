@@ -80563,9 +80563,25 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/DbtUserRef"
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "Who rejected it; `null` unless the backfill is `rejected`."
               }
             ]
+          },
+          "reject_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reason the rejecter gave; `null` unless the backfill is `rejected`."
+          },
+          "rejected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was rejected; `null` unless the backfill is `rejected`."
           }
         }
       },
@@ -90355,7 +90371,7 @@
               "string",
               "null"
             ],
-            "description": "The CI status before mapping; `null` for every other kind."
+            "description": "The status before mapping; `null` for job and pipeline runs. For `ci` it is the CI\nstatus (`passed`, `failed`, `errored`, `superseded`). For `backfill` it is the\nbackfill's own status (`awaiting_approval`, `active`, `cancelled`, `rejected`): a\n`rejected` backfill shows `status = error` with the reason in `error`, and `raw_status`\ntells it apart from a failed one."
           },
           "progress": {
             "oneOf": [

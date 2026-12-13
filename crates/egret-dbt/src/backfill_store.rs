@@ -91,6 +91,7 @@ struct Row {
     finished_at: Option<DateTime<Utc>>,
     rejected_by: Option<Uuid>,
     rejected_by_name: Option<String>,
+    rejected_reason: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -113,7 +114,8 @@ const ROW_SQL: &str = "SELECT b.id, b.project_id, b.environment_id, e.name AS en
      (SELECT count(*) FROM dbt.backfill_approvals a WHERE a.backfill_id = b.id) AS approved, \
      b.created_by, COALESCE(NULLIF(cu.name, ''), cu.email::text) AS created_by_name, \
      b.created_at, b.started_at, b.finished_at, b.rejected_by, \
-     COALESCE(NULLIF(ru.name, ''), ru.email::text) AS rejected_by_name \
+     COALESCE(NULLIF(ru.name, ''), ru.email::text) AS rejected_by_name, \
+     b.rejected_reason \
      FROM dbt.backfills b \
      JOIN dbt.projects p ON p.id = b.project_id \
      JOIN dbt.environments e ON e.id = b.environment_id \
@@ -401,6 +403,9 @@ impl BackfillRepo {
                     id,
                     display_name: row.rejected_by_name.clone().unwrap_or_default(),
                 }),
+                // `reject` sets the reason and `finished_at` in one statement.
+                reject_reason: row.rejected_reason.clone(),
+                rejected_at: row.rejected_by.and(row.finished_at),
             }),
             pool: None,
             created_by: DbtUserRef {
