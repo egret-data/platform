@@ -184,6 +184,61 @@ fn empty_totals() -> DbtHealthTotals {
     }
 }
 
+/// Days of partitions the Health grid shows.
+const GRID_DAYS: i64 = 7;
+
+/// The pipelines a release defines, each with its last `GRID_DAYS` partitions in `env`. A file
+/// that does not parse is no pipeline; one without a partition scheme has a row with no cells.
+async fn pipeline_rows(
+    st: &DbtState,
+    env: Uuid,
+    release: Option<Uuid>,
+) -> DbtResult<Vec<DbtHealthPartitionRow>> {
+    let Some(release) = release else {
+        return Ok(vec![]);
+    };
+    let stored = crate::pipeline_store::PipelineRepo::new(st.projects.db())
+        .list(release)
+        .await?;
+    let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
+    let mut rows = vec![];
+    for s in stored.iter().filter(|s| !s.invalid()) {
+        let keys = s
+            .spec
+            .as_ref()
+            .and_then(|p| p.partition.as_ref())
+            .and_then(|part| {
+                let tz: chrono_tz::Tz = part.timezone.parse().ok()?;
+                let to = Utc::now().with_timezone(&tz).date_naive();
+                let from = to
+                    .checked_sub_signed(Duration::days(GRID_DAYS - 1))
+                    .unwrap_or(NaiveDate::MIN);
+                crate::pipeline_state::keys(from, to, part.start).ok()
+            })
+            .unwrap_or_default();
+        let cells = state
+            .grid(env, &s.name, &keys)
+            .await?
+            .into_iter()
+            .map(|p| DbtPartitionCell {
+                key: p.key,
+                status: p.status,
+            })
+            .collect();
+        rows.push(DbtHealthPartitionRow {
+            pipeline: s.name.clone(),
+            cells,
+        });
+    }
+    Ok(rows)
+}
+
+fn is_failing(r: &DbtHealthPartitionRow) -> bool {
+    r.cells
+        .iter()
+        .any(|c| c.status == DbtPartitionStatus::Failed)
+}
+
 pub async fn project_health(
     st: &DbtState,
     ws: Uuid,
@@ -211,6 +266,7 @@ pub async fn project_health(
     if scope.release_id.is_none() {
         return Ok(out);
     }
+    out.partitions = pipeline_rows(st, scope.env.id, scope.release_id).await?;
     // Freshness is the state now, whatever day is asked for.
     let fresh = freshness_items(st, ws, project, &scope).await?;
     out.freshness_total = total(fresh.len() as i64);
@@ -337,17 +393,18 @@ pub async fn health_summary(
         .collect();
     let fresh = st.jobs.repo.freshness().counts(&ids).await?;
     let (mut tf, mut tw, mut tt) = (0, 0, 0);
-    let (mut pt, mut pf) = (0, 0);
+    let (mut pt, mut pf) = (0usize, 0usize);
     let (mut fe, mut fw, mut fc) = (0, 0, 0);
     let mut projects = vec![];
     for (project_id, name, scope) in envs {
         let (f, w, t, b) = status.get(&scope.env.id).copied().unwrap_or_default();
-        let (jt, jf) = jobs.get(&scope.env.id).copied().unwrap_or_default();
+        let (_jt, jf) = jobs.get(&scope.env.id).copied().unwrap_or_default();
         tf += f;
         tw += w;
         tt += t;
-        pt += jt;
-        pf += jf;
+        let rows = pipeline_rows(st, scope.env.id, scope.release_id).await?;
+        pt += rows.len();
+        pf += rows.iter().filter(|r| is_failing(r)).count();
         let (e, w2, c) = fresh.get(&scope.env.id).copied().unwrap_or_default();
         fe += e;
         fw += w2;
@@ -389,8 +446,8 @@ pub async fn health_summary(
         day,
         timezone: TIMEZONE.into(),
         pipelines: DbtHealthPipelines {
-            failing: total(pf),
-            total: total(pt),
+            failing: total(pf as i64),
+            total: total(pt as i64),
         },
         tests: DbtHealthTests {
             failing: total(tf),
