@@ -43,6 +43,19 @@ if "sleep" in select:
     signal.signal(signal.SIGINT, lambda *a: (log("interrupted", "warn"), sys.exit(130)))
     log("sleeping")
     time.sleep(60)
+if "tb_int" in select or "tb_other" in select:
+    # what real dbt does on SIGINT: one MainStackTrace (Z003) event with the whole traceback
+    last = "KeyboardInterrupt" if "tb_int" in select else "ValueError: bad model"
+
+    def on_int(*a):
+        tb = ("Traceback (most recent call last):\n  File \"dbt/task/runnable.py\", line 343, "
+              "in run_queue\n    self.job_queue.join()\n" + last + "\n")
+        print(json.dumps({"info": {"msg": tb, "level": "error", "code": "Z003",
+                                   "name": "MainStackTrace"}}), flush=True)
+        sys.exit(2)
+    signal.signal(signal.SIGINT, on_int)
+    log("sleeping")
+    time.sleep(60)
 if "ignore_int" in select:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     log("sleeping")

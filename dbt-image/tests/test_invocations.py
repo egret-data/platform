@@ -269,6 +269,30 @@ class Invocations(Base):
         self.assertEqual(d["status"], "error")
         self.assertIn("engine_token_ttl_s", d["error"])
 
+    def messages(self, id_):
+        return [l["message"] for l in self.call("GET", f"/invocations/{id_}")[1]["lines"]]
+
+    def test_deadline_stop_hides_the_keyboard_interrupt_traceback(self):
+        self.start(ID1, "build", "tb_int", deadline=1)
+        d = self.wait(ID1, timeout=15)
+        self.assertEqual(d["status"], "error")
+        self.assertIn("engine_token_ttl_s", d["error"])
+        log = "\n".join(self.messages(ID1))
+        self.assertNotIn("Traceback", log)
+        self.assertNotIn("KeyboardInterrupt", log)
+        self.assertEqual(self.messages(ID1)[-1], d["error"])
+
+    def test_deadline_stop_keeps_a_traceback_of_a_real_error(self):
+        self.start(ID1, "build", "tb_other", deadline=1)
+        self.wait(ID1, timeout=15)
+        self.assertIn("ValueError: bad model", "\n".join(self.messages(ID1)))
+
+    def test_keyboard_interrupt_traceback_is_kept_when_the_user_cancels(self):
+        self.start(ID1, "build", "tb_int")
+        self.until_line(ID1, "sleeping")
+        self.call("POST", f"/invocations/{ID1}/cancel", {})
+        self.assertIn("KeyboardInterrupt", "\n".join(self.messages(ID1)))
+
     def test_cancel_of_a_finished_run_is_a_no_op(self):
         self.start(ID1)
         self.wait(ID1)
