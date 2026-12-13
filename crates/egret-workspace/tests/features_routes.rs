@@ -776,6 +776,41 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     assert!(!perms_of(edited.id.0).iter().any(|p| p == "secret:use"));
 }
 
+/// R1.5 PR 15: the Header shows Pipelines only for a workspace whose `/me/workspaces` entry carries
+/// `dbt:read` (no client-side admin bypass). A platform_admin who is NOT a member of the workspace
+/// still reaches the dbt pages through the PDP, so the list must say so: every page permission,
+/// `dbt:read` and the pipeline keys included.
+#[tokio::test]
+async fn my_workspaces_lists_dbt_read_for_a_platform_admin_who_is_not_a_member() {
+    let Some(f) = Fixture::new().await else {
+        eprintln!("skip");
+        return;
+    };
+    let json = f.json(f.get("/me/workspaces").await).await;
+    let ws = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == f.ws_id.to_string())
+        .unwrap_or_else(|| panic!("platform_admin must see workspace {}: {json}", f.ws_id));
+    let mut got: Vec<String> = ws["permissions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no permissions array on {ws}"))
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect();
+    got.sort();
+    let mut every: Vec<String> = egret_workspace::routes::PAGE_PERMISSIONS
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    every.sort();
+    assert_eq!(got, every);
+    for key in ["dbt:read", "pipeline:manage", "pipeline:backfill"] {
+        assert!(got.iter().any(|p| p == key), "{key} missing: {got:?}");
+    }
+}
+
 /// The dbt Studio pages gate on these three keys (`Sidebar.tsx`, `SessionGate.tsx`,
 /// `DbtPermissions.test.tsx`); `/me/workspaces` can only report keys listed here, and a key
 /// that is not listed reads as "not held" for everybody, admins included.
