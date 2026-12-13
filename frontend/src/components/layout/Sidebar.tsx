@@ -2,9 +2,9 @@ import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/db
 import { useState } from "react";
 import { NavLink, useLocation, useParams } from "react-router-dom";
 import {
-  Activity, ArrowDownToLine, HeartPulse, ArrowUpFromLine, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
+  Activity, HeartPulse, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
-  PanelLeftClose, PanelLeftOpen, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
+  PanelLeftClose, PanelLeftOpen, PencilRuler, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
   Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
 } from "lucide-react";
 import {
@@ -35,34 +35,42 @@ type NavItem = {
   to?: string;
   /** Active only on its own path, not on the paths below it (an item at the app's base). */
   end?: boolean;
-  /** The dbt section this item shows (see `dbtSection`): active exactly there, whatever the router matches. */
-  section?: DbtSection;
+  /** The Pipelines section this item shows (see `pipelinesSection`): active exactly there, whatever the router matches. */
+  section?: PipelinesSection;
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
-type DbtSection = "home" | "develop" | "changes" | "deploy" | "runs" | "health" | "catalog" | "settings";
+type PipelinesSection = "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "settings";
 
 /**
- * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
- * the project list and the Studio are Develop; Home and Deploy own their paths; the project page
- * (its Environments, Jobs and Runs tabs) and `/settings` are Project settings. A path no route
- * serves (the router shows "Not found" there) lights none.
+ * Which one Pipelines sidebar item a path belongs to, so a route lights exactly one. Under
+ * `<base>` (`/pipelines/:workspace`): the index, the pipeline detail/editor (`:projectId/:name[/edit]`)
+ * and backfills are Pipelines; `projects/*` (the project list, a project, its Studio) is Develop; the
+ * other static pages own their own path. A path no route serves (the router shows "Not found")
+ * lights none.
  */
-export function dbtSection(pathname: string, base: string): DbtSection | null {
-  const prefix = `${base}/dbt`;
-  if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return null;
-  const [first, second] = pathname.slice(prefix.length).split("/").filter(Boolean);
-  if (first === undefined) return "develop";
-  if (first === "home") return "home";
-  if (first === "changes") return "changes";
-  if (first === "deploy") return "deploy";
-  if (first === "runs") return "runs";
-  if (first === "health") return "health";
-  if (first === "catalog") return "catalog";
-  if (first === "settings") return "settings";
-  if (second === undefined) return "settings";
-  // Only the project's own sub-pages are Develop; a path no route serves lights nothing.
-  return second === "runs" || second === "pipelines" || second === "studio" || second === "docs" || second === "settings" ? "develop" : null;
+export function pipelinesSection(pathname: string, base: string): PipelinesSection | null {
+  if (pathname !== base && !pathname.startsWith(`${base}/`)) return null;
+  const parts = pathname.slice(base.length).split("/").filter(Boolean);
+  const [first] = parts;
+  if (first === undefined) return "pipelines";
+  switch (first) {
+    case "home":
+    case "changes":
+    case "deploy":
+    case "runs":
+    case "health":
+    case "catalog":
+    case "settings":
+      return first;
+    case "projects":
+      return "develop";
+    case "backfills":
+      return "pipelines";
+    default:
+      // `:projectId/:name` and `:projectId/:name/edit`.
+      return parts.length === 2 || (parts.length === 3 && parts[2] === "edit") ? "pipelines" : null;
+  }
 }
 
 /**
@@ -109,28 +117,6 @@ const EXPLORE_GROUPS: NavGroup[] = [
     ],
   },
   {
-    heading: "dbt",
-    // Its own group, like Workflows: gated by the `dbt` entitlement, and by
-    // `dbt:read` (the project list). The Studio itself needs `dbt:develop`;
-    // a reader without it sees the project's read-only page instead.
-    // P4: the order follows the prototype. Develop is the dbt Studio that was here
-    // before; Pipelines is the P4.4 list (the old Workflows screens live in Workspace settings → Advanced); Runs is the merged list of every run; Sources and
-    // Destinations have no backend yet, so they are listed disabled with the reason.
-    items: [
-      { label: "Home", icon: Home, to: "dbt/home", section: "home", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Develop", icon: TerminalSquare, to: "dbt", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Changes", icon: GitPullRequest, to: "dbt/changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
-      { label: "Deploy", icon: Rocket, to: "dbt/deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
-      { label: "Pipelines", icon: Workflow, to: "dbt/pipelines", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
-      { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
-      { label: "Runs", icon: History, to: "dbt/runs", section: "runs", feature: "dbt", wsPerm: "dbt:run:read" },
-      { label: "Health", icon: HeartPulse, to: "dbt/health", section: "health", feature: "dbt", wsPerm: "dbt:run:read" },
-      { label: "Catalog", icon: Table2, to: "dbt/catalog", section: "catalog", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Project settings", icon: Settings, to: "dbt/settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
-    ],
-  },
-  {
     heading: "Manage",
     items: [
       // Engine connections live inside Workspace settings → Connections now,
@@ -139,6 +125,40 @@ const EXPLORE_GROUPS: NavGroup[] = [
       // reader may open (`SettingsIndex`); General is open to every member.
       { label: "Workspace settings", icon: Settings, to: "settings" },
     ],
+  },
+];
+
+// Pipelines = where data engineers work; its own app (`/pipelines/:workspace`), not an Explore
+// module. Three groups in the order the work flows: Build (Develop -> Changes -> Deploy), Operate
+// (what runs), Setup. Headings are distinct from every other app's (the collapsed-group key is shared).
+// Gated by the `dbt` entitlement and the page's `dbt:*` permission, as the dbt group was. Designs and
+// Connections have no page yet: Designs is listed disabled with its reason; Connections arrives with its page.
+const PIPELINES_GROUPS: NavGroup[] = [
+  {
+    heading: "Pipelines",
+    items: [{ label: "Home", icon: Home, to: "home", section: "home", feature: "dbt", wsPerm: "dbt:read" }],
+  },
+  {
+    heading: "Build",
+    items: [
+      { label: "Designs", icon: PencilRuler, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Designs are not available yet." },
+      { label: "Develop", icon: TerminalSquare, to: "projects", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Changes", icon: GitPullRequest, to: "changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
+      { label: "Deploy", icon: Rocket, to: "deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
+    ],
+  },
+  {
+    heading: "Operate",
+    items: [
+      { label: "Pipelines", icon: Workflow, to: "", end: true, section: "pipelines", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Runs", icon: History, to: "runs", section: "runs", feature: "dbt", wsPerm: "dbt:run:read" },
+      { label: "Health", icon: HeartPulse, to: "health", section: "health", feature: "dbt", wsPerm: "dbt:run:read" },
+      { label: "Assets & catalog", icon: Table2, to: "catalog", section: "catalog", feature: "dbt", wsPerm: "dbt:read" },
+    ],
+  },
+  {
+    heading: "Setup",
+    items: [{ label: "Settings", icon: Settings, to: "settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" }],
   },
 ];
 
@@ -263,7 +283,7 @@ export function useNavGroups() {
   // renders inside the shell) gets no Explore nav: every entry would point
   // into that workspace and be refused again. Known only once the list loads.
   const outsideWorkspace =
-    app === "explore" && myWorkspaces !== undefined && !myWorkspaces.some((w) => w.slug === workspace);
+    (app === "explore" || app === "pipelines") && myWorkspaces !== undefined && !myWorkspaces.some((w) => w.slug === workspace);
 
   // Governance and Control Plane items are permission-gated: platform_admin sees
   // everything, everyone else sees only items whose `perm` they hold. Items with
@@ -282,7 +302,7 @@ export function useNavGroups() {
       })).filter((group) => group.items.length > 0)
     : outsideWorkspace
       ? []
-      : EXPLORE_GROUPS.map((group) => ({
+      : (app === "pipelines" ? PIPELINES_GROUPS : EXPLORE_GROUPS).map((group) => ({
           ...group,
           items: group.items.filter(
             (item) =>
@@ -296,7 +316,13 @@ export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
   const pathname = useLocation().pathname;
   const { groups, app, workspace } = useNavGroups();
   const base =
-    app === "governance" ? "/governance" : app === "control-plane" ? "/control-plane" : `/explore/${workspace ?? ""}`;
+    app === "governance"
+      ? "/governance"
+      : app === "control-plane"
+        ? "/control-plane"
+        : app === "pipelines"
+          ? `/pipelines/${workspace ?? ""}`
+          : `/explore/${workspace ?? ""}`;
 
   // Per-group collapse (only meaningful when the sidebar itself is expanded).
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
@@ -350,8 +376,8 @@ export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
         </Tooltip>
       );
     }
-    // A dbt item is current exactly on its own section, not wherever the router happens to match.
-    const cls = (state: { isActive: boolean }) => linkClass({ isActive: section ? dbtSection(pathname, base) === section : state.isActive });
+    // A Pipelines item is current exactly on its own section, not wherever the router happens to match.
+    const cls = (state: { isActive: boolean }) => linkClass({ isActive: section ? pipelinesSection(pathname, base) === section : state.isActive });
     if (collapsed) {
       return (
         <Tooltip key={label}>

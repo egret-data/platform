@@ -62,3 +62,48 @@ test("selecting a workspace navigates to /explore/:slug", async () => {
     expect(screen.getByTestId("loc").textContent).toBe("/explore/sales"),
   );
 });
+
+function renderAt(path: string, workspaces: unknown[]) {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(workspaces), { status: 200 }));
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/pipelines/:workspace/*" element={<WorkspaceSwitcher />} />
+        </Routes>
+        <Routes>
+          <Route path="*" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+const WS = [
+  { id: "1", slug: "acme", name: "Acme", features: ["dbt"], permissions: ["dbt:read"] },
+  { id: "2", slug: "globex", name: "Globex", features: ["dbt"], permissions: ["dbt:read"] },
+  { id: "3", slug: "nodbt", name: "NoDbt", features: ["sql_lab"], permissions: ["dbt:read"] },
+];
+
+test("in Pipelines the list holds only workspaces with dbt + dbt:read", async () => {
+  renderAt("/pipelines/acme", WS);
+  await userEvent.setup().click(await screen.findByLabelText("Workspace"));
+  expect(await screen.findByText("Globex")).toBeInTheDocument();
+  expect(screen.queryByText("NoDbt")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["/pipelines/acme/home", "/pipelines/globex/home"],
+  ["/pipelines/acme/settings/pools", "/pipelines/globex/settings/pools"],
+  ["/pipelines/acme", "/pipelines/globex"],
+  // a page that carries an id does not exist in the other workspace
+  ["/pipelines/acme/runs/p1/r1", "/pipelines/globex"],
+  ["/pipelines/acme/p1/nightly", "/pipelines/globex"],
+])("switching workspace in Pipelines: %s -> %s", async (from, to) => {
+  renderAt(from, WS);
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText("Workspace"));
+  await user.click(await screen.findByText("Globex"));
+  await waitFor(() => expect(screen.getByTestId("loc")).toHaveTextContent(to));
+  expect(screen.getByTestId("loc").textContent).toBe(to);
+});

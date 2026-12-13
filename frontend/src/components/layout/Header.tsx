@@ -1,6 +1,6 @@
 import { useEffect, type Ref } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Compass, LogOut, Menu, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
+import { Compass, LogOut, Menu, Moon, Settings, ShieldCheck, Sun, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -13,12 +13,19 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useTheme } from "@/components/theme-provider";
 import { useAuth } from "@/auth/useAuth";
-import { type AppArea, appForPath, canEnterControlPlane, canEnterGovernance } from "@/auth/appAccess";
-import { useLogout } from "@/api/hooks";
+import {
+  type AppArea,
+  appForPath,
+  canEnterControlPlane,
+  canEnterGovernance,
+  canEnterPipelines,
+  LAST_WORKSPACE_KEY,
+  pipelinesTargetWorkspace,
+} from "@/auth/appAccess";
+import { useLogout, useMyWorkspaces } from "@/api/hooks";
+import { pipelinesPath } from "@/lib/pipelinesRoutes";
 import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
-
-const LAST_WORKSPACE_KEY = "egret:last-workspace";
 
 function initials(email?: string) {
   if (!email) return "?";
@@ -47,7 +54,13 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
   // switcher; with neither app reachable there is nothing to switch to, so none render.
   const showGovernance = canEnterGovernance(me);
   const showControlPlane = canEnterControlPlane(me);
-  const showSwitcher = showGovernance || showControlPlane;
+  // Pipelines is for anyone who reads dbt in some workspace that has it, not only admins: the
+  // list is read here (not through `useWorkspacePermission`, which needs a `:workspace` param and
+  // the Header also renders on `/governance`). Hidden until the list is known.
+  const { data: workspaces } = useMyWorkspaces(!!me);
+  const showPipelines = canEnterPipelines(workspaces);
+  const pipelinesTarget = pipelinesTargetWorkspace(workspaces, workspace, localStorage.getItem(LAST_WORKSPACE_KEY));
+  const showSwitcher = showPipelines || showGovernance || showControlPlane;
   const entrySize = narrow ? "icon" : "sm";
   const entryClass = narrow ? undefined : "gap-2";
   const current = (area: AppArea): "page" | undefined => (app === area ? "page" : undefined);
@@ -91,13 +104,13 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
 
       {/* `min-w-0 flex-1` lets the workspace name truncate instead of forcing the row wider
           than the viewport — a fixed w-56 trigger cannot shrink and pushes everything right. */}
-      {app === "explore" && <WorkspaceSwitcher className={narrow ? "w-auto min-w-0 flex-1" : undefined} />}
+      {(app === "explore" || app === "pipelines") && <WorkspaceSwitcher className={narrow ? "w-auto min-w-0 flex-1" : undefined} />}
 
       {/* The spacer pushes the actions right. Not beside a narrow switcher: two
           `flex-1` items split the free room, and the switcher was left showing
           "De" for "Default" at 390px (KI-233). The switcher's own `flex-1`
           does the pushing there. */}
-      {!(app === "explore" && narrow) && <div className="flex-1" />}
+      {!((app === "explore" || app === "pipelines") && narrow) && <div className="flex-1" />}
 
       {showSwitcher && (
         <nav aria-label="Apps" className={`flex items-center ${narrow ? "gap-2" : "gap-3"}`}>
@@ -113,6 +126,19 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
             <Compass className="h-4 w-4" />
             {!narrow && "Explorer"}
           </Button>
+          {showPipelines && pipelinesTarget && (
+            <Button asChild variant={variantFor("pipelines")} size={entrySize} className={entryClass}>
+              <Link
+                to={pipelinesPath(pipelinesTarget)}
+                aria-label="Pipelines"
+                aria-current={current("pipelines")}
+                title="Pipelines"
+              >
+                <Workflow className="h-4 w-4" />
+                {!narrow && "Pipelines"}
+              </Link>
+            </Button>
+          )}
           {showGovernance && (
             <Button asChild variant={variantFor("governance")} size={entrySize} className={entryClass}>
               <Link to="/governance" aria-label="Governance" aria-current={current("governance")} title="Governance">
