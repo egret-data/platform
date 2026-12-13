@@ -36,6 +36,10 @@ export interface FakeOptions {
   pushError?: string;
   /** Workspace permissions of the signed-in user (default: all three dbt ones). */
   permissions?: string[];
+  /** Session Preview answers `409 upstream_not_built` for these models until a build-upstream succeeds. */
+  upstreamMissing?: string[];
+  /** The build-upstream invocation ends in `error`. */
+  upstreamBuildFails?: boolean;
   /** Platform roles and platform permissions of the signed-in user (default: none), as `/api/auth/me` returns them. */
   platformRoles?: string[];
   platformPermissions?: string[];
@@ -230,6 +234,10 @@ export class FakeDbtServer {
   previewFailure: { status: number; code: string; message: string } | null = null;
   /** Columns a mask applies to for the caller: flagged `masked`, every cell null (as the real endpoint does). */
   previewMasked: string[] = [];
+  /** The session Preview answers `409 upstream_not_built` naming these models, until a build-upstream succeeds. */
+  upstreamMissing: string[] | null = null;
+  /** The next build-upstream invocation ends in `error`. */
+  upstreamBuildFails = false;
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
   lastWebhookSecret: string | null = null;
   /** Log text of a check by `"<run>/<check>"`. */
@@ -274,6 +282,8 @@ export class FakeDbtServer {
     }
     this.sessionStates = opts.sessionStates ?? [];
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
+    this.upstreamMissing = opts.upstreamMissing ?? null;
+    this.upstreamBuildFails = opts.upstreamBuildFails ?? false;
     this.platformRoles = opts.platformRoles ?? [];
     this.platformPermissions = opts.platformPermissions ?? [];
     this.features = opts.features ?? ["sql_lab", "dbt"];
@@ -1251,6 +1261,30 @@ export class FakeDbtServer {
     if ((rel === "/session/preview" || rel === "/session/compile") && method === "POST") {
       if ((b.sql != null) === (b.path != null)) return err(400, "invalid_request", "exactly one of sql or path is required");
       if (rel === "/session/preview" && b.selection != null && b.sql == null) return err(400, "invalid_request", "selection needs sql");
+    }
+    if (rel === "/session/preview" && method === "POST" && this.upstreamMissing) {
+      const missing = this.upstreamMissing;
+      return {
+        status: 409,
+        body: { error: `upstream models are not built in your personal schema: ${missing.join(", ")}. Press Build upstream.`, code: "upstream_not_built", details: { missing, build_select: missing.map((m) => `+${m}`).join(" ") } },
+      };
+    }
+    if (rel === "/session/build-upstream" && method === "POST") {
+      const models = Array.isArray(b.models) ? (b.models as string[]) : [];
+      if (models.length === 0 || models.length > 50) return err(400, "invalid_request", "1 to 50 models");
+      const inv: Inv = {
+        id: `inv${this.nextId++}`,
+        argv: ["dbt", "build", "--select", models.map((m) => `+${m}`).join(" "), ...(this.upstreamBuildFails ? ["fail"] : [])],
+        kind: "command",
+        status: "running",
+        started_at: "2026-12-04T08:06:00Z",
+        finished_at: null,
+        polls: 0,
+        deferred_to: null,
+      };
+      this.invocations.unshift(inv);
+      if (!this.upstreamBuildFails) this.upstreamMissing = null;
+      return { status: 202, body: this.invDto(inv) };
     }
     if (rel === "/session/preview" && method === "POST") {
       const limit = Math.min(Number(b.limit ?? 500), 10000);

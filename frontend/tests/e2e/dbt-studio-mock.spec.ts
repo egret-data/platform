@@ -240,6 +240,39 @@ test.describe("dbt Studio on the mock API", () => {
     await page.screenshot({ path: `${SHOTS}/commands-light-1440.png` });
   });
 
+  test("Preview refused with upstream_not_built: Build upstream, then the rows, light at 1440", async ({ page }) => {
+    const server = new FakeDbtServer({ upstreamMissing: ["stg_orders", "raw_orders"] });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+    await expect(page.locator(".monaco-editor").first()).toBeVisible();
+    await page.getByRole("button", { name: /Preview/ }).click();
+    const panel = page.getByTestId("upstream-not-built");
+    await expect(panel).toContainText("not built in your personal schema");
+    await expect(panel.getByText("stg_orders", { exact: true })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/build-upstream-light-1440.png` });
+    await panel.getByRole("button", { name: "Build upstream" }).click();
+    await expect(page.getByTestId("upstream-progress")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/build-upstream-building-light-1440.png` });
+    await expect(page.getByText("Customer 1")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("upstream-not-built")).toHaveCount(0);
+  });
+
+  test("a failed Build upstream says so and offers another try, light at 1440", async ({ page }) => {
+    const server = new FakeDbtServer({ upstreamMissing: ["stg_orders"], upstreamBuildFails: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+    await expect(page.locator(".monaco-editor").first()).toBeVisible();
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await page.getByRole("button", { name: "Build upstream" }).click();
+    await expect(page.getByTestId("upstream-failed")).toContainText("The build failed: stopped: the engine token expired.", { timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Build upstream again" })).toBeEnabled();
+    await page.screenshot({ path: `${SHOTS}/build-upstream-failed-light-1440.png` });
+  });
+
   test("a commit on the protected branch invites a new branch", async ({ page }) => {
     const server = new FakeDbtServer();
     await mockApi(page, server);
