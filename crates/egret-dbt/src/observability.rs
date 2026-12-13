@@ -314,20 +314,96 @@ enum Next {
     MaskIfKeylike,
 }
 
-/// Labels whose value is always hidden: the whole label, or its last `_`/`-` part
-/// (`db_password`, `access-token`), but not a prefix (`token_count`).
-fn sensitive_label(name: &str) -> bool {
+/// How a word reads as the name of a value.
+#[derive(Clone, Copy, PartialEq)]
+enum Label {
+    No,
+    /// The value is hidden whatever it looks like.
+    Always,
+    /// A `key` that may be a database key: the value is hidden only when it looks like a credential.
+    Cond,
+}
+
+/// The name is a sensitive label when the whole word, or its last `_`/`-` part, is `password`,
+/// `passwd`, `pwd`, `passphrase`, `secret`, `token`, `apikey`, `authorization` or `key`
+/// (`db_password`, `x-api-key`, `aws_secret_access_key`, `private_key`), but not a prefix
+/// (`token_count`). `key` alone, and `primary_key`-like names, are `Cond`, unless the word before
+/// it makes it a credential (`api key`, `secret key`, `private key`).
+fn label_of(name: &str, prev: &str) -> Label {
     let n = name
         .trim_matches(|c: char| !c.is_ascii_alphanumeric())
         .to_ascii_lowercase();
-    let last = n.rsplit(['_', '-']).next().unwrap_or("");
+    let segs: Vec<&str> = n.split(['_', '-']).filter(|x| !x.is_empty()).collect();
+    let Some(last) = segs.last() else {
+        return Label::No;
+    };
+    match *last {
+        "password" | "passwd" | "pwd" | "passphrase" | "secret" | "token" | "apikey"
+        | "authorization" => Label::Always,
+        "key" => {
+            const CREDENTIAL: [&str; 8] = [
+                "api",
+                "secret",
+                "private",
+                "access",
+                "signing",
+                "encryption",
+                "ssh",
+                "master",
+            ];
+            const DATABASE: [&str; 12] = [
+                "primary",
+                "foreign",
+                "partition",
+                "sort",
+                "cluster",
+                "clustering",
+                "unique",
+                "distribution",
+                "hash",
+                "shard",
+                "order",
+                "join",
+            ];
+            if segs.len() == 1 {
+                if CREDENTIAL.contains(&prev) {
+                    Label::Always
+                } else {
+                    Label::Cond
+                }
+            } else if DATABASE.contains(&segs[segs.len() - 2]) {
+                Label::Cond
+            } else {
+                Label::Always
+            }
+        }
+        _ => Label::No,
+    }
+}
+
+/// Words that follow a bare label in an ordinary message (`password authentication failed`,
+/// `token expired`) and are not its value.
+fn message_word(w: &str) -> bool {
     matches!(
-        last,
-        "password" | "passwd" | "pwd" | "secret" | "token" | "apikey" | "authorization"
-    ) || matches!(
-        n.as_str(),
-        "api_key" | "api-key" | "secret_key" | "access_key"
+        w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase()
+            .as_str(),
+        "authentication"
+            | "auth"
+            | "expired"
+            | "missing"
+            | "invalid"
+            | "required"
+            | "failed"
+            | "incorrect"
+            | "denied"
     )
+}
+
+/// A value that opens a quote and does not close it in the same word (`"hunter`).
+fn open_quote(v: &str) -> Option<char> {
+    let q = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    (v.len() == 1 || !v.ends_with(q)).then_some(q)
 }
 
 /// A value that looks like a credential: a known token prefix, a JWT, or a long unbroken run of
@@ -366,28 +442,57 @@ fn keylike(word: &str) -> bool {
 /// The first line of a run's error for the Health page: no paths (see `short_error`) and no value
 /// that looks like a credential, at most 200 characters. Rules, per word:
 /// - `Bearer`/`Basic`: the next word is hidden.
-/// - a sensitive label (`password`, `passwd`, `pwd`, `secret`, `token`, `api_key`, `apikey`,
-///   `authorization`, or a name ending in one of them after `_`/`-`) followed by `=` or `:`: the
-///   value is hidden, in the same word or, when it is empty, in the next one. The bare label
-///   (`password hunter2`) hides the next word, or the one after `is`/`was`.
-/// - `key` is a label only as `key=`/`key:`, and then only a credential-looking value is hidden.
+/// - a sensitive label (see `label_of`) followed by `=` or `:`: the value is hidden, in the same
+///   word or, when it is empty, in the next one. A value in quotes is hidden up to the closing
+///   quote, spaces included. The bare label (`password hunter2`, `api key abc`) hides the next
+///   word, or the one after `is`/`was`/`key`/`token`. Not hidden: a word that is part of the
+///   message (`password authentication failed`, `token expired`, see `message_word`).
+/// - a `key` that may be a database key (`primary key: duplicate`) hides only a value that looks
+///   like a credential.
 /// - any other word that is `keylike`.
 fn run_error_short(error: &str) -> Option<String> {
     let line = crate::run_results::short_error(error)?;
+    let all: Vec<&str> = line.split_whitespace().collect();
     let mut next = Next::Keep;
+    let mut quote: Option<char> = None;
+    let mut prev = String::new();
     let mut words: Vec<String> = vec![];
-    for w in line.split_whitespace() {
-        let pending = std::mem::replace(&mut next, Next::Keep);
-        let low = w.to_ascii_lowercase();
-        // The word after `password is`: still the value.
-        if pending == Next::Mask
-            && matches!(low.as_str(), "is" | "was" | "=" | ":" | "bearer" | "basic")
-        {
-            next = Next::Mask;
-            words.push(w.to_string());
+    for (i, &w) in all.iter().enumerate() {
+        let before = std::mem::replace(
+            &mut prev,
+            w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                .to_ascii_lowercase(),
+        );
+        // Inside a quoted value: dropped up to the word that closes it.
+        if let Some(q) = quote {
+            if w.ends_with(q) {
+                quote = None;
+            }
             continue;
         }
-        if pending == Next::Mask || (pending == Next::MaskIfKeylike && keylike(w)) {
+        let pending = std::mem::replace(&mut next, Next::Keep);
+        let low = w.to_ascii_lowercase();
+        let ahead = all.get(i + 1).copied().unwrap_or("");
+        if pending == Next::Mask {
+            // The words between a label and its value (`password is x`, `secret key is x`,
+            // `Bearer token x`) are kept, unless what follows is the message (`token missing`).
+            if matches!(
+                low.as_str(),
+                "is" | "was" | "=" | ":" | "key" | "token" | "bearer" | "basic"
+            ) {
+                if !message_word(ahead) {
+                    next = Next::Mask;
+                }
+                words.push(w.to_string());
+            } else if message_word(w) {
+                words.push(w.to_string());
+            } else {
+                quote = open_quote(w);
+                words.push("***".into());
+            }
+            continue;
+        }
+        if pending == Next::MaskIfKeylike && keylike(w) {
             words.push("***".into());
             continue;
         }
@@ -397,23 +502,25 @@ fn run_error_short(error: &str) -> Option<String> {
             continue;
         }
         if let Some((name, value)) = w.split_once(['=', ':']) {
-            let bare_key = name.eq_ignore_ascii_case("key");
-            if sensitive_label(name) || bare_key {
+            let label = label_of(name, &before);
+            if label != Label::No {
+                let delim = &w[name.len()..name.len() + 1];
                 if value.is_empty() {
-                    next = if bare_key {
-                        Next::MaskIfKeylike
-                    } else {
+                    next = if label == Label::Always {
                         Next::Mask
+                    } else {
+                        Next::MaskIfKeylike
                     };
                     words.push(w.to_string());
-                } else if !bare_key || keylike(value) {
-                    words.push(format!("{name}{}***", &w[name.len()..name.len() + 1]));
+                } else if label == Label::Always || keylike(value) {
+                    quote = open_quote(value);
+                    words.push(format!("{name}{delim}***"));
                 } else {
                     words.push(w.to_string());
                 }
                 continue;
             }
-        } else if sensitive_label(w) {
+        } else if label_of(w, &before) == Label::Always {
             next = Next::Mask;
             words.push(w.to_string());
             continue;
@@ -1773,7 +1880,7 @@ mod tests {
 
     #[test]
     fn run_error_short_hides_credentials_and_keeps_the_rest() {
-        let cases: [(&str, Option<&str>); 22] = [
+        let cases: &[(&str, Option<&str>)] = &[
             ("password=hunter2", Some("password=***")),
             ("password: hunter2", Some("password: ***")),
             ("password hunter2", Some("password ***")),
@@ -1814,8 +1921,35 @@ mod tests {
             ("cannot read /srv/x/y.sql\nsecond", Some("cannot read …")),
             ("", None),
             ("\n  \n", None),
+            // QA: names ending in key/secret/passphrase, in either separator, with short values.
+            ("x-api-key: x", Some("x-api-key: ***")),
+            (
+                "aws_secret_access_key=abc",
+                Some("aws_secret_access_key=***"),
+            ),
+            ("private_key: abc", Some("private_key: ***")),
+            ("private-key=abc", Some("private-key=***")),
+            ("passphrase: abc", Some("passphrase: ***")),
+            ("api key: abc", Some("api key: ***")),
+            ("secret key is abc", Some("secret key is ***")),
+            ("primary_key: duplicate", Some("primary_key: duplicate")),
+            // A quoted value with spaces goes to the closing quote.
+            ("password=\"hunter two\" bad", Some("password=*** bad")),
+            ("password: \"hunter two\" bad", Some("password: *** bad")),
+            ("token='a b c' bad", Some("token=*** bad")),
+            // A message about a label is not its value.
+            (
+                "password authentication failed for user bob",
+                Some("password authentication failed for user bob"),
+            ),
+            ("token expired", Some("token expired")),
+            ("Basic auth failed", Some("Basic auth failed")),
+            ("bearer token missing", Some("bearer token missing")),
+            ("secret is required", Some("secret is required")),
+            ("Bearer token abc", Some("Bearer token ***")),
+            ("token: expired", Some("token: expired")),
         ];
-        for (input, want) in cases {
+        for &(input, want) in cases {
             assert_eq!(run_error_short(input).as_deref(), want, "{input:?}");
         }
     }
