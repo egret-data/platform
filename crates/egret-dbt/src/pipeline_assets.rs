@@ -148,8 +148,10 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
                     continue;
                 }
             };
+            let engine = runner.engine_route(env, &name).await;
             match PipelineRunRepo::new(db.clone())
-                .create(
+                .create_on(
+                    engine.is_some(),
                     project,
                     env,
                     &name,
@@ -161,7 +163,10 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
                 )
                 .await
             {
-                Ok(Ok(_)) => started = true,
+                Ok(Ok(run)) => match engine {
+                    Some(ws) => runner.engine_launch(ws, env, &name, run).await,
+                    None => started = true,
+                },
                 Ok(Err(why)) => {
                     tracing::info!(%env, pipeline = %name, ?why, "dbt asset trigger: run not started")
                 }

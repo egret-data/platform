@@ -405,8 +405,10 @@ async fn run_pipeline(
         return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
     let on_overlap = spec.on_overlap;
+    let engine = st.jobs.engine_route(env, &name).await;
     let created = runs
-        .create(
+        .create_on(
+            engine.is_some(),
             id,
             env,
             &name,
@@ -447,7 +449,12 @@ async fn run_pipeline(
             "var_keys": var_keys,
         }),
     ));
-    let _ = st.jobs.tick().await;
+    match engine {
+        Some(w) => st.jobs.engine_launch(w, env, &name, run).await,
+        None => {
+            let _ = st.jobs.tick().await;
+        }
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(st.jobs.repo.get(ws, id, run).await?),
@@ -786,8 +793,10 @@ async fn rerun_run(
     if !st.jobs.enabled() {
         return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
+    let engine = st.jobs.engine_route(env, &name).await;
     let created = runs
-        .create(
+        .create_on(
+            engine.is_some(),
             id,
             env,
             &name,
@@ -822,7 +831,12 @@ async fn rerun_run(
             "full_refresh": plan.full_refresh,
         }),
     ));
-    let _ = st.jobs.tick().await;
+    match engine {
+        Some(w) => st.jobs.engine_launch(w, env, &name, new).await,
+        None => {
+            let _ = st.jobs.tick().await;
+        }
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(st.jobs.repo.get(ws, id, new).await?),

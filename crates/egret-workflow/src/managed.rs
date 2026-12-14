@@ -453,7 +453,10 @@ impl HiddenPipelineFlows {
 #[async_trait]
 impl PipelineFlowPort for HiddenPipelineFlows {
     async fn sync(&self, spec: &PipelineFlowSpec) -> Result<()> {
-        if spec.schedules.is_empty() {
+        // An engine-driven pipeline keeps its flow without a schedule too: manual, backfill and
+        // asset runs start executions of it (5b).
+        let engine = spec.engine_runtime && !spec.steps.is_empty();
+        if spec.schedules.is_empty() && !engine {
             return self
                 .remove(spec.workspace, spec.environment, &spec.pipeline)
                 .await;
@@ -498,6 +501,42 @@ impl PipelineFlowPort for HiddenPipelineFlows {
         }
         tx.commit().await.map_err(db_err)?;
         Ok(())
+    }
+
+    async fn start(
+        &self,
+        workspace: Uuid,
+        environment: Uuid,
+        pipeline: &str,
+        run: Uuid,
+    ) -> Result<Uuid> {
+        let (id, source): (Uuid, String) = sqlx::query_as(
+            "SELECT id, source FROM workflow.flows \
+              WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3 \
+                AND managed_by = $4 AND deleted_at IS NULL AND live_version_id IS NOT NULL",
+        )
+        .bind(workspace)
+        .bind(PIPELINE_NAMESPACE)
+        .bind(pipeline_flow_id(environment, pipeline))
+        .bind(PIPELINE_MANAGED_BY)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| Error::NotFound(format!("the flow of pipeline {pipeline}")))?;
+        // Only the engine-compiled flow takes a run to bind.
+        if !source.contains(crate::worker::handlers::dbt_engine_run::START_TYPE_ID) {
+            return Err(Error::Conflict(
+                "the pipeline's flow is not engine-driven yet".into(),
+            ));
+        }
+        crate::worker::start_execution(
+            &self.db.pool,
+            workspace,
+            Some(id),
+            &source,
+            serde_json::json!({ "run_id": run.to_string() }),
+        )
+        .await
     }
 
     async fn existing(&self) -> Result<Vec<(Uuid, Uuid, String)>> {

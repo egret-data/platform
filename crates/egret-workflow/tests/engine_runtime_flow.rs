@@ -38,6 +38,8 @@ struct Fake {
     /// The execution's state at the time of the `cancel_step` call.
     state_at_cancel: Mutex<Option<String>>,
     run: Uuid,
+    /// The run `StartRun` was asked to bind, per call (5b).
+    bound: Mutex<Vec<Option<Uuid>>>,
 }
 
 impl Fake {
@@ -54,6 +56,7 @@ impl Fake {
             probe: Default::default(),
             state_at_cancel: Default::default(),
             run,
+            bound: Default::default(),
         })
     }
 }
@@ -66,8 +69,9 @@ impl DbtEngineRunPort for Fake {
         _: Uuid,
         pipeline: &str,
         _: Uuid,
-        _: Option<Uuid>,
+        bound: Option<Uuid>,
     ) -> egret_core::Result<RunStart> {
+        self.bound.lock().unwrap().push(bound);
         self.calls.lock().unwrap().push(format!("start {pipeline}"));
         Ok(self.start.lock().unwrap().take().unwrap())
     }
@@ -168,6 +172,14 @@ async fn run_flow(
     pool: &sqlx::PgPool,
     fake: Arc<Fake>,
 ) -> (String, Option<String>, Option<String>, Vec<String>) {
+    run_flow_with(pool, fake, json!({})).await
+}
+
+async fn run_flow_with(
+    pool: &sqlx::PgPool,
+    fake: Arc<Fake>,
+    inputs: serde_json::Value,
+) -> (String, Option<String>, Option<String>, Vec<String>) {
     egret_test_db::assert_database_url_is_exported();
     let db = egret_metastore::Db { pool: pool.clone() };
     let (ws, _) = common::seed_workspace(&db).await;
@@ -177,7 +189,7 @@ async fn run_flow(
         step: RunStep::with_port(fake.clone()),
         finish: FinishRun::with_port(fake.clone()),
     };
-    let ex = egret_workflow::worker::start_execution(pool, ws, None, &src, json!({}))
+    let ex = egret_workflow::worker::start_execution(pool, ws, None, &src, inputs)
         .await
         .expect("start execution");
     for _ in 0..40 {
@@ -227,6 +239,27 @@ async fn a_run_goes_start_steps_in_order_finish(pool: sqlx::PgPool) {
         ]
     );
     assert_eq!(*fake.finished.lock().unwrap(), [ExecutionEnd::Success]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_execution_started_with_a_run_id_asks_start_run_to_bind_that_run(pool: sqlx::PgPool) {
+    // R1.5 PR 5b: manual, rerun, backfill and asset runs are made by dbt first.
+    let made = Uuid::new_v4();
+    let fake = Fake::new(Some(RunStart::Started(made)), &[]);
+    let (exec, a, b, calls) =
+        run_flow_with(&pool, fake.clone(), json!({ "run_id": made.to_string() })).await;
+    assert_eq!(exec, "SUCCESS");
+    assert_eq!(*fake.bound.lock().unwrap(), [Some(made)]);
+    assert_eq!(
+        (a.as_deref(), b.as_deref()),
+        (Some("SUCCESS"), Some("SUCCESS"))
+    );
+    assert_eq!(calls[1], format!("step a run={made}"));
+    // A scheduled fire has no `run_id`: StartRun makes the run itself.
+    let fake = Fake::new(None, &[]);
+    let (exec, ..) = run_flow(&pool, fake.clone()).await;
+    assert_eq!(exec, "SUCCESS");
+    assert_eq!(*fake.bound.lock().unwrap(), [None]);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

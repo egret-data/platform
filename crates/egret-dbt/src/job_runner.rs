@@ -335,6 +335,9 @@ pub struct JobRunner {
     wap: Option<WapWiring>,
     /// Days of node history kept (`dbt.history_retention_days`).
     history_days: i64,
+    /// R1.5 PR 5b: where an engine-driven run is started (set once, after the workflow side is
+    /// built); empty means every run goes through the JobRunner.
+    engine_flows: Arc<std::sync::OnceLock<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>>,
 }
 
 /// The engine, the access guard and the dbt build behind write-audit-publish deployments.
@@ -482,10 +485,15 @@ impl JobRunner {
             notifier: None,
             wap: None,
             history_days: crate::history_store::DEFAULT_RETENTION_DAYS,
+            engine_flows: Default::default(),
         }
     }
 
     /// Send the job's `on_success` / `on_failure` notifications when a run ends.
+    pub(crate) fn only_workspace(&self) -> Option<Uuid> {
+        self.only_workspace
+    }
+
     pub fn with_notifier(mut self, notifier: Arc<dyn RunNotifier>) -> Self {
         self.notifier = Some(notifier);
         self
@@ -575,9 +583,7 @@ impl JobRunner {
     async fn tick_inner(&self) -> Result<()> {
         // Backfills first: the runs they make start in this same tick.
         if self.exec.is_some() {
-            if let Err(e) =
-                crate::backfill_store::advance(&self.repo.db(), self.only_workspace).await
-            {
+            if let Err(e) = crate::backfill_store::advance(self).await {
                 tracing::warn!(error = ?e, "advancing backfills failed");
             }
         }

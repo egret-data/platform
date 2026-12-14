@@ -786,7 +786,9 @@ impl BackfillRepo {
 
 /// Gives every active backfill the runs it has room for. Called from the job runner's tick, so a
 /// run that ends makes room for the next day within a tick.
-pub async fn advance(db: &Db, only_workspace: Option<Uuid>) -> DbtResult<()> {
+pub async fn advance(runner: &crate::job_runner::JobRunner) -> DbtResult<()> {
+    let db = &runner.repo.db();
+    let only_workspace = runner.only_workspace();
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT b.id FROM dbt.backfills b JOIN dbt.projects p ON p.id = b.project_id \
          WHERE b.status = 'active' AND b.finished_at IS NULL \
@@ -797,7 +799,7 @@ pub async fn advance(db: &Db, only_workspace: Option<Uuid>) -> DbtResult<()> {
     .await
     .map_err(internal)?;
     for id in ids {
-        if let Err(e) = advance_one(db, id).await {
+        if let Err(e) = advance_one(runner, id).await {
             tracing::warn!(backfill = %id, error = ?e, "advancing a backfill failed");
         }
     }
@@ -818,7 +820,8 @@ struct Live {
     env_kind: String,
 }
 
-async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
+async fn advance_one(runner: &crate::job_runner::JobRunner, id: Uuid) -> DbtResult<()> {
+    let db = &runner.repo.db();
     // One advancer at a time per backfill, whichever replica it is. The key-share lock on the row
     // below makes a cancel (which takes the row `FOR UPDATE`) wait until the runs made here are
     // recorded, so it finds them and none slips through; it does not block this function's own
@@ -924,8 +927,10 @@ async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
                 continue;
             }
         };
+        let engine = runner.engine_route(b.environment_id, &b.pipeline).await;
         match runs
-            .create(
+            .create_on(
+                engine.is_some(),
                 b.project_id,
                 b.environment_id,
                 &b.pipeline,
@@ -960,6 +965,12 @@ async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
                     .execute(&db.pool)
                     .await
                     .map_err(internal)?;
+                // The row is whole now: the engine's `StartRun` binds it.
+                if let Some(ws) = engine {
+                    runner
+                        .engine_launch(ws, b.environment_id, &b.pipeline, run)
+                        .await;
+                }
             }
             // Somebody else's run holds the day: ask again next tick.
             Err(Refused::PartitionRunning | Refused::Overlap) => {}

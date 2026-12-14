@@ -392,8 +392,30 @@ impl PipelineRunRepo {
         retry_of: Option<Uuid>,
         asset: Option<&str>,
     ) -> DbtResult<Result<Uuid, Refused>> {
+        self.create_on(
+            false, project, env, name, on_overlap, plan, by, retry_of, asset,
+        )
+        .await
+    }
+
+    /// [`create`](Self::create) for a run the engine will drive (R1.5 PR 5b) when `engine`: the
+    /// row is `executor = 'engine'` and stays `queued` (the JobRunner leaves it alone) until the
+    /// execution started for it binds it (`StartRun`, [`RunRepo::engine_bind`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_on(
+        &self,
+        engine: bool,
+        project: Uuid,
+        env: Uuid,
+        name: &str,
+        on_overlap: DbtPipelineOverlap,
+        plan: &Plan,
+        by: RunBy,
+        retry_of: Option<Uuid>,
+        asset: Option<&str>,
+    ) -> DbtResult<Result<Uuid, Refused>> {
         self.create_with(
-            project, env, name, on_overlap, plan, by, retry_of, asset, None,
+            project, env, name, on_overlap, plan, by, retry_of, asset, None, engine,
         )
         .await
     }
@@ -422,6 +444,7 @@ impl PipelineRunRepo {
             None,
             None,
             Some(execution),
+            true,
         )
         .await
     }
@@ -438,6 +461,7 @@ impl PipelineRunRepo {
         retry_of: Option<Uuid>,
         asset: Option<&str>,
         execution: Option<Uuid>,
+        engine: bool,
     ) -> DbtResult<Result<Uuid, Refused>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -475,7 +499,7 @@ impl PipelineRunRepo {
              triggered_asset, executor, workflow_execution_id, status, started_at, claimed_by) \
              SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
                (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10, \
-               CASE WHEN $11::uuid IS NULL THEN 'jobrunner' ELSE 'engine' END, $11, \
+               CASE WHEN $11::uuid IS NULL AND NOT $12 THEN 'jobrunner' ELSE 'engine' END, $11, \
                CASE WHEN $11::uuid IS NULL THEN 'queued' ELSE 'running' END, \
                CASE WHEN $11::uuid IS NULL THEN NULL ELSE now() END, \
                CASE WHEN $11::uuid IS NULL THEN NULL ELSE 'engine' END \
@@ -499,6 +523,7 @@ impl PipelineRunRepo {
         })
         .bind(asset)
         .bind(execution)
+        .bind(engine)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
