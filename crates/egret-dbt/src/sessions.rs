@@ -132,6 +132,17 @@ pub fn schema_base(email: &str) -> String {
     format!("dbt_{}", if clean.is_empty() { "user" } else { clean })
 }
 
+/// Lock `m`, recovering its contents if a previous holder panicked (the lock is poisoned).
+///
+/// Recovery is safe for every mutex this guards here. `runtimes` is a cache of owned `Runtime`
+/// handles (`get`/`insert`/`remove` only); `adopting` is a map of per-session slots whose worst
+/// stale state is an extra entry that the next `retain` drops; `pod_cell` is an
+/// `Option<pod_ref>` used by the start watcher to stop a pod. Each mutation is a single
+/// infallible map/cell operation with no user code or `.await` while the lock is held, so a
+/// panic mid-critical-section leaves either the old or the new state, never a half-updated
+/// value: a stale cache entry is overwritten or removed on the next access, a leftover pod
+/// ref is exactly what the watcher must stop, and a missing one means there is no pod to stop.
+/// Continuing therefore keeps live sessions usable instead of poisoning the whole manager.
 fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1037,6 +1048,152 @@ mod tests {
             .runtime(id)
             .expect("poisoned cache must still be readable");
         assert_eq!(got.endpoint, "http://127.0.0.1:9000");
+    }
+
+    struct AdoptingLauncher {
+        result: std::result::Result<crate::launcher::Adopted, String>,
+        adopts: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl DbtSessionLauncher for AdoptingLauncher {
+        async fn launch(
+            &self,
+            _spec: &LaunchSpec,
+        ) -> std::result::Result<crate::launcher::Launched, String> {
+            Err("not used in this test".into())
+        }
+
+        async fn stop(&self, _pod_ref: &str) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn survives_restart(&self) -> bool {
+            true
+        }
+
+        async fn adopt(
+            &self,
+            _pod_ref: &str,
+        ) -> std::result::Result<crate::launcher::Adopted, String> {
+            self.adopts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.result.clone()
+        }
+    }
+
+    fn test_manager(launcher: Arc<dyn DbtSessionLauncher>) -> Arc<SessionManager> {
+        let db = egret_metastore::Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test")
+            .expect("lazy db");
+        SessionManager::new(
+            SessionRepo::new(db),
+            launcher,
+            Arc::new(ExternallyGrantedProvisioner),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+    }
+
+    fn adopted(pod: &str) -> crate::launcher::Adopted {
+        crate::launcher::Adopted {
+            endpoint: format!("http://{pod}:9000"),
+            bearer: "bearer".into(),
+            git_endpoint: "http://127.0.0.1:9001".into(),
+            git_bearer: "git-bearer".into(),
+            tls: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_adopting_lock_still_adopts_and_caches_runtime() {
+        let launcher = Arc::new(AdoptingLauncher {
+            result: Ok(adopted("pod-1")),
+            adopts: Default::default(),
+        });
+        let manager = test_manager(launcher.clone());
+        let id = Uuid::new_v4();
+
+        let poisoner = Arc::clone(&manager);
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoner.adopting.lock().unwrap();
+            panic!("poison adopting");
+        });
+        assert!(handle.join().is_err());
+        assert!(manager.adopting.is_poisoned());
+
+        let got = manager
+            .runtime_or_adopt(id, Some("pod-1"))
+            .await
+            .expect("poisoned adopting map must not break adoption");
+        assert_eq!(got.endpoint, "http://pod-1:9000");
+        assert_eq!(got.bearer, "bearer");
+        assert_eq!(got.pod_ref, "pod-1");
+        assert!(manager.runtime(id).is_some());
+        assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let again = manager
+            .runtime_or_adopt(id, Some("pod-1"))
+            .await
+            .expect("cached runtime");
+        assert_eq!(again.endpoint, "http://pod-1:9000");
+        assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn poisoned_adopting_lock_propagates_adopt_failure_and_backs_off() {
+        let launcher = Arc::new(AdoptingLauncher {
+            result: Err("pod is gone".into()),
+            adopts: Default::default(),
+        });
+        let manager = test_manager(launcher.clone());
+        let id = Uuid::new_v4();
+
+        let poisoner = Arc::clone(&manager);
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoner.adopting.lock().unwrap();
+            panic!("poison adopting");
+        });
+        assert!(handle.join().is_err());
+        assert!(manager.adopting.is_poisoned());
+
+        assert!(manager.runtime_or_adopt(id, Some("pod-1")).await.is_none());
+        assert!(manager.runtime(id).is_none());
+        assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // The failed adopt is remembered in its slot even though the map was poisoned:
+        // the next call answers None without asking the launcher again.
+        assert!(manager.runtime_or_adopt(id, Some("pod-1")).await.is_none());
+        assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn poisoned_pod_cell_lock_still_takes_and_records_the_pod() {
+        let pod_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some("pod-1".into())));
+        let poisoner = Arc::clone(&pod_cell);
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison pod_cell");
+        });
+        assert!(handle.join().is_err());
+        assert!(pod_cell.is_poisoned());
+
+        // Start watcher path: take the pod to stop after a failed start.
+        let pod = lock_recover(&pod_cell).take();
+        assert_eq!(pod.as_deref(), Some("pod-1"));
+        assert!(lock_recover(&pod_cell).is_none());
+
+        // bring_up path: record the launched pod while the lock remains poisoned.
+        *lock_recover(&pod_cell) = Some("pod-2".into());
+        assert_eq!(lock_recover(&pod_cell).as_deref(), Some("pod-2"));
+
+        // A poisoned cell that never held a pod has nothing to stop.
+        let empty: Mutex<Option<String>> = Mutex::new(None);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = empty.lock().unwrap();
+            panic!("poison empty pod_cell");
+        }));
+        assert!(empty.is_poisoned());
+        assert!(lock_recover(&empty).take().is_none());
     }
 
     #[test]
