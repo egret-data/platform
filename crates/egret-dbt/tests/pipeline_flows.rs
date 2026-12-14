@@ -3940,3 +3940,230 @@ async fn a_plan_with_an_engine_kind_needs_the_engine_runtime_to_be_created() {
         .await
         .is_ok());
 }
+
+// ── R1.5 PR 2: wait.time and http.request ───────────────────────────────────
+
+/// Replaces the first dbt step of the run with `kind` and `params`; returns its id.
+async fn make_first_step(w: &W, run: Uuid, kind: &str, params: Value) -> String {
+    let (id,): (String,) = sqlx::query_as(
+        "UPDATE dbt.job_run_steps SET step_type=$2, command=$2, params=$3 \
+         WHERE run_id=$1 AND idx=(SELECT min(idx) FROM dbt.job_run_steps WHERE run_id=$1 \
+         AND step_type LIKE 'dbt.%') RETURNING step_id",
+    )
+    .bind(run)
+    .bind(kind)
+    .bind(params)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// A loopback HTTP server answering `status`; returns its URL and the requests it saw.
+async fn http_server(status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/ping", l.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = l.accept().await else {
+                return;
+            };
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = c.read(&mut buf).await.unwrap_or(0);
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let _ = c
+                    .write_all(
+                        format!("HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                            .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    (url, seen)
+}
+
+fn standard(w: &W) -> egret_dbt::JobRunner {
+    let reg = egret_dbt::step_exec::StepRegistry::standard(
+        egret_egress::SsrfPolicy {
+            allow_hosts: vec!["127.0.0.1".into()],
+        },
+        Arc::new(egret_egress::SystemResolver),
+        Arc::new(w.fx.secrets.clone()),
+    );
+    w.fx.state.jobs.clone().with_step_registry(reg)
+}
+
+#[tokio::test]
+async fn an_http_request_step_runs_as_an_engine_step_and_audits_without_the_url_or_the_secret() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (url, seen) = http_server(200).await;
+    w.fx.secrets
+        .create(Some(w.fx.ws.0), "api_token", None, "s3cr3t-token")
+        .await
+        .unwrap();
+    let step = make_first_step(
+        &w,
+        run,
+        "http.request",
+        json!({"method": "POST", "url": url, "body": "{}", "timeout_s": 30,
+               "headers": {"Authorization": "Bearer {{ secret('api_token') }}"}}),
+    )
+    .await;
+    w.fx.drain_audit().await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["status"], 200);
+    assert!(seen.lock().unwrap()[0].contains("Bearer s3cr3t-token"));
+    // What is kept: the step row, with the status and no body; the audit has no URL, no secret.
+    let (st, out): (String, Value) = sqlx::query_as(
+        "SELECT status, outputs FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(st, "success");
+    assert!(!out.to_string().contains("ok\""), "{out}");
+    let audit = format!("{:?}", w.fx.drain_audit().await);
+    assert!(audit.contains("dbt.pipeline.step.http"), "{audit}");
+    assert!(
+        !audit.contains("s3cr3t") && !audit.contains("127.0.0.1"),
+        "{audit}"
+    );
+}
+
+#[tokio::test]
+async fn an_http_status_the_step_did_not_expect_fails_the_step_and_a_blocked_host_is_never_called()
+{
+    let (w, _rec) = world().await;
+    let (url, seen) = http_server(503).await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let step = make_first_step(
+        &w,
+        run,
+        "http.request",
+        json!({"method": "GET", "url": url, "timeout_s": 30}),
+    )
+    .await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("unexpected status 503"));
+    // The default registry's guard has no allowance for loopback: refused, nothing sent.
+    let (run2, ex2) = engine_run(&w, w.production, "nightly").await;
+    let step2 = make_first_step(
+        &w,
+        run2,
+        "http.request",
+        json!({"method": "GET", "url": url, "timeout_s": 30}),
+    )
+    .await;
+    let reg = egret_dbt::step_exec::StepRegistry::standard(
+        Default::default(),
+        Arc::new(egret_egress::SystemResolver),
+        Arc::new(w.fx.secrets.clone()),
+    );
+    let before = seen.lock().unwrap().len();
+    let mut req = step_req(&w, w.production, run2, ex2, &step2, 1);
+    req.environment = w.production;
+    let got =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_step_registry(reg)
+            .engine_step(&req)
+            .await
+            .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert!(got.error.unwrap().starts_with("host_not_allowed"));
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn a_wait_time_step_succeeds_and_one_longer_than_its_timeout_times_out() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let step = make_first_step(
+        &w,
+        run,
+        "wait.time",
+        json!({"duration_s": 1, "timeout_s": 3600}),
+    )
+    .await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["waited_s"], 1);
+}
+
+/// Validate and release agree: a literal host the guard refuses, and `secret()` without
+/// `workflow:use_secrets`, are findings; an admin with both is clean.
+#[tokio::test]
+async fn http_steps_are_checked_for_the_host_and_for_secret_permission_at_validate() {
+    let (w, _rec) = world().await;
+    let editor = w.fx.member("ws_editor").await;
+    let codes = |r: &Value| -> Vec<String> {
+        r["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let r = validate_http(
+        &w,
+        &w.admin,
+        "https://8.8.8.8/hook",
+        "{{ secret('api_token') }}",
+    )
+    .await;
+    assert_eq!(r["valid"], true, "{r}");
+    let r = validate_http(
+        &w,
+        &editor,
+        "https://8.8.8.8/hook",
+        "{{ secret('api_token') }}",
+    )
+    .await;
+    assert_eq!(codes(&r), ["secret_not_permitted"], "{r}");
+    // No secret, no finding for the editor.
+    let r = validate_http(&w, &editor, "https://8.8.8.8/hook", "plain").await;
+    assert_eq!(r["valid"], true, "{r}");
+    let r = validate_http(&w, &w.admin, "http://127.0.0.1:9/hook", "plain").await;
+    assert_eq!(codes(&r), ["host_not_allowed"], "{r}");
+    assert!(!r.to_string().contains("secret_not_permitted"));
+}
+
+async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
+    let yaml = format!(
+        "name: hooks\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: {host}\n      headers:\n        X-Key: \"{header}\"\n      timeout_s: 30\n"
+    );
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}

@@ -322,6 +322,8 @@ async fn create_release(
         if let Some(spec) = &p.spec {
             p.errors
                 .extend(crate::pipeline_notify::member_issues(&st.jobs.repo, ws, spec).await);
+            p.errors
+                .extend(crate::step_issues::kind_issues(&st, &ctx, spec).await);
         }
     }
     let new = NewRelease {

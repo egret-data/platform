@@ -223,7 +223,9 @@ fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             Some(_) => {}
         }
     }
-    if !crate::step_exec::available(s.step_type) {
+    if crate::step_exec::available(s.step_type) {
+        check_kind_params(errors, i, s);
+    } else {
         errors.push(step_issue(
             i,
             s,
@@ -231,6 +233,86 @@ fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             code::KIND_NOT_SUPPORTED,
             format!("`{}` steps are not available yet", s.step_type.as_str()),
         ));
+    }
+}
+
+/// The pure checks of the params of a type that runs: what the editor's schema says, and what
+/// is cheap to refuse before a run. The host is vetted separately, where DNS is allowed.
+fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    let mut bad = |path: &str, why: &str| {
+        errors.push(step_issue(
+            i,
+            s,
+            &format!("params.{path}"),
+            code::PARAM_INVALID,
+            why.to_string(),
+        ))
+    };
+    match s.step_type {
+        DbtStepType::HttpRequest => {
+            if !matches!(
+                s.params.get("method").and_then(Value::as_str),
+                Some("GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+            ) {
+                bad("method", "method is one of GET, POST, PUT, PATCH, DELETE");
+            }
+            match s.params.get("url").and_then(Value::as_str) {
+                None => bad("url", "url is required"),
+                Some(u) if u.contains("{{") => {
+                    bad("url", "the url cannot hold a template or a secret")
+                }
+                Some(u) if !(u.starts_with("http://") || u.starts_with("https://")) => {
+                    bad("url", "the url must be http or https")
+                }
+                Some(_) => {}
+            }
+            match s.params.get("expect") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(a))
+                    if !a.is_empty()
+                        && a.iter()
+                            .all(|v| v.as_u64().is_some_and(|c| (100..=599).contains(&c))) => {}
+                Some(_) => bad("expect", "expect lists status codes from 100 to 599"),
+            }
+            if let Some(h) = s.params.get("headers") {
+                let ok = h.as_object().is_some_and(|h| {
+                    h.len() <= 32
+                        && h.iter().all(|(k, v)| {
+                            v.is_string() && !egret_egress::is_forbidden_request_header(k)
+                        })
+                });
+                if !ok {
+                    bad("headers", "headers is an object of text values (at most 32) and cannot set Host, Content-Length or Proxy-*");
+                }
+            }
+            if s.params
+                .get("body")
+                .is_some_and(|b| !b.is_string() && !b.is_null())
+            {
+                bad("body", "body must be text");
+            }
+        }
+        DbtStepType::WaitTime => {
+            match crate::step_wait::wait_for(&s.params, chrono::Utc::now()) {
+                Err(why) => bad(
+                    if s.params.get("until").is_some() {
+                        "until"
+                    } else {
+                        "duration_s"
+                    },
+                    &why,
+                ),
+                Ok(w) => {
+                    let t = s.params.get("timeout_s").and_then(Value::as_u64);
+                    // A fixed wait longer than the budget can never finish; an `until` is
+                    // checked again when it runs, since the next occurrence moves.
+                    if s.params.get("duration_s").is_some() && t.is_some_and(|t| w.as_secs() > t) {
+                        bad("duration_s", "duration_s is longer than timeout_s");
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1135,11 +1217,106 @@ steps:
             json!({"timeout_s": 3601}),
         )];
         assert_eq!(codes_of(&check(&s, None))[0], code::LIMIT_EXCEEDED);
+        // `script.container` has no executor yet.
         s.steps = vec![engine_step(
-            DbtStepType::HttpRequest,
+            DbtStepType::ScriptContainer,
             json!({"timeout_s": 60}),
         )];
         assert_eq!(codes_of(&check(&s, None)), [code::KIND_NOT_SUPPORTED]);
+    }
+
+    #[test]
+    fn an_http_request_is_checked_for_its_params() {
+        let mut s = good();
+        let run = |s: &mut DbtPipelineSpec, p: Value| {
+            s.steps = vec![engine_step(DbtStepType::HttpRequest, p)];
+            check(s, None)
+        };
+        let ok = json!({"method": "GET", "url": "https://example.com/x", "timeout_s": 60});
+        assert!(run(&mut s, ok).errors.is_empty());
+        for (p, path) in [
+            (
+                json!({"url": "https://a.test", "timeout_s": 60}),
+                "params.method",
+            ),
+            (json!({"method": "GET", "timeout_s": 60}), "params.url"),
+            (
+                json!({"method": "GET", "url": "ftp://a.test", "timeout_s": 60}),
+                "params.url",
+            ),
+            (
+                json!({"method": "GET", "url": "https://a.test/{{ secret('k') }}", "timeout_s": 60}),
+                "params.url",
+            ),
+            (
+                json!({"method": "GET", "url": "https://a.test", "expect": [99], "timeout_s": 60}),
+                "params.expect",
+            ),
+            (
+                json!({"method": "GET", "url": "https://a.test", "headers": {"Host": "x"}, "timeout_s": 60}),
+                "params.headers",
+            ),
+            (
+                json!({"method": "GET", "url": "https://a.test", "body": 5, "timeout_s": 60}),
+                "params.body",
+            ),
+        ] {
+            let c = run(&mut s, p.clone());
+            assert_eq!(codes_of(&c), [code::PARAM_INVALID], "{p}");
+            assert_eq!(c.errors[0].path, format!("steps[0].{path}"), "{p}");
+        }
+        // The timeout is capped per type: 600 for an http request.
+        let c = run(
+            &mut s,
+            json!({"method": "GET", "url": "https://a.test", "timeout_s": 601}),
+        );
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+    }
+
+    #[test]
+    fn a_wait_time_needs_one_of_duration_and_until_and_a_duration_that_fits_the_timeout() {
+        let mut s = good();
+        let run = |s: &mut DbtPipelineSpec, p: Value| {
+            s.steps = vec![engine_step(DbtStepType::WaitTime, p)];
+            let c = check(s, None);
+            codes_of(&c)
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(run(&mut s, json!({"duration_s": 60, "timeout_s": 3600})).is_empty());
+        assert!(run(
+            &mut s,
+            json!({"until": "06:30", "timezone": "Asia/Ho_Chi_Minh", "timeout_s": 86400})
+        )
+        .is_empty());
+        assert_eq!(
+            run(&mut s, json!({"timeout_s": 3600})),
+            [code::PARAM_INVALID]
+        );
+        assert_eq!(
+            run(
+                &mut s,
+                json!({"duration_s": 5, "until": "06:30", "timeout_s": 3600})
+            ),
+            [code::PARAM_INVALID]
+        );
+        assert_eq!(
+            run(&mut s, json!({"duration_s": 7200, "timeout_s": 3600})),
+            [code::PARAM_INVALID]
+        );
+        assert_eq!(
+            run(
+                &mut s,
+                json!({"until": "06:30", "timezone": "Mars/Base", "timeout_s": 3600})
+            ),
+            [code::PARAM_INVALID]
+        );
+        // Capped at 48 hours.
+        assert_eq!(
+            run(&mut s, json!({"duration_s": 60, "timeout_s": 172801})),
+            [code::LIMIT_EXCEEDED]
+        );
     }
 
     #[test]
@@ -1153,14 +1330,12 @@ steps:
         };
         assert!(by("dbt.build").enabled && by("dbt.build").requires.is_empty());
         assert!(by("notify").enabled && by("wait_asset").enabled);
-        for n in [
-            "sql.query",
-            "http.request",
-            "wait.time",
-            "wait.sql",
-            "wait.http",
-            "script.container",
-        ] {
+        for n in ["http.request", "wait.time"] {
+            let t = by(n);
+            assert!(t.enabled && t.disabled_reason.is_none(), "{n}");
+            assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
+        }
+        for n in ["sql.query", "wait.sql", "wait.http", "script.container"] {
             let t = by(n);
             assert!(!t.enabled, "{n}");
             assert_eq!(t.disabled_reason.as_deref(), Some("kind_not_supported"));

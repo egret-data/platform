@@ -24,7 +24,7 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// Whether this build has an executor for `t`. `true` for every type the JobRunner or the
 /// engine already ran before R1.5; the new types turn `true` one by one.
 pub fn available(t: DbtStepType) -> bool {
-    !t.is_engine_kind()
+    !t.is_engine_kind() || matches!(t, DbtStepType::HttpRequest | DbtStepType::WaitTime)
 }
 
 /// What `t` needs besides a build that runs it. Names are the ones `GET .../step-types` lists.
@@ -40,6 +40,24 @@ pub fn requires(t: DbtStepType) -> Vec<String> {
         _ => &[],
     };
     r.iter().map(|s| s.to_string()).collect()
+}
+
+/// Reads a workspace secret by name for a step that calls `secret('NAME')`. Never global: a name
+/// is looked up in the run's workspace only.
+#[async_trait]
+pub trait StepSecrets: Send + Sync {
+    /// The secret's value (its `value` key), or `None` when there is none or it cannot be read.
+    async fn value(&self, workspace: Uuid, name: &str) -> Option<String>;
+}
+
+#[async_trait]
+impl StepSecrets for egret_secrets::WorkspaceSecretStore {
+    async fn value(&self, workspace: Uuid, name: &str) -> Option<String> {
+        self.resolve_typed_by_name(workspace, name)
+            .await
+            .ok()
+            .and_then(|t| t.data.get("value").cloned())
+    }
 }
 
 /// What one step attempt gets to work with.
@@ -101,6 +119,24 @@ impl StepRegistry {
     }
 }
 
+impl StepRegistry {
+    /// The executors this build ships: `wait.time` and `http.request`.
+    pub fn standard(
+        policy: egret_egress::SsrfPolicy,
+        resolver: Arc<dyn egret_egress::Resolver>,
+        secrets: Arc<dyn StepSecrets>,
+    ) -> Self {
+        let mut r = Self::default();
+        r.register(Arc::new(crate::step_wait::WaitTimeStep));
+        r.register(Arc::new(crate::step_http::HttpRequestStep {
+            policy,
+            resolver,
+            secrets,
+        }));
+        r
+    }
+}
+
 /// Keeps `outputs` under [`MAX_OUTPUT_BYTES`]: an oversized map is replaced by a marker, never
 /// cut in the middle.
 pub fn bounded(outputs: Value) -> Value {
@@ -149,7 +185,8 @@ mod tests {
     #[test]
     fn only_the_engine_kinds_are_unavailable_and_each_names_what_it_requires() {
         for t in DbtStepType::ALL {
-            assert_eq!(available(t), !t.is_engine_kind(), "{t:?}");
+            let runs = matches!(t, DbtStepType::HttpRequest | DbtStepType::WaitTime);
+            assert_eq!(available(t), !t.is_engine_kind() || runs, "{t:?}");
             assert_eq!(
                 requires(t).first().map(String::as_str) == Some("engine_runtime"),
                 t.is_engine_kind(),

@@ -347,6 +347,8 @@ impl JobRunner {
                 .engine_step_failed(req, idx, "the run-as principal is not valid".into())
                 .await;
         }
+        let params = params.unwrap_or_else(|| json!({}));
+        let own_budget = step_budget(&params);
         let ctx = StepCtx {
             workspace: req.workspace,
             environment: plan.environment_id,
@@ -354,8 +356,12 @@ impl JobRunner {
             step_id: req.step.clone(),
             attempt: req.attempt,
             principal: plan.run_as_principal.clone(),
-            params: params.unwrap_or_else(|| json!({})),
-            timeout: deadline.saturating_duration_since(Instant::now()),
+            params,
+            // The step's own budget, inside what is left of the run's.
+            timeout: match own_budget {
+                Some(own) => deadline.saturating_duration_since(Instant::now()).min(own),
+                None => deadline.saturating_duration_since(Instant::now()),
+            },
         };
         let out = tokio::select! {
             o = exec.run(&ctx) => o,
@@ -537,5 +543,32 @@ impl JobRunner {
             );
         }
         Ok(orphans.len() + swept)
+    }
+}
+
+/// `params.timeout_s` of an engine step, if it is a positive whole number of seconds.
+fn step_budget(params: &serde_json::Value) -> Option<Duration> {
+    params
+        .get("timeout_s")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|s| *s > 0)
+        .map(Duration::from_secs)
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::step_budget;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn a_step_is_bounded_by_its_own_timeout_s() {
+        assert_eq!(
+            step_budget(&json!({"timeout_s": 7})),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(step_budget(&json!({"timeout_s": 0})), None);
+        assert_eq!(step_budget(&json!({"timeout_s": "7"})), None);
+        assert_eq!(step_budget(&json!({})), None);
     }
 }

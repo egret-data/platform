@@ -57,6 +57,10 @@ pub mod issue_codes {
     pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
     /// R1.5: a non-dbt step states no `params.timeout_s`.
     pub const TIMEOUT_REQUIRED: &str = "timeout_required";
+    /// R1.5: a parameter of a non-dbt step is missing or not valid (the message names it).
+    pub const PARAM_INVALID: &str = "param_invalid";
+    /// R1.5: the step calls `secret()` and the author of the file lacks `workflow:use_secrets`.
+    pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
 }
 
 // ── Shared ──────────────────────────────────────────────────────────────────

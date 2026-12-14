@@ -262,6 +262,25 @@ pub fn plan_with(
             });
             continue;
         }
+        if step.step_type.is_engine_kind() && crate::step_exec::available(step.step_type) {
+            // The other engine kinds keep their params as written; the executor reads them.
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                command: type_name(step.step_type),
+                params: Some(Value::Object(
+                    step.params
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect(),
+                )),
+            });
+            continue;
+        }
         let Some(cmd) = command_of(step.step_type) else {
             return refuse(DbtHttpError::KindNotSupported);
         };
@@ -797,6 +816,20 @@ mod tests {
         assert_eq!(
             code(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())),
             "PipelineInvalid"
+        );
+    }
+
+    #[test]
+    fn a_wait_time_and_an_http_request_step_are_planned_with_their_params() {
+        let s = spec("name: n\nsteps:\n  - id: w\n    type: wait.time\n    params:\n      duration_s: 60\n      timeout_s: 3600\n  - id: h\n    type: http.request\n    after: [w]\n    params:\n      method: GET\n      url: https://example.com/x\n      timeout_s: 30\n");
+        let p = plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[0].step_type, "wait.time");
+        assert_eq!(p.steps[1].step_type, "http.request");
+        assert_eq!(
+            p.steps[1].params,
+            Some(
+                serde_json::json!({"method": "GET", "url": "https://example.com/x", "timeout_s": 30})
+            )
         );
     }
 

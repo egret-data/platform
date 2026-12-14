@@ -179,8 +179,9 @@ async fn validate_pipeline(
     });
     let mut out = validate_request(req.spec, req.yaml.as_deref());
     if let Some(spec) = spec {
-        let more =
+        let mut more =
             crate::pipeline_notify::member_issues(&st.jobs.repo, ctx.workspace_id.0, &spec).await;
+        more.extend(crate::step_issues::kind_issues(&st, &ctx, &spec).await);
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);

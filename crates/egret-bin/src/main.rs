@@ -4300,6 +4300,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
         .with_history_retention(i64::from(config.dbt.history_retention_days))
         .with_wap_opt(wap)
+        .with_step_registry(egret_dbt::step_exec::StepRegistry::standard(
+            egret_egress::SsrfPolicy {
+                allow_hosts: config.automation.webhook_allow_hosts.clone(),
+            },
+            std::sync::Arc::new(egret_egress::SystemResolver),
+            std::sync::Arc::new(workspace_secrets.clone()),
+        ))
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
                 db.clone(),
