@@ -25,6 +25,9 @@ export function kindOfType(type: string | null | undefined): DbtStepKind | null 
 }
 
 /** Why a type is switched off, in words. An unknown reason is shown as a generic sentence, never as a raw code. */
+/** Every step kind has text params the run renders (`select`, `exclude`, `asset`, `message`, `sql`, `url`…). */
+export const rendersTemplates = (type: string | null | undefined): boolean => kindOfType(type) !== null;
+
 export const DISABLED_TEXT: Record<string, string> = {
   kind_not_supported: "Not available on this server yet",
   script_disabled: "Container scripts are off for this workspace",

@@ -18,6 +18,7 @@ import { DbtDeploymentType, type DbtEnvironmentDto } from "@/api/generated/model
 import { SECRET_BIND_FORBIDDEN_TEXT, dbtErrorKind, dbtErrorMessage, secretNotFoundVariables } from "@/components/dbt/dbtErrors";
 import { fromRows, envVarNameProblem, fromSecretRows, secretVarProblem, toRows, toSecretRows, type EnvVarRow, type SecretRow } from "@/routes/dbt/deploy/envVars";
 import { ENV_NAME_RE } from "@/routes/dbt/deploy/jobSteps";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 /** Create (no `env`) or edit one deployment environment. */
 export function EnvironmentFormDialog({
@@ -45,7 +46,10 @@ export function EnvironmentFormDialog({
   const [rows, setRows] = useState<EnvVarRow[]>(toRows(env?.env_vars));
   const [secretRows, setSecretRows] = useState<SecretRow[]>(toSecretRows(env?.secret_env));
   const [secretErrors, setSecretErrors] = useState<Record<string, string>>({});
-  const secrets = useControlPlaneSecretsList();
+  // The list of secrets is read only by someone who may bind them; without the right the
+  // request would be refused and the form would say it could not load.
+  const canBind = useWorkspacePermission()(["secret:use", "secret:read"]);
+  const secrets = useControlPlaneSecretsList({ query: { enabled: canBind, retry: false } });
   const secretNames = (secrets.data?.status === 200 ? secrets.data.data : []).map((x) => x.name).sort();
   const [runAs, setRunAs] = useState(env?.run_as.principal ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -262,7 +266,8 @@ export function EnvironmentFormDialog({
                 </div>
               );
             })}
-            {secrets.isError ? <p className="text-xs text-muted-foreground">The list of secrets could not be loaded. Close this window and try again.</p> : null}
+            {!canBind ? <p className="text-xs text-muted-foreground">{SECRET_BIND_FORBIDDEN_TEXT}</p> : null}
+            {canBind && secrets.isError ? <p className="text-xs text-muted-foreground">The list of secrets could not be loaded. Close this window and try again.</p> : null}
             <Button type="button" variant="outline" size="sm" onClick={() => setSecretRows((rs) => [...rs, { name: "", secret: "" }])}>
               <Plus className="mr-1 h-4 w-4" /> Secret
             </Button>

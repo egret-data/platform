@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
 import { newStep, issueText } from "./editorModel";
 import {
-  defaultParams, disabledText, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
+  defaultParams, disabledText, rendersTemplates, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
 } from "./stepKinds";
 
 const schema = (type: string) => ENGINE_TYPES.find((t) => t.type === type)!.params_schema;
@@ -25,6 +25,12 @@ describe("step kinds", () => {
     expect(kindOfType("dbt.build")).toBe("dbt");
     expect(kindOfType("nonsense")).toBeNull();
     expect(kindOfType(null)).toBeNull();
+  });
+
+  it("shows the variable help for every kind with rendered text, dbt and notify included", () => {
+    for (const t of ["dbt.build", "dbt.source_freshness", "wait_asset", "notify", "sql.query", "wait.http"]) expect(rendersTemplates(t)).toBe(true);
+    expect(rendersTemplates("nonsense")).toBe(false);
+    expect(rendersTemplates(null)).toBe(false);
   });
 
   it("says why a type is off in words, never as a raw code", () => {

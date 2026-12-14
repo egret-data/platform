@@ -26,6 +26,7 @@ const ALL = [
   "dbt:environment:set_run_as",
   "dbt:job:read",
   "dbt:job:manage",
+  "secret:use",
 ];
 
 let server: FakeDbtServer;
@@ -169,6 +170,13 @@ describe("Environments tab", () => {
     expect(await screen.findAllByText("c.s", undefined, LONG)).not.toHaveLength(0);
     expect(sent("POST", "/environments")[0].body).toMatchObject({ secret_env: { DB_PASS: "warehouse-pass" } });
     expect(JSON.stringify(sent("POST", "/environments")[0].body)).not.toMatch(/value/i);
+  });
+
+  it("does not load the secret list, and says why, without the bind right", async () => {
+    open("environments", ALL.filter((p) => p !== "secret:use"), () => { server.workspaceSecrets = ["api-key"]; });
+    await fillBasics();
+    expect(screen.getByText(/You need the secret:use permission/)).toBeTruthy();
+    expect(server.calls.filter((c) => c.path.endsWith("/secrets"))).toHaveLength(0);
   });
 
   it("refuses a bad secret variable name before it reaches the server", async () => {
