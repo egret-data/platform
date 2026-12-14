@@ -11,10 +11,11 @@ export const SINCE_OPTIONS = [
 export type Since = (typeof SINCE_OPTIONS)[number]["value"];
 export const DEFAULT_SINCE: Since = "24h";
 
-/** The status filter. The server has no `waiting` status: `status=waiting` is a 400, and a run that waits for a pool or an asset is just queued. */
+/** The status filter. `waiting` is a run held back by a pool or an asset; `queued` is one the runner has not picked up yet. */
 export const STATUS_FILTERS: { value: DbtRunStatus; label: string }[] = [
   { value: "running", label: "Running" },
   { value: "queued", label: "Queued" },
+  { value: "waiting", label: "Waiting" },
   { value: "error", label: "Failed" },
   { value: "success", label: "Succeeded" },
   { value: "cancelled", label: "Cancelled" },
@@ -76,7 +77,7 @@ export function toParams(f: RunFilters, now: number, limit: number): DbtListWork
   };
 }
 
-/** The word and tone of a row's badge. The server never says why a run is queued (`waiting` is always null), so a queued run is just Queued. */
+/** The word and tone of a row's badge. */
 export function rowStatus(r: DbtRunRowDto): { label: string; tone: StatusTone } {
   // A refused backfill never ran: the server files it under `error`, the person rejected it.
   if (r.kind === "backfill" && r.raw_status === "rejected") return { label: "Rejected", tone: "inactive" };
@@ -119,13 +120,17 @@ export function triggeredByText(t: DbtRunRowDto["triggered_by"]): string {
 }
 
 /** The second line under the run name: where it is, or why it failed. */
-export function detailText(r: DbtRunRowDto): { text: string; tone: "muted" | "error" } | null {
+export function detailText(r: DbtRunRowDto, now?: number): { text: string; tone: "muted" | "error" } | null {
   if (r.kind === "backfill" && r.raw_status === "rejected") {
     return { text: r.error_short ? `Rejected: ${r.error_short}` : "Rejected before any day ran", tone: "muted" };
   }
   if (r.kind === "backfill" && r.children) {
     const c = r.children;
     return { text: `${c.done} of ${c.total} partitions${c.failed > 0 ? ` · ${c.failed} failed` : ""}`, tone: "muted" };
+  }
+  if (r.status === "waiting" && r.waiting) {
+    const since = now !== undefined ? waitedText(r.waiting.since, now) : "";
+    return { text: `${waitingText(r.waiting)}${since ? ` · ${since}` : ""}`, tone: "muted" };
   }
   if (r.status === "running" && r.progress) {
     const p = r.progress;
@@ -156,7 +161,18 @@ export function durationText(r: DbtRunRowDto, now: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
-/** Why a queued run has not started: `Waiting for pool lake_write, position 2`. */
+/** `waiting 12m`: how long a run has been held back. Empty for a time in the future or one that does not parse. */
+export function waitedText(since: string, now: number): string {
+  const t = Date.parse(since);
+  if (!Number.isFinite(t) || t > now) return "";
+  const s = Math.round((now - t) / 1000);
+  if (s < 60) return `waiting ${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `waiting ${m}m`;
+  return `waiting ${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** Why a waiting run has not started: `Waiting for pool lake_write, position 2`. */
 export function waitingText(w: { kind: "pool" | "asset"; name: string; position?: number | null; partition?: string | null }): string {
   return w.kind === "pool"
     ? `Waiting for pool ${w.name}${w.position ? `, position ${w.position}` : ""}`

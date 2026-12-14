@@ -35,7 +35,7 @@ export function pipelineRunDtos(): Record<string, unknown>[] {
         { unique_id: "test.shop.not_null_orders", name: "not_null_orders_id", resource_type: "test", status: "pass", duration_s: 0.8, rows: null },
       ],
     }),
-    base("r-waiting", "queued", {
+    base("r-waiting", "waiting", {
       env: { id: "env-stg", name: "stg", deployment_type: "staging" }, started_at: null, queued_at: ago(12), pipeline: "daily_sales",
       trigger: { kind: "user", user: { id: "u2", display_name: "Lan" } }, steps: steps(["queued", "queued", "queued"]),
       waiting: { kind: "pool", name: "lake_write", position: 2, since: ago(12) },

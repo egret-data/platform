@@ -177,7 +177,7 @@ export default function RunPage() {
 
 /** The step to show open when the reader has not chosen: the one running, else the first that failed, else the last. */
 function defaultOpenStep(steps: DbtRunStepDto[], status: DbtRunDto["status"]): number | null {
-  if (status === "queued") return null; // nothing has run, so there is no log to show
+  if (status === "queued" || status === "waiting") return null; // nothing has run, so there is no log to show
   const pick =
     steps.find((s) => s.status === "running") ??
     steps.find((s) => s.status === "error" || s.status === "timed_out") ??

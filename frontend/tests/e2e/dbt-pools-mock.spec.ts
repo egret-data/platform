@@ -97,6 +97,31 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
   }
 
   for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 768]) {
+      test(`one pool and the waiting runs: ${theme} ${width}px`, async ({ page }) => {
+        await mockApi(page, fresh());
+        await go(page, "settings/pools", theme, width, 900);
+        await page.getByTestId("pool-link-lake_write").click();
+        await expect(page.getByTestId("pool-queue")).toBeVisible();
+        await expect(page.getByTestId("queue-r-waiting")).toContainText("Production");
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/pool-detail-${theme}-${width}.png` });
+
+        await go(page, "dbt/runs?status=waiting", theme, width, 700);
+        await expect(page.getByTestId("run-detail-r-waiting")).toContainText("Waiting for pool lake_write, position 2");
+        await expect(page.getByTestId("run-row-r-running")).toHaveCount(0);
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/runs-waiting-${theme}-${width}.png` });
+
+        await go(page, `dbt/runs/${PROJECT}/r-waiting`, theme, width, 700);
+        await expect(page.getByTestId("run-waiting")).toContainText("Waiting for pool lake_write, position 2");
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/run-waiting-${theme}-${width}.png` });
+      });
+    }
+  }
+
+  for (const theme of ["light", "dark"] as const) {
     for (const width of [1440, 390]) {
       test(`pools not turned on (501): ${theme} ${width}px`, async ({ page }) => {
         const server = fresh();

@@ -129,7 +129,7 @@ export default function PoolsPage() {
                 return (
                   <TableRow key={p.name} data-testid={`pool-${p.name}`}>
                     <TableCell>
-                      <span className="font-medium">{p.name}</span>
+                      <Link to={`${p.name}`} className="font-medium underline-offset-2 hover:underline" data-testid={`pool-link-${p.name}`}>{p.name}</Link>
                       {p.description ? <div className="text-xs text-muted-foreground">{p.description}</div> : null}
                     </TableCell>
                     <TableCell className="text-sm tabular-nums" data-testid={`used-prod-${p.name}`}>

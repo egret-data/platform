@@ -1,7 +1,7 @@
 import type { DbtRunStatus } from "@/api/generated/model";
 import type { StatusTone } from "@/components/ui/status-badge";
 
-export const RUN_STATUSES: DbtRunStatus[] = ["queued", "running", "success", "error", "cancelled", "timed_out"];
+export const RUN_STATUSES: DbtRunStatus[] = ["queued", "waiting", "running", "success", "error", "cancelled", "timed_out"];
 
 export const RUN_STATUS_LABEL: Record<DbtRunStatus, string> = {
   queued: "Queued",

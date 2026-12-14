@@ -14,9 +14,9 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { canRetryFromFailed, failedTitle, failedWhere, rerunBlockText, varsText } from "./runDetailModel";
 import { dayLabel, waitingText } from "./runsModel";
 
-/** Why a queued run waits, in words. Not an error. */
+/** Why a waiting run has not started, in words (the pool and its place in the queue, or the asset). Not an error. */
 export function WaitingNote({ run }: { run: DbtRunDto }) {
-  if (run.status !== "queued" || !run.waiting) return null;
+  if ((run.status !== "waiting" && run.status !== "queued") || !run.waiting) return null;
   return (
     <Alert className="mb-4" data-testid="run-waiting">
       <AlertDescription>
@@ -132,7 +132,7 @@ export function ModelsTable({ run }: { run: DbtRunDto }) {
     <section aria-label="Models" className="mt-6 space-y-2">
       <h2 className="text-sm font-semibold">Models</h2>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{run.status === "queued" || run.status === "running" ? "Models appear when the run starts." : "No model results were kept for this run."}</p>
+        <p className="text-sm text-muted-foreground">{run.status === "queued" || run.status === "waiting" || run.status === "running" ? "Models appear when the run starts." : "No model results were kept for this run."}</p>
       ) : (
         <div className="overflow-x-auto rounded-md border">
           <table className="w-full text-sm">

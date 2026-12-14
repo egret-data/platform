@@ -34,8 +34,8 @@ export class FakeWorkspaceRuns {
   seed() {
     this.rows = [
       row({ id: "r-running", name: "daily_sales", status: "running", partition: "2026-12-09", triggered_by: { kind: "asset", asset: "raw_orders" }, queued_at: ago(4), started_at: ago(3), progress: { step_label: "build_marts", models_done: 4, models_total: 14 } }),
-      row({ id: "r-waiting", name: "daily_sales", status: "queued", env: STG, partition: "2026-12-09", triggered_by: USER("u2", "Lan"), queued_at: ago(12), waiting: null }),
-      row({ id: "r-asset", name: "marts_hourly", status: "queued", partition: "2026-12-09", queued_at: ago(8), triggered_by: { kind: "asset", asset: "raw_sales" }, waiting: null }),
+      row({ id: "r-waiting", name: "daily_sales", status: "waiting", env: STG, partition: "2026-12-09", triggered_by: USER("u2", "Lan"), queued_at: ago(12), waiting: { kind: "pool", name: "lake_write", position: 2, since: new Date(RUNS_NOW - 12 * 60_000).toISOString() } }),
+      row({ id: "r-asset", name: "marts_hourly", status: "waiting", partition: "2026-12-09", queued_at: ago(8), triggered_by: { kind: "asset", asset: "raw_sales" }, waiting: { kind: "asset", name: "raw_sales", position: null, partition: "2026-12-09", since: new Date(RUNS_NOW - 8 * 60_000).toISOString() } }),
       row({ id: "r-failed", name: "marts_hourly", status: "error", partition: "2026-12-09", queued_at: ago(250), started_at: ago(249), duration_s: 108, failed_model: "fct_revenue", error_short: 'Column "currency" not found' }),
       row({ id: "b1", kind: "backfill", name: "daily_sales", status: "running", range: { from: "2026-12-03", to: "2026-12-09" }, triggered_by: USER("u1", "Viet"), queued_at: ago(41), started_at: ago(41), children: { done: 4, total: 7, failed: 1, running: 1 } }),
       row({ id: "r-ok", name: "daily_sales", status: "success", partition: "2026-12-08", queued_at: ago(700), started_at: ago(699), duration_s: 401 }),
@@ -59,7 +59,6 @@ export class FakeWorkspaceRuns {
 
   list(query: URLSearchParams, perms: string[]): Reply {
     if (!perms.includes("dbt:run:read")) return { status: 403, body: { error: "forbidden", message: "You need the dbt:run:read permission." } };
-    if (query.getAll("status").includes("waiting")) return { status: 400, body: { error: "invalid_filter", message: "status=waiting cannot be read." } };
     const parent = query.get("parent_id");
     if (parent) return { status: 200, body: { items: this.children.get(parent) ?? [], next_cursor: null, sources: this.sources, hidden: null } };
     const kinds = query.getAll("kind");
