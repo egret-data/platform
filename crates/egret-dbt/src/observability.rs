@@ -334,8 +334,9 @@ enum Skip {
     /// Up to the word that closes this quote.
     Quote(char),
     Line,
-    /// The next word only: the rest of an unquoted value that has a space in it.
-    Word,
+    /// The next word, and up to this many more while each still reads as part of the value: the rest
+    /// of an unquoted value that has spaces in it (a passphrase of up to four words).
+    Word(u8),
 }
 
 /// How a word reads as the name of a value.
@@ -365,7 +366,13 @@ fn label_of(name: &str, prev: &str, delim: bool) -> Label {
         return Label::No;
     };
     // `sslpassword`, `dbtoken`: a name that ends in the label word is the label.
-    const ENDS: [&str; 6] = [
+    const ENDS: [&str; 12] = [
+        "passw0rd",
+        "passcode",
+        "privatekey",
+        "secretkey",
+        "accesskey",
+        "authkey",
         "password",
         "passwd",
         "passphrase",
@@ -380,7 +387,9 @@ fn label_of(name: &str, prev: &str, delim: bool) -> Label {
         "pwd" | "authorization" => Label::Always,
         // Short or common words: a label only when written as `name=value` or `name: value`
         // (`pass: x`, not `did not pass validation`).
-        "pass" | "pw" | "credential" | "credentials" | "sessionid" if delim => Label::Always,
+        "pass" | "pw" | "auth" | "credential" | "credentials" | "sessionid" if delim => {
+            Label::Always
+        }
         "cookie" if delim => Label::Line,
         "id" if delim && segs.len() > 1 && segs[segs.len() - 2] == "session" => Label::Always,
         "key" => {
@@ -556,7 +565,7 @@ fn mask_value(v: &str, mode: Mode, ahead: &str) -> (String, Option<Skip>) {
     let tail = value_tail(v);
     // A value with a space in it (`hunter\ two`, or `hunter two` after a strong label) is hidden
     // through the next word as well; see `spaced_value`.
-    let skip = (mode == Mode::Sep && spaced_value(v, tail, ahead)).then_some(Skip::Word);
+    let skip = (mode == Mode::Sep && spaced_value(v, tail, ahead)).then_some(Skip::Word(3));
     (format!("***{tail}"), skip)
 }
 
@@ -583,6 +592,14 @@ fn spaced_value(v: &str, tail: &str, ahead: &str) -> bool {
         && !message_word(ahead)
         && !CONNECTIVE.contains(&word.to_ascii_lowercase().as_str())
 }
+
+fn ahead_of<'a>(toks: &[(&'a str, bool)], i: usize) -> &'a str {
+    toks.get(i + 1).map(|t| t.0).unwrap_or("")
+}
+
+/// Stand for `\"` and `\'` while a quoted value is read: the escaped quote does not close it.
+const ESCAPED_DQUOTE: char = '\u{2}';
+const ESCAPED_SQUOTE: char = '\u{3}';
 
 /// Stands for the space of `\ ` while a value is read as one token.
 const ESCAPED_SPACE: char = '\u{1}';
@@ -639,7 +656,12 @@ fn join_escaped_spaces(error: &str) -> String {
 /// Labels and schemes are matched as ASCII, so a look-alike spelling (`pаssword` with
 /// a Cyrillic `а`) is not recognised; a value that is keylike is still hidden.
 fn run_error_short(error: &str) -> Option<String> {
-    let joined = join_escaped_spaces(error);
+    // `password="a\"b c"`: the escaped quote is part of the value, and a word with a `\` would be
+    // taken for a path by `short_error`.
+    let error = error
+        .replace("\\\"", &ESCAPED_DQUOTE.to_string())
+        .replace("\\'", &ESCAPED_SQUOTE.to_string());
+    let joined = join_escaped_spaces(&error);
     let line = crate::run_results::short_error(&joined)?;
     // Words, cut after every `;` and `&` (glued: no space before it in the line).
     let mut toks: Vec<(&str, bool)> = vec![];
@@ -667,12 +689,17 @@ fn run_error_short(error: &str) -> Option<String> {
         );
         // Inside a hidden value: dropped up to where it ends; what trails the end is kept.
         if let Some(sk) = skip {
-            if sk == Skip::Word {
-                skip = None;
+            if let Skip::Word(more) = sk {
+                // The value goes on while the word after this one is plain text again.
+                if let Some(last) = words.last_mut() {
+                    last.0.push_str(value_tail(w));
+                }
+                skip = (more > 1 && spaced_value(w, value_tail(w), ahead_of(&toks, i)))
+                    .then_some(Skip::Word(more - 1));
                 continue;
             }
             let tail = match sk {
-                Skip::Line | Skip::Word => None,
+                Skip::Line | Skip::Word(_) => None,
                 Skip::Quote(q) => w.rfind(q).map(|i| &w[i + 1..]),
             };
             if let Some(t) = tail {
@@ -685,7 +712,7 @@ fn run_error_short(error: &str) -> Option<String> {
         }
         let pending = std::mem::replace(&mut next, Next::Keep);
         let low = w.to_ascii_lowercase();
-        let ahead = toks.get(i + 1).map(|t| t.0).unwrap_or("");
+        let ahead = ahead_of(&toks, i);
         // `pw =hunter2`: a delimiter glued to the value is kept, and the value is judged without it.
         let (lead, wv) = if matches!(pending, Next::Mask(_) | Next::MaskUnlessNumber)
             && w.len() > 1
@@ -854,7 +881,10 @@ fn run_error_short(error: &str) -> Option<String> {
         out.push_str(w);
     }
     // An escaped space that nothing hid (`pw=12\ 3`) reads as a space again.
-    let out = out.replace(ESCAPED_SPACE, " ");
+    let out = out
+        .replace(ESCAPED_SPACE, " ")
+        .replace(ESCAPED_DQUOTE, "\\\"")
+        .replace(ESCAPED_SQUOTE, "\\'");
     Some(out)
 }
 
@@ -2324,13 +2354,67 @@ mod tests {
     }
 
     #[test]
+    fn run_error_short_hides_a_passphrase_of_several_words() {
+        check(&[
+            ("password=correct horse battery staple", "password=***"),
+            (
+                "password=correct horse battery failed",
+                "password=*** failed",
+            ),
+            (
+                "password=correct horse battery, retry",
+                "password=***, retry",
+            ),
+            ("password=aa bb cc dd ee ff", "password=*** ee ff"),
+            (
+                "password: correct horse battery staple x=1",
+                "password: *** x=1",
+            ),
+            ("token=one two three user=bob", "token=*** user=bob"),
+            ("password=hunter two and more", "password=*** and more"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_knows_more_names_of_a_credential() {
+        check(&[
+            ("passw0rd=hunter2", "passw0rd=***"),
+            ("db_passw0rd: hunter2 x", "db_passw0rd: *** x"),
+            ("auth=hunter2", "auth=***"),
+            ("auth: hunter2", "auth: ***"),
+            ("passcode=1234567", "passcode=***"),
+            ("private_key=abc", "private_key=***"),
+            ("privatekey=abc", "privatekey=***"),
+            ("AWS_SECRETKEY=abc", "AWS_SECRETKEY=***"),
+            ("accesskey=abc", "accesskey=***"),
+            ("authkey=abc", "authkey=***"),
+            // A bare `auth` is a word of the message, not a label.
+            ("auth failed for the user", "auth failed for the user"),
+            ("authentication failed", "authentication failed"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_quoted_value_with_an_escaped_quote_to_its_closing_quote() {
+        check(&[
+            (r#"password="a\"b c" failed"#, "password=*** failed"),
+            (r#"password="ab\" cd" end"#, "password=*** end"),
+            (r#"password='it\'s secret' end"#, "password=*** end"),
+            (r#"token="x\"y" ok"#, "token=*** ok"),
+            (r#"pw="a\"b c" failed"#, "pw=*** failed"),
+            // Outside a hidden value the text is kept as it was written.
+            (r#"say \"hi\" now"#, r#"say \"hi\" now"#),
+        ]);
+    }
+
+    #[test]
     fn run_error_short_hides_an_unquoted_value_to_the_end_of_its_token() {
         // Rule: an unquoted value ends at `;` or `&`, or at a closing character (`,` `.` `)`), or at
         // the next space; when nothing closes it, the next word is plain text and not part of the
         // message, it is the rest of a password with a space in it (`spaced_value`).
         check(&[
             ("password=hunter two", "password=***"),
-            ("password=hunter two three", "password=*** three"),
+            ("password=hunter two three", "password=***"),
             ("password: hunter two", "password: ***"),
             ("password=hunter\\ two", "password=***"),
             ("password=hunter\\ two ok", "password=*** ok"),
