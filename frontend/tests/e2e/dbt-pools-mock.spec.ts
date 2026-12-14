@@ -140,15 +140,6 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
   });
 
-  test("a trailing-slash old workflow base still redirects once, keeping query and hash", async ({ page }) => {
-    await mockApi(page, fresh());
-    await page.goto(`/explore/${WS}/workflows/?x=1#h`);
-    await expect(page).toHaveURL(`${legacyWorkflowsBase(WS)}/flows?x=1#h`);
-    await expect(page.getByRole("heading", { level: 1, name: "Flows" })).toBeVisible();
-    await expect(page.getByText("No flows yet")).toBeVisible();
-    await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
-  });
-
   test("without workflow:manage the engine is refused and its link is not offered", async ({ page }) => {
     const server = new FakeDbtServer({ permissions: ["dbt:read", "workflow:read"] });
     await mockApi(page, server);

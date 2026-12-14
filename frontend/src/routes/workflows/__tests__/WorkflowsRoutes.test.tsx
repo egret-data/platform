@@ -90,6 +90,11 @@ describe("WorkflowsRoutes", () => {
     expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows?x=1#top`);
   });
 
+  it("keeps query and hash when an unknown path is caught by the catch-all", () => {
+    renderAt(`${legacyWorkflowsBase("eng")}/nonsense?x=1#top`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows?x=1#top`);
+  });
+
   it("sends a bare flow to its edit tab, keeping query and hash", async () => {
     renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1?tab=revisions#hook`);
     await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), LAZY);

@@ -31,16 +31,21 @@ export default function WorkflowEngine() {
 
 /**
  * `/explore/:ws/workflows/*` and `/explore/:ws/settings/advanced/workflow-engine/*` kept alive two
- * releases: they land on the same page under Pipelines. The raw pathname is sliced rather than the
- * decoded splat so percent-encoded segments (`%2F`, `%3F`, `%23`) round-trip as path, not query or
- * hash; repeated slashes at the join are dropped.
+ * releases: they land on the same page under Pipelines. The old base is matched case-insensitively
+ * like the router does, then the raw pathname is sliced rather than the decoded splat so
+ * percent-encoded segments (`%2F`, `%3F`, `%23`) round-trip as path, not query or hash; repeated
+ * slashes at the join are dropped.
  */
 export function LegacyWorkflowsRedirect() {
   const ws = useParams().workspace!;
   const { pathname, search, hash } = useLocation();
-  const oldBase = pathname.startsWith(`/explore/${ws}/settings/advanced/workflow-engine`)
-    ? `/explore/${ws}/settings/advanced/workflow-engine`
-    : `/explore/${ws}/workflows`;
+  const engineBase = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const lowerPath = pathname.toLowerCase();
+  const lowerEngineBase = engineBase.toLowerCase();
+  const oldBase =
+    lowerPath === lowerEngineBase || lowerPath.startsWith(`${lowerEngineBase}/`)
+      ? engineBase
+      : `/explore/${ws}/workflows`;
   const rest = pathname.slice(oldBase.length).replace(/^\/+/, "");
   const target = rest ? `${legacyWorkflowsBase(ws)}/${rest}` : legacyWorkflowsBase(ws);
   return <Navigate to={{ pathname: target, search, hash }} replace />;
