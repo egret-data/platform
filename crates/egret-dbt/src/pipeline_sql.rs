@@ -175,16 +175,26 @@ impl StepExecutor for SqlQueryExecutor {
                 "statement_sha256": hex::encode(&Sha256::digest(stmt.as_bytes())[..8]),
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             })),
-            Err(e) => StepOutput::Failed(
-                e.lines()
-                    .next()
-                    .unwrap_or("failed")
-                    .chars()
-                    .take(300)
-                    .collect(),
-            ),
+            Err(e) => StepOutput::Failed(reason(&e, stmt)),
         }
     }
+}
+
+/// The engine's first line, with any copy of the statement (or of one of its lines) taken out:
+/// some engines echo the text they could not run, and the reason ends up in the run, the log and
+/// the API. A column or table name the engine names on its own stays; that is the useful part.
+fn reason(engine_error: &str, stmt: &str) -> String {
+    let mut line = engine_error.lines().next().unwrap_or("failed").to_string();
+    let mut pieces: Vec<&str> = std::iter::once(stmt.trim())
+        .chain(stmt.lines().map(str::trim))
+        .filter(|p| p.chars().count() >= 8)
+        .collect();
+    // Longest first, so a whole statement goes before the lines inside it.
+    pieces.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    for p in pieces {
+        line = line.replace(p, "<sql>");
+    }
+    line.chars().take(300).collect()
 }
 
 #[cfg(test)]
@@ -202,6 +212,22 @@ mod tests {
 
     fn ok() -> Value {
         json!({"connection": "wh", "catalog": "hive", "sql": "select 1;", "timeout_s": 60})
+    }
+
+    #[test]
+    fn an_engine_reason_never_carries_a_copy_of_the_statement() {
+        let stmt = "DELETE FROM sales.orders WHERE day < DATE '2020-01-01' -- topsecret";
+        let r = reason(
+            &format!("Query failed: cannot run [{stmt}] here\nline 2"),
+            stmt,
+        );
+        assert_eq!(r, "Query failed: cannot run [<sql>] here");
+        // A line of the statement is taken out too; a short word the engine names stays.
+        let multi = "select a_column,\n       secret_col_long\n  from t";
+        let r = reason("bad: secret_col_long near a_column, in t", multi);
+        assert_eq!(r, "bad: <sql> near a_column, in t");
+        assert_eq!(reason("", "select 1"), "failed");
+        assert!(reason(&"x".repeat(900), "select 1").chars().count() <= 300);
     }
 
     #[test]

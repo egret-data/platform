@@ -251,6 +251,12 @@ async fn seed_roles(db: &Db) {
             vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
         ),
     ];
+    // R1.5 PR3: may validate a pipeline file, with and without the right to run queries.
+    roles.push(("dbt_dev_noquery".into(), vec!["dbt:read", "dbt:develop"]));
+    roles.push((
+        "dbt_dev_query".into(),
+        vec!["dbt:read", "dbt:develop", "query:run"],
+    ));
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));
         roles.push((noread_role(p), vec![p]));
