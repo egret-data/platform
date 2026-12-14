@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
 import type { Monaco } from "@monaco-editor/react";
 import { Link, useSearchParams } from "react-router-dom";
 import { History, Loader2, RotateCcw, RotateCw } from "lucide-react";
@@ -105,7 +106,11 @@ export function FlowRevisions({
         variant="dashed"
         icon={History}
         title="No versions yet"
-        description="A version is a snapshot of the saved draft to compare and restore. Create one with Create version on the Edit tab."
+        description={
+          LEGACY_FLOW_EDITING
+            ? "A version is a snapshot of the saved draft to compare and restore. Create one with Create version on the Edit tab."
+            : "This flow has no versions. Legacy workflows are read-only, so none are created."
+        }
       />
     );
   }

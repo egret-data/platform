@@ -198,7 +198,7 @@ export function CodeTab({ ctx }: { ctx: EditorContext }) {
       {ctx.readOnly && (
         <div role="note" className="flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
           <Lock aria-hidden className="size-4 shrink-0" />
-          Read only. Editing a flow needs the workflow:manage permission.
+          Read only. Legacy workflows are no longer edited here; build new jobs as pipelines.
         </div>
       )}
       {ctx.schema.status === "error" && <SchemaUnavailable error={ctx.schema.error} retry={ctx.schema.retry} />}

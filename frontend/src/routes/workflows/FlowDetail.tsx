@@ -53,6 +53,7 @@ import { FlowRevisions } from "@/routes/workflows/FlowRevisions";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
 import FlowTriggersTab from "@/components/workflows/triggers/FlowTriggersTab";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 
 /** The flow detail's tabs (W7a spec §3; W7b adds Executions; W7e adds Triggers; #15c adds Metrics). */
@@ -205,7 +206,11 @@ function FlowWorkspace({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const base = legacyWorkflowsBase(ws);
-  const manage = flow.can_manage;
+  // Legacy workflows are read-only (R1.5 PR8): no save, version, run, delete or restore, whatever the
+  // server would allow. The trigger switches (and only they) keep the server's word, so a leftover flow can
+  // still be switched off.
+  const manage = LEGACY_FLOW_EDITING && flow.can_manage;
+  const canSwitchTriggers = flow.can_manage;
 
   const [baseline, setBaseline] = useState<Baseline>(() => ({ source: flow.source, updatedAt: flow.updated_at }));
   // Text the create page carried over (typed while its POST was in flight). Read
@@ -549,7 +554,7 @@ function FlowWorkspace({
         className="mt-3 flex min-h-0 flex-1 flex-col"
       >
         <TabsList className="mx-4 self-start">
-          <TabsTrigger value="edit">Edit</TabsTrigger>
+          <TabsTrigger value="edit">Source</TabsTrigger>
           <TabsTrigger value="revisions">Revisions</TabsTrigger>
           <TabsTrigger value="executions">Executions</TabsTrigger>
           <TabsTrigger value="triggers">Triggers</TabsTrigger>
@@ -578,7 +583,7 @@ function FlowWorkspace({
         <TabsContent value="triggers" className="min-h-0 flex-1 overflow-auto p-4">
           {/* The flow's triggers and their runtime switches (W7e spec §4.1). The drawer's YAML is
               cut from the saved draft, which the server read the triggers from. */}
-          <FlowTriggersTab ws={ws} flowId={id} source={flow.source} manage={manage} onEditTrigger={editTrigger} />
+          <FlowTriggersTab ws={ws} flowId={id} source={flow.source} manage={canSwitchTriggers} onEditTrigger={editTrigger} />
         </TabsContent>
         <TabsContent value="metrics" className="min-h-0 flex-1 overflow-auto p-4">
           {/* One metric of the flow (or of one task) aggregated over time; metric routes key on

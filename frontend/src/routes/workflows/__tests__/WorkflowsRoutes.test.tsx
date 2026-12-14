@@ -24,7 +24,6 @@ const LAZY = { timeout: 10_000 };
 beforeAll(async () => {
   await Promise.all([
     import("@/routes/workflows/FlowDetail"),
-    import("@/routes/workflows/FlowNew"),
     import("@/routes/workflows/ExecutionDetail"),
     import("@/routes/workflows/NamespaceDetail"),
     import("@/components/workflows/executions/topology/ExecutionTopologyTab"),
@@ -112,10 +111,12 @@ describe("WorkflowsRoutes", () => {
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/edit`));
   });
 
-  it("matches flows/new as the create page, not as a flow id", async () => {
+  it("sends flows/new, the removed create page, to the flow list", async () => {
     renderAt(`${legacyWorkflowsBase("eng")}/flows/new`);
-    expect(await screen.findByRole("heading", { level: 1, name: "New flow" })).toBeInTheDocument();
-    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/new`);
+    await waitFor(() =>
+      expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows`),
+    );
+    expect(screen.getByTestId("path")).not.toHaveTextContent("/flows/new");
     expect(api.useWorkflowGetFlow).not.toHaveBeenCalledWith("eng", "new", expect.anything());
   });
 

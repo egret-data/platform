@@ -14,7 +14,6 @@ import TriggersList from "@/routes/workflows/TriggersList";
  * they stay out of the list's chunk as well as the entry.
  */
 const FlowDetail = lazy(() => import("@/routes/workflows/FlowDetail"));
-const FlowNew = lazy(() => import("@/routes/workflows/FlowNew"));
 /**
  * The execution detail (W7b), split the same way: Tasks 4–6 hang the gantt,
  * logs and outputs off it, none of which the lists need.
@@ -64,8 +63,8 @@ export default function WorkflowsRoutes() {
     <Routes>
       <Route index element={<KeepQueryRedirect to={`${base}/flows`} />} />
       <Route path="flows" element={<FlowsList />} />
-      {/* `new` before `:id`, as the convention in `App.tsx` records. */}
-      <Route path="flows/new" element={<FlowPage><FlowNew /></FlowPage>} />
+      {/* No new flows (R1.5 PR8): an old link to the create page lands on the list. */}
+      <Route path="flows/new" element={<Navigate to={`${base}/flows`} replace />} />
       <Route path="flows/:id" element={<FlowIndexRedirect base={base} />} />
       {/* `FlowDetail` sends an unknown tab to `edit`. Its tabs are `edit`,
           `revisions`, `executions` (W7b: the flow's executions list) and

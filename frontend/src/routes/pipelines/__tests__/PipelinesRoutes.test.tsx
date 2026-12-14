@@ -75,3 +75,20 @@ describe("PipelinesRoutes", () => {
     expect(await screen.findByText(page)).toBeInTheDocument();
   });
 });
+
+describe("PipelinesRoutes: Legacy workflows", () => {
+  it.each(["/pipelines/acme/legacy-workflows", "/pipelines/acme/legacy-workflows/executions/abc"])(
+    "%s opens the engine's flow list under Workspace settings, without loading any workflow code",
+    async (path) => {
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/pipelines/:workspace/*" element={<PipelinesRoutes />} />
+            <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows" element={<p>LegacyFlowList</p>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      expect(await screen.findByText("LegacyFlowList")).toBeInTheDocument();
+    },
+  );
+});

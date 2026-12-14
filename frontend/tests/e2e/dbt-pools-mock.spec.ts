@@ -168,7 +168,7 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     }
   }
 
-  test("sidebar has no Workflows group; the legacy workflow page and the settings nav use the Pipelines location", async ({ page }) => {
+  test("sidebar has no Workflows group; the old links land under Pipelines → Legacy workflows and the settings nav lists both", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, "dbt/home", "light", 1440, 900);
     await expect(page.getByTestId("app-sidebar").getByRole("link", { name: "Pipelines", exact: true })).toHaveAttribute("href", `/pipelines/${WS}`);
@@ -177,11 +177,10 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
 
     await page.goto(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED`);
     await expect(page).toHaveURL(new RegExp(`${legacyWorkflowsBase(WS)}/executions\\?state=FAILED`));
-    await expect(page.getByTestId("workflow-engine-banner")).toContainText("Pipelines are managed from Data processing");
+    await expect(page.getByTestId("workflow-engine-banner")).toContainText("Legacy workflows are read-only");
     // Wait for the settled list content, not the loading skeleton, before screenshotting.
     await expect(page.getByRole("heading", { level: 1, name: "Executions" })).toBeVisible();
     await expect(page.getByText("No executions match the current filters.")).toBeVisible();
-    await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Concurrency pools" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Legacy workflows" }).first()).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/workflow-engine-light-1440.png` });

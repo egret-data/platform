@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+// These tests cover the editing code, which is switched off for legacy workflows (R1.5 PR8): turn it on.
+vi.mock("@/components/workflows/legacy", () => ({ LEGACY_FLOW_EDITING: true }));
 vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
@@ -263,7 +265,7 @@ describe("FlowRevisions: restore to draft", () => {
     expect(await restoreButton()).toBeDisabled();
     expect(screen.getByText("The saved draft already has this text")).toBeInTheDocument();
     // The editor holds the restored text, saved.
-    switchTab("Edit");
+    switchTab("Source");
     expect(await screen.findByRole("textbox", { name: "Flow source" })).toHaveValue(V1);
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
@@ -287,7 +289,7 @@ describe("FlowRevisions: restore to draft", () => {
     // Cancel writes nothing and keeps the edits.
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(puts()).toHaveLength(0);
-    switchTab("Edit");
+    switchTab("Source");
     expect(await screen.findByRole("textbox", { name: "Flow source" })).toHaveValue(flowSource("typed, never saved"));
   });
 
@@ -316,7 +318,7 @@ describe("FlowRevisions: restore to draft", () => {
     expect(stale).not.toHaveTextContent("your text");
     // Nothing was written; the editor still holds the user's text.
     await userEvent.click(within(stale).getByRole("button", { name: "Cancel" }));
-    switchTab("Edit");
+    switchTab("Source");
     expect(await screen.findByRole("textbox", { name: "Flow source" })).toHaveValue(flowSource("mine"));
 
     switchTab("Revisions");
@@ -329,7 +331,7 @@ describe("FlowRevisions: restore to draft", () => {
     await waitFor(() => expect(server.flow!.source).toBe(V1));
     expect(puts().at(-1)!.body).toEqual({ source: V1, folder_id: null });
     expect(server.callsTo("POST", `${FLOW_PATH}/publish`)).toHaveLength(0);
-    switchTab("Edit");
+    switchTab("Source");
     expect(await screen.findByRole("textbox", { name: "Flow source" })).toHaveValue(V1);
   });
 
@@ -345,7 +347,7 @@ describe("FlowRevisions: restore to draft", () => {
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Restore v1" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("the database is unavailable")));
     expect(toast.success).not.toHaveBeenCalled();
-    switchTab("Edit");
+    switchTab("Source");
     expect(await screen.findByRole("textbox", { name: "Flow source" })).toHaveValue(flowSource("mine"));
   });
 

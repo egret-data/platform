@@ -10,6 +10,8 @@ vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
+// These tests cover the editing code, which is switched off for legacy workflows (R1.5 PR8): turn it on.
+vi.mock("@/components/workflows/legacy", () => ({ LEGACY_FLOW_EDITING: true }));
 
 import FlowDetail from "@/routes/workflows/FlowDetail";
 import { VERSION_HELP } from "@/components/workflows/draftState";
@@ -138,7 +140,7 @@ describe("FlowDetail: the Triggers tab", () => {
     expect(await screen.findByRole("switch", { name: "Trigger hook enabled" })).toBeChecked();
     expect(screen.getByRole("tab", { name: "Triggers" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("path")).toHaveTextContent(`/flows/${FLOW_ID}/triggers`);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Edit" }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Source" }), { button: 0 });
     await editorBox();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Triggers" }), { button: 0 });
     expect(screen.getByTestId("path")).toHaveTextContent(`/flows/${FLOW_ID}/triggers`);
@@ -658,7 +660,7 @@ describe("FlowDetail: a read-only viewer", () => {
     renderAt();
     const box = await editorBox();
     expect(box).toHaveAttribute("readonly");
-    expect(screen.getByRole("note")).toHaveTextContent("Read only. Editing a flow needs the workflow:manage permission.");
+    expect(screen.getByRole("note")).toHaveTextContent("Read only. Legacy workflows are no longer edited here; build new jobs as pipelines.");
     for (const name of ["Save", "Create version", "Publish", "Run", "Delete"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
@@ -718,7 +720,7 @@ describe("FlowDetail: routing and states", () => {
     expect(screen.getByTestId("path")).toHaveTextContent(`/flows/${FLOW_ID}/revisions`);
     expect(screen.queryByRole("textbox", { name: "Flow source" })).not.toBeInTheDocument();
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Source" }));
     expect(screen.getByTestId("path")).toHaveTextContent(`/flows/${FLOW_ID}/edit`);
     expect(await editorBox()).toHaveValue(flowSource("unsaved"));
   });

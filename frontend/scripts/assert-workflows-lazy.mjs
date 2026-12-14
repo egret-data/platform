@@ -78,8 +78,8 @@ const DIST = "dist";
 const LIST_MARKER = "egret.wf.ns-collapsed.";
 /** The pages whose chunks must not carry a `topology` marker: their markers below. */
 const TOPOLOGY_HOSTS = ["Changes since v", "Edits made to the flow since it ran are not used."];
-/** The flow pages' markers (`FlowDetail.tsx`, `FlowNew.tsx`): their loads must not carry a `files` marker. */
-const FLOW_PAGE_HOSTS = ["Changes since v", "Hello from egret"];
+/** The flow pages' markers (`FlowDetail.tsx`): their loads must not carry a `files` marker. */
+const FLOW_PAGE_HOSTS = ["Changes since v"];
 /** The namespace detail's marker: the chunk whose loads must not carry a `namespace-tab` marker. */
 const NAMESPACE_HOST = "Nothing lives in it any more, or the link points to another workspace.";
 const ASSETS = join(DIST, "assets");
@@ -108,13 +108,13 @@ const MARKERS = [
   ["node_modules/yaml (via src/components/workflows/editor/yamlPath.ts)", "BLOCK_AS_IMPLICIT_KEY", "editor"],
   // The flow pages (W7a Task 5).
   ["src/routes/workflows/FlowDetail.tsx", "Changes since v", "editor"],
-  // The create page's template.
-  ["src/routes/workflows/FlowNew.tsx", "Hello from egret", "editor"],
+  // The create page (`FlowNew.tsx`) is gone (R1.5 PR8): legacy workflows are read-only.
   ["src/components/workflows/PublishDialog.tsx", "What changed in this version", "editor"],
   ["src/components/workflows/StaleSaveDialog.tsx", "Discard and reload", "editor"],
   ["src/components/workflows/draftState.ts", "Save first: Run uses the saved draft", "editor"],
   // The run form (W7a Task 6), opened from the flow page.
-  ["src/components/workflows/run/RunFlow.tsx", "Fix the YAML, save, then run it.", "editor"],
+  // `RunFlow.tsx`'s own text is no longer a marker: with `LEGACY_FLOW_EDITING` off the bundler drops the
+  // dialog from the flow page (R1.5 PR8); the form's pieces below are still shipped by other callers.
   ["src/components/workflows/run/inputControls.tsx", "This input depends on other inputs", "editor"],
   ["src/components/workflows/run/inputModel.ts", "Add at least one item.", "editor"],
   // The Revisions tab (W7a Task 7), on the flow page. Monaco's diff editor itself stays in the Monaco
