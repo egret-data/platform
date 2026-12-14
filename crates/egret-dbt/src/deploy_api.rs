@@ -226,7 +226,7 @@ async fn fill_viewer_can(
     responses(
         (status = 200, description = "OK", body = DbtEnvironmentDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace. While the environment has secrets attached (`secret_env`), every update needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 409, description = "Name taken, or the project already has a production environment (`production_environment_exists`)", body = ErrorBody),
         (status = 422, description = "`run_as` is not a principal egret manages for this workspace (`run_as_not_allowed`)", body = ErrorBody),
@@ -315,7 +315,7 @@ async fn list_jobs(
     responses(
         (status = 201, description = "Created", body = DbtJobDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
@@ -407,7 +407,7 @@ async fn get_job(
     responses(
         (status = 200, description = "OK", body = DbtJobDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),

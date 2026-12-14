@@ -166,7 +166,10 @@ pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
                 };
                 // A value from a request must not be able to spell a `secret('…')` call.
                 if v.contains("{{") {
-                    return Err(format!("the value of `{}` cannot contain `{{{{`", p.join(".")));
+                    return Err(format!(
+                        "the value of `{}` cannot contain `{{{{`",
+                        p.join(".")
+                    ));
                 }
                 out.push_str(&v);
             }
@@ -202,9 +205,16 @@ mod tests {
 
     #[test]
     fn a_secret_call_is_kept_and_a_value_cannot_spell_one() {
-        let p = json!({"v": "{{ secret('x') }}", "ok": "a"}).as_object().unwrap().clone();
+        let p = json!({"v": "{{ secret('x') }}", "ok": "a"})
+            .as_object()
+            .unwrap()
+            .clone();
         let c = rc(&p, "UTC");
-        let ck = CheckCtx { partitioned: true, inputs: &["v", "ok"], steps: &[] };
+        let ck = CheckCtx {
+            partitioned: true,
+            inputs: &["v", "ok"],
+            steps: &[],
+        };
         assert!(check("Bearer {{ secret('tok') }} {{ ds }}", &ck).is_ok());
         assert!(check("{{ secret(tok) }}", &ck).is_err());
         assert_eq!(

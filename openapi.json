@@ -45467,7 +45467,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace. While the environment has secrets attached (`secret_env`), every update needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -47996,7 +47996,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -48464,7 +48464,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.",
             "content": {
               "application/json": {
                 "schema": {

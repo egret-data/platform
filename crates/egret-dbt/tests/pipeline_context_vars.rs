@@ -73,6 +73,8 @@ const BAD_PARAM: &str = "name: badparam\nsteps:\n  - id: a\n    type: dbt.build\
 const BAD_PVAR: &str = "name: badpvar\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\n  partition_var: Bad-Name\nsteps:\n  - id: a\n    type: dbt.build\n";
 const NOVAL: &str = "name: noval\ninputs:\n  - name: region\n    type: string\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ params.region }}\n";
 const SEL: &str = "name: sel\ninputs:\n  - name: sel\n    type: string\n    default: tag:a\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: \"{{ params.sel }}\"\n";
+const HTTP_SECRET: &str = "name: httpsecret\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: https://hooks.example.test/x\n      headers:\n        Authorization: \"Bearer {{ secret('api_token') }}\"\n      body: \"{{ secret('api_token') }}\"\n      timeout_s: 30\n";
+const MSG: &str = "name: msg\ninputs:\n  - name: msg\n    type: string\n    default: hi\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ADMIN_EMAIL\n      message: \"{{ params.msg }}\"\n";
 const OUTPUTS: &str = "name: outputs\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:{{ outputs.a.tag }}\n";
 
 struct W {
@@ -121,6 +123,7 @@ async fn world() -> W {
             ("noval.yml", NOVAL),
             ("outputs.yml", OUTPUTS),
             ("sel.yml", SEL),
+            ("msg.yml", &MSG.replace("ADMIN_EMAIL", &admin.email)),
         ],
     );
     let (s, r) = fx
@@ -559,4 +562,32 @@ async fn an_environment_with_bound_secrets_is_changed_only_with_the_bind_right()
     assert_eq!(s, StatusCode::OK, "{b}");
     let (s, b) = patch(&w, &w.admin, secure, json!({"git_ref": "main"})).await;
     assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn a_secret_call_in_a_file_validates_and_an_input_never_opens_into_one() {
+    let w = world().await;
+    let (s, v) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(&w.admin),
+            true,
+            &json!({"yaml": HTTP_SECRET}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        !v.to_string().contains("param_invalid"),
+        "a secret call is not an unknown variable: {v}"
+    );
+    // The call is only in the file's text: a request value that spells one is refused when the
+    // run is planned, so nothing downstream can open it.
+    let (s, b) = w
+        .run("msg", json!({"vars": {"msg": "{{ secret('api_token') }}"}}))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "param_invalid", "{b}");
+    let (s, b) = w.run("msg", json!({"vars": {"msg": "plain"}})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
 }
