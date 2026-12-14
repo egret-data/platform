@@ -720,6 +720,23 @@ fn container_json(c: &crate::spec::MiniContainer) -> Value {
     Value::Object(out)
 }
 
+/// Ensure the container's `ports` is an array, replacing any malformed value, then
+/// expose HTTP (8080) and HTTPS (8443). Never panics on a non-array or empty `ports`.
+fn apply_https_ports(container: &mut Value) {
+    if !container["ports"].is_array() {
+        container["ports"] = json!([]);
+    }
+    if let Some(ports) = container["ports"].as_array_mut() {
+        let http = json!({ "name": "http", "containerPort": 8080 });
+        if ports.is_empty() {
+            ports.push(http);
+        } else {
+            ports[0] = http;
+        }
+        ports.push(json!({ "name": "https", "containerPort": 8443 }));
+    }
+}
+
 pub fn trino_deployment(spec: &EngineSpec, role: Role) -> Value {
     let app = format!("{}-{}", spec.name, role.suffix());
     let (rc, jvm_file, cfg_file, replicas) = if role.is_coord() {
@@ -832,18 +849,17 @@ pub fn trino_deployment(spec: &EngineSpec, role: Role) -> Value {
     // a container declares more than one). Runs before the additional-exposed-ports
     // append below, which just pushes onto the same array.
     if role.is_coord() && spec.config.tls.is_some() {
-        let ports = container["ports"].as_array_mut().unwrap();
-        ports[0] = json!({ "name": "http", "containerPort": 8080 });
-        ports.push(json!({ "name": "https", "containerPort": 8443 }));
+        apply_https_ports(&mut container);
     }
     // Per-role additional exposed ports: APPEND to the base http port array.
     if !rc.additional_exposed_ports.is_empty() {
         if !container["ports"].is_array() {
             container["ports"] = json!([]);
         }
-        let ports = container["ports"].as_array_mut().unwrap();
-        for p in &rc.additional_exposed_ports {
-            ports.push(json!({ "name": p.name, "containerPort": p.container_port }));
+        if let Some(ports) = container["ports"].as_array_mut() {
+            for p in &rc.additional_exposed_ports {
+                ports.push(json!({ "name": p.name, "containerPort": p.container_port }));
+            }
         }
     }
 
@@ -2340,6 +2356,23 @@ mod tests {
         assert_eq!(ports2.len(), 1);
         assert_eq!(ports2[0]["port"], 8080);
         assert!(!ports2.iter().any(|p| p["port"] == 8443));
+    }
+
+    #[test]
+    fn https_ports_replace_a_non_array_ports_field_without_panicking() {
+        let mut container = json!({ "ports": "not-an-array" });
+        apply_https_ports(&mut container);
+        let ports = container["ports"].as_array().expect("ports array");
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0], json!({ "name": "http", "containerPort": 8080 }));
+        assert_eq!(ports[1], json!({ "name": "https", "containerPort": 8443 }));
+
+        let mut empty = json!({ "ports": [] });
+        apply_https_ports(&mut empty);
+        let ports = empty["ports"].as_array().expect("ports array");
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0], json!({ "name": "http", "containerPort": 8080 }));
+        assert_eq!(ports[1], json!({ "name": "https", "containerPort": 8443 }));
     }
 
     #[test]

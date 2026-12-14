@@ -218,7 +218,11 @@ impl SessionManager {
     }
 
     pub fn runtime(&self, session: Uuid) -> Option<Runtime> {
-        self.runtimes.lock().unwrap().get(&session).cloned()
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session)
+            .cloned()
     }
 
     /// The runtime of a `ready` session, adopting the pod when another replica started it.
@@ -300,7 +304,10 @@ impl SessionManager {
                     init: Arc::new(tokio::sync::Mutex::new(false)),
                     warning: Arc::new(std::sync::Mutex::new(None)),
                 };
-                self.runtimes.lock().unwrap().insert(id, rt.clone());
+                self.runtimes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id, rt.clone());
                 Some(rt)
             }
             Err(e) => {
@@ -314,7 +321,10 @@ impl SessionManager {
     /// Drop a cached runtime of a session that is no longer `ready` (it ended on another
     /// replica, which cannot reach this one's memory).
     pub fn forget(&self, id: Uuid) {
-        self.runtimes.lock().unwrap().remove(&id);
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 
     /// The caller's newest session for the project.
@@ -393,7 +403,10 @@ impl SessionManager {
                 if let Some(p) = &pod {
                     let _ = this.launcher.stop(p).await;
                 }
-                this.runtimes.lock().unwrap().remove(&id);
+                this.runtimes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
                 let from = [S::Starting, S::Provisioning];
                 let why = Some("internal error while starting the session");
                 if !this
@@ -416,7 +429,10 @@ impl SessionManager {
         if let Some(p) = pod {
             let _ = self.launcher.stop(p).await;
         }
-        self.runtimes.lock().unwrap().remove(&id);
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         let _ = self
             .repo
             .transition(
@@ -479,20 +495,23 @@ impl SessionManager {
                 .fail(id, Some(&launched.pod_ref), "cannot record the pod")
                 .await;
         }
-        self.runtimes.lock().unwrap().insert(
-            id,
-            Runtime {
-                endpoint: launched.endpoint.clone(),
-                bearer: bearer.clone(),
-                git_endpoint: launched.git_endpoint.clone(),
-                git_bearer: git_bearer.clone(),
-                client,
-                tls_not_after: launched.tls.as_ref().map(|t| t.not_after),
-                pod_ref: launched.pod_ref.clone(),
-                init: Arc::new(tokio::sync::Mutex::new(false)),
-                warning: Arc::new(std::sync::Mutex::new(None)),
-            },
-        );
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id,
+                Runtime {
+                    endpoint: launched.endpoint.clone(),
+                    bearer: bearer.clone(),
+                    git_endpoint: launched.git_endpoint.clone(),
+                    git_bearer: git_bearer.clone(),
+                    client,
+                    tls_not_after: launched.tls.as_ref().map(|t| t.not_after),
+                    pod_ref: launched.pod_ref.clone(),
+                    init: Arc::new(tokio::sync::Mutex::new(false)),
+                    warning: Arc::new(std::sync::Mutex::new(None)),
+                },
+            );
         // Stopped while the pod was coming up: nobody wants it.
         match self
             .repo
@@ -526,7 +545,10 @@ impl SessionManager {
     /// The session left the start path (stopped meanwhile): kill the pod and settle the row.
     async fn abandon(&self, id: Uuid, pod: &str) {
         let _ = self.launcher.stop(pod).await;
-        self.runtimes.lock().unwrap().remove(&id);
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         let _ = self
             .repo
             .transition(id, &[S::Stopping], S::Stopped, None)
@@ -572,7 +594,10 @@ impl SessionManager {
                     "cannot stop the session pod"
                 )));
             }
-            self.runtimes.lock().unwrap().remove(&id);
+            self.runtimes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             self.repo
                 .transition(id, &[S::Stopping], S::Stopped, None)
                 .await?;
@@ -598,7 +623,10 @@ impl SessionManager {
         {
             return Ok(());
         }
-        self.runtimes.lock().unwrap().remove(&id);
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         if let Some(p) = pod {
             let _ = self.launcher.stop(&p).await;
         }
@@ -629,7 +657,10 @@ impl SessionManager {
         {
             return Ok(());
         }
-        self.runtimes.lock().unwrap().remove(&id);
+        self.runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         if let Some(p) = pod {
             let _ = self.launcher.stop(&p).await;
         }
@@ -886,22 +917,25 @@ impl SessionManager {
                                 tracing::warn!(session = %rec.dto.id, error = %e, "dbt: pod not adoptable")
                             }
                             Ok(client) => {
-                                self.runtimes.lock().unwrap().insert(
-                                    rec.dto.id,
-                                    Runtime {
-                                        tls_not_after: a.tls.as_ref().map(|t| t.not_after),
-                                        client,
-                                        endpoint: a.endpoint,
-                                        bearer: a.bearer,
-                                        git_endpoint: a.git_endpoint,
-                                        git_bearer: a.git_bearer,
-                                        pod_ref: p.clone(),
-                                        // Not known to be cloned: the first call re-runs /init,
-                                        // which is a no-op on an existing working copy.
-                                        init: Arc::new(tokio::sync::Mutex::new(false)),
-                                        warning: Arc::new(std::sync::Mutex::new(None)),
-                                    },
-                                );
+                                self.runtimes
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(
+                                        rec.dto.id,
+                                        Runtime {
+                                            tls_not_after: a.tls.as_ref().map(|t| t.not_after),
+                                            client,
+                                            endpoint: a.endpoint,
+                                            bearer: a.bearer,
+                                            git_endpoint: a.git_endpoint,
+                                            git_bearer: a.git_bearer,
+                                            pod_ref: p.clone(),
+                                            // Not known to be cloned: the first call re-runs /init,
+                                            // which is a no-op on an existing working copy.
+                                            init: Arc::new(tokio::sync::Mutex::new(false)),
+                                            warning: Arc::new(std::sync::Mutex::new(None)),
+                                        },
+                                    );
                                 continue;
                             }
                         },
@@ -914,7 +948,10 @@ impl SessionManager {
             if let Some(p) = &rec.pod_ref {
                 let _ = self.launcher.stop(p).await;
             }
-            self.runtimes.lock().unwrap().remove(&rec.dto.id);
+            self.runtimes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&rec.dto.id);
             let moved = self
                 .repo
                 .transition(
@@ -973,6 +1010,65 @@ impl PersonalSchemaProvisioner for ExternallyGrantedProvisioner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoopLauncher;
+
+    #[async_trait::async_trait]
+    impl DbtSessionLauncher for NoopLauncher {
+        async fn launch(
+            &self,
+            _spec: &LaunchSpec,
+        ) -> std::result::Result<crate::launcher::Launched, String> {
+            Err("not used in this test".into())
+        }
+
+        async fn stop(&self, _pod_ref: &str) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn survives_restart(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_runtimes_lock_still_reads_cached_runtime() {
+        let db = egret_metastore::Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test")
+            .expect("lazy db");
+        let manager = SessionManager::new(
+            SessionRepo::new(db),
+            Arc::new(NoopLauncher),
+            Arc::new(ExternallyGrantedProvisioner),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        );
+        let id = Uuid::new_v4();
+        let runtime = Runtime {
+            endpoint: "http://127.0.0.1:9000".into(),
+            bearer: "bearer".into(),
+            git_endpoint: "http://127.0.0.1:9001".into(),
+            git_bearer: "git-bearer".into(),
+            client: crate::proxy::http_client(),
+            tls_not_after: None,
+            pod_ref: "pod-1".into(),
+            init: Arc::new(tokio::sync::Mutex::new(false)),
+            warning: Arc::new(std::sync::Mutex::new(None)),
+        };
+        manager.runtimes.lock().unwrap().insert(id, runtime);
+
+        // Poison the mutex by panicking while holding its lock.
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = manager.runtimes.lock().unwrap();
+            panic!("poison runtimes");
+        }));
+        assert!(poisoned.is_err());
+        assert!(manager.runtimes.is_poisoned());
+
+        let got = manager
+            .runtime(id)
+            .expect("poisoned cache must still be readable");
+        assert_eq!(got.endpoint, "http://127.0.0.1:9000");
+    }
 
     #[test]
     fn schema_names_are_trino_safe() {

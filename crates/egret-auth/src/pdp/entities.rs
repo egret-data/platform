@@ -5,6 +5,7 @@ use cedar_policy::{
     Entities, Entity, EntityUid, PolicyId, PolicySet, RestrictedExpression, SlotId,
 };
 use egret_core::authz::{Resource, Subject};
+use egret_core::{Error, Result};
 use std::collections::HashMap;
 
 use crate::grants::Grant;
@@ -30,24 +31,34 @@ fn scope_uid(
     scope_type: &str,
     scope_id: Option<uuid::Uuid>,
     object_type: Option<&str>,
-) -> EntityUid {
-    match scope_type {
-        "platform" => "Egret::Platform::\"root\"".parse().unwrap(),
-        "workspace" => format!(
-            "Egret::Workspace::\"{}\"",
-            scope_id.expect("ws scope has id")
-        )
-        .parse()
-        .unwrap(),
-        "object" => format!(
-            "Egret::Object::\"{}:{}\"",
-            object_type.expect("object scope has object_type"),
-            scope_id.expect("object scope has id")
-        )
-        .parse()
-        .unwrap(),
-        other => panic!("unsupported scope_type: {other}"),
-    }
+) -> Result<EntityUid> {
+    let raw = match scope_type {
+        "platform" => "Egret::Platform::\"root\"".to_string(),
+        "workspace" => {
+            let id = scope_id.ok_or_else(|| {
+                Error::Internal(anyhow::anyhow!("workspace grant scope is missing an id"))
+            })?;
+            format!("Egret::Workspace::\"{id}\"")
+        }
+        "object" => {
+            let object_type = object_type.ok_or_else(|| {
+                Error::Internal(anyhow::anyhow!(
+                    "object grant scope is missing an object_type"
+                ))
+            })?;
+            let id = scope_id.ok_or_else(|| {
+                Error::Internal(anyhow::anyhow!("object grant scope is missing an id"))
+            })?;
+            format!("Egret::Object::\"{object_type}:{id}\"")
+        }
+        other => {
+            return Err(Error::Internal(anyhow::anyhow!(
+                "unsupported grant scope_type: {other}"
+            )));
+        }
+    };
+    raw.parse()
+        .map_err(|e| Error::Internal(anyhow::anyhow!("invalid grant scope entity uid: {e}")))
 }
 
 /// Build entities: the user, its group memberships, and the resource hierarchy
@@ -146,7 +157,7 @@ pub fn link_grants(
     subject: &Subject,
     grants: &[Grant],
     role_names: &RoleNames,
-) -> PolicySet {
+) -> Result<PolicySet> {
     for (i, g) in grants.iter().enumerate() {
         // `role_names` is the known-role set; skip grants whose role_id has no
         // compiled template (e.g. a role created after the PDP was built).
@@ -167,13 +178,13 @@ pub fn link_grants(
         vals.insert(SlotId::principal(), user_uid(subject));
         vals.insert(
             SlotId::resource(),
-            scope_uid(&g.scope_type, g.scope_id, g.object_type.as_deref()),
+            scope_uid(&g.scope_type, g.scope_id, g.object_type.as_deref())?,
         );
         policies
             .link(template_id, link_id, vals)
             .expect("link grant");
     }
-    policies
+    Ok(policies)
 }
 
 pub fn request_uids(
@@ -256,7 +267,7 @@ mod tests {
             object_type: None,
             effect: "allow".into(),
         }];
-        let ps = link_grants(ps, &subject, &grants, &names);
+        let ps = link_grants(ps, &subject, &grants, &names).expect("link grants");
 
         let resource = Resource::Workspace(ws);
         let entities = build_entities(&subject, &resource, &[]);
@@ -290,7 +301,7 @@ mod tests {
         .unwrap();
         ps.add_template(tmpl).unwrap();
         let names: RoleNames = std::iter::once((role_id, "ws_viewer".to_string())).collect();
-        link_grants(ps, subject, &[grant], &names)
+        link_grants(ps, subject, &[grant], &names).expect("link grants")
     }
 
     fn decide(ps: &PolicySet, subject: &Subject, resource: &Resource) -> Decision {
@@ -345,7 +356,7 @@ mod tests {
             object_type: None,
             effect: "allow".into(),
         }];
-        let permit_ps = link_grants(base, &subject, &grants, &names);
+        let permit_ps = link_grants(base, &subject, &grants, &names).expect("link grants");
 
         // + a classification forbid: tag `confidential` requires `finance_cleared`.
         let mut gated = permit_ps.clone();
@@ -469,7 +480,7 @@ mod tests {
             object_type: None,
             effect: "allow".into(),
         }];
-        let permit_ps = link_grants(base, &subject, &grants, &names);
+        let permit_ps = link_grants(base, &subject, &grants, &names).expect("link grants");
 
         // + a classification forbid gated by GROUP g_cleared AND role finance_cleared.
         let mut gated = permit_ps.clone();
@@ -616,6 +627,59 @@ mod tests {
             Decision::Deny,
             "folder grant must NOT reach an item in a different folder"
         );
+    }
+
+    #[test]
+    fn workspace_scope_without_id_returns_error() {
+        let err = scope_uid("workspace", None, None)
+            .expect_err("a workspace scope without an id must be rejected, not panic");
+        assert!(
+            err.to_string()
+                .contains("workspace grant scope is missing an id"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn object_scope_without_type_or_id_returns_error() {
+        let id = uuid::Uuid::new_v4();
+        let err = scope_uid("object", Some(id), None)
+            .expect_err("an object scope without object_type must be rejected");
+        assert!(
+            err.to_string().contains("object_type"),
+            "unexpected error: {err}"
+        );
+
+        let err = scope_uid("object", None, Some("dashboard"))
+            .expect_err("an object scope without an id must be rejected");
+        assert!(
+            err.to_string().contains("missing an id"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn link_grants_propagates_scope_error() {
+        let subject = Subject {
+            impersonator: None,
+            user_id: UserId::new(),
+            group_ids: vec![],
+        };
+        let role_id = uuid::Uuid::new_v4();
+        let names: RoleNames = std::iter::once((role_id, "ws_editor".to_string())).collect();
+        let grants = vec![Grant {
+            role_id,
+            scope_type: "workspace".into(),
+            scope_id: None,
+            object_type: None,
+            effect: "allow".into(),
+        }];
+
+        let err = link_grants(PolicySet::new(), &subject, &grants, &names)
+            .expect_err("link_grants must propagate the invalid scope error");
+        assert!(err
+            .to_string()
+            .contains("workspace grant scope is missing an id"));
     }
 
     #[test]

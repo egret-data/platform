@@ -495,7 +495,7 @@ impl CedarPdp {
         action: &str,
         resource: &Resource,
     ) -> Result<Decision> {
-        let policies = entities::link_grants(templates.clone(), subject, grants, role_names);
+        let policies = entities::link_grants(templates.clone(), subject, grants, role_names)?;
         // The object's classification tag keys, so a classification `forbid` can
         // gate on `resource.tags.contains("<key>")`. ONE extra query, and only for
         // an Object resource; platform/workspace decisions carry no tags.
