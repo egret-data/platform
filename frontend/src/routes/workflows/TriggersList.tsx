@@ -182,7 +182,7 @@ function readOpen(value: string | null): { flowUuid: string; triggerId: string }
  */
 export default function TriggersList() {
   const ws = useParams().workspace!;
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => readFilters(params), [params]);
   const request = useMemo(() => toParams(filters), [filters]);

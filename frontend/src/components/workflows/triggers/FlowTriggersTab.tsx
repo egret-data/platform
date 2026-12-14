@@ -57,7 +57,7 @@ export default function FlowTriggersTab({
   /** Open the editor at this trigger's YAML. */
   onEditTrigger?: (triggerId: string) => void;
 }) {
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const query = useWorkflowListFlowTriggers(ws, flowId, {
     query: {
       queryKey: workflowsKeys.flowTriggers(flowId),

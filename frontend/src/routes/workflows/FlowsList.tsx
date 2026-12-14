@@ -79,7 +79,7 @@ interface Section {
  */
 export default function FlowsList({ pinnedNamespace }: { pinnedNamespace?: string } = {}) {
   const ws = useParams().workspace!;
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const pinned = pinnedNamespace !== undefined;
 
   const query = useWorkflowListFlows(ws, undefined, { query: { queryKey: workflowsKeys.flows(ws) } });

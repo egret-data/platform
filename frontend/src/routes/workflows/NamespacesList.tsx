@@ -65,7 +65,7 @@ export const PARENT_ONLY_TITLE =
  */
 export default function NamespacesList() {
   const ws = useParams().workspace!;
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
 
   const query = useWorkflowListNamespaces(ws, undefined, { query: { queryKey: workflowsKeys.namespaces(ws) } });
   const rows: WorkflowNamespaceDto[] | undefined = query.data?.status === 200 ? query.data.data : undefined;

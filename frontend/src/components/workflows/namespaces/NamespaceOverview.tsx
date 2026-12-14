@@ -74,7 +74,7 @@ function Section({ id, title, action, children }: { id: string; title: string; a
  * one of them is not finished, as the list is.
  */
 function RecentExecutions({ ws, namespace }: { ws: string; namespace: string }) {
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const query = useWorkflowListExecutions(
     ws,
     { namespace_prefix: namespace, root_only: true, limit: RECENT_EXECUTIONS, offset: 0 },

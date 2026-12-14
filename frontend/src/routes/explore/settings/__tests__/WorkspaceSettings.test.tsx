@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -74,6 +74,8 @@ function renderAt(path: string) {
               <Route path="roles" element={<RolesPermissions />} />
               <Route path="shares" element={<SharedObjects />} />
               <Route path="requests" element={<AccessRequests />} />
+              <Route path="pools" element={<p>Pools pane</p>} />
+              <Route path="pipelines/legacy-workflows/*" element={<p>Legacy workflows pane</p>} />
             </Route>
           </Routes>
         </MemoryRouter>
@@ -98,7 +100,10 @@ function serveWorkspaces(permissions?: string[]) {
   );
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   serveWorkspaces();
@@ -163,6 +168,51 @@ describe("WorkspaceSettings section navigation", () => {
 
     expect(links("Shared objects").every(isActive)).toBe(true);
     expect(screen.getByText(/everything shared inside/i)).toBeInTheDocument();
+  });
+});
+
+describe("WorkspaceSettings Pipelines group", () => {
+  it("puts Concurrency pools and Legacy workflows under Pipelines with their addresses", async () => {
+    serveWorkspaces(["dbt:read", "workflow:manage"]);
+    renderAt("/explore/demo/settings/pools");
+
+    expect(await screen.findByText("Pipelines")).toBeInTheDocument();
+    expect(screen.getByText("Pools pane")).toBeInTheDocument();
+    expect(links("Concurrency pools").length).toBeGreaterThan(0);
+    expect(links("Legacy workflows").length).toBeGreaterThan(0);
+    expect(
+      links("Concurrency pools").every(
+        (el) => el.getAttribute("href") === "/explore/demo/settings/pools",
+      ),
+    ).toBe(true);
+    expect(
+      links("Legacy workflows").every(
+        (el) => el.getAttribute("href") === "/explore/demo/settings/pipelines/legacy-workflows",
+      ),
+    ).toBe(true);
+    expect(links("Concurrency pools").every(isActive)).toBe(true);
+    expect(links("Legacy workflows").some(isActive)).toBe(false);
+  });
+
+  it("marks Legacy workflows active on its own address and its subpaths", async () => {
+    serveWorkspaces(["dbt:read", "workflow:manage"]);
+    renderAt("/explore/demo/settings/pipelines/legacy-workflows/flows");
+
+    expect(await screen.findByText("Legacy workflows pane")).toBeInTheDocument();
+    expect(links("Legacy workflows").every(isActive)).toBe(true);
+    expect(links("Concurrency pools").some(isActive)).toBe(false);
+  });
+
+  it("leaves out the Pipelines group when neither dbt:read nor workflow:manage is held", async () => {
+    serveWorkspaces([]);
+    renderAt("/explore/demo/settings/general");
+
+    expect(await screen.findByText("General pane")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText("Pipelines")).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Concurrency pools" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Legacy workflows" })).not.toBeInTheDocument();
+    });
   });
 });
 

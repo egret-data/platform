@@ -1,9 +1,9 @@
-import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { TODAY } from "../../src/components/dbt/__tests__/fakeBackfills";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
+import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 
 /**
  * Concurrency pools, the Pipelines list, the Home cards and the moved Workflow engine in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
@@ -32,6 +32,11 @@ async function mockApi(page: Page, server: FakeDbtServer) {
       if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: "text/event-stream", body: r.text });
       return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);
     }
+    if (path === `/api/ws/${WS}/workflows/executions`) {
+      return json({ rows: [], total: 0, limit: 50, offset: 0, worker_enabled: true });
+    }
+    if (path === `/api/ws/${WS}/workflows/executions/namespaces`) return json([]);
+    if (path === `/api/ws/${WS}/workflows/flows`) return json([]);
     return json({ error: "not mocked" }, 404);
   });
 }
@@ -117,9 +122,22 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     await page.goto(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED`);
     await expect(page).toHaveURL(new RegExp(`${legacyWorkflowsBase(WS)}/executions\\?state=FAILED`));
     await expect(page.getByTestId("workflow-engine-banner")).toContainText("Pipelines are managed from Data processing");
+    // Wait for the settled list content, not the loading skeleton, before screenshotting.
+    await expect(page.getByRole("heading", { level: 1, name: "Executions" })).toBeVisible();
+    await expect(page.getByText("No executions match the current filters.")).toBeVisible();
+    await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Concurrency pools" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Legacy workflows" }).first()).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/workflow-engine-light-1440.png` });
+  });
+
+  test("the older /workflows address redirects to the new base with query and hash", async ({ page }) => {
+    await mockApi(page, fresh());
+    await page.goto(`/explore/${WS}/workflows/flows?x=1#h`);
+    await expect(page).toHaveURL(`${legacyWorkflowsBase(WS)}/flows?x=1#h`);
+    await expect(page.getByRole("heading", { level: 1, name: "Flows" })).toBeVisible();
+    await expect(page.getByText("No flows yet")).toBeVisible();
+    await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
   });
 
   test("without workflow:manage the engine is refused and its link is not offered", async ({ page }) => {

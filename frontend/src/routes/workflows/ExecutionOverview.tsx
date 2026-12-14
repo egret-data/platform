@@ -297,7 +297,7 @@ function ChildExecutions({ ws, execution, now }: { ws: string; execution: Execut
 }
 
 function ChildTable({ ws, rows }: { ws: string; rows: ExecutionListItemDto[] }) {
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   return (
     <Table>
       <TableHeader>

@@ -122,7 +122,7 @@ export default function ExecutionsList({
   pinnedNamespace?: string;
 }) {
   const ws = useParams().workspace!;
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const flowPinned = pinnedFlowId !== undefined;
   const namespacePinned = pinnedNamespace !== undefined;
   const embedded = flowPinned || namespacePinned;

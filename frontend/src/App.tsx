@@ -35,7 +35,8 @@ import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 
 /**
- * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings → Pipelines → Legacy workflows), code-split (FE-ROUTE-2): the first lazy route area in
+ * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings →
+ * Pipelines → Legacy workflows), code-split (FE-ROUTE-2): the first lazy route area in
  * this file. Nothing under `routes/workflows/` or `components/workflows/` may
  * be imported statically from here or from anything the entry chunk reaches;
  * `npm run test:bundle:workflows` (`scripts/assert-workflows-lazy.mjs`)
@@ -485,7 +486,7 @@ function ExploreRoutes() {
             />
           </Route>
           {/* The base before R1.5 moved the legacy workflow pages to Pipelines → Legacy workflows.
-              Old saved links keep their rest of the path, query and hash. */}
+              Old saved links keep their rest of the path, query and hash for two releases. */}
           <Route
             path="settings/advanced/workflow-engine/*"
             element={

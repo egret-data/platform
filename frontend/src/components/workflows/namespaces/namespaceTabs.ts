@@ -1,5 +1,5 @@
-import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import type { WorkflowNamespaceDetailDto } from "@/api/generated/model";
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 
 /**
  * The namespace detail's tabs, in Kestra OSS's order (W7d spec §4.2, the

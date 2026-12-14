@@ -225,7 +225,7 @@ function ExecutionLoader({ ws, id, tab }: { ws: string; id: string; tab: Executi
 
 function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab; execution: ExecutionDto }) {
   const navigate = useNavigate();
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const href = `${base}/executions/${encodeURIComponent(execution.id)}`;
   const now = useNow();
   // Stable across polls: the Gantt renders a slot once per selected run (Task 4).
@@ -320,7 +320,7 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
  * links. Kestra's `overview/components/Banner.vue`, on egret's visuals.
  */
 function ExecutionHeader({ ws, execution, now }: { ws: string; execution: ExecutionDto; now: number }) {
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const execHref = (id: string) => `${base}/executions/${encodeURIComponent(id)}/overview`;
   const flowName = `${execution.namespace}.${execution.flow_key}`;
   const start = executionStart(execution);

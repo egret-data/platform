@@ -204,7 +204,7 @@ function FlowWorkspace({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const base = `${legacyWorkflowsBase(ws)}`;
+  const base = legacyWorkflowsBase(ws);
   const manage = flow.can_manage;
 
   const [baseline, setBaseline] = useState<Baseline>(() => ({ source: flow.source, updatedAt: flow.updated_at }));
