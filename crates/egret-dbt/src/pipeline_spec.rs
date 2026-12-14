@@ -1509,6 +1509,43 @@ steps:
     }
 
     #[test]
+    fn a_sql_query_without_sql_says_so_next_to_the_missing_timeout() {
+        let mut s = good();
+        s.steps = vec![engine_step(
+            DbtStepType::SqlQuery,
+            json!({"connection": "warehouse", "catalog": "main"}),
+        )];
+        let c = check(&s, None);
+        let found: Vec<_> = c
+            .errors
+            .iter()
+            .map(|e| (e.code.as_str(), e.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (code::TIMEOUT_REQUIRED, "steps[0].params.timeout_s"),
+                (code::PARAM_INVALID, "steps[0].params.sql"),
+            ]
+        );
+        // Each required key of the schema is reported on its own, with the time limit given.
+        s.steps = vec![engine_step(DbtStepType::SqlQuery, json!({"timeout_s": 60}))];
+        let paths: Vec<_> = check(&s, None)
+            .errors
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "steps[0].params.connection",
+                "steps[0].params.catalog",
+                "steps[0].params.sql"
+            ]
+        );
+    }
+
+    #[test]
     fn a_param_the_schema_does_not_list_is_refused_and_named() {
         let mut s = good();
         for (t, p, bad) in [
