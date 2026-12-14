@@ -35,7 +35,7 @@ import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 
 /**
- * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings → Advanced), code-split (FE-ROUTE-2): the first lazy route area in
+ * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings → Pipelines → Legacy workflows), code-split (FE-ROUTE-2): the first lazy route area in
  * this file. Nothing under `routes/workflows/` or `components/workflows/` may
  * be imported statically from here or from anything the entry chunk reaches;
  * `npm run test:bundle:workflows` (`scripts/assert-workflows-lazy.mjs`)
@@ -59,7 +59,7 @@ const DataRoutes = lazy(() => import("@/routes/governance/data/DataRoutes"));
 const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"));
 /** `/explore/:ws/dbt/*` and `/explore/:ws/pipelines/*` -> `/pipelines/:ws/*`, for two releases. Only the pure path map: no dbt page code. */
 const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
-/** Workspace settings → Concurrency pools (P4.4), and Advanced → Workflow engine (the old Workflows area, moved). Lazy for the same reason. */
+/** Workspace settings → Concurrency pools (P4.4), and Pipelines → Legacy workflows (the old Workflows area, moved). Lazy for the same reason. */
 const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
 const WorkflowEngine = lazy(() => import("@/routes/explore/settings/WorkflowEngine"));
 const LegacyWorkflowsRedirect = lazy(() => import("@/routes/explore/settings/WorkflowEngine").then((m) => ({ default: m.LegacyWorkflowsRedirect })));

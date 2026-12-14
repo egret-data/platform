@@ -273,7 +273,7 @@ describe("Home health cards", () => {
 });
 
 describe("Old Workflows links", () => {
-  it("land on the same page under Advanced → Workflow engine, keeping the query", async () => {
+  it("land on the same page under Pipelines → Legacy workflows, keeping the query", async () => {
     setup(`/explore/${WS}/workflows/executions/abc?tab=logs`);
     await screen.findByText("engine", {}, LONG);
     expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/executions/abc?tab=logs`);

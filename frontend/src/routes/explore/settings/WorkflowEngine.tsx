@@ -6,7 +6,7 @@ import { Forbidden } from "@/routes/Forbidden";
 import WorkflowsRoutes from "@/routes/workflows/WorkflowsRoutes";
 
 /**
- * Workspace settings → Advanced → Workflow engine (P4.4 UX §2.2 screen 11, §4): the old Flows,
+ * Workspace settings → Pipelines → Legacy workflows (P4.4 UX §2.2 screen 11, §4): the old Flows,
  * Executions, Namespaces and Triggers screens, unchanged, for people who manage the engine. Gated on
  * `workflow:manage`, not `workflow:read`: pipeline users do not need it. Lazy, like the area it wraps.
  */
@@ -29,7 +29,7 @@ export default function WorkflowEngine() {
   );
 }
 
-/** `/explore/:ws/workflows/*` kept alive two releases: it lands on the same page under Advanced. */
+/** `/explore/:ws/workflows/*` kept alive two releases: it lands on the same page under Pipelines. */
 export function LegacyWorkflowsRedirect() {
   const ws = useParams().workspace!;
   const rest = useParams()["*"] ?? "";
