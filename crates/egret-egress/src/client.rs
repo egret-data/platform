@@ -40,8 +40,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use reqwest::header::{
-    HeaderMap, HeaderName, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
-    HOST, LOCATION, PROXY_AUTHORIZATION, TRANSFER_ENCODING,
+    HeaderMap, HeaderName, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LOCATION,
+    TRANSFER_ENCODING,
 };
 use reqwest::{Method, StatusCode};
 use url::Url;
@@ -51,10 +51,6 @@ use crate::guard::{vet_url, DestinationError, Resolver, SsrfPolicy};
 /// Reqwest's own default, and Kestra's (Apache HttpClient 5: 50, but egret
 /// keeps reqwest's 10 — D1).
 pub const DEFAULT_MAX_REDIRECTS: u32 = 10;
-
-/// Headers that carry credentials and must not follow a request to another
-/// origin. [`is_credential_like`] adds the custom ones.
-const CREDENTIAL_HEADERS: [HeaderName; 3] = [AUTHORIZATION, PROXY_AUTHORIZATION, COOKIE];
 
 /// Header names a caller may not send (hop-by-hop, framing, and the target
 /// host); every `Proxy-*` name is refused too ([`is_forbidden_request_header`]).
@@ -77,8 +73,9 @@ pub fn is_forbidden_request_header(name: &str) -> bool {
 }
 
 /// Whether a header name looks like it carries a credential: it contains
-/// `key`, `token`, `auth`, `secret` or `cookie`, case-insensitive. Such a
-/// header is dropped on a cross-origin redirect (final review M7).
+/// `key`, `token`, `auth`, `secret` or `cookie`, case-insensitive. Callers use it to refuse
+/// such a header where a secret could be rendered into it. A cross-origin redirect drops every
+/// caller header, not only these.
 pub fn is_credential_like(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     ["key", "token", "auth", "secret", "cookie"]
@@ -274,18 +271,12 @@ impl Hops<'_> {
                 }
             }
             if next.origin() != current.origin() {
-                for h in CREDENTIAL_HEADERS {
-                    headers.remove(h);
-                }
-                let custom: Vec<HeaderName> = headers
-                    .keys()
-                    .filter(|n| is_credential_like(n.as_str()))
-                    .cloned()
-                    .collect();
-                for h in custom {
-                    headers.remove(h);
-                }
-                headers.remove(HOST);
+                // Another origin gets nothing the caller set: not the body and not a single
+                // header, whatever it is called. A header such as `X-Signature` can hold a
+                // rendered secret without looking like a credential, so a name filter is not
+                // enough. The next hop's own `Host` is written from its URL.
+                headers.clear();
+                body = None;
             }
             current = next;
         }

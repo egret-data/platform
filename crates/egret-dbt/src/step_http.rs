@@ -509,4 +509,52 @@ mod tests {
             .await;
         assert_eq!(out, StepOutput::TimedOut);
     }
+
+    /// A server that answers every request with a 302 to itself, and counts them.
+    async fn looping_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", l.local_addr().unwrap());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = count.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = l.accept().await else {
+                    return;
+                };
+                let n = n.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8 * 1024];
+                    let _ = c.read(&mut buf).await;
+                    n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = c
+                        .write_all(
+                            b"HTTP/1.1 302 X\r\nlocation: /hook\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        (url, count)
+    }
+
+    /// R1.5 S4: the step stops following redirects after `MAX_REDIRECTS` hops and fails.
+    #[tokio::test]
+    async fn a_redirect_loop_stops_at_the_steps_limit() {
+        let (url, count) = looping_server().await;
+        let out = step(&["127.0.0.1"])
+            .run(&ctx(
+                json!({"method": "GET", "url": url}),
+                Duration::from_secs(10),
+            ))
+            .await;
+        let StepOutput::Failed(why) = out else {
+            panic!("{out:?}")
+        };
+        assert!(why.contains("redirect"), "{why}");
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_REDIRECTS as usize + 1,
+            "the first request plus the followed hops"
+        );
+    }
 }
