@@ -533,7 +533,7 @@ function StepForm({
           <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
         </>
       ) : null}
-      {rendersTemplates(s.type) ? <TemplateHelp /> : null}
+      {rendersTemplates(s.type) ? <TemplateHelp type={s.type} /> : null}
       {generated ? <SchemaFields key={s.type} schema={schemaOf(s.type)} params={p} locked={locked} issues={issues} onParam={(k, v) => onChange(setParam(spec, index, k, v))} /> : null}
       {s.type === "notify" ? (
         <>

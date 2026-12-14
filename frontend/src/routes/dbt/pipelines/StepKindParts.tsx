@@ -209,7 +209,7 @@ function TextBoxField({ f, value, locked, serverMsg, hint, onParam }: { f: Schem
 }
 
 /** What `{{ ... }}` can name in a step's text params. Plain words, closed by default. */
-export function TemplateHelp() {
+export function TemplateHelp({ type }: { type?: string }) {
   return (
     <details className="rounded-md border px-3 py-2 text-xs text-muted-foreground" data-testid="template-help">
       <summary className="cursor-pointer font-medium text-foreground">Variables you can use in text fields</summary>
@@ -222,6 +222,11 @@ export function TemplateHelp() {
           </div>
         ))}
       </dl>
+      {type === "http.request" ? (
+        <p className="mt-2" data-testid="template-help-http">
+          The <code className="font-mono">url</code> field does not take variables: write the address as it is. Headers and body do. A secret is written <code className="font-mono">{"{{ secret('NAME') }}"}</code> in the file, never in a run input.
+        </p>
+      ) : null}
     </details>
   );
 }
