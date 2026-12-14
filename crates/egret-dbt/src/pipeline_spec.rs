@@ -248,6 +248,26 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             why.to_string(),
         ))
     };
+    // The schema says `additionalProperties: false`: a key it does not list is refused too.
+    if let Some(known) = engine_kind_schema(s.step_type)
+        .get("properties")
+        .and_then(Value::as_object)
+    {
+        let mut extra: Vec<&String> = s
+            .params
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.keys())
+            .filter(|k| !known.contains_key(*k))
+            .collect();
+        extra.sort();
+        for k in extra {
+            bad(
+                k,
+                &format!("`{k}` is not a parameter of `{}`", s.step_type.as_str()),
+            );
+        }
+    }
     match s.step_type {
         DbtStepType::HttpRequest => {
             if !matches!(
@@ -1271,6 +1291,37 @@ steps:
             json!({"method": "GET", "url": "https://a.test", "timeout_s": 601}),
         );
         assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+    }
+
+    #[test]
+    fn a_param_the_schema_does_not_list_is_refused_and_named() {
+        let mut s = good();
+        for (t, p, bad) in [
+            (
+                DbtStepType::HttpRequest,
+                json!({"method": "GET", "url": "https://a.test", "timeout_s": 60, "retries": 3}),
+                "retries",
+            ),
+            (
+                DbtStepType::WaitTime,
+                json!({"duration_s": 5, "timeout_s": 60, "poll": 1}),
+                "poll",
+            ),
+        ] {
+            s.steps = vec![engine_step(t, p.clone())];
+            let c = check(&s, None);
+            assert_eq!(codes_of(&c), [code::PARAM_INVALID], "{p}");
+            assert_eq!(c.errors[0].path, format!("steps[0].params.{bad}"), "{p}");
+            assert!(c.errors[0].message.contains(bad), "{:?}", c.errors[0]);
+        }
+        // Two strangers are both named, in order.
+        s.steps = vec![engine_step(
+            DbtStepType::HttpRequest,
+            json!({"method": "GET", "url": "https://a.test", "timeout_s": 60, "z": 1, "a": 2}),
+        )];
+        let c = check(&s, None);
+        let paths: Vec<_> = c.errors.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["steps[0].params.a", "steps[0].params.z"]);
     }
 
     #[test]
