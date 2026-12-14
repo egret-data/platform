@@ -8,7 +8,7 @@
 use egret_core::{Error, Result};
 use egret_dbt_api::{DbtProjectDto, DbtSessionDto, DbtSessionState as S};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -132,7 +132,15 @@ pub fn schema_base(email: &str) -> String {
     format!("dbt_{}", if clean.is_empty() { "user" } else { clean })
 }
 
+fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl SessionManager {
+    fn runtimes(&self) -> MutexGuard<'_, HashMap<Uuid, Runtime>> {
+        lock_recover(&self.runtimes)
+    }
+
     pub fn new(
         repo: SessionRepo,
         launcher: Arc<dyn DbtSessionLauncher>,
@@ -218,11 +226,7 @@ impl SessionManager {
     }
 
     pub fn runtime(&self, session: Uuid) -> Option<Runtime> {
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&session)
-            .cloned()
+        self.runtimes().get(&session).cloned()
     }
 
     /// The runtime of a `ready` session, adopting the pod when another replica started it.
@@ -257,7 +261,7 @@ impl SessionManager {
             return Some(rt);
         }
         let slot = {
-            let mut m = self.adopting.lock().unwrap();
+            let mut m = lock_recover(&self.adopting);
             // Forget slots of finished work (nobody holds them, no failure to remember).
             m.retain(|k, v| {
                 *k == id
@@ -304,10 +308,7 @@ impl SessionManager {
                     init: Arc::new(tokio::sync::Mutex::new(false)),
                     warning: Arc::new(std::sync::Mutex::new(None)),
                 };
-                self.runtimes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(id, rt.clone());
+                self.runtimes().insert(id, rt.clone());
                 Some(rt)
             }
             Err(e) => {
@@ -321,10 +322,7 @@ impl SessionManager {
     /// Drop a cached runtime of a session that is no longer `ready` (it ended on another
     /// replica, which cannot reach this one's memory).
     pub fn forget(&self, id: Uuid) {
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.runtimes().remove(&id);
     }
 
     /// The caller's newest session for the project.
@@ -399,14 +397,11 @@ impl SessionManager {
         let id = dto.id;
         tokio::spawn(async move {
             if work.await.is_err() {
-                let pod = pod_cell.lock().unwrap().take();
+                let pod = lock_recover(&pod_cell).take();
                 if let Some(p) = &pod {
                     let _ = this.launcher.stop(p).await;
                 }
-                this.runtimes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+                this.runtimes().remove(&id);
                 let from = [S::Starting, S::Provisioning];
                 let why = Some("internal error while starting the session");
                 if !this
@@ -429,10 +424,7 @@ impl SessionManager {
         if let Some(p) = pod {
             let _ = self.launcher.stop(p).await;
         }
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.runtimes().remove(&id);
         let _ = self
             .repo
             .transition(
@@ -475,7 +467,7 @@ impl SessionManager {
             Ok(l) => l,
             Err(e) => return self.fail(id, None, &safe_error(&e, &[&bearer])).await,
         };
-        *pod_cell.lock().unwrap() = Some(launched.pod_ref.clone());
+        *lock_recover(&pod_cell) = Some(launched.pod_ref.clone());
         let client = match self.client_for(&launched.endpoint, launched.tls.as_ref()) {
             Ok(c) => c,
             Err(e) => {
@@ -495,23 +487,20 @@ impl SessionManager {
                 .fail(id, Some(&launched.pod_ref), "cannot record the pod")
                 .await;
         }
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                id,
-                Runtime {
-                    endpoint: launched.endpoint.clone(),
-                    bearer: bearer.clone(),
-                    git_endpoint: launched.git_endpoint.clone(),
-                    git_bearer: git_bearer.clone(),
-                    client,
-                    tls_not_after: launched.tls.as_ref().map(|t| t.not_after),
-                    pod_ref: launched.pod_ref.clone(),
-                    init: Arc::new(tokio::sync::Mutex::new(false)),
-                    warning: Arc::new(std::sync::Mutex::new(None)),
-                },
-            );
+        self.runtimes().insert(
+            id,
+            Runtime {
+                endpoint: launched.endpoint.clone(),
+                bearer: bearer.clone(),
+                git_endpoint: launched.git_endpoint.clone(),
+                git_bearer: git_bearer.clone(),
+                client,
+                tls_not_after: launched.tls.as_ref().map(|t| t.not_after),
+                pod_ref: launched.pod_ref.clone(),
+                init: Arc::new(tokio::sync::Mutex::new(false)),
+                warning: Arc::new(std::sync::Mutex::new(None)),
+            },
+        );
         // Stopped while the pod was coming up: nobody wants it.
         match self
             .repo
@@ -545,10 +534,7 @@ impl SessionManager {
     /// The session left the start path (stopped meanwhile): kill the pod and settle the row.
     async fn abandon(&self, id: Uuid, pod: &str) {
         let _ = self.launcher.stop(pod).await;
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.runtimes().remove(&id);
         let _ = self
             .repo
             .transition(id, &[S::Stopping], S::Stopped, None)
@@ -594,10 +580,7 @@ impl SessionManager {
                     "cannot stop the session pod"
                 )));
             }
-            self.runtimes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
+            self.runtimes().remove(&id);
             self.repo
                 .transition(id, &[S::Stopping], S::Stopped, None)
                 .await?;
@@ -623,10 +606,7 @@ impl SessionManager {
         {
             return Ok(());
         }
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.runtimes().remove(&id);
         if let Some(p) = pod {
             let _ = self.launcher.stop(&p).await;
         }
@@ -657,10 +637,7 @@ impl SessionManager {
         {
             return Ok(());
         }
-        self.runtimes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.runtimes().remove(&id);
         if let Some(p) = pod {
             let _ = self.launcher.stop(&p).await;
         }
@@ -858,9 +835,7 @@ impl SessionManager {
         // fresh one, instead of failing every call once it expires.
         let soon = now + crate::tls::MIN_REMAINING;
         let expiring: Vec<Uuid> = self
-            .runtimes
-            .lock()
-            .unwrap()
+            .runtimes()
             .iter()
             .filter(|(_, r)| r.tls_not_after.is_some_and(|t| t < soon))
             .map(|(id, _)| *id)
@@ -917,25 +892,22 @@ impl SessionManager {
                                 tracing::warn!(session = %rec.dto.id, error = %e, "dbt: pod not adoptable")
                             }
                             Ok(client) => {
-                                self.runtimes
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(
-                                        rec.dto.id,
-                                        Runtime {
-                                            tls_not_after: a.tls.as_ref().map(|t| t.not_after),
-                                            client,
-                                            endpoint: a.endpoint,
-                                            bearer: a.bearer,
-                                            git_endpoint: a.git_endpoint,
-                                            git_bearer: a.git_bearer,
-                                            pod_ref: p.clone(),
-                                            // Not known to be cloned: the first call re-runs /init,
-                                            // which is a no-op on an existing working copy.
-                                            init: Arc::new(tokio::sync::Mutex::new(false)),
-                                            warning: Arc::new(std::sync::Mutex::new(None)),
-                                        },
-                                    );
+                                self.runtimes().insert(
+                                    rec.dto.id,
+                                    Runtime {
+                                        tls_not_after: a.tls.as_ref().map(|t| t.not_after),
+                                        client,
+                                        endpoint: a.endpoint,
+                                        bearer: a.bearer,
+                                        git_endpoint: a.git_endpoint,
+                                        git_bearer: a.git_bearer,
+                                        pod_ref: p.clone(),
+                                        // Not known to be cloned: the first call re-runs /init,
+                                        // which is a no-op on an existing working copy.
+                                        init: Arc::new(tokio::sync::Mutex::new(false)),
+                                        warning: Arc::new(std::sync::Mutex::new(None)),
+                                    },
+                                );
                                 continue;
                             }
                         },
@@ -948,10 +920,7 @@ impl SessionManager {
             if let Some(p) = &rec.pod_ref {
                 let _ = self.launcher.stop(p).await;
             }
-            self.runtimes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&rec.dto.id);
+            self.runtimes().remove(&rec.dto.id);
             let moved = self
                 .repo
                 .transition(

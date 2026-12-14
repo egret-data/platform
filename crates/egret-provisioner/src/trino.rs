@@ -2373,6 +2373,14 @@ mod tests {
         assert_eq!(ports.len(), 2);
         assert_eq!(ports[0], json!({ "name": "http", "containerPort": 8080 }));
         assert_eq!(ports[1], json!({ "name": "https", "containerPort": 8443 }));
+
+        // Production shape: one existing http port is replaced, not duplicated.
+        let mut existing = json!({ "ports": [{ "containerPort": 8080 }] });
+        apply_https_ports(&mut existing);
+        let ports = existing["ports"].as_array().expect("ports array");
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0], json!({ "name": "http", "containerPort": 8080 }));
+        assert_eq!(ports[1], json!({ "name": "https", "containerPort": 8443 }));
     }
 
     #[test]

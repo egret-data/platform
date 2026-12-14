@@ -182,7 +182,7 @@ pub fn link_grants(
         );
         policies
             .link(template_id, link_id, vals)
-            .expect("link grant");
+            .map_err(|e| Error::Internal(anyhow::anyhow!("link grant {i}: {e}")))?;
     }
     Ok(policies)
 }
@@ -680,6 +680,52 @@ mod tests {
         assert!(err
             .to_string()
             .contains("workspace grant scope is missing an id"));
+    }
+
+    #[test]
+    fn unsupported_scope_type_returns_error() {
+        let err = scope_uid("team", Some(uuid::Uuid::new_v4()), None)
+            .expect_err("an unsupported scope type must be rejected, not panic");
+        assert!(
+            err.to_string().contains("unsupported grant scope_type"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn invalid_scope_entity_uid_returns_error() {
+        let err = scope_uid("object", Some(uuid::Uuid::new_v4()), Some("dash\"board"))
+            .expect_err("an invalid entity uid must be rejected, not panic");
+        assert!(
+            err.to_string().contains("invalid grant scope entity uid"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn link_grants_returns_error_when_template_is_missing() {
+        let subject = Subject {
+            impersonator: None,
+            user_id: UserId::new(),
+            group_ids: vec![],
+        };
+        let ws = WorkspaceId::new();
+        let role_id = uuid::Uuid::new_v4();
+        let names: RoleNames = std::iter::once((role_id, "ws_editor".to_string())).collect();
+        let grants = vec![Grant {
+            role_id,
+            scope_type: "workspace".into(),
+            scope_id: Some(ws.0),
+            object_type: None,
+            effect: "allow".into(),
+        }];
+
+        let err = link_grants(PolicySet::new(), &subject, &grants, &names)
+            .expect_err("a missing template must return an error, not panic");
+        assert!(
+            err.to_string().contains("link grant 0"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
