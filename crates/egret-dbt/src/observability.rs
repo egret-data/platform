@@ -583,12 +583,12 @@ fn spaced_value(v: &str, tail: &str, ahead: &str) -> bool {
         "and", "or", "but", "for", "in", "on", "at", "to", "is", "was", "by", "with", "then", "so",
         "as", "the", "a", "an", "of", "not", "retry", "again", "please", "ok",
     ];
-    let word = ahead.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let word = ahead.trim_matches(|c: char| !c.is_alphanumeric());
     tail.is_empty()
         && !v.ends_with([';', '&', ',', '.'])
         && word.chars().count() > 1
         && !ahead.contains(['=', ':', ';', '&'])
-        && !ahead.starts_with(|c: char| !c.is_ascii_alphanumeric())
+        && !ahead.starts_with(|c: char| !c.is_alphanumeric())
         && !message_word(ahead)
         && !CONNECTIVE.contains(&word.to_ascii_lowercase().as_str())
 }
@@ -617,7 +617,7 @@ fn join_escaped_spaces(error: &str) -> String {
         }
         let joined = join;
         join = false;
-        if w.ends_with('\\') {
+        if let Some(head) = w.strip_suffix('\\') {
             let label = !joined
                 && w.split_once(['=', ':']).is_some_and(|(name, value)| {
                     !value.is_empty()
@@ -625,7 +625,7 @@ fn join_escaped_spaces(error: &str) -> String {
                 });
             // The next word of a value that is already joined joins on as well (`a\ b\ c`).
             if label || joined {
-                out.push_str(&w[..w.len() - 1]);
+                out.push_str(head);
                 join = true;
                 continue;
             }
@@ -2372,6 +2372,9 @@ mod tests {
             ),
             ("token=one two three user=bob", "token=*** user=bob"),
             ("password=hunter two and more", "password=*** and more"),
+            // A word that is not ASCII is part of the password too.
+            ("password=hunter mật khẩu", "password=***"),
+            ("password=mật khẩu failed", "password=*** failed"),
         ]);
     }
 
