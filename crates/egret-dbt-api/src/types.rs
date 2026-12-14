@@ -8,6 +8,34 @@ use uuid::Uuid;
 
 // ── Projects ────────────────────────────────────────────────────────────────
 
+/// Engine family a dbt project runs on (`query.databases.engine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtEngineKind {
+    Trino,
+    #[serde(rename = "starrocks")]
+    StarRocks,
+}
+
+impl DbtEngineKind {
+    /// Map the `query.databases.engine` value; `None` for an engine name dbt does not know.
+    pub fn from_engine_name(name: &str) -> Option<Self> {
+        match name {
+            "trino" => Some(Self::Trino),
+            "starrocks" => Some(Self::StarRocks),
+            _ => None,
+        }
+    }
+
+    /// The engine name as stored in `query.databases.engine`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trino => "trino",
+            Self::StarRocks => "starrocks",
+        }
+    }
+}
+
 /// A dbt project bound to a git repository.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtProjectDto {
@@ -21,8 +49,10 @@ pub struct DbtProjectDto {
     pub subdirectory: String,
     /// Workspace secret holding the git credential (PAT or deploy key); `None` for a public repo.
     pub git_secret_id: Option<Uuid>,
-    /// Registered engine connection (Trino) the project runs against.
+    /// Registered engine connection the project runs against.
     pub engine_database_id: Uuid,
+    /// Engine family of `engine_database_id` (`trino` or `starrocks`).
+    pub engine_kind: DbtEngineKind,
     /// Catalog that holds each user's personal schema `dbt_<username>`.
     pub dev_catalog: String,
     /// dbt-core minor the session image runs, e.g. `1.10`.
@@ -101,6 +131,26 @@ pub struct DbtProbeResult {
     pub error: Option<String>,
 }
 
+/// What the dbt adapter supports for the project's engine (and connection profile). These
+/// flags describe the engine's SQL paths and apply only when `adapter_ready` is true for the
+/// project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtAdapterCapabilities {
+    /// The engine profile can enforce a personal schema (`write, create, manage`): a session can
+    /// start. True for a Trino connection with a Ranger profile; false for StarRocks and for
+    /// non-Ranger profiles, where a session start answers 422 `personal_schema_unsupported`.
+    pub personal_schema: bool,
+    /// Write-audit-publish deployment and adoption are available (adoption moves tables into
+    /// the release schema with `ALTER TABLE … RENAME`). True on Trino; false on StarRocks,
+    /// where they are refused with 422 `wap_unsupported_engine`.
+    pub write_audit_publish: bool,
+    /// CI data diff builds and runs its SQL in the engine's dialect. True on Trino and StarRocks.
+    pub data_diff: bool,
+    /// Model preview builds and runs its SQL in the engine's dialect. True on Trino and
+    /// StarRocks.
+    pub preview: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtTestConnectionResponse {
     /// Clone dry-run (`git ls-remote`) with the project's credential.
@@ -109,9 +159,18 @@ pub struct DbtTestConnectionResponse {
     pub remote_default_branch: Option<String>,
     /// Engine reachable with the caller's own engine identity.
     pub engine: DbtProbeResult,
+    /// Engine family of the project's connection.
+    pub engine_kind: DbtEngineKind,
+    /// The dbt adapter for this engine can be bound to projects yet. True for Trino; false for
+    /// StarRocks until StarRocks projects can be created.
+    pub adapter_ready: bool,
+    /// What the dbt adapter supports for this project's engine and connection profile. These
+    /// flags describe the engine's SQL paths and are only usable when `adapter_ready` is true.
+    pub capabilities: DbtAdapterCapabilities,
     /// The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,
-    /// embedded-catalog and iceberg-rest profiles, where a session start answers 422
-    /// `personal_schema_unsupported`.
+    /// embedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start
+    /// answers 422 `personal_schema_unsupported`. Kept for compatibility; equals
+    /// `capabilities.personal_schema`.
     pub personal_schema_supported: bool,
 }
 

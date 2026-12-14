@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
-use egret_dbt_api::DbtProjectDto;
+use egret_dbt_api::{DbtEngineKind, DbtProjectDto};
 use egret_metastore::Db;
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -32,18 +32,33 @@ struct Row {
     created_by: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    engine_kind: String,
 }
 
 macro_rules! cols {
     () => {
-        "id, name, repo_url, default_branch, subdirectory, git_secret_id, \
-         engine_database_id, dev_catalog, dbt_version, created_by, created_at, updated_at"
+        "p.id, p.name, p.repo_url, p.default_branch, p.subdirectory, p.git_secret_id, \
+         p.engine_database_id, p.dev_catalog, p.dbt_version, p.created_by, p.created_at, p.updated_at"
     };
 }
 
-impl From<Row> for DbtProjectDto {
-    fn from(r: Row) -> Self {
-        DbtProjectDto {
+impl TryFrom<Row> for DbtProjectDto {
+    type Error = Error;
+
+    fn try_from(r: Row) -> Result<Self> {
+        let Some(engine_kind) = DbtEngineKind::from_engine_name(&r.engine_kind) else {
+            tracing::warn!(
+                project = %r.id,
+                engine = %r.engine_kind,
+                "unknown engine kind for dbt project"
+            );
+            return Err(Error::Internal(anyhow::anyhow!(
+                "unknown engine kind for dbt project {}: {}",
+                r.id,
+                r.engine_kind
+            )));
+        };
+        Ok(DbtProjectDto {
             id: r.id,
             name: r.name,
             repo_url: r.repo_url,
@@ -51,12 +66,13 @@ impl From<Row> for DbtProjectDto {
             subdirectory: r.subdirectory,
             git_secret_id: r.git_secret_id,
             engine_database_id: r.engine_database_id,
+            engine_kind,
             dev_catalog: r.dev_catalog,
             dbt_version: r.dbt_version,
             created_by: r.created_by,
             created_at: r.created_at,
             updated_at: r.updated_at,
-        }
+        })
     }
 }
 
@@ -120,35 +136,44 @@ impl ProjectRepo {
         let rows: Vec<Row> = sqlx::query_as(concat!(
             "SELECT ",
             cols!(),
-            " FROM dbt.projects WHERE workspace_id = $1 ORDER BY name"
+            ", d.engine AS engine_kind FROM dbt.projects p \
+             JOIN query.databases d ON d.id = p.engine_database_id \
+             WHERE p.workspace_id = $1 ORDER BY p.name"
         ))
         .bind(ws)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(DbtProjectDto::try_from).collect()
     }
 
     pub async fn get(&self, ws: Uuid, id: Uuid) -> Result<DbtProjectDto> {
         let row: Option<Row> = sqlx::query_as(concat!(
             "SELECT ",
             cols!(),
-            " FROM dbt.projects WHERE workspace_id = $1 AND id = $2"
+            ", d.engine AS engine_kind FROM dbt.projects p \
+             JOIN query.databases d ON d.id = p.engine_database_id \
+             WHERE p.workspace_id = $1 AND p.id = $2"
         ))
         .bind(ws)
         .bind(id)
         .fetch_optional(&self.db.pool)
         .await
         .map_err(internal)?;
-        row.map(Into::into)
+        row.map(DbtProjectDto::try_from)
+            .transpose()?
             .ok_or_else(|| Error::NotFound("dbt project".into()))
     }
 
     pub async fn insert(&self, ws: Uuid, by: Uuid, p: &NewProject) -> Result<DbtProjectDto> {
         let row: Row = sqlx::query_as(concat!(
-            "INSERT INTO dbt.projects (workspace_id, name, repo_url, default_branch, subdirectory, \
-             git_secret_id, engine_database_id, dev_catalog, dbt_version, created_by) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ", cols!()
+            "WITH inserted AS (INSERT INTO dbt.projects (workspace_id, name, repo_url, \
+             default_branch, subdirectory, git_secret_id, engine_database_id, dev_catalog, \
+             dbt_version, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *) \
+             SELECT ",
+            cols!(),
+            ", d.engine AS engine_kind FROM inserted p \
+             JOIN query.databases d ON d.id = p.engine_database_id"
         ))
         .bind(ws)
         .bind(&p.name)
@@ -163,16 +188,18 @@ impl ProjectRepo {
         .fetch_one(&self.db.pool)
         .await
         .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
-        Ok(row.into())
+        DbtProjectDto::try_from(row)
     }
 
     /// Replace every mutable column with `p` (the handler merges the patch over the current row).
     pub async fn update(&self, ws: Uuid, id: Uuid, p: &NewProject) -> Result<DbtProjectDto> {
         let row: Option<Row> = sqlx::query_as(concat!(
-            "UPDATE dbt.projects SET name=$3, repo_url=$4, default_branch=$5, subdirectory=$6, \
+            "UPDATE dbt.projects p SET name=$3, repo_url=$4, default_branch=$5, subdirectory=$6, \
              git_secret_id=$7, engine_database_id=$8, dev_catalog=$9, dbt_version=$10, \
-             updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING ",
-            cols!()
+             updated_at=now() FROM query.databases d \
+             WHERE p.workspace_id=$1 AND p.id=$2 AND d.id=$8 RETURNING ",
+            cols!(),
+            ", d.engine AS engine_kind"
         ))
         .bind(ws)
         .bind(id)
@@ -187,7 +214,8 @@ impl ProjectRepo {
         .fetch_optional(&self.db.pool)
         .await
         .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
-        row.map(Into::into)
+        row.map(DbtProjectDto::try_from)
+            .transpose()?
             .ok_or_else(|| Error::NotFound("dbt project".into()))
     }
 
@@ -244,5 +272,32 @@ impl ProjectRepo {
             port,
             ranger_profile,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_engine_kind_is_an_internal_error_naming_the_engine() {
+        let row = Row {
+            id: Uuid::new_v4(),
+            name: "p".into(),
+            repo_url: "https://git.example.test/shop.git".into(),
+            default_branch: "main".into(),
+            subdirectory: String::new(),
+            git_secret_id: None,
+            engine_database_id: Uuid::new_v4(),
+            dev_catalog: "dbt_dev".into(),
+            dbt_version: "1.10".into(),
+            created_by: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            engine_kind: "postgres".into(),
+        };
+        let err = DbtProjectDto::try_from(row).unwrap_err();
+        assert!(matches!(err, Error::Internal(_)));
+        assert!(err.to_string().contains("postgres"), "{err}");
     }
 }

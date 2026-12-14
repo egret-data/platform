@@ -108,6 +108,13 @@ pub async fn require_runnable_engine(
 /// Like [`require_runnable_engine`], for callers that go through [`crate::AdaptiveEngineSql`]:
 /// StarRocks has an executor too, so only an engine with neither is refused. The Trino executor
 /// still gates itself with [`require_runnable_engine`] before each statement.
+pub(crate) fn supported_engine(kind: Option<&str>) -> Result<(), &'static str> {
+    match kind {
+        Some("starrocks") => Ok(()),
+        k => engine_gate(k),
+    }
+}
+
 pub async fn require_supported_engine(
     pool: &sqlx::PgPool,
     workspace: Uuid,
@@ -124,10 +131,7 @@ pub async fn require_supported_engine(
         tracing::error!(error = %e, "the engine of a project could not be read");
         "the engine of this project could not be read".to_string()
     })?;
-    match kind.as_deref() {
-        Some("starrocks") => Ok(()),
-        k => engine_gate(k).map_err(String::from),
-    }
+    supported_engine(kind.as_deref()).map_err(String::from)
 }
 
 /// Result of [`EngineSql::select`].
@@ -153,6 +157,125 @@ impl TrinoEngineSql {
             limit: Duration::from_secs(120),
         }
     }
+}
+
+/// How the scanner reads `--`.
+#[derive(Clone, Copy)]
+enum DashDashMode {
+    /// Every `--` starts a comment that runs to CR or LF. Measured on StarRocks 4.1.3
+    /// (`mysql -c`): `SELECT 1 AS a --x AND nonexistent_col` returns `a=1`, so no
+    /// whitespace is needed after the dashes (see `egret-dataapi/src/lifecycle.rs`).
+    Always,
+    /// MySQL manual rule: a comment only when the dashes are followed by whitespace or a
+    /// control character (<https://dev.mysql.com/doc/refman/8.0/en/comments.html>).
+    NeedsSpace,
+}
+
+fn starts_line_comment(bytes: &[u8], i: usize, mode: DashDashMode) -> bool {
+    bytes.get(i) == Some(&b'-')
+        && bytes.get(i + 1) == Some(&b'-')
+        && match mode {
+            DashDashMode::Always => true,
+            DashDashMode::NeedsSpace => bytes.get(i + 2).is_some_and(|b| *b <= b' ' || *b == 0x7f),
+        }
+}
+
+/// Whether `sql` contains a statement separator (`;`) outside string literals, quoted
+/// identifiers and comments, under ANY reading of `--`. The engine and the MySQL manual
+/// disagree on whether `--x` starts a comment, and a scanner that guesses wrong can be
+/// walked past a `;` (`select 1 --'\n; drop table t --'`), so the input is scanned under
+/// both readings (see [`DashDashMode`]) and the results are OR-ed: fail closed.
+///
+/// In `'...'` and `"..."`, doubling and backslash escapes apply; in a `` `...` `` identifier
+/// only doubling does (no backslash escape in backticks). `/* ... */` block comments are
+/// skipped; `/*! ... */` is treated as an ordinary comment because StarRocks 4.1.3 does not
+/// execute it (measured; see `lifecycle.rs`). `#` is NOT a comment: StarRocks 4.1.3 ignores
+/// the character and still reads what follows (`SELECT 1 #x` yields a column `x`), so the
+/// scanner treats it as code. A trailing separator at the end of the input is allowed,
+/// matching the single-statement path egret sends. Ambiguous input — an unclosed string,
+/// identifier or block comment — returns `true`.
+pub(crate) fn has_statement_separator(sql: &str) -> bool {
+    let sql = sql.trim_end().trim_end_matches(';');
+    scan_for_separator(sql.as_bytes(), DashDashMode::Always)
+        || scan_for_separator(sql.as_bytes(), DashDashMode::NeedsSpace)
+}
+
+fn scan_for_separator(bytes: &[u8], mode: DashDashMode) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        if i + 1 >= bytes.len() {
+                            return true;
+                        }
+                        i += 2;
+                    } else if bytes[i] == quote {
+                        if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return true;
+                }
+            }
+            b'`' => {
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'`' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return true;
+                }
+            }
+            b'-' if starts_line_comment(bytes, i, mode) => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut closed = false;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return true;
+                }
+            }
+            b';' => return true,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 pub(crate) fn plain(s: &str) -> bool {

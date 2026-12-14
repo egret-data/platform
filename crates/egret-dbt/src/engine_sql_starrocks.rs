@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::ci_guard::{is_ci_schema_name, is_wap_schema_name};
 use crate::data_diff::Dialect;
 use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory, EngineIdentity};
-use crate::engine_sql::{plain, EngineSql, Selected, TrinoEngineSql};
+use crate::engine_sql::{has_statement_separator, plain, EngineSql, Selected, TrinoEngineSql};
 use crate::wap_adopt::{WapSql, WapTarget};
 
 /// The internal catalog: `DROP … FORCE` is only spelled there.
@@ -423,7 +423,7 @@ impl EngineSql for StarRocksEngineSql {
         if !is_ci_schema_name(schema) || !plain(catalog) {
             return Err("refusing to read a schema egret did not name".into());
         }
-        if sql.trim_end().trim_end_matches(';').contains(';') {
+        if has_statement_separator(sql) {
             // StarRocks runs every statement of one submission.
             return Err("refusing a statement with a separator".into());
         }
@@ -446,7 +446,7 @@ impl WapSql for StarRocksEngineSql {
     }
 
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
-        if !plain(&t.catalog) || sql.trim_end().trim_end_matches(';').contains(';') {
+        if !plain(&t.catalog) || has_statement_separator(sql) {
             return Err("refusing a statement egret did not build".into());
         }
         self.run(
@@ -630,6 +630,169 @@ mod tests {
     fn profile() -> Value {
         json!({"adapter": "starrocks", "host": "fe.example", "port": 9030, "user": "svc_dbt_w_prod",
                "token": "JWT.TOKEN.X", "verify": true, "tls_cert": null})
+    }
+
+    #[test]
+    fn a_semicolon_is_a_separator_only_outside_literals_identifiers_and_comments() {
+        let cases: &[(&str, bool)] = &[
+            ("select 'a;b'", false),
+            ("select 'it''s;ok'", false),
+            ("select 'a\\';b'", false),
+            ("select \"a;b\"", false),
+            ("select \"a\\\";b\"", false),
+            ("select `a;b`", false),
+            ("select `a``;b`", false),
+            ("select `a\\`", false),
+            ("select `a\\`; drop table t", true),
+            ("select 1 -- ; ;\n", false),
+            ("select 1 --\t; ;\n", false),
+            ("select 2--1;x", true),
+            ("select 2--;x", true),
+            ("select 1 /* ; */", false),
+            ("select 1 /* a; b */ + 1", false),
+            ("select 1;", false),
+            ("select 1;  \n", false),
+            ("select 1;;", false),
+            ("select 1 /* c */;", false),
+            ("select 1; select 2", true),
+            ("select 'a;b'; select 'c;d'", true),
+            ("select 1; -- trailing", true),
+            ("select 1; /* trailing */", true),
+            ("select 1 /* ; */; select 2", true),
+            // Fail closed on ambiguous/unterminated input.
+            ("select 'unclosed", true),
+            ("select \"unclosed", true),
+            ("select `unclosed", true),
+            ("select 1 /* unclosed", true),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(
+                has_statement_separator(sql),
+                *want,
+                "sql={sql:?} expected separator={want}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dash_dash_is_read_both_ways_and_a_separator_under_either_reading_counts() {
+        let cases: &[(&str, bool)] = &[
+            // Bypass: StarRocks comments out `--'` to the LF, the MySQL-manual reading sees a
+            // string `'\n; drop table t --'`. The engine would run `drop table t`.
+            ("select 1 --'\n; drop table t --'", true),
+            ("select 1 --'\r; drop table t --'", true),
+            ("select 2--1;x", true),
+            // Under the engine's reading this `;` is in a comment; fail closed anyway.
+            ("select 1 --x;\n+ 2", true),
+            // Both readings agree it is inert.
+            ("select 'a;b' -- c;", false),
+            ("select 'a;b' --c", false),
+            ("select 1 -- note\nfrom t", false),
+            ("select 1 --x\n+ 2", false),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(
+                has_statement_separator(sql),
+                *want,
+                "sql={sql:?} expected separator={want}"
+            );
+        }
+    }
+
+    /// Pins the scanner's treatment of `#`: StarRocks 4.1.3 ignores the character and still
+    /// reads what follows (`SELECT 1 #x` is a column `x`), so it is code, not a comment.
+    /// If a version made `#` a comment this must become fail-closed like `--`.
+    #[test]
+    fn a_hash_is_code_not_a_comment() {
+        let cases: &[(&str, bool)] = &[
+            ("select 1 #x", false),
+            ("select 1 #; drop table t", true),
+            ("select 1 # c\n; drop table t", true),
+            ("select '#;'", false),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(
+                has_statement_separator(sql),
+                *want,
+                "sql={sql:?} expected separator={want}"
+            );
+        }
+    }
+
+    /// `/*! ... */` is scanned as an ordinary comment: StarRocks 4.1.3 does not execute its
+    /// contents (measured), so a `;` inside is inert. Version-dependent; see `lifecycle.rs`.
+    #[test]
+    fn a_versioned_executable_comment_is_an_ordinary_comment() {
+        assert!(!has_statement_separator("select 1 /*! ; */"));
+        assert!(!has_statement_separator("select 1 /*!50000 ; */"));
+    }
+
+    struct NoTokens;
+
+    #[async_trait::async_trait]
+    impl DbtEngineTokens for NoTokens {
+        async fn mint(&self, _user: Uuid, _ttl_s: u64) -> Result<EngineIdentity, String> {
+            Err("unused".into())
+        }
+
+        async fn mint_service(&self, _name: &str, _ttl_s: u64) -> Result<EngineIdentity, String> {
+            Err("unused".into())
+        }
+    }
+
+    fn starrocks_sql() -> StarRocksEngineSql {
+        let db = egret_metastore::Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test")
+            .expect("lazy db");
+        StarRocksEngineSql::new(EngineDirectory::new(db), Arc::new(NoTokens))
+    }
+
+    #[tokio::test]
+    async fn select_within_and_execute_refuse_multiple_statements_but_accept_literals() {
+        let sql = starrocks_sql();
+        let ws = Uuid::new_v4();
+        let database = Uuid::new_v4();
+        let target = WapTarget {
+            workspace: ws,
+            database,
+            catalog: "lake".into(),
+            run_as: "svc_dbt_w_prod".into(),
+        };
+        for bad in ["select 1; select 2", "select 1; -- trailing"] {
+            let e = sql
+                .select_within(
+                    ws,
+                    database,
+                    "lake",
+                    "ci_ab12cd34_7",
+                    "svc_dbt_w_prod",
+                    bad,
+                    1,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(e, "refusing a statement with a separator", "{bad}");
+            let e = sql.execute(&target, bad).await.unwrap_err();
+            assert_eq!(e, "refusing a statement egret did not build", "{bad}");
+        }
+        for ok in ["select 'a;b'", "select `a;b`", "select 1 /* ; */"] {
+            let e = sql
+                .select_within(
+                    ws,
+                    database,
+                    "lake",
+                    "ci_ab12cd34_7",
+                    "svc_dbt_w_prod",
+                    ok,
+                    1,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(e, "the run-as principal cannot be used", "{ok}");
+            let e = sql.execute(&target, ok).await.unwrap_err();
+            assert_eq!(e, "the run-as principal cannot be used", "{ok}");
+        }
     }
 
     #[test]
