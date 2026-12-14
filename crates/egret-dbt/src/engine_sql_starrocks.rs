@@ -674,6 +674,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_dash_dash_is_read_both_ways_and_a_separator_under_either_reading_counts() {
+        let cases: &[(&str, bool)] = &[
+            // Bypass: StarRocks comments out `--'` to the LF, the MySQL-manual reading sees a
+            // string `'\n; drop table t --'`. The engine would run `drop table t`.
+            ("select 1 --'\n; drop table t --'", true),
+            ("select 1 --'\r; drop table t --'", true),
+            ("select 2--1;x", true),
+            // Under the engine's reading this `;` is in a comment; fail closed anyway.
+            ("select 1 --x;\n+ 2", true),
+            // Both readings agree it is inert.
+            ("select 'a;b' -- c;", false),
+            ("select 'a;b' --c", false),
+            ("select 1 -- note\nfrom t", false),
+            ("select 1 --x\n+ 2", false),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(
+                has_statement_separator(sql),
+                *want,
+                "sql={sql:?} expected separator={want}"
+            );
+        }
+    }
+
+    /// Pins the scanner's treatment of `#`: StarRocks 4.1.3 ignores the character and still
+    /// reads what follows (`SELECT 1 #x` is a column `x`), so it is code, not a comment.
+    /// If a version made `#` a comment this must become fail-closed like `--`.
+    #[test]
+    fn a_hash_is_code_not_a_comment() {
+        let cases: &[(&str, bool)] = &[
+            ("select 1 #x", false),
+            ("select 1 #; drop table t", true),
+            ("select 1 # c\n; drop table t", true),
+            ("select '#;'", false),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(
+                has_statement_separator(sql),
+                *want,
+                "sql={sql:?} expected separator={want}"
+            );
+        }
+    }
+
+    /// `/*! ... */` is scanned as an ordinary comment: StarRocks 4.1.3 does not execute its
+    /// contents (measured), so a `;` inside is inert. Version-dependent; see `lifecycle.rs`.
+    #[test]
+    fn a_versioned_executable_comment_is_an_ordinary_comment() {
+        assert!(!has_statement_separator("select 1 /*! ; */"));
+        assert!(!has_statement_separator("select 1 /*!50000 ; */"));
+    }
+
     struct NoTokens;
 
     #[async_trait::async_trait]

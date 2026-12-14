@@ -159,26 +159,48 @@ impl TrinoEngineSql {
     }
 }
 
-/// `--` starts a line comment only when the second dash is followed by whitespace or a
-/// control character, matching the MySQL/StarRocks lexer (MySQL 8.0 Reference Manual,
-/// "Comments": <https://dev.mysql.com/doc/refman/8.0/en/comments.html>; StarRocks follows
-/// MySQL comment syntax). Without that third character, as in `--;x`, it is ordinary code.
-fn starts_line_comment(bytes: &[u8], i: usize) -> bool {
+/// How the scanner reads `--`.
+#[derive(Clone, Copy)]
+enum DashDashMode {
+    /// Every `--` starts a comment that runs to CR or LF. Measured on StarRocks 4.1.3
+    /// (`mysql -c`): `SELECT 1 AS a --x AND nonexistent_col` returns `a=1`, so no
+    /// whitespace is needed after the dashes (see `egret-dataapi/src/lifecycle.rs`).
+    Always,
+    /// MySQL manual rule: a comment only when the dashes are followed by whitespace or a
+    /// control character (<https://dev.mysql.com/doc/refman/8.0/en/comments.html>).
+    NeedsSpace,
+}
+
+fn starts_line_comment(bytes: &[u8], i: usize, mode: DashDashMode) -> bool {
     bytes.get(i) == Some(&b'-')
         && bytes.get(i + 1) == Some(&b'-')
-        && bytes.get(i + 2).is_some_and(|b| *b <= b' ' || *b == 0x7f)
+        && match mode {
+            DashDashMode::Always => true,
+            DashDashMode::NeedsSpace => bytes.get(i + 2).is_some_and(|b| *b <= b' ' || *b == 0x7f),
+        }
 }
 
 /// Whether `sql` contains a statement separator (`;`) outside string literals, quoted
-/// identifiers and comments. In `'...'` and `"..."`, doubling and backslash escapes apply;
-/// in a `` `...` `` identifier only doubling does (StarRocks/MySQL have no backslash escape
-/// in backticks). `--` line comments require whitespace/control after the dashes, and
-/// `/* ... */` block comments are skipped. A trailing separator at the end of the input is
-/// allowed, matching the single-statement path egret sends. Ambiguous input — an unclosed
-/// string, identifier or block comment — fails closed and returns `true`.
+/// identifiers and comments, under ANY reading of `--`. The engine and the MySQL manual
+/// disagree on whether `--x` starts a comment, and a scanner that guesses wrong can be
+/// walked past a `;` (`select 1 --'\n; drop table t --'`), so the input is scanned under
+/// both readings (see [`DashDashMode`]) and the results are OR-ed: fail closed.
+///
+/// In `'...'` and `"..."`, doubling and backslash escapes apply; in a `` `...` `` identifier
+/// only doubling does (no backslash escape in backticks). `/* ... */` block comments are
+/// skipped; `/*! ... */` is treated as an ordinary comment because StarRocks 4.1.3 does not
+/// execute it (measured; see `lifecycle.rs`). `#` is NOT a comment: StarRocks 4.1.3 ignores
+/// the character and still reads what follows (`SELECT 1 #x` yields a column `x`), so the
+/// scanner treats it as code. A trailing separator at the end of the input is allowed,
+/// matching the single-statement path egret sends. Ambiguous input — an unclosed string,
+/// identifier or block comment — returns `true`.
 pub(crate) fn has_statement_separator(sql: &str) -> bool {
     let sql = sql.trim_end().trim_end_matches(';');
-    let bytes = sql.as_bytes();
+    scan_for_separator(sql.as_bytes(), DashDashMode::Always)
+        || scan_for_separator(sql.as_bytes(), DashDashMode::NeedsSpace)
+}
+
+fn scan_for_separator(bytes: &[u8], mode: DashDashMode) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
@@ -228,7 +250,7 @@ pub(crate) fn has_statement_separator(sql: &str) -> bool {
                     return true;
                 }
             }
-            b'-' if starts_line_comment(bytes, i) => {
+            b'-' if starts_line_comment(bytes, i, mode) => {
                 i += 2;
                 while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
                     i += 1;
