@@ -1,3 +1,4 @@
+import { LEGACY_FLOW_EDITING, LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -107,6 +108,8 @@ export function FlowsTrash({ ws }: { ws: string }) {
                     size="sm"
                     variant="outline"
                     aria-label={`Restore ${nameOf(f)}`}
+                    disabled={!LEGACY_FLOW_EDITING}
+                    title={LEGACY_FLOW_EDITING ? undefined : LEGACY_READONLY_REASON}
                     aria-disabled={busy === f.id ? true : undefined}
                     onClick={() => {
                       if (busy !== f.id) void runRestore(f);
@@ -120,6 +123,8 @@ export function FlowsTrash({ ws }: { ws: string }) {
                     size="sm"
                     variant="ghost"
                     aria-label={`Delete ${nameOf(f)} permanently`}
+                    disabled={!LEGACY_FLOW_EDITING}
+                    title={LEGACY_FLOW_EDITING ? undefined : LEGACY_READONLY_REASON}
                     aria-disabled={busy === f.id ? true : undefined}
                     onClick={() => {
                       if (busy !== f.id) setPendingPurge(f);

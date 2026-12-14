@@ -11,7 +11,6 @@ vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 // These tests cover the editing code, which is switched off for legacy workflows (R1.5 PR8): turn it on.
-vi.mock("@/components/workflows/legacy", () => ({ LEGACY_FLOW_EDITING: true }));
 
 import FlowDetail from "@/routes/workflows/FlowDetail";
 import { LAYOUT_KEY_PREFIX } from "@/components/workflows/panels/usePersistedLayout";
@@ -19,6 +18,12 @@ import type { Layout } from "@/components/workflows/panels/layout";
 import { serveFiles, type FilesRequest, type FilesStore, type FilesWorld } from "@/components/workflows/namespaces/files/__tests__/fakeFilesServer";
 import { FakeWorkflowServer, FLOW_ID, flowSource, WS } from "./fakeWorkflowServer";
 import { resetMonacoStub } from "./monacoStub";
+
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
 
 /**
  * THE FLOW EDITOR'S FILES (W7d spec §4.3, "In the flow editor"): the Files

@@ -6,7 +6,6 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // These tests cover the editing code, which is switched off for legacy workflows (R1.5 PR8): turn it on.
-vi.mock("@/components/workflows/legacy", () => ({ LEGACY_FLOW_EDITING: true }));
 vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
@@ -16,6 +15,12 @@ import FlowDetail from "@/routes/workflows/FlowDetail";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { FakeWorkflowServer, FLOW_ID, flowSource, WS } from "./fakeWorkflowServer";
 import { resetMonacoStub, stub } from "./monacoStub";
+
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
 
 /**
  * The Revisions tab (W7a Task 7), through the real flow page, its orval hooks

@@ -1,4 +1,5 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
+import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -379,11 +380,11 @@ function TaskRuns({ ws, execution, now, canManage }: { ws: string; execution: Ex
   const [deletingLogs, setDeletingLogs] = useState<TaskRunDto | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   // The route refuses each of these too; the page offers the action only where it can work (D11).
-  const changeable = canManage && showsChangeTaskRunState(execution) && canChangeTaskRunState(execution).ok;
+  const changeable = LEGACY_FLOW_EDITING && canManage && showsChangeTaskRunState(execution) && canChangeTaskRunState(execution).ok;
   // Replay from a task is offered where the whole replay is, and not on a loop iteration (its loop's execution replays).
-  const replayable = canManage && showsReplayFromTask(execution) && canReplay(execution).ok && !isLoopIteration(execution);
+  const replayable = LEGACY_FLOW_EDITING && canManage && showsReplayFromTask(execution) && canReplay(execution).ok && !isLoopIteration(execution);
   // A run's logs can be deleted whatever the execution's state (package 7d D8): lines written later stay.
-  const logsDeletable = canManage;
+  const logsDeletable = LEGACY_FLOW_EDITING && canManage;
   const hasActions = changeable || replayable || logsDeletable;
   // The server refuses a replay from a run beneath a WorkingDirectory (`inside_working_directory`),
   // judged on the frozen source: the item says so instead of offering a call that cannot work.

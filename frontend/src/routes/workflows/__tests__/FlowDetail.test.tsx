@@ -11,13 +11,18 @@ vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 // These tests cover the editing code, which is switched off for legacy workflows (R1.5 PR8): turn it on.
-vi.mock("@/components/workflows/legacy", () => ({ LEGACY_FLOW_EDITING: true }));
 
 import FlowDetail from "@/routes/workflows/FlowDetail";
 import { VERSION_HELP } from "@/components/workflows/draftState";
 import { FakeWorkflowServer, FLOW_ID, flowSource, WS } from "./fakeWorkflowServer";
 import { pressSaveInEditor, resetMonacoStub, stub } from "./monacoStub";
 import { TRIGGERS_SOURCE, webhookEntry } from "@/components/workflows/triggers/__tests__/triggerFixtures";
+
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
 
 const FLOW_PATH = `/api/ws/${WS}/workflows/flows/${FLOW_ID}`;
 const LONG = { timeout: 3000 };

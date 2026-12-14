@@ -1,3 +1,4 @@
+import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -131,7 +132,7 @@ export default function ExecutionLogsTab({ ws, execution }: { ws: string; execut
         heightClass="min-h-60"
         label="Execution logs"
         toolbar={
-          execution.can_manage ? (
+          execution.can_manage && LEGACY_FLOW_EDITING ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" variant="ghost" size="sm" aria-label="More log actions">
@@ -148,7 +149,7 @@ export default function ExecutionLogsTab({ ws, execution }: { ws: string; execut
           ) : undefined
         }
       />
-      {execution.can_manage ? (
+      {execution.can_manage && LEGACY_FLOW_EDITING ? (
         <DeleteLogsDialog
           ws={ws}
           executionId={execution.id}

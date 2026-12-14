@@ -5,6 +5,12 @@ import { Table, TableBody } from "@/components/ui/table";
 import { BackfillCell, BackfillStrip } from "@/components/workflows/triggers/BackfillStrip";
 import { backfill, scheduleEntry } from "./triggerFixtures";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 function renderStrip(over: Parameters<typeof scheduleEntry>[0] = {}, props: Partial<Parameters<typeof BackfillStrip>[0]> = {}) {
   const row = { ...scheduleEntry({ backfill: backfill() }), ...over, flow_uuid: "flow-1" };
   const handlers = { onPause: vi.fn(), onDelete: vi.fn() };

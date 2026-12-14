@@ -18,6 +18,12 @@ import {
 } from "@/components/workflows/executions/actions";
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 const WS = "eng";
 const EXEC = "5e5e5e5e-0000-4000-8000-0000000000aa";
 const NEW = "5e5e5e5e-0000-4000-8000-0000000000bb";

@@ -1,3 +1,4 @@
+import { LEGACY_FLOW_EDITING, LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { useId, useState } from "react";
 import { Pause, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,8 @@ import { StatusBadge } from "@/components/ui/status-badge";
  */
 export function backfillEnablement(row: TriggerRow, manage: boolean): Enablement {
   if (!manage) return { ok: false, reason: MANAGE_REASON };
+  // A backfill starts executions: legacy workflows are read-only (R1.5 PR8). Pausing or cancelling one stays.
+  if (!LEGACY_FLOW_EDITING) return { ok: false, reason: LEGACY_READONLY_REASON };
   if (row.can_backfill) return { ok: true };
   return { ok: false, reason: row.backfill_refusal ? backfillRefusalText(row.backfill_refusal, row.schedule?.last_error) : "This trigger cannot be backfilled" };
 }

@@ -8,6 +8,12 @@ import type { ExecutionListItemDto } from "@/api/generated/model";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 

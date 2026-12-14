@@ -12,6 +12,12 @@ import { renderTriggersTab } from "./renderTriggersTab";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { TRIGGERS_POLL_MS } from "@/components/workflows/triggers/FlowTriggersTab";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 const FLOW_TRIGGERS = `/api/ws/${WS}/workflows/flows/${FLOW_ID}/triggers`;
 const BULK = `/api/ws/${WS}/workflows/triggers/disabled`;
 const switchPath = (id: string) => `${FLOW_TRIGGERS}/${id}/disabled`;

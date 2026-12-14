@@ -18,6 +18,12 @@ import FlowsList, { nsCollapseKey } from "@/routes/workflows/FlowsList";
 import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 const ALICE = "11111111-1111-1111-1111-111111111111";
 
 function flow(namespace: string, flow_id: string, over: Partial<FlowListItemDto> = {}): FlowListItemDto {

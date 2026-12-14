@@ -11,6 +11,12 @@ vi.mock("sonner", () => ({ toast }));
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
 import { EXEC, line, LogServer, WS } from "./logServer";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 /**
  * The Logs tab and the Gantt's run panel, through the real execution page,
  * its orval hooks and the log route served from memory (FE-TEST-1).

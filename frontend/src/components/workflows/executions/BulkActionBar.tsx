@@ -1,3 +1,4 @@
+import { legacyGate } from "@/components/workflows/legacy";
 import { useId, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -145,7 +146,11 @@ export function BulkActionBar({
 
   // In `query` mode the rows beyond the page are unknown: every action is offered, and the server's
   // all-or-none check names the ids it refuses.
-  const eligibility = bulkEligibility(mode === "ids" ? rows : []);
+  const raw = bulkEligibility(mode === "ids" ? rows : []);
+  // Legacy workflows are read-only: only the actions that stop work stay (Kill, Unqueue).
+  const eligibility = Object.fromEntries(
+    BULK_ACTIONS.map(({ action }) => [action, action === "kill" || action === "unqueue" ? raw[action] : legacyGate(raw[action])]),
+  ) as typeof raw;
 
   /** Sends the action: the id list, or the filter. Returns how many executions it reached. */
   async function submit(action: BulkAction, x: Extras): Promise<number> {

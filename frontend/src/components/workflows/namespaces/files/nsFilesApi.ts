@@ -1,3 +1,4 @@
+import { LEGACY_FLOW_EDITING, LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { ApiError } from "@/api/client";
 import {
   workflowCreateNamespaceDirectory,
@@ -19,7 +20,9 @@ import { isUnder } from "./nsFilePaths";
  */
 
 /** Why every write is off for a viewer without `workflow:manage` (W7d spec §4.5, FE-ACTION-4). */
-export const FILES_MANAGE_REASON = "Changing namespace files needs the workflow:manage permission";
+export const FILES_MANAGE_REASON = LEGACY_FLOW_EDITING
+  ? "Changing namespace files needs the workflow:manage permission"
+  : LEGACY_READONLY_REASON;
 
 /** The 409 code of a write whose `if_revision` no longer holds (W7d spec §3.2). */
 export const FILE_CHANGED = "file_changed";

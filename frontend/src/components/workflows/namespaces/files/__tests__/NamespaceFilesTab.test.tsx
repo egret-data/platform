@@ -7,6 +7,12 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import NamespaceFilesTab from "@/components/workflows/namespaces/NamespaceFilesTab";
 import { FILES_WS, serveFiles, type FilesRequest, type FilesStore, type FilesWorld } from "./fakeFilesServer";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 /**
  * A stand-in for the lazy Monaco wrapper: a text box named by the editor's
  * `ariaLabel`, carrying the language it was given, typed into like Monaco

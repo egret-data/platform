@@ -29,7 +29,59 @@ const flow = (namespace: string, flow_id: string, state: string) => ({
 });
 const FLOWS = [flow("sales", "daily-load", "live"), flow("sales", "refresh-cache", "live"), flow("ops", "nightly-cleanup", "disabled")];
 
-async function mockApi(page: Page, server: FakeDbtServer, flows = FLOWS) {
+const TRASHED = [{ ...flow("ops", "old-job", "disabled"), deleted_at: "2026-10-20T00:00:00Z", latest_version: 2 }];
+const EXEC = "5e5e5e5e-0000-4000-8000-0000000000aa";
+const EXECUTION = (state: string) => ({
+  id: EXEC,
+  flow_id: "id-sales-daily-load",
+  namespace: "sales",
+  flow_key: "daily-load",
+  state,
+  history: ["CREATED", "RUNNING", state],
+  inputs: {},
+  seq: 1,
+  execution_trigger: null,
+  effective_labels: [],
+  attempt_number: 1,
+  origin_offset_ms: 0,
+  replayed_from_execution_id: null,
+  parent_execution_id: null,
+  trigger_execution_id: null,
+  loop_index: null,
+  loop_value: null,
+  created_at: "2026-10-10T09:59:00.000001Z",
+  started_at: "2026-10-10T10:00:00.000001Z",
+  ended_at: state === "RUNNING" ? null : "2026-10-10T10:01:05.000001Z",
+  updated_at: "2026-10-10T10:01:05.000001Z",
+  source: "id: daily-load\nnamespace: sales\ntasks:\n  - id: extract\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n",
+  runs: [],
+  can_manage: true,
+  worker_enabled: true,
+  paused_by_hand: false,
+  idle: state !== "RUNNING",
+});
+
+const FLOW_ID = "0a7c1d2e-0000-4000-8000-000000000001";
+const FLOW_DETAIL = {
+  id: FLOW_ID,
+  folder_id: null,
+  namespace: "sales",
+  flow_id: "daily-load",
+  source: "id: daily-load\nnamespace: sales\ntasks:\n  - id: extract\n    type: io.kestra.plugin.core.log.Log\n    message: Extracting\n",
+  plan: {},
+  state: "live",
+  live_version_id: "v-1",
+  created_by: null,
+  created_by_name: "Alice Nguyen",
+  latest_version: 1,
+  created_at: "2026-10-01T00:00:00.000001Z",
+  updated_at: "2026-10-10T09:47:08.618779Z",
+  validation: { errors: [], warnings: [] },
+  can_manage: true,
+  worker_enabled: true,
+};
+
+async function mockApi(page: Page, server: FakeDbtServer, flows = FLOWS, executionState = "FAILED") {
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -40,7 +92,16 @@ async function mockApi(page: Page, server: FakeDbtServer, flows = FLOWS) {
     if (path === "/api/me/workspaces") {
       return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab", "workflows"], permissions: server.permissions }]);
     }
-    if (path === `/api/ws/${WS}/workflows/flows`) return json(flows);
+    if (path === `/api/ws/${WS}/workflows/flows`) return json(url.searchParams.get("trashed") ? TRASHED : flows);
+    if (path === `/api/ws/${WS}/workflows/flows/${FLOW_ID}`) return json(FLOW_DETAIL);
+    if (path === `/api/ws/${WS}/workflows/flows/${FLOW_ID}/versions`) return json([]);
+    if (path === `/api/ws/${WS}/workflows/flows/${FLOW_ID}/triggers`) return json({ triggers: [], banners: [] });
+    if (path === `/api/ws/${WS}/workflows/schema`) return json({});
+    if (path === `/api/ws/${WS}/workflows/executions/${EXEC}`) return json(EXECUTION(executionState));
+    if (path === `/api/ws/${WS}/workflows/executions`) return json({ rows: [], total: 0, limit: 50, offset: 0 });
+    if (path === `/api/ws/${WS}/workflows/executions/${EXEC}/graph`) {
+      return json({ graph: { nodes: [{ uid: "start:flow", node: "start" }, { uid: "end:flow", node: "end" }], edges: [], clusters: [] }, states: {} });
+    }
     if (path.startsWith(`/api/ws/${WS}/workflows/`)) return json([]);
     if (path === `/api/ws/${WS}/databases`) return json([{ id: "db1", name: "StarRocks dev", kind: "starrocks" }]);
     if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
@@ -117,5 +178,41 @@ test.describe("legacy workflows on the mock API", () => {
     await expect(page.getByRole("link", { name: "Legacy workflows" })).toHaveCount(0);
     await page.goto(`${ENGINE}/flows`);
     await expect(page.getByText(/workflow:manage/)).toBeVisible();
+  });
+
+  test("an ended execution: write actions are disabled with the read-only reason; the Trash cannot restore", async ({ page }) => {
+    await mockApi(page, new FakeDbtServer({ permissions: PERMS }));
+    await go(page, `${ENGINE}/executions/${EXEC}/overview`);
+    for (const name of ["Restart", "Replay", "Edit labels", "Delete"]) {
+      await expect(page.getByRole("button", { name })).toBeDisabled();
+    }
+    await expect(page.getByText("Legacy workflows are read-only. Build new jobs as pipelines.").first()).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/legacy-execution-light-1440.png` });
+
+    await go(page, `${ENGINE}/flows?view=trash`);
+    const restore = page.getByRole("button", { name: "Restore ops.old-job" });
+    await expect(restore).toBeDisabled();
+    await expect(restore).toHaveAttribute("title", "Legacy workflows are read-only. Build new jobs as pipelines.");
+    await expect(page.getByRole("button", { name: "Delete ops.old-job permanently" })).toBeDisabled();
+    await page.screenshot({ path: `${SHOTS}/legacy-trash-light-1440.png` });
+  });
+
+  test("a running execution keeps Kill, and the write actions stay closed", async ({ page }) => {
+    await mockApi(page, new FakeDbtServer({ permissions: PERMS }), FLOWS, "RUNNING");
+    await go(page, `${ENGINE}/executions/${EXEC}/overview`);
+    await expect(page.getByRole("button", { name: "Kill" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeDisabled();
+  });
+
+  test("a flow's page is the read-only source: no Save, Run or Delete, tab Source", async ({ page }) => {
+    await mockApi(page, new FakeDbtServer({ permissions: PERMS }));
+    await go(page, `${ENGINE}/flows/${FLOW_ID}/edit`, "light", 1440, 1200);
+    await expect(page.getByRole("tab", { name: "Source" })).toBeVisible();
+    for (const name of ["Save", "Create version", "Run", "Delete"]) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+    await expect(page.getByText("Read only. Legacy workflows are no longer edited here")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/legacy-flow-source-light-1440.png` });
+    await page.getByRole("tab", { name: "Revisions" }).click();
+    await expect(page.getByText(/none are created/)).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/legacy-flow-revisions-light-1440.png` });
   });
 });

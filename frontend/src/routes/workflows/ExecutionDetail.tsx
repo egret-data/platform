@@ -1,4 +1,5 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
+import { LEGACY_FLOW_EDITING, legacyGate } from "@/components/workflows/legacy";
 import { lazy, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
@@ -443,23 +444,23 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
   const reasonsId = useId();
 
   const pauseShown = showsPause(execution);
-  const pauseState = canPause(execution);
+  const pauseState = legacyGate(canPause(execution));
   const resumeShown = showsResume(execution);
-  const resumeState = canResume(execution);
+  const resumeState = legacyGate(canResume(execution));
   const replayShown = showsReplay(execution);
-  const replayState = canReplay(execution);
+  const replayState = legacyGate(canReplay(execution));
   // An ended execution can only be killed in its afterExecution run.
   const afterRunKill = isTerminalState(execution.state);
   const killShown = showsKill(execution, now);
   const killState = canKill(execution);
   const restartShown = showsRestart(execution);
-  const restartState = canRestart(execution);
+  const restartState = legacyGate(canRestart(execution));
   const statusShown = showsChangeStatus(execution);
-  const statusState = canChangeStatus(execution);
+  const statusState = legacyGate(canChangeStatus(execution));
   // A queued execution waits on its flow's concurrency limit: it can be dropped, or run past the limit.
   const queued = execution.state === "QUEUED";
-  const labelsState = canEditLabels(execution);
-  const deleteState = canDelete(execution);
+  const labelsState = legacyGate(canEditLabels(execution));
+  const deleteState = legacyGate(canDelete(execution));
 
   const runPause = () =>
     runExecutionAction({
@@ -555,10 +556,12 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
         ) : null}
         {queued ? (
           <>
-            <Button type="button" variant="outline" onClick={() => setOpen("forceRun")}>
-              <Play aria-hidden />
-              Force run
-            </Button>
+            {LEGACY_FLOW_EDITING ? (
+              <Button type="button" variant="outline" onClick={() => setOpen("forceRun")}>
+                <Play aria-hidden />
+                Force run
+              </Button>
+            ) : null}
             <Button type="button" variant="outline" onClick={() => setOpen("unqueue")}>
               <CircleStop aria-hidden />
               Unqueue

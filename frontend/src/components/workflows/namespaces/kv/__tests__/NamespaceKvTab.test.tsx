@@ -9,6 +9,12 @@ import NamespaceKvTab from "@/components/workflows/namespaces/NamespaceKvTab";
 import type { KvEntryDto } from "@/api/generated/model";
 import { headerUtf8, KV_WS, kvDetail, kvEntry, serveKv, type KvRequest, type KvWorld } from "./fakeKvServer";
 
+vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
+  LEGACY_FLOW_EDITING: true,
+  legacyGate: <T,>(e: T) => e,
+}));
+
 vi.mock("@/components/monaco/MonacoEditor", () => import("@/routes/workflows/__tests__/monacoStub"));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));

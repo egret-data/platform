@@ -212,7 +212,7 @@ const MARKERS = [
   ["src/components/workflows/namespaces/files/NamespaceFileEditor.tsx", "Only a text file is edited here", "files"],
   ["src/components/workflows/namespaces/files/RevisionsDrawer.tsx", "changed since its revisions were listed", "files"],
   ["src/components/workflows/namespaces/files/FileDialogs.tsx", "Keep the existing files", "files"],
-  ["src/components/workflows/namespaces/files/nsFilesApi.ts", "Changing namespace files needs the workflow:manage permission", "files"],
+  ["src/components/workflows/namespaces/files/nsFilesApi.ts", "the server's answer was not a file's details", "files"],
   ["src/components/workflows/namespaces/files/nsFilePaths.ts", "The name has an empty folder name between two slashes", "files"],
   ["src/components/workflows/namespaces/files/useNamespaceFile.ts", "The file was not overwritten", "files"],
   ["src/components/workflows/namespaces/files/openTabs.ts", "egret.wf.ns-files.tabs.", "files"],
