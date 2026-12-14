@@ -18,6 +18,7 @@ import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspa
 import { useMyWorkspaces } from "@/api/hooks";
 import { useDesignsAvailable } from "@/api/designs";
 import { EXPLORE_MODULES } from "@/lib/exploreModules";
+import { CONNECTIONS_PERMS } from "@/lib/pipelinesRoutes";
 
 /** `perm` is the fine-grained read permission that unlocks this item in the
  * Control Plane or Governance (a list: any one of them unlocks it); items with
@@ -31,7 +32,7 @@ type NavItem = {
   icon: LucideIcon;
   perm?: string | readonly string[];
   feature?: string;
-  wsPerm?: string;
+  wsPerm?: string | readonly string[];
   /** The path under the app's base; `""` is the base itself. */
   to?: string;
   /** Active only on its own path, not on the paths below it (an item at the app's base). */
@@ -164,7 +165,7 @@ const PIPELINES_GROUPS: NavGroup[] = [
   {
     heading: "Setup",
     items: [
-      { label: "Connections", icon: Cable, to: "connections", section: "connections", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Connections", icon: Cable, to: "connections", section: "connections", feature: "dbt", wsPerm: CONNECTIONS_PERMS },
       { label: "Settings", icon: Settings, to: "settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
     ],
   },

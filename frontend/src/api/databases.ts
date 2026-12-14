@@ -68,9 +68,11 @@ export const databaseKeys = {
   all: (ws: string) => getDatabasesListQueryKey(ws),
 };
 
-export function useDatabases(ws: string) {
+/** `enabled: false` makes no request (a caller that already knows it may not read the list). Default true. */
+export function useDatabases(ws: string, opts: { enabled?: boolean } = {}) {
   return useDatabasesList<DatabaseListEntry[], ApiError>(ws, {
     query: {
+      enabled: opts.enabled ?? true,
       // 403 (no query:run or dataset:read) is an expected outcome — surface it
       // immediately instead of retrying before the notice can render.
       retry: false,

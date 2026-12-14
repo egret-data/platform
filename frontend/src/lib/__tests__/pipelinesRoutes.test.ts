@@ -82,6 +82,24 @@ describe("pipelinesPathAfterSwitch", () => {
   });
 });
 
+describe("pipelinesPathAfterSwitch with the permissions held in the new workspace", () => {
+  const from = "/pipelines/acme/connections";
+  it.each([
+    ["dataset:read", ["dbt:read", "dataset:read"], "/pipelines/globex/connections", true],
+    ["query:run", ["dbt:read", "query:run"], "/pipelines/globex/connections", true],
+    ["neither", ["dbt:read"], "/pipelines/globex", false],
+    ["an empty list", [], "/pipelines/globex", false],
+  ])("Connections with %s", (_n, held, path, kept) => {
+    expect(pipelinesPathAfterSwitch(from, "globex", held)).toEqual({ path, kept });
+  });
+  it("keeps Connections when the permissions are unknown (an older server)", () => {
+    expect(pipelinesPathAfterSwitch(from, "globex")).toEqual({ path: "/pipelines/globex/connections", kept: true });
+  });
+  it("does not gate the other pages", () => {
+    expect(pipelinesPathAfterSwitch("/pipelines/acme/runs", "globex", [])).toEqual({ path: "/pipelines/globex/runs", kept: true });
+  });
+});
+
 describe("pipelinesPathAfterSwitch against the real route table", () => {
   const src = readFileSync(resolve(__dirname, "../../routes/pipelines/PipelinesRoutes.tsx"), "utf8");
   const literal = [...src.matchAll(/<Route\s+path="([^"]+)"/g)]

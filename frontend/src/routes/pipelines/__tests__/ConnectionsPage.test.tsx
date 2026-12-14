@@ -8,9 +8,10 @@ import { ApiError } from "@/api/client";
 const state = vi.hoisted(() => ({
   q: { data: undefined as unknown, isLoading: false, isError: false, error: null as unknown, refetch: () => undefined },
   manage: true,
+  read: true,
 }));
 vi.mock("@/api/databases", async (orig) => ({ ...(await orig<typeof import("@/api/databases")>()), useDatabases: () => state.q }));
-vi.mock("@/hooks/useWorkspaceFeatures", () => ({ useWorkspacePermission: () => () => state.manage }));
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({ useWorkspacePermission: () => (p: string | readonly string[] | undefined) => (p === "workspace:manage_members" ? state.manage : state.read) }));
 
 function renderPage() {
   return render(
@@ -30,6 +31,7 @@ const REDACTED = { id: "d2", name: "lake", engine: "trino", delegated: false };
 beforeEach(() => {
   state.q = { data: undefined, isLoading: false, isError: false, error: null, refetch: () => undefined };
   state.manage = true;
+  state.read = true;
 });
 
 describe("Connections (Pipelines)", () => {
@@ -54,6 +56,14 @@ describe("Connections (Pipelines)", () => {
     const b = screen.getByRole("button", { name: "Manage connections" });
     expect(b).toBeDisabled();
     expect(b).toHaveAttribute("title", "Only a workspace admin can manage connections.");
+  });
+
+  it("is Forbidden without dataset:read or query:run, before the list answers", () => {
+    state.q.data = [FULL];
+    state.read = false;
+    renderPage();
+    expect(screen.getByText("You need permission to read connections in this workspace.")).toBeInTheDocument();
+    expect(screen.queryByText("core-pg")).toBeNull();
   });
 
   it("says so when there are none", () => {

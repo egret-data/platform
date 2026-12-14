@@ -66,6 +66,9 @@ export function mapLegacyDbtPath(rest: string, prefix: "dbt" | "pipelines" = "db
   return null;
 }
 
+/** The databases list behind Connections answers to either of these (the server's `PERMS_LIST_REDACTED`); any one is enough. */
+export const CONNECTIONS_PERMS = ["dataset:read", "query:run"] as const;
+
 /** Pages that exist in every workspace, so a workspace switch keeps them. Anything carrying an id does not. */
 const STATIC_PAGES = new Set([
   "home",
@@ -86,10 +89,18 @@ const STATIC_PAGES = new Set([
  * otherwise the area's index. Query and hash are dropped (they hold ids). `kept` is false when a page
  * was left behind (the caller says so in a toast); the index itself is not "left behind".
  */
-export function pipelinesPathAfterSwitch(pathname: string, newWorkspace: string): { path: string; kept: boolean } {
+export function pipelinesPathAfterSwitch(
+  pathname: string,
+  newWorkspace: string,
+  /** The caller's permissions in the new workspace, when known: a page they cannot open there is left behind. */
+  held?: readonly string[],
+): { path: string; kept: boolean } {
   const m = /^\/pipelines\/[^/]+(?:\/(.*))?$/.exec(pathname);
   const rest = (m?.[1] ?? "").replace(/\/+$/, "");
   if (rest === "") return { path: pipelinesPath(newWorkspace), kept: true };
+  if (rest === "connections" && held && !CONNECTIONS_PERMS.some((p) => held.includes(p))) {
+    return { path: pipelinesPath(newWorkspace), kept: false };
+  }
   if (STATIC_PAGES.has(rest)) return { path: pipelinesPath(newWorkspace, rest), kept: true };
   return { path: pipelinesPath(newWorkspace), kept: false };
 }

@@ -67,7 +67,7 @@ test.describe("Pipelines app on the mock API", () => {
   });
 
   test("Connections lists databases read-only and links to workspace settings", async ({ page }) => {
-    await open(page, ["dbt:read", "workspace:manage_members"]);
+    await open(page, ["dbt:read", "dataset:read", "workspace:manage_members"]);
     await page.route(`**/api/ws/${WS}/databases`, (route) =>
       route.fulfill({
         json: [
@@ -83,5 +83,28 @@ test.describe("Pipelines app on the mock API", () => {
     await expect(page.getByRole("link", { name: "Connections" }).first()).toBeVisible();
     await shot(page, "pipelines-connections");
     await expect(page.getByRole("link", { name: "Manage connections" })).toHaveAttribute("href", `/explore/${WS}/settings/engines`);
+  });
+  for (const [who, perms] of [
+    ["a viewer (dataset:read)", ["dbt:read", "dataset:read"]],
+    ["an editor (query:run)", ["dbt:read", "query:run"]],
+  ] as const) {
+    test(`${who} sees Connections in the sidebar and can open it`, async ({ page }) => {
+      await open(page, [...perms]);
+      await page.route(`**/api/ws/${WS}/databases`, (route) => route.fulfill({ json: [{ id: "d2", name: "lake", engine: "trino", delegated: false }] }));
+      await page.goto(`/pipelines/${WS}`);
+      const link = page.getByTestId("app-sidebar").getByRole("link", { name: "Connections" });
+      await expect(link).toBeVisible();
+      await link.click();
+      await expect(page.getByText("lake")).toBeVisible();
+    });
+  }
+
+  test("with neither dataset:read nor query:run there is no Connections entry, and the URL says Forbidden", async ({ page }) => {
+    await open(page, ["dbt:read", "dbt:run:read"]);
+    await page.goto(`/pipelines/${WS}`);
+    await expect(page.getByTestId("app-sidebar").getByRole("link", { name: "Settings" })).toBeVisible();
+    await expect(page.getByTestId("app-sidebar").getByRole("link", { name: "Connections" })).toHaveCount(0);
+    await page.goto(`/pipelines/${WS}/connections`);
+    await expect(page.getByText("You need permission to read connections in this workspace.")).toBeVisible();
   });
 });
