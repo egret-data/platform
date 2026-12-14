@@ -398,3 +398,27 @@ pub trait ScriptRunPort: Send + Sync {
     /// Kills and removes the container of one attempt. Nothing there is not an error.
     async fn kill(&self, workspace: Uuid, run: Uuid, step_id: &str, attempt: i32);
 }
+
+// ── R1.5 PR 7: reading a workspace's own workflows, to report and export them ──────────────────
+
+/// One flow a person wrote, as the report reads it: its source text, nothing run.
+#[derive(Debug, Clone)]
+pub struct LegacyFlowSource {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// The draft's YAML.
+    pub source: String,
+}
+
+/// dbt -> workflow, read only: the flows people wrote (never egret's own, `managed_by` set) and the
+/// workspace's connections, so a name in a flow can be told from an id.
+#[async_trait]
+pub trait LegacyFlowPort: Send + Sync {
+    /// At most `limit` flows of the workspace, newest first, trashed ones left out.
+    async fn list(&self, workspace: Uuid, limit: i64) -> Result<(Vec<LegacyFlowSource>, bool)>;
+    /// One flow; `NotFound` when it is not a flow of this workspace a person wrote.
+    async fn get(&self, workspace: Uuid, id: Uuid) -> Result<LegacyFlowSource>;
+    /// `(id, name)` of the workspace's connections.
+    async fn connections(&self, workspace: Uuid) -> Result<Vec<(Uuid, String)>>;
+}

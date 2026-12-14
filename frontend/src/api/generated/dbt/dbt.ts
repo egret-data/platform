@@ -125,6 +125,8 @@ import type {
   DbtInvocationDto,
   DbtInvocationLogsParams,
   DbtJobDto,
+  DbtLegacyFlowExport,
+  DbtLegacyFlowReport,
   DbtLineageDto,
   DbtLintRequest,
   DbtLintResponse,
@@ -15704,6 +15706,268 @@ export const useDbtConvertPipeline = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtConvertPipelineMutationOptions(options), queryClient);
+    }
+    export type dbtLegacyFlowReportResponse200 = {
+  data: DbtLegacyFlowReport
+  status: 200
+}
+
+export type dbtLegacyFlowReportResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtLegacyFlowReportResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtLegacyFlowReportResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtLegacyFlowReportResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtLegacyFlowReportResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type dbtLegacyFlowReportResponseSuccess = (dbtLegacyFlowReportResponse200) & {
+  headers: Headers;
+};
+export type dbtLegacyFlowReportResponseError = (dbtLegacyFlowReportResponse401 | dbtLegacyFlowReportResponse403 | dbtLegacyFlowReportResponse404 | dbtLegacyFlowReportResponse500 | dbtLegacyFlowReportResponse503) & {
+  headers: Headers;
+};
+
+export type dbtLegacyFlowReportResponse = (dbtLegacyFlowReportResponseSuccess | dbtLegacyFlowReportResponseError)
+
+export const getDbtLegacyFlowReportUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/pipelines/legacy-flows`
+}
+
+/**
+ * Lists the workflows people wrote in this workspace (egret's hidden schedule flows and trashed flows are left out) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).
+ * @summary Report the workspace's own workflows against pipelines
+ */
+export const dbtLegacyFlowReport = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtLegacyFlowReportResponse> => {
+
+  return customInstance<dbtLegacyFlowReportResponse>(getDbtLegacyFlowReportUrl(workspace,id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtLegacyFlowReportQueryKey = (workspace: string,
+    id: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/pipelines/legacy-flows`
+    ] as const;
+    }
+
+
+export const getDbtLegacyFlowReportQueryOptions = <TData = Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError = ErrorBody>(workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtLegacyFlowReportQueryKey(workspace,id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtLegacyFlowReport>>> = ({ signal }) => dbtLegacyFlowReport(workspace,id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtLegacyFlowReportQueryResult = NonNullable<Awaited<ReturnType<typeof dbtLegacyFlowReport>>>
+export type DbtLegacyFlowReportQueryError = ErrorBody
+
+
+export function useDbtLegacyFlowReport<TData = Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtLegacyFlowReport>>,
+          TError,
+          Awaited<ReturnType<typeof dbtLegacyFlowReport>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtLegacyFlowReport<TData = Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtLegacyFlowReport>>,
+          TError,
+          Awaited<ReturnType<typeof dbtLegacyFlowReport>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtLegacyFlowReport<TData = Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Report the workspace's own workflows against pipelines
+ */
+
+export function useDbtLegacyFlowReport<TData = Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtLegacyFlowReport>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtLegacyFlowReportQueryOptions(workspace,id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtLegacyFlowExportResponse200 = {
+  data: DbtLegacyFlowExport
+  status: 200
+}
+
+export type dbtLegacyFlowExportResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtLegacyFlowExportResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtLegacyFlowExportResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtLegacyFlowExportResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtLegacyFlowExportResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type dbtLegacyFlowExportResponseSuccess = (dbtLegacyFlowExportResponse200) & {
+  headers: Headers;
+};
+export type dbtLegacyFlowExportResponseError = (dbtLegacyFlowExportResponse401 | dbtLegacyFlowExportResponse403 | dbtLegacyFlowExportResponse404 | dbtLegacyFlowExportResponse500 | dbtLegacyFlowExportResponse503) & {
+  headers: Headers;
+};
+
+export type dbtLegacyFlowExportResponse = (dbtLegacyFlowExportResponseSuccess | dbtLegacyFlowExportResponseError)
+
+export const getDbtLegacyFlowExportUrl = (workspace: string,
+    id: string,
+    flow: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/pipelines/legacy-flows/${encodeURIComponent(flow)}/export`
+}
+
+/**
+ * Maps one workflow to a pipeline draft and returns it as `yaml` (a `pipelines/<name>.yml` file) and `spec`, with what `validate` says about it in `errors` and `warnings`. A flow that cannot be mapped answers 200 with `mappable: false`, `reasons` and no draft. Nothing is stored, the flow is not changed or deleted, and no trigger other than the flow's own schedules is added. A draft is a starting point: an `egret.sql` task has no `catalog`, so the draft leaves it empty and `validate` reports it. The export is audited as `dbt.pipeline.legacy_flow_export` (ids and names, never the source). To use the draft, commit the file and deploy it as any pipeline (`pipeline:manage`).
+ * @summary Export a workflow as a draft pipeline
+ */
+export const dbtLegacyFlowExport = async (workspace: string,
+    id: string,
+    flow: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtLegacyFlowExportResponse> => {
+
+  return customInstance<dbtLegacyFlowExportResponse>(getDbtLegacyFlowExportUrl(workspace,id,flow),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtLegacyFlowExportMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtLegacyFlowExport>>, TError,{workspace: string;id: string;flow: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtLegacyFlowExport>>, TError,{workspace: string;id: string;flow: string}, TContext> => {
+
+const mutationKey = ['dbtLegacyFlowExport'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtLegacyFlowExport>>, {workspace: string;id: string;flow: string}> = (props) => {
+          const {workspace,id,flow} = props ?? {};
+
+          return  dbtLegacyFlowExport(workspace,id,flow,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtLegacyFlowExportMutationResult = NonNullable<Awaited<ReturnType<typeof dbtLegacyFlowExport>>>
+
+    export type DbtLegacyFlowExportMutationError = ErrorBody
+
+    /**
+ * @summary Export a workflow as a draft pipeline
+ */
+export const useDbtLegacyFlowExport = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtLegacyFlowExport>>, TError,{workspace: string;id: string;flow: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtLegacyFlowExport>>,
+        TError,
+        {workspace: string;id: string;flow: string},
+        TContext
+      > => {
+      return useMutation(getDbtLegacyFlowExportMutationOptions(options), queryClient);
     }
     export type dbtSelectorPreviewResponse200 = {
   data: DbtSelectorPreview

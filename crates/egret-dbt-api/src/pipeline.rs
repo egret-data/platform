@@ -1396,3 +1396,92 @@ pub struct DbtUpdatePoolRequest {
     pub description: Option<String>,
     pub slots: Option<DbtPoolSlots>,
 }
+
+// ── R1.5 PR 7: the report of a workspace's own workflows, and their export as pipelines ─────────
+
+/// `reasons[].code` of the legacy-flow report (stable). A flow with any reason is not exported.
+pub mod legacy_codes {
+    /// The flow's source is not valid YAML or not a flow.
+    pub const SOURCE_INVALID: &str = "source_invalid";
+    /// A flow-level key with no pipeline equivalent (`inputs`, `outputs`, `concurrency`, ...).
+    pub const FLOW_PROPERTY_UNSUPPORTED: &str = "flow_property_unsupported";
+    /// `errors`, `finally` or `afterExecution` handlers.
+    pub const ERROR_HANDLERS_UNSUPPORTED: &str = "error_handlers_unsupported";
+    /// A trigger that is not a `Schedule` (webhook, flow, polling, ...).
+    pub const TRIGGER_UNSUPPORTED: &str = "trigger_unsupported";
+    /// A `Schedule` with an option a pipeline trigger has no field for.
+    pub const TRIGGER_OPTION_UNSUPPORTED: &str = "trigger_option_unsupported";
+    /// A task type with no pipeline step type.
+    pub const TASK_TYPE_UNSUPPORTED: &str = "task_type_unsupported";
+    /// A flowable (`Parallel`, `If`, `Switch`, `Subflow`, loops, `Pause`, ...): steps run one after
+    /// the other only.
+    pub const FLOWABLE_UNSUPPORTED: &str = "flowable_unsupported";
+    /// A task key with no equivalent (`runIf`, `taskRunner`, an unknown property, ...).
+    pub const PROPERTY_UNSUPPORTED: &str = "property_unsupported";
+    /// `retry:` on a task.
+    pub const RETRY_UNSUPPORTED: &str = "retry_unsupported";
+    /// `{{ ... }}` other than `secret('NAME')` in a header or the body, anywhere else at all.
+    pub const TEMPLATE_UNSUPPORTED: &str = "template_unsupported";
+    /// A value the step type does not accept (a method, a duration, an image, a command, ...).
+    pub const VALUE_UNSUPPORTED: &str = "value_unsupported";
+    /// `egret.sql` keeps the rows (`fetchType` other than `NONE`); `sql.query` keeps none.
+    pub const SQL_ROWS_UNSUPPORTED: &str = "sql_rows_unsupported";
+    /// The `database` of an `egret.sql` task is no connection of the workspace.
+    pub const CONNECTION_UNKNOWN: &str = "connection_unknown";
+}
+
+/// Why a flow cannot become a pipeline.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyReason {
+    /// One of `legacy_codes`.
+    pub code: String,
+    pub message: String,
+    /// Where in the flow, e.g. `tasks[2]`, `tasks[2].retry` or `triggers[0]`.
+    pub path: String,
+    /// The task the reason belongs to, when it belongs to one.
+    pub task_id: Option<String>,
+}
+
+/// One workflow of the workspace that a person wrote (egret's own flows are left out).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyFlow {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// False when the flow says `disabled: true`.
+    pub enabled: bool,
+    /// True when `POST .../export` returns a draft for it.
+    pub mappable: bool,
+    /// The pipeline name an export would use; null when not mappable.
+    pub pipeline_name: Option<String>,
+    /// Empty when `mappable`.
+    pub reasons: Vec<DbtLegacyReason>,
+    /// Facts that do not stop an export: a disabled task left out, a catalog to fill in.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyFlowReport {
+    pub total: i32,
+    pub mappable: i32,
+    pub not_mappable: i32,
+    pub flows: Vec<DbtLegacyFlow>,
+    /// True when the workspace has more flows than the report lists.
+    pub truncated: bool,
+}
+
+/// A draft pipeline for one flow. Nothing is stored and the flow is not touched.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyFlowExport {
+    pub id: Uuid,
+    pub mappable: bool,
+    pub reasons: Vec<DbtLegacyReason>,
+    pub notes: Vec<String>,
+    /// The draft as `pipelines/<name>.yml`; null when not mappable.
+    pub yaml: Option<String>,
+    pub spec: Option<DbtPipelineSpec>,
+    /// What `validate` says about the draft (a `catalog` still to fill in, a cron, a limit).
+    /// The draft is a starting point: it can be invalid.
+    pub errors: Vec<DbtPipelineIssue>,
+    pub warnings: Vec<DbtPipelineIssue>,
+}

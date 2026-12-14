@@ -34,6 +34,7 @@ mod engine;
 mod engine_sql;
 mod engine_sql_starrocks;
 mod env_access;
+pub mod flow_export;
 pub mod freshness;
 mod freshness_ops;
 mod gate;

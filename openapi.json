@@ -49172,6 +49172,236 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Report the workspace's own workflows against pipelines",
+        "description": "Lists the workflows people wrote in this workspace (egret's hidden schedule flows and trashed flows are left out) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).",
+        "operationId": "legacy_flow_report",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtLegacyFlowReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:develop or workflow:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`dbt_not_configured`: the workflow engine is not part of this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows/{flow}/export": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Export a workflow as a draft pipeline",
+        "description": "Maps one workflow to a pipeline draft and returns it as `yaml` (a `pipelines/<name>.yml` file) and `spec`, with what `validate` says about it in `errors` and `warnings`. A flow that cannot be mapped answers 200 with `mappable: false`, `reasons` and no draft. Nothing is stored, the flow is not changed or deleted, and no trigger other than the flow's own schedules is added. A draft is a starting point: an `egret.sql` task has no `catalog`, so the draft leaves it empty and `validate` reports it. The export is audited as `dbt.pipeline.legacy_flow_export` (ids and names, never the source). To use the draft, commit the file and deploy it as any pipeline (`pipeline:manage`).",
+        "operationId": "legacy_flow_export",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "flow",
+            "in": "path",
+            "description": "Workflow id (from the report)",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtLegacyFlowExport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:develop or workflow:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or flow not found (a trashed flow, egret's own hidden flow and another workspace's flow are all not found)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`dbt_not_configured`: the workflow engine is not part of this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/pipelines/selector-preview": {
       "get": {
         "tags": [
@@ -89524,6 +89754,186 @@
           "timezone": {
             "type": "string",
             "description": "IANA zone the crontab is evaluated in, e.g. `Asia/Ho_Chi_Minh`."
+          }
+        }
+      },
+      "DbtLegacyFlow": {
+        "type": "object",
+        "description": "One workflow of the workspace that a person wrote (egret's own flows are left out).",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "enabled",
+          "mappable",
+          "reasons",
+          "notes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "False when the flow says `disabled: true`."
+          },
+          "mappable": {
+            "type": "boolean",
+            "description": "True when `POST .../export` returns a draft for it."
+          },
+          "pipeline_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The pipeline name an export would use; null when not mappable."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtLegacyReason"
+            },
+            "description": "Empty when `mappable`."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Facts that do not stop an export: a disabled task left out, a catalog to fill in."
+          }
+        }
+      },
+      "DbtLegacyFlowExport": {
+        "type": "object",
+        "description": "A draft pipeline for one flow. Nothing is stored and the flow is not touched.",
+        "required": [
+          "id",
+          "mappable",
+          "reasons",
+          "notes",
+          "errors",
+          "warnings"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mappable": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtLegacyReason"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The draft as `pipelines/<name>.yml`; null when not mappable."
+          },
+          "spec": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineSpec"
+              }
+            ]
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineIssue"
+            },
+            "description": "What `validate` says about the draft (a `catalog` still to fill in, a cron, a limit).\nThe draft is a starting point: it can be invalid."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineIssue"
+            }
+          }
+        }
+      },
+      "DbtLegacyFlowReport": {
+        "type": "object",
+        "required": [
+          "total",
+          "mappable",
+          "not_mappable",
+          "flows",
+          "truncated"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "mappable": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "not_mappable": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtLegacyFlow"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when the workspace has more flows than the report lists."
+          }
+        }
+      },
+      "DbtLegacyReason": {
+        "type": "object",
+        "description": "Why a flow cannot become a pipeline.",
+        "required": [
+          "code",
+          "message",
+          "path"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "One of `legacy_codes`."
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Where in the flow, e.g. `tasks[2]`, `tasks[2].retry` or `triggers[0]`."
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The task the reason belongs to, when it belongs to one."
           }
         }
       },

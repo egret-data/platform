@@ -58,6 +58,9 @@ pub struct DbtState {
     pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
     /// The hidden flows of scheduled pipelines (`managed_by = 'release'`); `None` as `flows`.
     pub pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
+    /// Read-only view of the workspace's own workflows, for the legacy flow report and export;
+    /// `None` when the workflow engine is not part of this process (503 `dbt_not_configured`).
+    pub legacy_flows: Option<Arc<dyn egret_dbt_api::ports::LegacyFlowPort>>,
     /// Git host connection, change requests and CI (P4.2).
     pub changes: crate::change_store::ChangeRepo,
     /// CI runs, settings and the status outbox (P4.2).

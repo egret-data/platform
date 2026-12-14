@@ -257,6 +257,13 @@ async fn seed_roles(db: &Db) {
         "dbt_dev_query".into(),
         vec!["dbt:read", "dbt:develop", "query:run"],
     ));
+    // PR 7 (legacy flow report and export): each half of the pair alone.
+    roles.push(("dbt_dev_only".into(), vec!["dbt:read", "dbt:develop"]));
+    roles.push(("dbt_wf_only".into(), vec!["dbt:read", "workflow:read"]));
+    roles.push((
+        "dbt_dev_and_wf".into(),
+        vec!["dbt:read", "dbt:develop", "workflow:read"],
+    ));
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));
         roles.push((noread_role(p), vec![p]));
@@ -478,6 +485,7 @@ fn mount(
         .with_notifier(Arc::new(MailRecorder)),
         flows,
         pipeline_flows,
+        legacy_flows: None,
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: 14,
@@ -598,6 +606,17 @@ impl Fixture {
             pdp,
             audit_tx,
         }
+    }
+
+    /// The legacy flow report and export read the workspace's flows from `port`.
+    #[allow(dead_code)]
+    pub fn with_legacy_flows(
+        mut self,
+        port: Arc<dyn egret_dbt_api::ports::LegacyFlowPort>,
+    ) -> Self {
+        self.state.legacy_flows = Some(port);
+        self.router = router_of(&self.state);
+        self
     }
 
     /// The same process with the data preview switched on and `sql` as the engine reader.

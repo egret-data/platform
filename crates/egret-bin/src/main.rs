@@ -4369,6 +4369,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         pipeline_flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenPipelineFlows::new(db.clone()),
         )),
+        legacy_flows: Some(std::sync::Arc::new(
+            egret_workflow::managed::UserFlows::new(db.clone()),
+        )),
     });
 
     if let Some(d) = &dbt {
