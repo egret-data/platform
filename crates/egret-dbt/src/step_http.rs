@@ -7,7 +7,9 @@
 //!
 //! `secret('NAME')` is read from the workspace's secrets, in header values and in the body
 //! only (never in the URL: a URL is logged by the far side and by proxies). Whoever wrote the
-//! file needs `workflow:use_secrets` (checked when the file is validated and released). A
+//! file needs `workflow:use_secrets` (checked when the file is validated and released), and the
+//! step asks again when it runs, before any secret is read: the person who made the release,
+//! the person who requested its deployment and the run-as account must all still hold it. A
 //! secret's value is never written to `outputs`, the failure reason, the audit or a log.
 //!
 //! `outputs` holds the status code and the duration, never the response body or its headers.
@@ -24,7 +26,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::step_exec::{StepCtx, StepExecutor, StepOutput, StepSecrets};
+use crate::step_exec::{StepAccess, StepCtx, StepExecutor, StepOutput, StepSecrets};
 
 /// A request body is at most this long, secrets included.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -35,6 +37,25 @@ pub struct HttpRequestStep {
     pub policy: SsrfPolicy,
     pub resolver: Arc<dyn Resolver>,
     pub secrets: Arc<dyn StepSecrets>,
+    /// Asked again at run time, before any secret is read.
+    pub access: Arc<dyn StepAccess>,
+}
+
+/// Whether a header value or the body of `params` calls `secret()`.
+pub(crate) fn uses_secret(params: &Value) -> bool {
+    let in_headers = params
+        .get("headers")
+        .and_then(Value::as_object)
+        .is_some_and(|h| {
+            h.values()
+                .filter_map(Value::as_str)
+                .any(|v| !secret_names(v).is_empty())
+        });
+    let in_body = params
+        .get("body")
+        .and_then(Value::as_str)
+        .is_some_and(|b| !secret_names(b).is_empty());
+    in_headers || in_body
 }
 
 /// The names `{{ secret('NAME') }}` calls in `text`, in order. Only that exact spelling counts
@@ -97,7 +118,10 @@ async fn fill(
 }
 
 fn mask(mut s: String, used: &[String]) -> String {
-    for v in used.iter().filter(|v| !v.is_empty()) {
+    // Longest first: a value that holds another is hidden whole, not left as its remainder.
+    let mut values: Vec<&String> = used.iter().filter(|v| !v.is_empty()).collect();
+    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    for v in values {
         s = s.replace(v.as_str(), "***");
     }
     s
@@ -153,6 +177,16 @@ impl StepExecutor for HttpRequestStep {
         };
         if url.contains("{{") {
             return StepOutput::Failed("the url cannot hold a template or a secret".into());
+        }
+        // The file was checked when it was validated and released, against whoever did that.
+        // Whoever holds the right now decides: a grant taken back since then stops the step
+        // before a secret is read, whatever the file says.
+        if uses_secret(&ctx.params) && !self.access.may_use_secrets(ctx).await {
+            return StepOutput::Failed(format!(
+                "secret_not_permitted: the release's author or promoter, or the run-as account, \
+                 no longer holds {}",
+                crate::step_issues::USE_SECRETS
+            ));
         }
         let mut used = Vec::new();
         let mut headers = HeaderMap::new();
@@ -284,6 +318,11 @@ mod tests {
             "bad *** here ***"
         );
         assert_eq!(mask("x".into(), &["".into()]), "x");
+        // A value that holds another is hidden whole, whatever order the secrets were read in.
+        assert_eq!(
+            mask("t=abcdef".into(), &["abc".into(), "abcdef".into()]),
+            "t=***"
+        );
     }
 
     #[test]
@@ -372,6 +411,14 @@ mod tests {
         }
     }
 
+    struct Allow(bool);
+    #[async_trait]
+    impl StepAccess for Allow {
+        async fn may_use_secrets(&self, _: &StepCtx) -> bool {
+            self.0
+        }
+    }
+
     fn step(allow: &[&str]) -> HttpRequestStep {
         HttpRequestStep {
             policy: SsrfPolicy {
@@ -379,6 +426,7 @@ mod tests {
             },
             resolver: Arc::new(egret_egress::SystemResolver),
             secrets: Arc::new(Fixed),
+            access: Arc::new(Allow(true)),
         }
     }
 
@@ -390,6 +438,7 @@ mod tests {
             step_id: "h".into(),
             attempt: 1,
             principal: "svc:x".into(),
+            release: None,
             params,
             timeout,
         }
@@ -412,6 +461,30 @@ mod tests {
         let req = seen.lock().unwrap()[0].clone();
         assert!(req.starts_with("POST /hook"), "{req}");
         assert!(req.ends_with("{\"a\":1}"), "{req}");
+    }
+
+    #[tokio::test]
+    async fn a_principal_without_the_right_never_reaches_a_secret_or_the_network() {
+        let (url, seen) = server(200, false).await;
+        let mut st = step(&["127.0.0.1"]);
+        st.access = Arc::new(Allow(false));
+        let with = json!({"method": "GET", "url": url,
+                          "headers": {"Authorization": "Bearer {{ secret('api_token') }}"}});
+        let out = st.run(&ctx(with, Duration::from_secs(10))).await;
+        let StepOutput::Failed(w) = out else {
+            panic!("{out:?}")
+        };
+        assert!(w.starts_with("secret_not_permitted"), "{w}");
+        assert!(!w.contains("s3cr3t"), "{w}");
+        assert!(seen.lock().unwrap().is_empty());
+        // A step with no secret is not asked.
+        let out = st
+            .run(&ctx(
+                json!({"method": "GET", "url": url}),
+                Duration::from_secs(10),
+            ))
+            .await;
+        assert!(matches!(out, StepOutput::Success(_)), "{out:?}");
     }
 
     #[tokio::test]

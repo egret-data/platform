@@ -149,6 +149,7 @@ mod tests {
             step_id: "w".into(),
             attempt: 1,
             principal: "svc:x".into(),
+            release: None,
             params,
             timeout,
         }

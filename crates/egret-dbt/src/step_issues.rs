@@ -43,23 +43,7 @@ pub async fn kind_issues(
                 ));
             }
         }
-        let uses_secret = {
-            let in_headers = s
-                .params
-                .get("headers")
-                .and_then(|h| h.as_object())
-                .is_some_and(|h| {
-                    h.values()
-                        .filter_map(|v| v.as_str())
-                        .any(|v| !crate::step_http::secret_names(v).is_empty())
-                });
-            let in_body = s
-                .params
-                .get("body")
-                .and_then(|b| b.as_str())
-                .is_some_and(|b| !crate::step_http::secret_names(b).is_empty());
-            in_headers || in_body
-        };
+        let uses_secret = crate::step_http::uses_secret(&s.params);
         if uses_secret {
             let ok = match may_use_secrets {
                 Some(ok) => ok,

@@ -352,6 +352,7 @@ impl JobRunner {
         let ctx = StepCtx {
             workspace: req.workspace,
             environment: plan.environment_id,
+            release: plan.release_id,
             run: req.run,
             step_id: req.step.clone(),
             attempt: req.attempt,
