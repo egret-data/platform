@@ -24,7 +24,7 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// Whether this build has an executor for `t`. `true` for every type the JobRunner or the
 /// engine already ran before R1.5; the new types turn `true` one by one.
 pub fn available(t: DbtStepType) -> bool {
-    !t.is_engine_kind()
+    !t.is_engine_kind() || matches!(t, DbtStepType::HttpRequest | DbtStepType::WaitTime)
 }
 
 /// What `t` needs besides a build that runs it. Names are the ones `GET .../step-types` lists.
@@ -42,11 +42,139 @@ pub fn requires(t: DbtStepType) -> Vec<String> {
     r.iter().map(|s| s.to_string()).collect()
 }
 
+/// Reads a workspace secret by name for a step that calls `secret('NAME')`. Never global: a name
+/// is looked up in the run's workspace only.
+#[async_trait]
+pub trait StepSecrets: Send + Sync {
+    /// The secret's value (its `value` key), or `None` when there is none or it cannot be read.
+    async fn value(&self, workspace: Uuid, name: &str) -> Option<String>;
+}
+
+#[async_trait]
+impl StepSecrets for egret_secrets::WorkspaceSecretStore {
+    async fn value(&self, workspace: Uuid, name: &str) -> Option<String> {
+        self.resolve_typed_by_name(workspace, name)
+            .await
+            .ok()
+            .and_then(|t| t.data.get("value").cloned())
+    }
+}
+
+/// Whether the people and the account behind a run may still do what a step is about to do.
+/// The file was checked when it was validated or released, against whoever did that; the answer
+/// can go stale (a role taken back, a person who left), so a step asks again right before it
+/// resolves a secret.
+#[async_trait]
+pub trait StepAccess: Send + Sync {
+    /// `true` only when every one of these holds `workflow:use_secrets` in the run's workspace
+    /// now: the person who made the run's release, the person who requested the deployment that
+    /// put it in the environment (when there is one), and the run-as service account. Any doubt
+    /// (a person who is gone, no such account, a lookup error) is `false`.
+    async fn may_use_secrets(&self, ctx: &StepCtx) -> bool;
+}
+
+/// [`StepAccess`] decided by the policy engine.
+pub struct PdpStepAccess {
+    pub pdp: Arc<dyn egret_core::authz::Pdp>,
+    pub db: egret_metastore::Db,
+}
+
+impl PdpStepAccess {
+    /// Whether `user` holds `workflow:use_secrets` in `workspace` right now.
+    async fn user_may(&self, workspace: Uuid, user: Uuid) -> bool {
+        let Ok(groups) =
+            sqlx::query_scalar::<_, Uuid>("SELECT group_id FROM user_groups WHERE user_id = $1")
+                .bind(user)
+                .fetch_all(&self.db.pool)
+                .await
+        else {
+            return false;
+        };
+        let subject = egret_core::authz::Subject {
+            user_id: egret_core::ids::UserId(user),
+            group_ids: groups.into_iter().map(egret_core::ids::GroupId).collect(),
+            impersonator: None,
+        };
+        let resource =
+            egret_core::authz::Resource::Workspace(egret_core::ids::WorkspaceId(workspace));
+        matches!(
+            self.pdp
+                .authorize(&subject, crate::step_issues::USE_SECRETS, &resource)
+                .await,
+            Ok(d) if d.allow
+        )
+    }
+}
+
+#[async_trait]
+impl StepAccess for PdpStepAccess {
+    async fn may_use_secrets(&self, ctx: &StepCtx) -> bool {
+        // The run-as account is looked up in THIS workspace only: the name of another
+        // workspace's account, or none at all, is a refusal.
+        let Ok(Some(account)) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM service_accounts \
+             WHERE scope = 'workspace' AND workspace_id = $1 AND name = $2",
+        )
+        .bind(ctx.workspace)
+        .bind(&ctx.principal)
+        .fetch_optional(&self.db.pool)
+        .await
+        else {
+            return false;
+        };
+        let mut who = vec![account];
+        if let Some(release) = ctx.release {
+            // Whoever made the release, and whoever asked for it to go live in this environment.
+            // A NULL is a person who has since been deleted: nobody to vouch for the file.
+            let Ok(rows) = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, Option<Uuid>)>(
+                "SELECT r.created_by, d.id, d.requested_by \
+                 FROM dbt.releases r JOIN dbt.projects p ON p.id = r.project_id \
+                 LEFT JOIN dbt.deployments d ON d.release_id = r.id AND d.environment_id = $3 \
+                      AND d.status = 'active' \
+                 WHERE r.id = $1 AND p.workspace_id = $2",
+            )
+            .bind(release)
+            .bind(ctx.workspace)
+            .bind(ctx.environment)
+            .fetch_all(&self.db.pool)
+            .await
+            else {
+                return false;
+            };
+            if rows.is_empty() {
+                return false;
+            }
+            for (created_by, deployment, requested_by) in rows {
+                let Some(created_by) = created_by else {
+                    return false;
+                };
+                who.push(created_by);
+                // A release that no deployment put here (the LEFT JOIN found none) has no
+                // promoter to ask; a deployment whose requester is gone is a refusal.
+                if deployment.is_some() {
+                    let Some(requested_by) = requested_by else {
+                        return false;
+                    };
+                    who.push(requested_by);
+                }
+            }
+        }
+        for user in who {
+            if !self.user_may(ctx.workspace, user).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// What one step attempt gets to work with.
 #[derive(Debug, Clone)]
 pub struct StepCtx {
     pub workspace: Uuid,
     pub environment: Uuid,
+    /// The release the run executes, when it has one (a pipeline run does).
+    pub release: Option<Uuid>,
     pub run: Uuid,
     pub step_id: String,
     pub attempt: i32,
@@ -101,6 +229,26 @@ impl StepRegistry {
     }
 }
 
+impl StepRegistry {
+    /// The executors this build ships: `wait.time` and `http.request`.
+    pub fn standard(
+        policy: egret_egress::SsrfPolicy,
+        resolver: Arc<dyn egret_egress::Resolver>,
+        secrets: Arc<dyn StepSecrets>,
+        access: Arc<dyn StepAccess>,
+    ) -> Self {
+        let mut r = Self::default();
+        r.register(Arc::new(crate::step_wait::WaitTimeStep));
+        r.register(Arc::new(crate::step_http::HttpRequestStep {
+            policy,
+            resolver,
+            secrets,
+            access,
+        }));
+        r
+    }
+}
+
 /// Keeps `outputs` under [`MAX_OUTPUT_BYTES`]: an oversized map is replaced by a marker, never
 /// cut in the middle.
 pub fn bounded(outputs: Value) -> Value {
@@ -149,7 +297,8 @@ mod tests {
     #[test]
     fn only_the_engine_kinds_are_unavailable_and_each_names_what_it_requires() {
         for t in DbtStepType::ALL {
-            assert_eq!(available(t), !t.is_engine_kind(), "{t:?}");
+            let runs = matches!(t, DbtStepType::HttpRequest | DbtStepType::WaitTime);
+            assert_eq!(available(t), !t.is_engine_kind() || runs, "{t:?}");
             assert_eq!(
                 requires(t).first().map(String::as_str) == Some("engine_runtime"),
                 t.is_engine_kind(),

@@ -307,7 +307,7 @@ async fn userinfo_cannot_borrow_an_allowlisted_name() {
 }
 
 #[tokio::test]
-async fn a_cross_origin_redirect_drops_credentials_and_keeps_other_headers() {
+async fn a_cross_origin_redirect_drops_credentials_and_every_other_header() {
     let a = start().await;
     let b = start().await;
     let mut spec = get(format!(
@@ -347,12 +347,72 @@ async fn a_cross_origin_redirect_drops_credentials_and_keeps_other_headers() {
         assert!(!second.contains_key(h), "{h} crossed origins");
     }
     assert_eq!(first["x-api-key"], "k3y", "origin hop keeps it");
-    assert_eq!(second["x-keep"], "yes");
+    assert!(
+        !second.contains_key("x-keep"),
+        "a caller header crossed origins"
+    );
     assert_eq!(
         second["host"],
         format!("b.test:{}", b.port).as_str(),
         "the next origin's own Host"
     );
+}
+
+/// R1.5 S3: a 307/308 keeps the method and the body, but only toward the same origin. Another
+/// origin gets neither the body nor any header the caller set, including one that does not look
+/// like a credential (`X-Signature` may hold a rendered secret).
+#[tokio::test]
+async fn a_cross_origin_307_and_308_carry_no_body_and_no_caller_header() {
+    for status in [307, 308] {
+        let a = start().await;
+        let b = start().await;
+        let mut spec = RequestSpec::new(
+            Method::POST,
+            format!(
+                "http://a.test:{}/redirect?status={status}&to={}",
+                a.port,
+                urlencode(&format!("http://b.test:{}/echo", b.port))
+            ),
+        );
+        spec.headers
+            .insert("x-signature", "sig-from-secret".parse().unwrap());
+        spec.headers
+            .insert("content-type", "application/json".parse().unwrap());
+        spec.body = Some("{\"token\":\"rendered-secret\"}".into());
+        let res = allowed().send(spec).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let (_, _, first, first_body) = a.last();
+        assert_eq!(
+            first["x-signature"], "sig-from-secret",
+            "{status}: origin hop"
+        );
+        assert!(first_body.contains("rendered-secret"), "{status}");
+        let (_, _, second, second_body) = b.last();
+        assert!(!second.contains_key("x-signature"), "{status}");
+        assert!(!second.contains_key("content-type"), "{status}");
+        assert!(
+            !second_body.contains("rendered-secret"),
+            "{status}: {second_body}"
+        );
+        assert_eq!(second_body, "", "{status}");
+    }
+}
+
+/// The same 307 to the same origin keeps the body and every header.
+#[tokio::test]
+async fn a_same_origin_307_keeps_the_body_and_the_headers() {
+    let a = start().await;
+    let mut spec = RequestSpec::new(
+        Method::POST,
+        format!("http://a.test:{}/redirect?status=307&to=/echo", a.port),
+    );
+    spec.headers
+        .insert("x-signature", "sig-from-secret".parse().unwrap());
+    spec.body = Some("payload".into());
+    let res = allowed().send(spec).await.unwrap();
+    assert_eq!(res.text().await.unwrap(), "POST payload");
+    let (_, _, h, _) = a.last();
+    assert_eq!(h["x-signature"], "sig-from-secret");
 }
 
 /// Final review I6: a caller-supplied `Host` would reach other virtual hosts

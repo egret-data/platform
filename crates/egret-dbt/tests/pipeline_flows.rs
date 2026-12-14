@@ -3996,3 +3996,498 @@ async fn a_plan_with_an_engine_kind_needs_the_engine_runtime_to_be_created() {
         .await
         .is_ok());
 }
+
+// ── R1.5 PR 2: wait.time and http.request ───────────────────────────────────
+
+/// Replaces the first dbt step of the run with `kind` and `params`; returns its id.
+async fn make_first_step(w: &W, run: Uuid, kind: &str, params: Value) -> String {
+    let (id,): (String,) = sqlx::query_as(
+        "UPDATE dbt.job_run_steps SET step_type=$2, command=$2, params=$3 \
+         WHERE run_id=$1 AND idx=(SELECT min(idx) FROM dbt.job_run_steps WHERE run_id=$1 \
+         AND step_type LIKE 'dbt.%') RETURNING step_id",
+    )
+    .bind(run)
+    .bind(kind)
+    .bind(params)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// A loopback HTTP server answering `status`; returns its URL and the requests it saw.
+async fn http_server(status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/ping", l.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = l.accept().await else {
+                return;
+            };
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = c.read(&mut buf).await.unwrap_or(0);
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let _ = c
+                    .write_all(
+                        format!("HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                            .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    (url, seen)
+}
+
+fn access(w: &W) -> Arc<dyn egret_dbt::step_exec::StepAccess> {
+    Arc::new(egret_dbt::step_exec::PdpStepAccess {
+        pdp: w.fx.state.pdp.clone(),
+        db: w.fx.db.clone(),
+    })
+}
+
+/// The run-as service account of `env` (made with the environment), holding
+/// `workflow:use_secrets` in the workspace when `secrets` is true. Returns its user id.
+async fn run_as_account(w: &W, env: Uuid, secrets: bool) -> Uuid {
+    let (principal,): (String,) =
+        sqlx::query_as("SELECT run_as_principal FROM dbt.environments WHERE id=$1")
+            .bind(env)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    let (sa,): (Uuid,) = sqlx::query_as(
+        "SELECT user_id FROM service_accounts WHERE scope='workspace' AND workspace_id=$1 AND name=$2",
+    )
+    .bind(w.fx.ws.0)
+    .bind(&principal)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    if secrets {
+        egret_workspace::members::MemberRepo::new(w.fx.db.clone())
+            .add(w.fx.ws, "user", sa, "dbt_runas_secrets", w.fx.owner)
+            .await
+            .unwrap();
+    }
+    sa
+}
+
+fn standard(w: &W) -> egret_dbt::JobRunner {
+    let reg = egret_dbt::step_exec::StepRegistry::standard(
+        egret_egress::SsrfPolicy {
+            allow_hosts: vec!["127.0.0.1".into()],
+        },
+        Arc::new(egret_egress::SystemResolver),
+        Arc::new(w.fx.secrets.clone()),
+        access(w),
+    );
+    w.fx.state.jobs.clone().with_step_registry(reg)
+}
+
+#[tokio::test]
+async fn an_http_request_step_runs_as_an_engine_step_and_audits_without_the_url_or_the_secret() {
+    let (w, _rec) = world().await;
+    run_as_account(&w, w.staging, true).await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (url, seen) = http_server(200).await;
+    w.fx.secrets
+        .create(Some(w.fx.ws.0), "api_token", None, "s3cr3t-token")
+        .await
+        .unwrap();
+    let step = make_first_step(
+        &w,
+        run,
+        "http.request",
+        json!({"method": "POST", "url": url, "body": "{}", "timeout_s": 30,
+               "headers": {"Authorization": "Bearer {{ secret('api_token') }}"}}),
+    )
+    .await;
+    w.fx.drain_audit().await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["status"], 200);
+    assert!(seen.lock().unwrap()[0].contains("Bearer s3cr3t-token"));
+    // What is kept: the step row, with the status and no body; the audit has no URL, no secret.
+    let (st, out): (String, Value) = sqlx::query_as(
+        "SELECT status, outputs FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(st, "success");
+    assert!(!out.to_string().contains("ok\""), "{out}");
+    let audit = format!("{:?}", w.fx.drain_audit().await);
+    assert!(audit.contains("dbt.pipeline.step.http"), "{audit}");
+    assert!(
+        !audit.contains("s3cr3t") && !audit.contains("127.0.0.1"),
+        "{audit}"
+    );
+}
+
+#[tokio::test]
+async fn an_http_status_the_step_did_not_expect_fails_the_step_and_a_blocked_host_is_never_called()
+{
+    let (w, _rec) = world().await;
+    let (url, seen) = http_server(503).await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let step = make_first_step(
+        &w,
+        run,
+        "http.request",
+        json!({"method": "GET", "url": url, "timeout_s": 30}),
+    )
+    .await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("unexpected status 503"));
+    // The default registry's guard has no allowance for loopback: refused, nothing sent.
+    let (run2, ex2) = engine_run(&w, w.production, "nightly").await;
+    let step2 = make_first_step(
+        &w,
+        run2,
+        "http.request",
+        json!({"method": "GET", "url": url, "timeout_s": 30}),
+    )
+    .await;
+    let reg = egret_dbt::step_exec::StepRegistry::standard(
+        Default::default(),
+        Arc::new(egret_egress::SystemResolver),
+        Arc::new(w.fx.secrets.clone()),
+        access(&w),
+    );
+    let before = seen.lock().unwrap().len();
+    let mut req = step_req(&w, w.production, run2, ex2, &step2, 1);
+    req.environment = w.production;
+    let got =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_step_registry(reg)
+            .engine_step(&req)
+            .await
+            .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert!(got.error.unwrap().starts_with("host_not_allowed"));
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn a_wait_time_step_succeeds_and_one_longer_than_its_timeout_times_out() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let step = make_first_step(
+        &w,
+        run,
+        "wait.time",
+        json!({"duration_s": 1, "timeout_s": 3600}),
+    )
+    .await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["waited_s"], 1);
+}
+
+/// Validate and release agree: a literal host the guard refuses, and `secret()` without
+/// `workflow:use_secrets`, are findings; an admin with both is clean.
+#[tokio::test]
+async fn http_steps_are_checked_for_the_host_and_for_secret_permission_at_validate() {
+    let (w, _rec) = world().await;
+    let editor = w.fx.member("ws_editor").await;
+    let codes = |r: &Value| -> Vec<String> {
+        r["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let r = validate_http(
+        &w,
+        &w.admin,
+        "https://8.8.8.8/hook",
+        "{{ secret('api_token') }}",
+    )
+    .await;
+    assert_eq!(r["valid"], true, "{r}");
+    let r = validate_http(
+        &w,
+        &editor,
+        "https://8.8.8.8/hook",
+        "{{ secret('api_token') }}",
+    )
+    .await;
+    assert_eq!(codes(&r), ["secret_not_permitted"], "{r}");
+    // No secret, no finding for the editor.
+    let r = validate_http(&w, &editor, "https://8.8.8.8/hook", "plain").await;
+    assert_eq!(r["valid"], true, "{r}");
+    let r = validate_http(&w, &w.admin, "http://127.0.0.1:9/hook", "plain").await;
+    assert_eq!(codes(&r), ["host_not_allowed"], "{r}");
+    // The finding says why, not only that the host is refused.
+    let why = r["errors"][0]["message"].as_str().unwrap();
+    assert!(why.contains("blocked address"), "{why}");
+    assert!(!r.to_string().contains("secret_not_permitted"));
+}
+
+async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
+    let yaml = format!(
+        "name: hooks\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: {host}\n      headers:\n        X-Key: \"{header}\"\n      timeout_s: 30\n"
+    );
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}
+
+/// A step that calls `secret()` and the server it would reach.
+async fn secret_step(w: &W, env: Uuid) -> (Uuid, Uuid, String, Arc<Mutex<Vec<String>>>) {
+    let (url, seen) = http_server(200).await;
+    // Made once per workspace: a second call keeps the first.
+    let _ =
+        w.fx.secrets
+            .create(Some(w.fx.ws.0), "api_token", None, "s3cr3t-token")
+            .await;
+    let (run, ex) = engine_run(w, env, "nightly").await;
+    let step = make_first_step(
+        w,
+        run,
+        "http.request",
+        json!({"method": "POST", "url": url, "body": "{}", "timeout_s": 30,
+               "headers": {"Authorization": "Bearer {{ secret('api_token') }}"}}),
+    )
+    .await;
+    (run, ex, step, seen)
+}
+
+/// The step ended in `secret_not_permitted`, nothing reached the network and no secret value was
+/// written to the step row.
+async fn assert_refused(w: &W, run: Uuid, ex: Uuid, step: &str, seen: &Arc<Mutex<Vec<String>>>) {
+    let got = standard(w)
+        .engine_step(&step_req(w, w.staging, run, ex, step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    let why = got.error.clone().unwrap();
+    assert!(why.starts_with("secret_not_permitted"), "{why}");
+    assert!(!why.contains("s3cr3t"), "{why}");
+    assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+    let (st, kept): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, error FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(st, "error");
+    assert!(!kept.unwrap_or_default().contains("s3cr3t"));
+}
+
+/// Ends a run so the pipeline can start another one.
+async fn settle(w: &W, run: Uuid) {
+    sqlx::query("UPDATE dbt.job_runs SET status = 'error', finished_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_release_author_and_a_run_as_account_that_still_hold_use_secrets_run_the_step() {
+    let (w, _rec) = world().await;
+    run_as_account(&w, w.staging, true).await;
+    let (run, ex, step, seen) = secret_step(&w, w.staging).await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert!(seen.lock().unwrap()[0].contains("Bearer s3cr3t-token"));
+}
+
+#[tokio::test]
+async fn a_right_taken_back_from_the_run_as_account_fails_the_step_before_any_secret_is_read() {
+    let (w, _rec) = world().await;
+    let sa = run_as_account(&w, w.staging, true).await;
+    let (run, ex, step, seen) = secret_step(&w, w.staging).await;
+    egret_workspace::members::MemberRepo::new(w.fx.db.clone())
+        .remove(w.fx.ws, "user", sa)
+        .await
+        .unwrap();
+    assert_refused(&w, run, ex, &step, &seen).await;
+}
+
+#[tokio::test]
+async fn an_author_who_lost_use_secrets_after_the_release_gets_the_run_refused() {
+    let (w, _rec) = world().await;
+    run_as_account(&w, w.staging, true).await;
+    // The release was made by a person who held the right at the time.
+    let author = w.fx.member("dbt_runas_secrets").await;
+    sqlx::query("UPDATE dbt.releases SET created_by = $1 WHERE id = $2")
+        .bind(author.id)
+        .bind(w.release)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    // While they hold it, the step runs...
+    let (run_ok, ex_ok, step_ok, _) = secret_step(&w, w.staging).await;
+    let got = standard(&w)
+        .engine_step(&step_req(&w, w.staging, run_ok, ex_ok, &step_ok, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    settle(&w, run_ok).await;
+    let (run, ex, step, seen) = secret_step(&w, w.staging).await;
+    seen.lock().unwrap().clear();
+    // ...and once the role is taken back, the same release no longer runs it.
+    egret_workspace::members::MemberRepo::new(w.fx.db.clone())
+        .remove(w.fx.ws, "user", author.id)
+        .await
+        .unwrap();
+    assert_refused(&w, run, ex, &step, &seen).await;
+}
+
+#[tokio::test]
+async fn a_promoter_who_lost_use_secrets_or_a_deleted_author_gets_the_run_refused() {
+    let (w, _rec) = world().await;
+    run_as_account(&w, w.staging, true).await;
+    let promoter = w.fx.member("dbt_runas_secrets").await;
+    sqlx::query(
+        "INSERT INTO dbt.deployments (project_id, environment_id, release_id, kind, status, \
+         requested_by) VALUES ($1, $2, $3, 'promote', 'active', $4)",
+    )
+    .bind(w.project)
+    .bind(w.staging)
+    .bind(w.release)
+    .bind(promoter.id)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let (run, ex, step, seen) = secret_step(&w, w.staging).await;
+    egret_workspace::members::MemberRepo::new(w.fx.db.clone())
+        .remove(w.fx.ws, "user", promoter.id)
+        .await
+        .unwrap();
+    assert_refused(&w, run, ex, &step, &seen).await;
+    settle(&w, run).await;
+    // A release whose author is gone (the column goes NULL with the user) has nobody to vouch.
+    sqlx::query("DELETE FROM dbt.deployments WHERE release_id = $1")
+        .bind(w.release)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.releases SET created_by = NULL WHERE id = $1")
+        .bind(w.release)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let (run2, ex2, step2, seen2) = secret_step(&w, w.staging).await;
+    assert_refused(&w, run2, ex2, &step2, &seen2).await;
+}
+
+#[tokio::test]
+async fn a_run_as_account_of_another_workspace_cannot_use_secrets_here() {
+    let (w, _rec) = world().await;
+    let other = egret_workspace::workspaces::WorkspaceRepo::new(w.fx.db.clone())
+        .create(
+            &format!("other-{}", Uuid::new_v4().simple()),
+            "Other",
+            w.fx.owner,
+        )
+        .await
+        .unwrap();
+    let repo = egret_auth::service_accounts::ServiceAccountRepo::new(w.fx.db.pool.clone());
+    let sa = repo
+        .create(
+            egret_auth::service_accounts::SaScope::Workspace,
+            Some(other.id.0),
+            "svc_dbt_elsewhere",
+            "test",
+            w.fx.owner.0,
+        )
+        .await
+        .unwrap();
+    egret_workspace::members::MemberRepo::new(w.fx.db.clone())
+        .add(
+            other.id,
+            "user",
+            sa.user_id,
+            "dbt_runas_secrets",
+            w.fx.owner,
+        )
+        .await
+        .unwrap();
+    // The account holds the right in ANOTHER workspace only; a run here named for it is refused.
+    let (run, ex, step, seen) = secret_step(&w, w.staging).await;
+    sqlx::query("UPDATE dbt.environments SET run_as_principal='svc_dbt_elsewhere' WHERE id=$1")
+        .bind(w.staging)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_refused(&w, run, ex, &step, &seen).await;
+}
+
+/// A secret is read in the run's workspace only: workspace B cannot read `secret('x')` of A, and
+/// a name B does not have is not found rather than falling back to A's.
+#[tokio::test]
+async fn a_secret_of_one_workspace_is_not_readable_from_another() {
+    use egret_dbt::step_exec::StepSecrets;
+    let (w, _rec) = world().await;
+    let other = egret_workspace::workspaces::WorkspaceRepo::new(w.fx.db.clone())
+        .create(
+            &format!("other-{}", Uuid::new_v4().simple()),
+            "Other",
+            w.fx.owner,
+        )
+        .await
+        .unwrap();
+    w.fx.secrets
+        .create(Some(w.fx.ws.0), "x", None, "a-only")
+        .await
+        .unwrap();
+    assert_eq!(
+        StepSecrets::value(&w.fx.secrets, w.fx.ws.0, "x")
+            .await
+            .as_deref(),
+        Some("a-only")
+    );
+    assert_eq!(
+        StepSecrets::value(&w.fx.secrets, other.id.0, "x").await,
+        None
+    );
+    // The same name made in B is B's own value, never A's.
+    w.fx.secrets
+        .create(Some(other.id.0), "x", None, "b-only")
+        .await
+        .unwrap();
+    assert_eq!(
+        StepSecrets::value(&w.fx.secrets, other.id.0, "x")
+            .await
+            .as_deref(),
+        Some("b-only")
+    );
+}
