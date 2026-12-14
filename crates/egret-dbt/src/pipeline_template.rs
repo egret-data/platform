@@ -179,13 +179,20 @@ pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
         }
     }
     // Second lock: the result holds exactly the `secret()` calls the file wrote.
-    let found = parse(&out)
+    same_secret_calls(&out, written)?;
+    Ok(out)
+}
+
+/// The rendered text holds exactly `written` `secret()` calls (a text that no longer parses
+/// counts as more).
+fn same_secret_calls(out: &str, written: usize) -> Result<(), String> {
+    let found = parse(out)
         .map(|v| v.iter().filter(|g| matches!(g, Seg::Secret(_))).count())
         .unwrap_or(usize::MAX);
     if found != written {
         return Err("the rendered value holds a `secret()` call the file did not write".into());
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,5 +298,20 @@ mod tests {
             ..c
         };
         assert!(check("{{ ds }}", &u).is_err());
+    }
+
+    #[test]
+    fn the_secret_call_count_is_checked_on_its_own() {
+        // `render` refuses a brace in a value before the count can differ, so the count is
+        // the second lock and is called directly.
+        let call = "{{ secret('k') }}";
+        assert!(same_secret_calls("no call", 0).is_ok());
+        assert!(same_secret_calls(call, 1).is_ok());
+        assert!(same_secret_calls(&format!("{call}{call}"), 1).is_err());
+        assert!(same_secret_calls(call, 0).is_err());
+        assert!(same_secret_calls("none", 1).is_err());
+        // A text that no longer parses never passes.
+        assert!(same_secret_calls("{{ never closed", 0).is_err());
+        assert!(same_secret_calls("{{ a b }}", 0).is_err());
     }
 }
