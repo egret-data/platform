@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
+import { newStep, issueText } from "./editorModel";
+import {
+  defaultParams, disabledText, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
+} from "./stepKinds";
+
+const schema = (type: string) => ENGINE_TYPES.find((t) => t.type === type)!.params_schema;
+const issue = (code: string, path: string, message = "") => ({ code, path, message });
+
+describe("step kinds", () => {
+  it("groups types by kind in a fixed order and drops empty groups", () => {
+    const g = groupTypes([
+      { kind: "wait" as const, type: "wait.time" }, { kind: "dbt" as const, type: "dbt.build" }, { kind: "sql" as const, type: "sql.query" }, { kind: "wait" as const, type: "wait.sql" },
+    ]);
+    expect(g.map((x) => x.kind)).toEqual(["dbt", "sql", "wait"]);
+    expect(g[2].items.map((i) => i.type)).toEqual(["wait.time", "wait.sql"]);
+  });
+
+  it("knows the kind of a type, for a run the server did not label", () => {
+    expect(kindOfType("sql.query")).toBe("sql");
+    expect(kindOfType("wait.http")).toBe("wait");
+    expect(kindOfType("wait_asset")).toBe("asset");
+    expect(kindOfType("notify")).toBe("notify");
+    expect(kindOfType("dbt.build")).toBe("dbt");
+    expect(kindOfType("nonsense")).toBeNull();
+    expect(kindOfType(null)).toBeNull();
+  });
+
+  it("says why a type is off in words, never as a raw code", () => {
+    expect(disabledText("kind_not_supported")).toBe("Not available on this server yet");
+    expect(disabledText("something_new")).toBe("Not available here");
+    expect(disabledText(null)).toBe("");
+  });
+
+  it.each([
+    ["sql.query", 300, 3600], ["http.request", 60, 600], ["wait.time", 3600, 172800], ["wait.sql", 3600, 172800], ["wait.http", 3600, 172800], ["script.container", 600, 3600],
+  ])("%s starts with timeout_s %i and blocks above %i", (type, def, max) => {
+    expect(timeoutBounds(schema(type))).toEqual({ max, default: def });
+    expect(defaultParams(schema(type))).toEqual({ timeout_s: def });
+    const step = newStep(type as never, [], schema(type));
+    expect(step.params).toEqual({ timeout_s: def });
+    expect(step.id).toBe(type.replace(".", "_"));
+  });
+
+  it("draws the fields of sql.query from its schema: required first, time limit last", () => {
+    const f = schemaFields(schema("sql.query"));
+    expect(f.map((x) => x.key)).toEqual(["connection", "catalog", "sql", "timeout_s"]);
+    expect(f.find((x) => x.key === "sql")).toMatchObject({ kind: "text", required: true, label: "SQL" });
+    expect(f.find((x) => x.key === "catalog")).toMatchObject({ kind: "string", required: true });
+  });
+
+  it("draws wait.http from its schema: headers as a map, json_path as text, and leaves json_equals (no type) out", () => {
+    const f = schemaFields(schema("wait.http"));
+    expect(f.map((x) => [x.key, x.kind, x.required])).toEqual([
+      ["url", "string", true], ["interval_s", "integer", true], ["headers", "map", false], ["expect", "ints", false], ["json_path", "string", false], ["timeout_s", "integer", true],
+    ]);
+    expect(f.find((x) => x.key === "interval_s")).toMatchObject({ min: 30, max: 86400 });
+  });
+
+  it("draws lists, maps and status codes as their own boxes", () => {
+    expect(schemaFields(schema("http.request")).map((x) => [x.key, x.kind])).toEqual([
+      ["method", "enum"], ["url", "string"], ["headers", "map"], ["body", "text"], ["expect", "ints"], ["timeout_s", "integer"],
+    ]);
+    expect(schemaFields(schema("script.container")).map((x) => [x.key, x.kind])).toEqual([["image", "string"], ["commands", "list"], ["env", "map"], ["timeout_s", "integer"]]);
+  });
+
+  it("leaves out a property it cannot draw, and a dbt schema has no time limit", () => {
+    expect(schemaFields({ type: "object", properties: { vars: { type: "object" }, select: { type: "string" } } }).map((x) => x.key)).toEqual(["select"]);
+    expect(timeoutBounds({ type: "object" })).toBeNull();
+    expect(schemaFields(undefined)).toEqual([]);
+  });
+
+  it("checks a whole number against its bounds", () => {
+    expect(integerProblem("5000", 1, 3600, true)).toBe("At most 3600 seconds (1 h).");
+    expect(integerProblem("0", 1, 3600, true)).toBe("At least 1.");
+    expect(integerProblem("1.5", 1, 3600, true)).toBe("Enter a whole number.");
+    expect(integerProblem("", 1, 3600, true)).toBe("Enter a whole number.");
+    expect(integerProblem("3600", 1, 3600, true)).toBeNull();
+    expect(integerProblem("20", 30, undefined, true)).toBe("At least 30.");
+  });
+
+  it("turns lines into lists and maps and back", () => {
+    expect(linesToList("echo a\n\n  echo b  \n")).toEqual(["echo a", "echo b"]);
+    expect(linesToMap("Accept: application/json\nX-Id:  7\nnoseparator", ":")).toEqual({ Accept: "application/json", "X-Id": "7" });
+    expect(linesToMap("A=1\nURL=http://x?a=b", "=")).toEqual({ A: "1", URL: "http://x?a=b" });
+    expect(mapToLines({ Accept: "text/plain" }, ":")).toBe("Accept: text/plain");
+    expect(mapToLines(undefined, "=")).toBe("");
+  });
+
+  it("gives a sentence for each code of the new kinds, with the server's backticks replaced", () => {
+    expect(issueText(issue("timeout_required", "steps[0].params.timeout_s", "`sql.query` needs `timeout_s` (at most 3600)"))).toBe("Set a time limit in seconds.");
+    expect(issueText(issue("kind_not_supported", "steps[0].type", "`sql.query` cannot run in this build"))).toContain("cannot run on this server yet");
+    expect(issueText(issue("limit_exceeded", "steps[0].params.timeout_s", "timeout_s is 1 to 3600"))).toContain("time limit is outside");
+    for (const c of ["connection_unknown", "connection_not_permitted", "host_not_allowed", "script_disabled", "image_not_allowed"]) {
+      const t = engineIssueText(issue(c, "steps[0].params.x"));
+      expect(t, c).toBeTruthy();
+      expect(t, c).not.toContain("_");
+    }
+    // `limit_exceeded` elsewhere (too many steps) keeps the server's own words.
+    expect(engineIssueText(issue("limit_exceeded", "steps"))).toBeNull();
+  });
+
+  it("summarises a step of a new kind on one line", () => {
+    expect(engineSummary("sql.query", { connection: "wh", timeout_s: 300 })).toBe("wh · up to 5 min");
+    expect(engineSummary("http.request", { url: "https://x", timeout_s: 60 })).toBe("GET https://x · up to 1 min");
+    expect(engineSummary("wait.time", { until: "06:30" })).toBe("until 06:30");
+    expect(engineSummary("script.container", {})).toBe("no image yet");
+  });
+});

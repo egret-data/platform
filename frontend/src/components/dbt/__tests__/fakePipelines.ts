@@ -66,7 +66,7 @@ function selectorRefusal(box: "select" | "exclude", text: string): string | null
 
 const issue = (path: string, code: string, message: string, extra: Record<string, unknown> = {}) => ({ path, code, message, line: null, ...extra });
 
-export function validateSpec(spec: Spec) {
+export function validateSpec(spec: Spec, engineKinds = false) {
   const errors: any[] = [];
   const warnings: any[] = [];
   const ids = new Set<string>();
@@ -84,6 +84,16 @@ export function validateSpec(spec: Spec) {
       if (typeof p.select === "string" && p.select && !SELECTOR.test(p.select)) errors.push(issue(`steps[${i}].params.select`, "selector_invalid", `"${p.select}" is not a dbt selector.`, { step_id: s.id }));
     }
     if (s.type === "wait_asset" && !p.asset) errors.push(issue(`steps[${i}].params.asset`, "asset_unknown", "Choose the asset to wait for.", { step_id: s.id }));
+    if (s.type in TIMEOUT_MAX) {
+      const max = TIMEOUT_MAX[s.type];
+      if (p.timeout_s === undefined || p.timeout_s === null) errors.push(issue(`steps[${i}].params.timeout_s`, "timeout_required", `\`${s.type}\` needs \`timeout_s\` (at most ${max})`, { step_id: s.id }));
+      else if (!Number.isInteger(p.timeout_s) || (p.timeout_s as number) < 1 || (p.timeout_s as number) > max) errors.push(issue(`steps[${i}].params.timeout_s`, "limit_exceeded", `timeout_s is 1 to ${max}`, { step_id: s.id }));
+      if (!engineKinds) errors.push(issue(`steps[${i}].type`, "kind_not_supported", `\`${s.type}\` cannot run in this build`, { step_id: s.id }));
+    }
+    if (s.type === "sql.query" || s.type === "wait.sql") {
+      if (typeof p.catalog !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(p.catalog)) errors.push(issue(`steps[${i}].params.catalog`, "param_invalid", "`catalog` is letters, digits, `_` or `-`, at most 128", { step_id: s.id }));
+      if (typeof p.sql === "string" && (p.sql.includes("{{") || p.sql.includes("{%"))) errors.push(issue(`steps[${i}].params.sql`, "param_invalid", "`sql` is sent as written: templating is not supported", { step_id: s.id }));
+    }
     if (s.type === "notify" && !p.channel) errors.push(issue(`steps[${i}].params.channel`, "channel_required", "Choose where to send the message.", { step_id: s.id }));
   });
   // A cycle: a step that can reach itself through `after`.
@@ -123,7 +133,40 @@ function fromYaml(text: string): { spec: Spec } | { error: any } {
 }
 const toYaml = (spec: Spec) => stringify(spec, { lineWidth: 0 });
 
+const TIMEOUT = (def: number, max: number) => ({ type: "integer", minimum: 1, maximum: max, default: def });
+/** The six R1.5 types, with the `params_schema` the server sends (crates/egret-dbt/src/pipeline_spec.rs). */
+export const ENGINE_TYPES = [
+  { type: "sql.query", label: "SQL query", kind: "sql", requires: ["connection"], params_schema: { type: "object", required: ["connection", "catalog", "sql", "timeout_s"], additionalProperties: false, properties: {
+    connection: { type: "string", minLength: 1, maxLength: 128, description: "name of a connection of the workspace" },
+    catalog: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$", description: "catalog the statement runs in: letters, digits, `_` or `-`" },
+    sql: { type: "string", minLength: 1, maxLength: 20000, description: "One statement, written as it runs: `{{ }}` is refused, nothing is substituted into it. It should be idempotent: a retry runs it again. Cancelling the run does not stop the statement on the engine. No rows are kept." },
+    timeout_s: TIMEOUT(300, 3600) } } },
+  { type: "http.request", label: "HTTP request", kind: "http", requires: [], params_schema: { type: "object", required: ["method", "url", "timeout_s"], additionalProperties: false, properties: {
+    method: { enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] }, url: { type: "string", minLength: 1 }, headers: { type: "object", additionalProperties: { type: "string" } }, body: { type: "string" },
+    expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 } }, timeout_s: TIMEOUT(60, 600) } } },
+  { type: "wait.time", label: "Wait for a time", kind: "wait", requires: [], params_schema: { type: "object", required: ["timeout_s"], additionalProperties: false, properties: {
+    duration_s: { type: "integer", minimum: 1, description: "wait this long; give this or `until`" }, until: { type: "string", pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "wait until this time of day (`HH:MM`) in `timezone`" },
+    timezone: { type: "string" }, timeout_s: TIMEOUT(3600, 172800) } } },
+  { type: "wait.sql", label: "Wait for SQL", kind: "wait", requires: ["connection"], params_schema: { type: "object", required: ["connection", "catalog", "sql", "interval_s", "timeout_s"], additionalProperties: false, properties: {
+    connection: { type: "string", minLength: 1, maxLength: 128 }, catalog: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" },
+    sql: { type: "string", minLength: 1, maxLength: 20000, description: "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept." },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
+  { type: "wait.http", label: "Wait for HTTP", kind: "wait", requires: [], params_schema: { type: "object", required: ["url", "interval_s", "timeout_s"], additionalProperties: false, properties: {
+    url: { type: "string", minLength: 1, description: "http or https; no template or secret in the URL" },
+    headers: { type: "object", additionalProperties: { type: "string" }, description: "values may call secret('NAME'); the author needs workflow:use_secrets" },
+    expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 }, description: "statuses that count as yes; default any 2xx" },
+    json_path: { type: "string", maxLength: 200, description: "names and [n] indexes joined by dots, read from a JSON body of at most 256 KiB" },
+    json_equals: { description: "the value json_path must hold; without it json_path must be there and not null, false, 0 or empty" },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
+  { type: "script.container", label: "Container script", kind: "script", requires: ["container"], params_schema: { type: "object", required: ["image", "commands", "timeout_s"], additionalProperties: false, properties: {
+    image: { type: "string", minLength: 1, description: "must be on the workspace's image allowlist" }, commands: { type: "array", minItems: 1, items: { type: "string" } },
+    env: { type: "object", additionalProperties: { type: "string" }, description: "values may be `{{ secret('NAME') }}`" }, timeout_s: TIMEOUT(600, 3600) } } },
+];
+const TIMEOUT_MAX: Record<string, number> = { "sql.query": 3600, "http.request": 600, "wait.time": 172800, "wait.sql": 172800, "wait.http": 172800, "script.container": 3600 };
+
 export class FakePipelines {
+  /** True: the R1.5 types are runnable (`enabled`); false (today's server): listed but `kind_not_supported`. */
+  engineKinds = false;
   /** True: the selector preview has no stored manifest to read and answers 409 `manifest_unavailable`. */
   noManifest = false;
   /** The file the pipeline is read from. A `#` comment in it makes `has_comments` true. */
@@ -135,11 +178,13 @@ export class FakePipelines {
     if (rel === "/pipelines/step-types" && method === "GET") {
       const d = need("dbt:read");
       if (d) return d;
-      const dbt = (type: string, label: string) => ({ type, label, params_schema: { type: "object", properties: { select: { type: "string" }, exclude: { type: "string" } } } });
+      const dbt = (type: string, label: string) => ({ type, label, kind: "dbt", requires: [], enabled: true, params_schema: { type: "object", properties: { select: { type: "string" }, exclude: { type: "string" } } } });
       return { status: 200, body: { items: [
         dbt("dbt.build", "dbt build"), dbt("dbt.run", "dbt run"), dbt("dbt.test", "dbt test"), dbt("dbt.seed", "dbt seed"), dbt("dbt.snapshot", "dbt snapshot"),
         dbt("dbt.source_freshness", "Source freshness"),
-        { type: "wait_asset", label: "Wait for asset", params_schema: { type: "object" } }, { type: "notify", label: "Notify", params_schema: { type: "object" } },
+        { type: "wait_asset", label: "Wait for asset", kind: "asset", requires: [], enabled: true, params_schema: { type: "object" } },
+        { type: "notify", label: "Notify", kind: "notify", requires: [], enabled: true, params_schema: { type: "object" } },
+        ...ENGINE_TYPES.map((t) => ({ ...t, enabled: this.engineKinds, disabled_reason: this.engineKinds ? null : "kind_not_supported" })),
       ] } };
     }
     if (rel === "/pipelines/selector-preview" && method === "GET") {
@@ -166,7 +211,7 @@ export class FakePipelines {
         spec = r.spec;
       }
       if (!spec) return err(422, "invalid_request", "Send a spec or a yaml.");
-      return { status: 200, body: validateSpec(spec) };
+      return { status: 200, body: validateSpec(spec, this.engineKinds) };
     }
     if (rel === "/pipelines/convert" && method === "POST") {
       const d = need("dbt:develop");
