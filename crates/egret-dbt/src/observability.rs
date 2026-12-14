@@ -2375,6 +2375,7 @@ mod tests {
             // A word that is not ASCII is part of the password too.
             ("password=hunter mật khẩu", "password=***"),
             ("password=mật khẩu failed", "password=*** failed"),
+            ("password=hunter đây khác", "password=***"),
         ]);
     }
 
