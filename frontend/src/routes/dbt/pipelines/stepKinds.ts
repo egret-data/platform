@@ -53,6 +53,8 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
 /** A sentence for an issue of one of the new codes; `null` when the code is not one of them. */
 export function engineIssueText(issue: DbtPipelineIssue): string | null {
   if (issue.code === "limit_exceeded" && issue.path.endsWith("params.timeout_s")) return "The time limit is outside what this kind of step allows.";
+  // A param the server refuses (a template that does not render, a missing or unknown param): its message names the param.
+  if (issue.code === "param_invalid" && issue.message) return issue.message.replace(/`/g, "");
   return ENGINE_ISSUE_TEXT[issue.code] ?? null;
 }
 
@@ -202,3 +204,14 @@ export function engineSummary(type: string, p: Record<string, unknown>): string 
       return "";
   }
 }
+
+/** The variables a step's text params can use, written `{{ name }}`. Shown as help under the step's params. */
+export const TEMPLATE_VARS: { name: string; text: string }[] = [
+  { name: "ds", text: "The partition day, YYYY-MM-DD (same as partition)." },
+  { name: "partition", text: "The partition key of the run." },
+  { name: "logical_date", text: "The day the run stands for." },
+  { name: "data_interval_start", text: "Start of the data interval of the run." },
+  { name: "data_interval_end", text: "End of the data interval of the run." },
+  { name: "params.<name>", text: "A parameter given when the pipeline is started." },
+  { name: "outputs.<step>.<key>", text: "An output of an earlier step. Checked when you validate; not available at run time yet." },
+];

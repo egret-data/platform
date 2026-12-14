@@ -13,9 +13,10 @@ import {
   useDbtCreateEnvironment,
   useDbtUpdateEnvironment,
 } from "@/api/generated/dbt/dbt";
+import { useControlPlaneSecretsList } from "@/api/generated/control-plane-secrets/control-plane-secrets";
 import { DbtDeploymentType, type DbtEnvironmentDto } from "@/api/generated/model";
-import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
-import { fromRows, envVarNameProblem, toRows, type EnvVarRow } from "@/routes/dbt/deploy/envVars";
+import { SECRET_BIND_FORBIDDEN_TEXT, dbtErrorKind, dbtErrorMessage, secretNotFoundVariables } from "@/components/dbt/dbtErrors";
+import { fromRows, envVarNameProblem, fromSecretRows, secretVarProblem, toRows, toSecretRows, type EnvVarRow, type SecretRow } from "@/routes/dbt/deploy/envVars";
 import { ENV_NAME_RE } from "@/routes/dbt/deploy/jobSteps";
 
 /** Create (no `env`) or edit one deployment environment. */
@@ -42,6 +43,10 @@ export function EnvironmentFormDialog({
   const [schema, setSchema] = useState(env?.target_schema ?? "");
   const [dbtVersion, setDbtVersion] = useState(env?.dbt_version ?? "");
   const [rows, setRows] = useState<EnvVarRow[]>(toRows(env?.env_vars));
+  const [secretRows, setSecretRows] = useState<SecretRow[]>(toSecretRows(env?.secret_env));
+  const [secretErrors, setSecretErrors] = useState<Record<string, string>>({});
+  const secrets = useControlPlaneSecretsList();
+  const secretNames = (secrets.data?.status === 200 ? secrets.data.data : []).map((x) => x.name).sort();
   const [runAs, setRunAs] = useState(env?.run_as.principal ?? "");
   const [error, setError] = useState<string | null>(null);
   const busy = create.isPending || update.isPending;
@@ -50,9 +55,15 @@ export function EnvironmentFormDialog({
   const setRow = (i: number, patch: Partial<EnvVarRow>) =>
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
 
+  const setSecretRow = (i: number, patch: Partial<SecretRow>) => {
+    setSecretRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    setSecretErrors({});
+  };
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setSecretErrors({});
     if (!ENV_NAME_RE.test(name)) {
       setError("Name: lowercase letters, digits and _, starting with a letter, up to 32 characters.");
       return;
@@ -60,6 +71,11 @@ export function EnvironmentFormDialog({
     const { vars, error: varError } = fromRows(rows);
     if (varError) {
       setError(varError);
+      return;
+    }
+    const { map: secretEnv, error: secretError } = fromSecretRows(secretRows);
+    if (secretError) {
+      setError(secretError);
       return;
     }
     try {
@@ -77,6 +93,7 @@ export function EnvironmentFormDialog({
             target_schema: schema.trim(),
             dbt_version: dbtVersion.trim() || null,
             env_vars: vars,
+            ...(JSON.stringify(secretEnv) !== JSON.stringify(env.secret_env ?? {}) ? { secret_env: secretEnv } : {}),
             ...(canSetRunAs && runAs.trim() !== env.run_as.principal ? { run_as: { principal: runAs.trim() } } : {}),
           },
         });
@@ -93,6 +110,7 @@ export function EnvironmentFormDialog({
             target_schema: schema.trim(),
             dbt_version: dbtVersion.trim() || null,
             env_vars: vars,
+            ...(Object.keys(secretEnv).length ? { secret_env: secretEnv } : {}),
             ...(canSetRunAs && runAs.trim() ? { run_as: { principal: runAs.trim() } } : {}),
           },
         });
@@ -101,7 +119,15 @@ export function EnvironmentFormDialog({
       await qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) });
       onClose();
     } catch (err) {
-      setError(dbtErrorMessage(err, "Could not save the environment."));
+      const kind = dbtErrorKind(err);
+      if (kind === "secret_bind_forbidden") setError(SECRET_BIND_FORBIDDEN_TEXT);
+      else if (kind === "secret_not_found") {
+        const bad = secretNotFoundVariables(err);
+        const at: Record<string, string> = {};
+        for (const r of secretRows) if (bad.includes(r.name.trim())) at[r.name.trim()] = `There is no secret called ${r.secret} in this workspace. Choose another.`;
+        setSecretErrors(at);
+        setError(Object.keys(at).length ? "Some secrets could not be found. See the lines marked below." : "A secret named here does not exist in this workspace.");
+      } else setError(dbtErrorMessage(err, "Could not save the environment."));
     }
   }
 
@@ -195,6 +221,50 @@ export function EnvironmentFormDialog({
             })}
             <Button type="button" variant="outline" size="sm" onClick={() => setRows((rs) => [...rs, { name: "", value: "" }])}>
               <Plus className="mr-1 h-4 w-4" /> Variable
+            </Button>
+          </fieldset>
+          <fieldset className="space-y-2" data-testid="secret-env">
+            <legend className="text-sm font-medium">Secrets</legend>
+            <p className="text-xs text-muted-foreground">
+              Pick a workspace secret for each variable. Runs read it as DBT_ENV_SECRET_&lt;NAME&gt;. Only the secret's name is kept here; its value is never shown. Needs the secret:use permission.
+            </p>
+            {secretRows.map((r, i) => {
+              const problem = secretVarProblem(r.name) ?? secretErrors[r.name.trim()];
+              const options = r.secret && !secretNames.includes(r.secret) ? [r.secret, ...secretNames] : secretNames;
+              return (
+                <div key={i} className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      aria-label={`Secret variable ${i + 1} name`}
+                      className="font-mono"
+                      value={r.name}
+                      aria-invalid={!!problem}
+                      onChange={(e) => setSecretRow(i, { name: e.target.value })}
+                      placeholder="NAME"
+                    />
+                    <Select value={r.secret} onValueChange={(v) => setSecretRow(i, { secret: v })}>
+                      <SelectTrigger aria-label={`Secret ${i + 1}`} className="w-full" aria-invalid={!!secretErrors[r.name.trim()]}>
+                        <SelectValue placeholder="Choose a secret" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {options.map((n) => (
+                          <SelectItem key={n} value={n}>
+                            {n}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button type="button" variant="ghost" size="icon" aria-label={`Remove secret variable ${i + 1}`} onClick={() => setSecretRows((rs) => rs.filter((_, j) => j !== i))}>
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                  {problem ? <p className="text-xs text-destructive" data-testid="secret-row-error">{problem}</p> : null}
+                </div>
+              );
+            })}
+            {secrets.isError ? <p className="text-xs text-muted-foreground">The list of secrets could not be loaded. Close this window and try again.</p> : null}
+            <Button type="button" variant="outline" size="sm" onClick={() => setSecretRows((rs) => [...rs, { name: "", secret: "" }])}>
+              <Plus className="mr-1 h-4 w-4" /> Secret
             </Button>
           </fieldset>
           <div className="space-y-1.5">

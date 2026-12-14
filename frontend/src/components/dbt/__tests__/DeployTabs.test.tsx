@@ -148,6 +148,57 @@ describe("Environments tab", () => {
     expect(sent("POST", "/environments")[0].body).not.toHaveProperty("run_as");
   });
 
+  async function fillBasics() {
+    await userEvent.click(await screen.findByRole("button", { name: /Environment/ }, LONG));
+    await userEvent.type(screen.getByLabelText("Name"), "stage");
+    await userEvent.type(screen.getByLabelText("Target catalog"), "c");
+    await userEvent.type(screen.getByLabelText("Target schema"), "s");
+  }
+  async function bindSecret(variable: string, secret: string) {
+    await userEvent.click(screen.getByRole("button", { name: /^Secret$|\bSecret\b/ }));
+    await userEvent.type(screen.getByLabelText("Secret variable 1 name"), variable);
+    await userEvent.click(screen.getByRole("combobox", { name: "Secret 1" }));
+    await userEvent.click(await screen.findByRole("option", { name: secret }, LONG));
+  }
+
+  it("binds a workspace secret by name and sends only the name", async () => {
+    open("environments", ALL, () => { server.workspaceSecrets = ["warehouse-pass", "api-key"]; });
+    await fillBasics();
+    await bindSecret("DB_PASS", "warehouse-pass");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findAllByText("c.s", undefined, LONG)).not.toHaveLength(0);
+    expect(sent("POST", "/environments")[0].body).toMatchObject({ secret_env: { DB_PASS: "warehouse-pass" } });
+    expect(JSON.stringify(sent("POST", "/environments")[0].body)).not.toMatch(/value/i);
+  });
+
+  it("refuses a bad secret variable name before it reaches the server", async () => {
+    open("environments", ALL, () => { server.workspaceSecrets = ["api-key"]; });
+    await fillBasics();
+    await userEvent.click(screen.getByRole("button", { name: /Secret/ }));
+    await userEvent.type(screen.getByLabelText("Secret variable 1 name"), "DBT_ENV_SECRET_X");
+    expect(screen.getByTestId("secret-row-error").textContent).toContain("DBT_ENV_SECRET_");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(sent("POST", "/environments")).toHaveLength(0);
+  });
+
+  it("says what permission is missing when the server answers secret_bind_forbidden", async () => {
+    open("environments", ALL, () => { server.workspaceSecrets = ["api-key"]; server.bindForbidden = true; });
+    await fillBasics();
+    await bindSecret("TOKEN_A", "api-key");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect((await screen.findByRole("alert", undefined, LONG)).textContent).toContain("secret:use");
+  });
+
+  it("marks the line whose secret does not exist when the server answers secret_not_found", async () => {
+    open("environments", ALL, () => { server.workspaceSecrets = ["api-key"]; });
+    await fillBasics();
+    await bindSecret("KEY_A", "api-key");
+    server.workspaceSecrets = [];
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect((await screen.findByTestId("secret-row-error", undefined, LONG)).textContent).toContain("api-key");
+    expect(screen.getByLabelText("Secret variable 1 name").getAttribute("aria-invalid")).toBe("true");
+  });
+
   it("refuses a secret-looking variable name before it reaches the server", async () => {
     open("environments");
     await userEvent.click(await screen.findByRole("button", { name: /Environment/ }, LONG));

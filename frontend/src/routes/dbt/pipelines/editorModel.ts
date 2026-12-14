@@ -193,6 +193,7 @@ export function triggersText(spec: DbtPipelineSpec): { label: string; value: str
   }
   if (!(spec.triggers ?? []).length) out.push({ label: "Trigger", value: "Manual only" });
   out.push({ label: "Partition", value: spec.partition ? `Daily from ${spec.partition.start}, ${spec.partition.timezone}` : "Not partitioned" });
+  if (spec.partition) out.push({ label: "Partition variable", value: `var('${spec.partition.partition_var ?? "egret_partition"}')` });
   out.push({ label: "Pool", value: spec.pool ?? "None" });
   return out;
 }

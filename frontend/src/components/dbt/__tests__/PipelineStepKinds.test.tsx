@@ -145,6 +145,24 @@ describe("Problems of the new kinds", () => {
     expect((await screen.findByTestId("timeout_s-error")).textContent).toContain("outside what this kind of step allows");
   });
 
+  it("shows a template that does not render at its own field", async () => {
+    const BAD = "name: daily_sales\nsteps:\n  - id: ping\n    type: http.request\n    params:\n      method: GET\n      url: https://example.com/{{ ds\n      timeout_s: 30\n";
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.pipelines.setYaml(BAD); });
+    await screen.findByTestId("step-list", undefined, LONG);
+    const msg = (await screen.findByTestId("url-error", undefined, LONG)).textContent!;
+    expect(msg).toContain("template that is not closed");
+    expect(msg).not.toContain("`");
+  });
+
+  it("lists the variables a step's text params can use, and the partition variable", async () => {
+    const OK = "name: daily_sales\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2025-01-01\nsteps:\n  - id: ping\n    type: http.request\n    params:\n      method: GET\n      url: https://example.com\n      timeout_s: 30\n";
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.pipelines.setYaml(OK); });
+    await screen.findByTestId("step-list", undefined, LONG);
+    const help = await screen.findByTestId("template-help");
+    for (const v of ["{{ ds }}", "{{ partition }}", "{{ logical_date }}", "{{ data_interval_start }}", "{{ data_interval_end }}", "{{ params.<name> }}", "{{ outputs.<step>.<key> }}"]) expect(help.textContent).toContain(v);
+    expect(screen.getByLabelText("Triggers and partition").textContent).toContain("var('egret_partition')");
+  });
+
   it("lists an old type as before when the server has no step-types route data", async () => {
     setup(EDIT, DEV, (s) => s.failAlways.set("GET /pipelines/step-types", { status: 501, body: { error: "not implemented", code: "not_implemented" } }));
     await openPicker();
