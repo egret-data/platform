@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::ci_guard::{is_ci_schema_name, is_wap_schema_name};
 use crate::data_diff::Dialect;
 use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory, EngineIdentity};
-use crate::engine_sql::{plain, EngineSql, Selected, TrinoEngineSql};
+use crate::engine_sql::{has_statement_separator, plain, EngineSql, Selected, TrinoEngineSql};
 use crate::wap_adopt::{WapSql, WapTarget};
 
 /// The internal catalog: `DROP … FORCE` is only spelled there.
@@ -423,7 +423,7 @@ impl EngineSql for StarRocksEngineSql {
         if !is_ci_schema_name(schema) || !plain(catalog) {
             return Err("refusing to read a schema egret did not name".into());
         }
-        if sql.trim_end().trim_end_matches(';').contains(';') {
+        if has_statement_separator(sql) {
             // StarRocks runs every statement of one submission.
             return Err("refusing a statement with a separator".into());
         }
@@ -446,7 +446,7 @@ impl WapSql for StarRocksEngineSql {
     }
 
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
-        if !plain(&t.catalog) || sql.trim_end().trim_end_matches(';').contains(';') {
+        if !plain(&t.catalog) || has_statement_separator(sql) {
             return Err("refusing a statement egret did not build".into());
         }
         self.run(
@@ -630,6 +630,33 @@ mod tests {
     fn profile() -> Value {
         json!({"adapter": "starrocks", "host": "fe.example", "port": 9030, "user": "svc_dbt_w_prod",
                "token": "JWT.TOKEN.X", "verify": true, "tls_cert": null})
+    }
+
+    #[test]
+    fn a_semicolon_is_a_separator_only_outside_literals_identifiers_and_comments() {
+        let cases: &[(&str, bool)] = &[
+            ("select 'a;b'", false),
+            ("select 'it''s;ok'", false),
+            ("select 'a\\';b'", false),
+            ("select \"a;b\"", false),
+            ("select `a;b`", false),
+            ("select 1 -- ; ;\n", false),
+            ("select 1 /* ; */", false),
+            ("select 1 /* a; b */ + 1", false),
+            ("select 1;", false),
+            ("select 1;;", false),
+            ("select 1; select 2", true),
+            ("select 'a;b'; select 'c;d'", true),
+            ("select 1; -- trailing", true),
+            ("select 1 /* ; */; select 2", true),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(
+                has_statement_separator(sql),
+                *want,
+                "sql={sql:?} expected separator={want}"
+            );
+        }
     }
 
     #[test]

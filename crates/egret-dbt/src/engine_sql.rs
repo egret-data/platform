@@ -155,6 +155,60 @@ impl TrinoEngineSql {
     }
 }
 
+/// Whether `sql` contains a statement separator (`;`) outside string literals, quoted
+/// identifiers and comments. `''`, `""`, ``` `` ``` and backslash escapes stay inside the
+/// quoted token; `--` and `/* ... */` comments are skipped. A trailing separator at the end of
+/// the input is allowed, matching the single-statement path egret sends.
+pub(crate) fn has_statement_separator(sql: &str) -> bool {
+    let sql = sql.trim_end().trim_end_matches(';');
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == quote {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                loop {
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b';' => return true,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 pub(crate) fn plain(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
