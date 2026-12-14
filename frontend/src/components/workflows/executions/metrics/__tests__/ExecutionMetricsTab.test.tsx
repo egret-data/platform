@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,7 +9,7 @@ import ExecutionMetricsTab from "@/components/workflows/executions/metrics/Execu
 import { FakeWorkflowServer, WS } from "@/routes/workflows/__tests__/fakeWorkflowServer";
 
 const EXEC_ID = "0e000000-0000-4000-8000-000000000009";
-const PATH = `/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC_ID}/metrics`;
+const PATH = `${legacyWorkflowsBase(WS)}/executions/${EXEC_ID}/metrics`;
 
 const execution = {
   id: EXEC_ID,
@@ -47,7 +48,7 @@ function mount(server: FakeWorkflowServer, at = PATH) {
       <MemoryRouter initialEntries={[at]}>
         <Routes>
           <Route
-            path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab"
+            path={`${legacyWorkflowsBase(":workspace")}/executions/:id/:tab`}
             element={<ExecutionMetricsTab ws={WS} execution={execution} />}
           />
         </Routes>

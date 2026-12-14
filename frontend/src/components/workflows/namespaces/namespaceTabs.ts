@@ -1,4 +1,5 @@
 import type { WorkflowNamespaceDetailDto } from "@/api/generated/model";
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 
 /**
  * The namespace detail's tabs, in Kestra OSS's order (W7d spec §4.2, the
@@ -54,5 +55,5 @@ export interface NamespaceTabProps {
  * namespace never starts with a dot).
  */
 export function namespaceHref(ws: string, namespace: string, tab: NamespaceTab = "overview"): string {
-  return `/explore/${ws}/settings/advanced/workflow-engine/namespaces/${encodeURIComponent(namespace)}/${tab}`;
+  return `${legacyWorkflowsBase(ws)}/namespaces/${encodeURIComponent(namespace)}/${tab}`;
 }

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -296,7 +297,7 @@ function ChildExecutions({ ws, execution, now }: { ws: string; execution: Execut
 }
 
 function ChildTable({ ws, rows }: { ws: string; rows: ExecutionListItemDto[] }) {
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = legacyWorkflowsBase(ws);
   return (
     <Table>
       <TableHeader>
@@ -398,7 +399,7 @@ function TaskRuns({ ws, execution, now, canManage }: { ws: string; execution: Ex
       onSuccess: () => toast.success(`Changed ${run.task_id} to ${state.charAt(0)}${state.slice(1).toLowerCase()}`),
     });
 
-  const gantt = `/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(execution.id)}/gantt`;
+  const gantt = `${legacyWorkflowsBase(ws)}/executions/${encodeURIComponent(execution.id)}/gantt`;
   if (execution.runs.length === 0) {
     return (
       <EmptyState

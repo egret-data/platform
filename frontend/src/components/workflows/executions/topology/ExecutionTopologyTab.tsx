@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData } from "@tanstack/react-query";
@@ -261,7 +262,7 @@ function SubflowChild({
       <p className="mt-2">{`${name} is a task of the flow the Subflow ${subflowName} called; its runs are in that child execution.`}</p>
       {child ? (
         <Button asChild variant="outline" size="sm" className="mt-3">
-          <Link to={`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(child)}/topology${nodeSearch(rest)}`}>
+          <Link to={`${legacyWorkflowsBase(ws)}/executions/${encodeURIComponent(child)}/topology${nodeSearch(rest)}`}>
             Open the child execution
           </Link>
         </Button>

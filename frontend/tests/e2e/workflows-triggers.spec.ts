@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { execFileSync } from "node:child_process";
 import { test, expect, type Browser, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { csrf, firstWorkspace, loginLocalAdmin, postJson } from "./helpers";
@@ -375,7 +376,7 @@ test.describe("W7e triggers: tab, switch, enable dialog, webhook, dependsOn, glo
     const ws = (await firstWorkspace(page.request)).slug;
     const api = `/api/ws/${ws}/workflows`;
     const h = await csrf(context);
-    const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+    const base = `${legacyWorkflowsBase(ws)}`;
 
     // ── 0. The flows and the viewer, through the API ─────────────────────────────────
     const up1 = await postJson(page.request, `${api}/flows`, h, { source: upstream(UP1_ID) });

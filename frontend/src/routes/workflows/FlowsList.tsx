@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Search, Trash2, Workflow } from "lucide-react";
@@ -78,7 +79,7 @@ interface Section {
  */
 export default function FlowsList({ pinnedNamespace }: { pinnedNamespace?: string } = {}) {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = legacyWorkflowsBase(ws);
   const pinned = pinnedNamespace !== undefined;
 
   const query = useWorkflowListFlows(ws, undefined, { query: { queryKey: workflowsKeys.flows(ws) } });

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -170,7 +171,7 @@ function RunForm({
       // The execution page opens on the answer instead of reading it again; it polls from there.
       queryClient.setQueryData(workflowsKeys.execution(res.data.id), { status: 200, data: res.data, headers: res.headers });
       // The result is the page it opens, so no toast (FE-ACTION-2).
-      navigate(`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(res.data.id)}`);
+      navigate(`${legacyWorkflowsBase(ws)}/executions/${encodeURIComponent(res.data.id)}`);
     } catch (err) {
       // Nothing typed is cleared (FE-ACTION-3); an input the server names gets the message beside it (FE-FORM-4).
       const message = err instanceof Error && err.message ? err.message : "the request failed";

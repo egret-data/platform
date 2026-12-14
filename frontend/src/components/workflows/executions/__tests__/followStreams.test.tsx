@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -58,9 +59,9 @@ function renderAt(tab: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${tab}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/executions/${EXEC}/${tab}`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/executions/:id/:tab`} element={<ExecutionDetail />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,

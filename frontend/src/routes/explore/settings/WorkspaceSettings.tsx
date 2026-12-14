@@ -13,6 +13,7 @@ import {
 import { Navigate, NavLink, Outlet, useParams } from "react-router-dom";
 
 import { useMyWorkspaces } from "@/api/hooks";
+import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
@@ -58,13 +59,15 @@ const GROUPS: SettingsGroup[] = [
     items: [
       { to: "notifications", label: "Notifications", icon: Mail, perm: MANAGE },
       { to: "general", label: "General", icon: Settings2 },
-      { to: "pools", label: "Concurrency pools", icon: Gauge, perm: "dbt:read" },
     ],
   },
   {
-    // P4.4: the old Workflows screens, for people who manage the engine.
-    heading: "Advanced",
-    items: [{ to: "advanced/workflow-engine", label: "Workflow engine", icon: Cog, perm: "workflow:manage", prefix: true }],
+    // What runs pipelines: Concurrency pools, and the old Workflows screens, for people who manage the engine.
+    heading: "Pipelines",
+    items: [
+      { to: "pools", label: "Concurrency pools", icon: Gauge, perm: "dbt:read" },
+      { to: LEGACY_WORKFLOWS_SETTINGS_PATH, label: "Legacy workflows", icon: Cog, perm: "workflow:manage", prefix: true },
+    ],
   },
 ];
 

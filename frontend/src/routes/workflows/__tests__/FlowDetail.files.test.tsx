@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -85,9 +86,9 @@ function renderFlow({ canManage = true, world = {} }: { canManage?: boolean; wor
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/edit`]}>
+        <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/edit`]}>
           <Routes>
-            <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
+            <Route path={`${legacyWorkflowsBase(":workspace")}/flows/:id/:tab`} element={<FlowDetail />} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
@@ -454,9 +455,9 @@ describe("the create page", () => {
     render(
       <QueryClientProvider client={client}>
         <TooltipProvider>
-          <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/new`]}>
+          <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/new`]}>
             <Routes>
-              <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/new" element={<FlowNew />} />
+              <Route path={`${legacyWorkflowsBase(":workspace")}/flows/new`} element={<FlowNew />} />
             </Routes>
           </MemoryRouter>
         </TooltipProvider>
@@ -680,8 +681,8 @@ describe("moving between flows (fix round 2)", () => {
     const navigate = useNavigate();
     return (
       <>
-        <button type="button" onClick={() => navigate(`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/edit`)}>Go to X</button>
-        <button type="button" onClick={() => navigate(`/explore/${WS}/settings/advanced/workflow-engine/flows/${Y_ID}/edit`)}>Go to Y</button>
+        <button type="button" onClick={() => navigate(`${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/edit`)}>Go to X</button>
+        <button type="button" onClick={() => navigate(`${legacyWorkflowsBase(WS)}/flows/${Y_ID}/edit`)}>Go to Y</button>
       </>
     );
   }
@@ -716,10 +717,10 @@ describe("moving between flows (fix round 2)", () => {
     render(
       <QueryClientProvider client={client}>
         <TooltipProvider>
-          <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/edit`]}>
+          <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/edit`]}>
             <Nav />
             <Routes>
-              <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
+              <Route path={`${legacyWorkflowsBase(":workspace")}/flows/:id/:tab`} element={<FlowDetail />} />
             </Routes>
           </MemoryRouter>
         </TooltipProvider>

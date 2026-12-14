@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -58,9 +59,9 @@ function renderAt(tab = "revisions", search = "") {
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/${tab}${search}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/${tab}${search}`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/flows/:id/:tab`} element={<FlowDetail />} />
         </Routes>
         <Where />
       </MemoryRouter>

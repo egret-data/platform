@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { csrf, firstWorkspace, loginLocalAdmin, postJson } from "./helpers";
 
@@ -164,7 +165,7 @@ test.describe("W7b executions: list, gantt, logs, files, resume, replay", () => 
     const started = await postJson(page.request, `${api}/flows/${flow.id}/executions`, h, { inputs: {} });
     const execId: string = started.id;
     const startedAt = Date.now();
-    const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+    const base = `${legacyWorkflowsBase(ws)}`;
     const execHref = `${base}/executions/${execId}`;
 
     // ── 1. Logs while it runs: the lines arrive without a reload ────────

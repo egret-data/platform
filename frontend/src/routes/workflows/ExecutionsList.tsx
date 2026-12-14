@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { LocalDateTimeField } from "@/components/ui/date-time-picker";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -121,7 +122,7 @@ export default function ExecutionsList({
   pinnedNamespace?: string;
 }) {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = legacyWorkflowsBase(ws);
   const flowPinned = pinnedFlowId !== undefined;
   const namespacePinned = pinnedNamespace !== undefined;
   const embedded = flowPinned || namespacePinned;

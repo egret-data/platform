@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -61,7 +62,7 @@ function renderAt(path: string) {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route
-            path="/explore/:workspace/settings/advanced/workflow-engine/*"
+            path={`${legacyWorkflowsBase(":workspace")}/*`}
             element={
               <>
                 <WorkflowsRoutes />
@@ -78,36 +79,36 @@ function renderAt(path: string) {
 
 describe("WorkflowsRoutes", () => {
   it("sends the area's root to the flow list", () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine");
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows");
+    renderAt(`${legacyWorkflowsBase("eng")}`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows`);
     expect(screen.getByRole("heading", { level: 1, name: "Flows" })).toBeInTheDocument();
   });
 
   it("sends a bare flow to its edit tab", () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1");
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/edit");
+    renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/edit`);
   });
 
   it("keeps a known tab, and opens the flow page there", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1/revisions");
+    renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1/revisions`);
     await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), LAZY);
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/revisions");
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/revisions`);
   });
 
   it("sends an unknown tab to edit", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1/nonsense");
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/edit"));
+    renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1/nonsense`);
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/edit`));
   });
 
   it("matches flows/new as the create page, not as a flow id", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/new");
+    renderAt(`${legacyWorkflowsBase("eng")}/flows/new`);
     expect(await screen.findByRole("heading", { level: 1, name: "New flow" })).toBeInTheDocument();
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/new");
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/new`);
     expect(api.useWorkflowGetFlow).not.toHaveBeenCalledWith("eng", "new", expect.anything());
   });
 
   it("opens the executions list at executions, root executions only", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/executions");
+    renderAt(`${legacyWorkflowsBase("eng")}/executions`);
     expect(screen.getByRole("heading", { level: 1, name: "Executions" })).toBeInTheDocument();
     await waitFor(() =>
       expect(api.workflowListExecutions).toHaveBeenCalledWith("eng", expect.objectContaining({ root_only: true }), expect.anything()),
@@ -116,32 +117,32 @@ describe("WorkflowsRoutes", () => {
   });
 
   it("sends a bare execution to its overview tab", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/executions/e-1");
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/executions/e-1/overview");
+    renderAt(`${legacyWorkflowsBase("eng")}/executions/e-1`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/executions/e-1/overview`);
     await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), LAZY);
   });
 
   it.each(["gantt", "logs", "outputs", "metrics"])("keeps the execution's %s tab", async (tab) => {
-    renderAt(`/explore/eng/settings/advanced/workflow-engine/executions/e-1/${tab}`);
+    renderAt(`${legacyWorkflowsBase("eng")}/executions/e-1/${tab}`);
     await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), LAZY);
-    expect(screen.getByTestId("path")).toHaveTextContent(`/explore/eng/settings/advanced/workflow-engine/executions/e-1/${tab}`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/executions/e-1/${tab}`);
   });
 
   it("sends an unknown execution tab to overview", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/executions/e-1/nonsense");
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/executions/e-1/overview"), LAZY);
+    renderAt(`${legacyWorkflowsBase("eng")}/executions/e-1/nonsense`);
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/executions/e-1/overview`), LAZY);
   });
 
   it("keeps the flow's Executions tab", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1/executions");
+    renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1/executions`);
     await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), LAZY);
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/executions");
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/executions`);
   });
 
   it("opens the workspace's Triggers page at triggers (W7e)", async () => {
-    renderAt("/explore/eng/settings/advanced/workflow-engine/triggers");
+    renderAt(`${legacyWorkflowsBase("eng")}/triggers`);
     expect(screen.getByRole("heading", { level: 1, name: "Triggers" })).toBeInTheDocument();
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/triggers");
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/triggers`);
     await waitFor(() =>
       expect(api.useWorkflowListTriggers).toHaveBeenCalledWith("eng", expect.objectContaining({ limit: 50, offset: 0 }), expect.anything()),
     );

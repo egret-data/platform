@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -48,7 +49,7 @@ function renderDialog() {
   const onOpenChange = vi.fn();
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/overview`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/executions/${EXEC}/overview`]}>
         <Routes>
           <Route path="*" element={<DeleteExecutionDialog ws={WS} execution={execution} open onOpenChange={onOpenChange} />} />
         </Routes>
@@ -77,7 +78,7 @@ describe("DeleteExecutionDialog", () => {
     expect(server.deletes()).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     // Exactly the list: the execution's own page starts with the same path.
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions`));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/executions`));
     expect(server.deletes()).toHaveLength(1);
     expect(server.deletes()[0].query.get("deleteStorage")).toBe("true");
     expect(toast.success).toHaveBeenCalledWith(`Deleted execution ${EXEC}`);
@@ -101,11 +102,11 @@ describe("DeleteExecutionDialog", () => {
     const dialog = screen.getByRole("alertdialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(await within(dialog).findByText(deleteRefusal("has_dependents")!)).toBeInTheDocument();
-    expect(within(dialog).getByRole("link", { name: "dep-a" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/executions/dep-a/overview`);
-    expect(within(dialog).getByRole("link", { name: "dep-b" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/executions/dep-b/overview`);
+    expect(within(dialog).getByRole("link", { name: "dep-a" })).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/executions/dep-a/overview`);
+    expect(within(dialog).getByRole("link", { name: "dep-b" })).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/executions/dep-b/overview`);
     expect(within(dialog).getByText("and 1 more")).toBeInTheDocument();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/overview`);
+    expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/executions/${EXEC}/overview`);
     expect(toast.success).not.toHaveBeenCalled();
   });
 

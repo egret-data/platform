@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { lazy, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
@@ -119,7 +120,7 @@ const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.
 export default function ExecutionDetail() {
   const { workspace = "", id = "", tab } = useParams();
   if (!isExecutionTab(tab)) {
-    return <Navigate to={`/explore/${workspace}/settings/advanced/workflow-engine/executions/${encodeURIComponent(id)}/overview`} replace />;
+    return <Navigate to={`${legacyWorkflowsBase(workspace)}/executions/${encodeURIComponent(id)}/overview`} replace />;
   }
   return <ExecutionLoader key={id} ws={workspace} id={id} tab={tab} />;
 }
@@ -151,7 +152,7 @@ function ExecutionLoader({ ws, id, tab }: { ws: string; id: string; tab: Executi
   useEffect(() => {
     if (stream.dropped) void queryClient.invalidateQueries({ queryKey: workflowsKeys.execution(id) });
   }, [stream.dropped, queryClient, id]);
-  const listHref = `/explore/${ws}/settings/advanced/workflow-engine/executions`;
+  const listHref = `${legacyWorkflowsBase(ws)}/executions`;
 
   // Error first (FE-STATE-1), while nothing has loaded; a failed poll keeps the last answer on screen.
   if (query.isError && !execution) {
@@ -224,7 +225,7 @@ function ExecutionLoader({ ws, id, tab }: { ws: string; id: string; tab: Executi
 
 function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab; execution: ExecutionDto }) {
   const navigate = useNavigate();
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = legacyWorkflowsBase(ws);
   const href = `${base}/executions/${encodeURIComponent(execution.id)}`;
   const now = useNow();
   // Stable across polls: the Gantt renders a slot once per selected run (Task 4).
@@ -319,7 +320,7 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
  * links. Kestra's `overview/components/Banner.vue`, on egret's visuals.
  */
 function ExecutionHeader({ ws, execution, now }: { ws: string; execution: ExecutionDto; now: number }) {
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = legacyWorkflowsBase(ws);
   const execHref = (id: string) => `${base}/executions/${encodeURIComponent(id)}/overview`;
   const flowName = `${execution.namespace}.${execution.flow_key}`;
   const start = executionStart(execution);

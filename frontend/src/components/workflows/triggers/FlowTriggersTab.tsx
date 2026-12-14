@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { lazy, Suspense, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Power, PowerOff, RotateCw, X } from "lucide-react";
@@ -56,7 +57,7 @@ export default function FlowTriggersTab({
   /** Open the editor at this trigger's YAML. */
   onEditTrigger?: (triggerId: string) => void;
 }) {
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = legacyWorkflowsBase(ws);
   const query = useWorkflowListFlowTriggers(ws, flowId, {
     query: {
       queryKey: workflowsKeys.flowTriggers(flowId),

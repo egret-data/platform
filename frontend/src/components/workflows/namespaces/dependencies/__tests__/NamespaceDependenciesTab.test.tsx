@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -36,17 +37,17 @@ function renderTab(reply: Reply) {
   const detail = { namespace: NS, flows: 3, files: 0, kv_keys: 0, own: true, can_manage: true };
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/namespaces/${NS}/dependencies`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/namespaces/${NS}/dependencies`]}>
         <Routes>
           <Route
-            path="/explore/:workspace/settings/advanced/workflow-engine/namespaces/:namespace/:tab"
+            path={`${legacyWorkflowsBase(":workspace")}/namespaces/:namespace/:tab`}
             element={
               <div style={{ width: 800, height: 600 }}>
                 <NamespaceDependenciesTab ws={WS} namespace={NS} detail={detail} canManage />
               </div>
             }
           />
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/edit" element={<p>The flow page</p>} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/flows/:id/edit`} element={<p>The flow page</p>} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -135,7 +136,7 @@ describe("NamespaceDependenciesTab: the graph", () => {
     renderTab(ok(DEPS));
     await user.click(await card("f 5"));
     expect(await screen.findByText("The flow page")).toBeInTheDocument();
-    expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/flows/f%205/edit`);
+    expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/flows/f%205/edit`);
   });
 
   it("has one tab stop; the arrows walk the layout's order, Home and End go to the ends, Enter opens", async () => {
@@ -165,7 +166,7 @@ describe("NamespaceDependenciesTab: the graph", () => {
     expect(document.activeElement?.getAttribute("data-flow")).toBe("f2");
     await user.keyboard("{Enter}");
     expect(await screen.findByText("The flow page")).toBeInTheDocument();
-    expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/flows/f2/edit`);
+    expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/flows/f2/edit`);
   });
 
   it("zooms in, zooms out and fits", async () => {
@@ -205,7 +206,7 @@ describe("NamespaceDependenciesTab: the list view", () => {
     expect(await card("f1")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "List view" }));
     await user.click(screen.getByRole("link", { name: "sync" }));
-    expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/flows/f3/edit`);
+    expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/flows/f3/edit`);
   });
 });
 
@@ -237,7 +238,7 @@ describe("NamespaceDependenciesTab: states", () => {
     expect(alert).toHaveTextContent(message);
     expect(alert).toHaveTextContent("The Flows tab still lists this namespace's flows.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(within(alert).getByRole("link", { name: "Open the Flows tab" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/namespaces/company.team/flows`);
+    expect(within(alert).getByRole("link", { name: "Open the Flows tab" })).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/namespaces/company.team/flows`);
   });
 
   it("any other failure says so and offers to try again", async () => {

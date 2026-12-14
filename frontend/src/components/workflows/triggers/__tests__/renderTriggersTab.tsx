@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -7,7 +8,7 @@ import FlowTriggersTab from "@/components/workflows/triggers/FlowTriggersTab";
 import { FakeWorkflowServer, FLOW_ID, WS } from "@/routes/workflows/__tests__/fakeWorkflowServer";
 import { TRIGGERS_SOURCE } from "./triggerFixtures";
 
-export const TAB_PATH = `/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/triggers`;
+export const TAB_PATH = `${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/triggers`;
 
 function Where() {
   const l = useLocation();
@@ -29,7 +30,7 @@ export function renderTriggersTab(server: FakeWorkflowServer, { manage = true, a
         <MemoryRouter initialEntries={[at]}>
           <Routes>
             <Route
-              path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab"
+              path={`${legacyWorkflowsBase(":workspace")}/flows/:id/:tab`}
               element={<FlowTriggersTab ws={WS} flowId={FLOW_ID} source={source} manage={manage} onEditTrigger={onEdit} />}
             />
           </Routes>

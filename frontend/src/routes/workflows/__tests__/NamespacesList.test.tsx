@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -34,10 +35,10 @@ function renderList(search = "") {
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces${search}`]}>
+        <MemoryRouter initialEntries={[`${legacyWorkflowsBase(NS_WS)}/namespaces${search}`]}>
           <Routes>
             <Route
-              path="/explore/:workspace/settings/advanced/workflow-engine/namespaces"
+              path={`${legacyWorkflowsBase(":workspace")}/namespaces`}
               element={
                 <>
                   <NamespacesList />
@@ -118,15 +119,15 @@ describe("NamespacesList: the tree", () => {
     await screen.findByTestId("namespaces-table");
     const hrefs = bodyRows().map((r) => within(r).getByRole("link").getAttribute("href"));
     expect(hrefs).toEqual([
-      `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/a/overview`,
-      `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/a./overview`,
-      `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/a..b/overview`,
+      `${legacyWorkflowsBase(NS_WS)}/namespaces/a/overview`,
+      `${legacyWorkflowsBase(NS_WS)}/namespaces/a./overview`,
+      `${legacyWorkflowsBase(NS_WS)}/namespaces/a..b/overview`,
     ]);
     // The empty segment has a label, and its name says which namespace it is.
     expect(within(bodyRows()[1]).getByRole("link")).toHaveTextContent("(empty segment)");
     expect(within(bodyRows()[1]).getByRole("link")).toHaveAccessibleName("a. (empty segment)");
     await userEvent.click(within(bodyRows()[2]).getByRole("link"));
-    expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/a..b/overview`);
+    expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(NS_WS)}/namespaces/a..b/overview`);
   });
 
   it("counts the namespaces in the summary", async () => {
@@ -192,7 +193,7 @@ describe("NamespacesList: states", () => {
     serveNamespaces({ namespaces: [] });
     renderList();
     expect(await screen.findByText("No namespaces yet")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Go to flows" })).toHaveAttribute("href", `/explore/${NS_WS}/settings/advanced/workflow-engine/flows`);
+    expect(screen.getByRole("link", { name: "Go to flows" })).toHaveAttribute("href", `${legacyWorkflowsBase(NS_WS)}/flows`);
     expect(screen.queryByTestId("namespaces-table")).toBeNull();
   });
 
@@ -318,7 +319,7 @@ describe("NamespacesList: treegrid semantics and keys", () => {
     await screen.findByTestId("namespaces-table");
     rowOf("company.data").focus();
     await user.keyboard("{Enter}");
-    expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/company.data/overview`);
+    expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(NS_WS)}/namespaces/company.data/overview`);
   });
 
   it("collapses and expands from the chevron, for the mouse, without a Tab stop", async () => {

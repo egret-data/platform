@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -30,7 +31,7 @@ vi.mock("@/components/workflows/namespaces/NamespaceFilesTab", () => ({
 }));
 
 const LAZY = { timeout: 4000 };
-const at = (tab: string) => `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/company.team/${tab}`;
+const at = (tab: string) => `${legacyWorkflowsBase(NS_WS)}/namespaces/company.team/${tab}`;
 
 function Where() {
   const l = useLocation();
@@ -46,7 +47,7 @@ function renderAt(path: string) {
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route
-              path="/explore/:workspace/settings/advanced/workflow-engine/*"
+              path={`${legacyWorkflowsBase(":workspace")}/*`}
               element={
                 <>
                   <WorkflowsRoutes />

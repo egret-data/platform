@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -163,9 +164,9 @@ function renderPage(tab = "overview") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${tab}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/executions/${EXEC}/${tab}`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/executions/:id/:tab`} element={<ExecutionDetail />} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -218,7 +219,7 @@ describe("ExecutionDetail: the header", () => {
     expect(await screen.findByRole("heading", { level: 1, name: EXEC })).toBeInTheDocument();
     expect(within(summary()).getByRole("link", { name: "company.team.hello" })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW}/edit`,
+      `${legacyWorkflowsBase(WS)}/flows/${FLOW}/edit`,
     );
     expect(fact("Namespace")).toHaveTextContent("company.team");
     expect(screen.getByRole("banner")).toHaveTextContent("Success");
@@ -240,11 +241,11 @@ describe("ExecutionDetail: the header", () => {
     await screen.findByRole("heading", { level: 1, name: EXEC });
     expect(within(fact("Replayed from")).getByRole("link", { name: REPLAYED })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/executions/${REPLAYED}/overview`,
+      `${legacyWorkflowsBase(WS)}/executions/${REPLAYED}/overview`,
     );
     expect(within(fact("Child of")).getByRole("link", { name: PARENT })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/executions/${PARENT}/overview`,
+      `${legacyWorkflowsBase(WS)}/executions/${PARENT}/overview`,
     );
   });
 
@@ -255,7 +256,7 @@ describe("ExecutionDetail: the header", () => {
     await screen.findByRole("heading", { level: 1, name: EXEC });
     expect(within(fact("Child of")).getByRole("link", { name: PARENT })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/executions/${PARENT}/overview`,
+      `${legacyWorkflowsBase(WS)}/executions/${PARENT}/overview`,
     );
   });
 
@@ -274,7 +275,7 @@ describe("ExecutionDetail: the header", () => {
     await screen.findByRole("heading", { level: 1, name: EXEC });
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     await userEvent.click(screen.getByRole("tab", { name: "Logs" }));
-    expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/logs`);
+    expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${EXEC}/logs`);
     expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
   });
 });
@@ -302,14 +303,14 @@ describe("ExecutionDetail: the Topology tab (W7c spec §6.3)", () => {
     renderPage();
     await screen.findByRole("heading", { level: 1, name: EXEC });
     await userEvent.click(screen.getByRole("tab", { name: "Topology" }));
-    expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/topology`);
+    expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${EXEC}/topology`);
   });
 
   it("still sends an unknown tab to overview", async () => {
     new Server(ok(execution("SUCCESS")));
     renderPage("topologie");
     await screen.findByRole("heading", { level: 1, name: EXEC });
-    expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/overview`);
+    expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${EXEC}/overview`);
   });
 });
 
@@ -365,7 +366,7 @@ describe("ExecutionDetail: polling", () => {
     new Server({ status: 404, body: { error: "not found: execution" } });
     renderPage();
     expect(await screen.findByText("Execution not found")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to executions" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/executions`);
+    expect(screen.getByRole("link", { name: "Back to executions" })).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/executions`);
   });
 
   it("shows any other first-load error with the server's message and a Retry that reads again", async () => {
@@ -616,7 +617,7 @@ describe("ExecutionDetail: Replay", () => {
     expect(dialog).toHaveTextContent("Inputs: who, n.");
     expect(server.calls.some((c) => c.method === "POST")).toBe(false);
     await userEvent.click(within(dialog).getByRole("button", { name: "Replay" }));
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${NEW}/overview`));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${NEW}/overview`));
     expect(await screen.findByRole("heading", { level: 1, name: NEW })).toBeInTheDocument();
     expect(server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}/replay`)).toHaveLength(1);
     // Navigating to the result: no toast (FE-ACTION-2).
@@ -899,7 +900,7 @@ describe("ExecutionDetail: Overview", () => {
     renderPage();
     const children = await screen.findByRole("region", { name: "Child executions" });
     const link = await within(children).findByRole("link", { name: CHILD.slice(0, 8) });
-    expect(link).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/executions/${CHILD}/overview`);
+    expect(link).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/executions/${CHILD}/overview`);
     const row = link.closest("tr")!;
     expect(row).toHaveTextContent("#2");
     expect(row).toHaveTextContent("eu-west");
@@ -962,7 +963,7 @@ describe("ExecutionDetail: Overview", () => {
     const rows = within(runs).getAllByRole("row").slice(1);
     expect(rows.map((r) => r.textContent)).toEqual(["extract—Success45 s", "eacheu-westSuccess15 s"]);
     await userEvent.click(within(runs).getByRole("link", { name: "each" }));
-    expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/gantt?run=1`);
+    expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${EXEC}/gantt?run=1`);
     // The link lands on the Gantt with that run's panel open (Task 4).
     const grid = await screen.findByRole("treegrid", { name: "Task runs over time" });
     expect(within(grid).getAllByRole("row").slice(1).map((r) => r.getAttribute("aria-selected"))).toEqual(["false", "true"]);

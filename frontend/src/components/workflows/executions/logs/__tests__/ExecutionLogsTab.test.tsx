@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -71,9 +72,9 @@ function renderAt(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${path}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/executions/${EXEC}/${path}`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/executions/:id/:tab`} element={<ExecutionDetail />} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -173,7 +174,7 @@ describe("ExecutionLogsTab", () => {
     renderAt("logs?level=ERROR");
     expect(await screen.findByText("No lines match the filters")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/logs`);
+    expect(where()).toBe(`${legacyWorkflowsBase(WS)}/executions/${EXEC}/logs`);
     expect(await screen.findByText("only info")).toBeInTheDocument();
   });
 });
