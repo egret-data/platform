@@ -318,6 +318,17 @@ pub struct DbtRunStepDto {
     /// P4.4: the step label.
     #[serde(default)]
     pub label: Option<String>,
+    /// R1.5: what the step does (`dbt`, `sql`, `http`, `wait`, `script`, `notify`, `asset`);
+    /// `null` for a job step.
+    #[serde(default)]
+    pub kind: Option<crate::DbtStepKind>,
+    /// R1.5: how many times the engine ran the step (1 without a retry).
+    #[serde(default = "one")]
+    pub attempts: i32,
+}
+
+fn one() -> i32 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

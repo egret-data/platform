@@ -685,6 +685,7 @@ export * from './dbtStartInvocationRequest';
 export * from './dbtStartInvocationRequestFlags';
 export * from './dbtStatusPublish';
 export * from './dbtStatusPublishState';
+export * from './dbtStepKind';
 export * from './dbtStepOnFailure';
 export * from './dbtStepType';
 export * from './dbtStepTypeDto';

@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtRunStatus } from './dbtRunStatus';
+import type { DbtStepKind } from './dbtStepKind';
 
 export interface DbtRunStepDto {
   index: number;
@@ -32,4 +33,7 @@ export interface DbtRunStepDto {
      * @nullable
      */
   label?: string | null;
+  kind?: null | DbtStepKind;
+  /** R1.5: how many times the engine ran the step (1 without a retry). */
+  attempts?: number;
 }

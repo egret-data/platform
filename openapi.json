@@ -46437,7 +46437,7 @@
             }
           },
           "409": {
-            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`",
+            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`; `engine_runtime_required`: a step kind needs the engine runtime",
             "content": {
               "application/json": {
                 "schema": {
@@ -51475,7 +51475,7 @@
             }
           },
           "409": {
-            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`",
+            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`; `engine_runtime_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -93463,6 +93463,22 @@
               "null"
             ],
             "description": "P4.4: the step label."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtStepKind",
+                "description": "R1.5: what the step does (`dbt`, `sql`, `http`, `wait`, `script`, `notify`, `asset`);\n`null` for a job step."
+              }
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "R1.5: how many times the engine ran the step (1 without a retry)."
           }
         }
       },
@@ -93901,6 +93917,19 @@
           "pending"
         ]
       },
+      "DbtStepKind": {
+        "type": "string",
+        "description": "What a step does, for grouping in the editor.",
+        "enum": [
+          "dbt",
+          "sql",
+          "http",
+          "wait",
+          "script",
+          "notify",
+          "asset"
+        ]
+      },
       "DbtStepOnFailure": {
         "type": "string",
         "enum": [
@@ -93918,7 +93947,13 @@
           "dbt.snapshot",
           "dbt.source_freshness",
           "wait_asset",
-          "notify"
+          "notify",
+          "sql.query",
+          "http.request",
+          "wait.time",
+          "wait.sql",
+          "wait.http",
+          "script.container"
         ]
       },
       "DbtStepTypeDto": {
@@ -93926,7 +93961,10 @@
         "required": [
           "type",
           "label",
-          "params_schema"
+          "params_schema",
+          "kind",
+          "requires",
+          "enabled"
         ],
         "properties": {
           "type": {
@@ -93938,6 +93976,28 @@
           "params_schema": {
             "type": "object",
             "description": "JSON Schema of `params`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtStepKind",
+            "description": "What the step does, for grouping."
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What must be on for the step to run, each one of `engine_runtime`, `connection_access`,\n`workflow_containers`, `pipeline:script`."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether this build runs the step type. A file with a disabled type is refused with\n`kind_not_supported`."
+          },
+          "disabled_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `enabled` is false (an issue code); absent when it is true."
           }
         }
       },

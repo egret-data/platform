@@ -3804,3 +3804,139 @@ async fn a_step_missing_from_a_run_that_is_not_a_rerun_is_an_error() {
     let got = w.fx.state.jobs.engine_step(&req).await.unwrap();
     assert_eq!(got.status, "success", "{got:?}");
 }
+
+struct FakeHttp;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for FakeHttp {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        egret_dbt_api::DbtStepKind::Http
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == egret_dbt_api::DbtStepType::HttpRequest
+    }
+    async fn run(&self, ctx: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        egret_dbt::step_exec::StepOutput::Success(json!({"code": 200, "step": ctx.step_id}))
+    }
+}
+
+/// Turns the first step of the run into an `http.request` step and returns its id.
+async fn make_first_step_http(w: &W, run: Uuid) -> String {
+    let (id,): (String,) = sqlx::query_as(
+        "UPDATE dbt.job_run_steps SET step_type='http.request' \
+         WHERE run_id=$1 AND idx=(SELECT min(idx) FROM dbt.job_run_steps WHERE run_id=$1 \
+         AND step_type LIKE 'dbt.%') RETURNING step_id",
+    )
+    .bind(run)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn an_engine_kind_step_without_an_executor_fails_kind_not_supported() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let step = make_first_step_http(&w, run).await;
+    let got =
+        w.fx.state
+            .jobs
+            .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+            .await
+            .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("kind_not_supported"));
+    let (st,): (String,) =
+        sqlx::query_as("SELECT status FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2")
+            .bind(run)
+            .bind(&step)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(st, "error");
+}
+
+#[tokio::test]
+async fn an_engine_kind_step_with_an_executor_runs_and_keeps_its_outputs() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let step = make_first_step_http(&w, run).await;
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(FakeHttp));
+    let jobs = w.fx.state.jobs.clone().with_step_registry(reg);
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["code"], 200);
+    let (st, attempt): (String, i32) = sqlx::query_as(
+        "SELECT status, attempt FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!((st.as_str(), attempt), ("success", 1));
+}
+
+#[tokio::test]
+async fn a_plan_with_an_engine_kind_needs_the_engine_runtime_to_be_created() {
+    use egret_core::http::ApiError;
+    let (w, _rec) = engine_world().await;
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let spec = egret_dbt::pipeline_spec::parse_yaml(MANUAL)
+        .ok()
+        .unwrap()
+        .spec;
+    let mut plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &Default::default(),
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .ok()
+    .unwrap();
+    plan.steps.push(egret_dbt::pipeline_run::PlannedStep {
+        step_id: "q".into(),
+        step_type: "sql.query".into(),
+        label: None,
+        command: "sql.query".into(),
+        params: None,
+        continue_on_failure: false,
+    });
+    let got = repo
+        .create_on(
+            false,
+            w.project,
+            w.staging,
+            "manual",
+            spec.on_overlap,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::Schedule,
+            None,
+            None,
+        )
+        .await;
+    let Err(ApiError::Domain(e)) = got else {
+        panic!("expected the engine_runtime_required refusal")
+    };
+    assert_eq!(format!("{e:?}"), "EngineRuntimeRequired");
+    // With the engine runtime on, the same plan is created.
+    assert!(repo
+        .create_on(
+            true,
+            w.project,
+            w.staging,
+            "manual",
+            spec.on_overlap,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::Schedule,
+            None,
+            None,
+        )
+        .await
+        .is_ok());
+}

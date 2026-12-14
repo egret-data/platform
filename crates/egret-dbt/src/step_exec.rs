@@ -1,0 +1,170 @@
+//! R1.5 PR 1: what runs the pipeline steps that are not dbt.
+//!
+//! A step type that is not `dbt.*`, `wait_asset` or `notify` is run by a [`StepExecutor`] that
+//! `engine_step` finds in a [`StepRegistry`]. The registry is empty in this PR: every non-dbt
+//! type is declared (so the OpenAPI contract and the editor can rely on the names) and refused
+//! with `kind_not_supported` until a later PR registers its executor and flips [`available`].
+//!
+//! An executor runs as the environment's run-as principal, never as the author of the file, and
+//! its [`StepOutput`] is kept small: `outputs` is at most [`MAX_OUTPUT_BYTES`] and holds no
+//! rows and no response body.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use egret_dbt_api::{DbtStepKind, DbtStepType};
+use serde_json::Value;
+use uuid::Uuid;
+
+/// A step's `outputs` JSON is at most this long once serialised.
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Whether this build has an executor for `t`. `true` for every type the JobRunner or the
+/// engine already ran before R1.5; the new types turn `true` one by one.
+pub fn available(t: DbtStepType) -> bool {
+    !t.is_engine_kind()
+}
+
+/// What `t` needs besides a build that runs it. Names are the ones `GET .../step-types` lists.
+pub fn requires(t: DbtStepType) -> Vec<String> {
+    let r: &[&str] = match t {
+        DbtStepType::SqlQuery | DbtStepType::WaitSql => &["engine_runtime", "connection_access"],
+        DbtStepType::HttpRequest | DbtStepType::WaitHttp | DbtStepType::WaitTime => {
+            &["engine_runtime"]
+        }
+        DbtStepType::ScriptContainer => {
+            &["engine_runtime", "workflow_containers", "pipeline:script"]
+        }
+        _ => &[],
+    };
+    r.iter().map(|s| s.to_string()).collect()
+}
+
+/// What one step attempt gets to work with.
+#[derive(Debug, Clone)]
+pub struct StepCtx {
+    pub workspace: Uuid,
+    pub environment: Uuid,
+    pub run: Uuid,
+    pub step_id: String,
+    pub attempt: i32,
+    /// The environment's run-as principal (`svc:` prefix, checked by the caller).
+    pub principal: String,
+    pub params: Value,
+    /// The step's own budget (`params.timeout_s`, capped by the operator).
+    pub timeout: Duration,
+}
+
+/// How one attempt ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepOutput {
+    Success(Value),
+    /// The step failed; the reason is one line and holds neither SQL, URL query nor secret.
+    Failed(String),
+    TimedOut,
+    Cancelled,
+}
+
+#[async_trait]
+pub trait StepExecutor: Send + Sync {
+    fn kind(&self) -> DbtStepKind;
+    fn supports(&self, t: DbtStepType) -> bool;
+    /// Runs one attempt. It must return when `ctx.timeout` passes and must stop when the future
+    /// is dropped (that is how a cancel reaches it).
+    async fn run(&self, ctx: &StepCtx) -> StepOutput;
+}
+
+/// The executors a runner has, by the types they support.
+#[derive(Default, Clone)]
+pub struct StepRegistry {
+    execs: Vec<Arc<dyn StepExecutor>>,
+}
+
+impl StepRegistry {
+    pub fn register(&mut self, e: Arc<dyn StepExecutor>) {
+        self.execs.push(e);
+    }
+
+    pub fn find(&self, t: DbtStepType) -> Option<Arc<dyn StepExecutor>> {
+        self.execs.iter().find(|e| e.supports(t)).cloned()
+    }
+
+    /// The types that have an executor here, for tests and diagnostics.
+    pub fn types(&self) -> HashMap<&'static str, DbtStepKind> {
+        DbtStepType::ALL
+            .iter()
+            .filter(|t| self.find(**t).is_some())
+            .map(|t| (t.as_str(), t.kind()))
+            .collect()
+    }
+}
+
+/// Keeps `outputs` under [`MAX_OUTPUT_BYTES`]: an oversized map is replaced by a marker, never
+/// cut in the middle.
+pub fn bounded(outputs: Value) -> Value {
+    match serde_json::to_vec(&outputs) {
+        Ok(b) if b.len() <= MAX_OUTPUT_BYTES => outputs,
+        _ => serde_json::json!({"truncated": true}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake;
+    #[async_trait]
+    impl StepExecutor for Fake {
+        fn kind(&self) -> DbtStepKind {
+            DbtStepKind::Http
+        }
+        fn supports(&self, t: DbtStepType) -> bool {
+            t == DbtStepType::HttpRequest
+        }
+        async fn run(&self, _: &StepCtx) -> StepOutput {
+            StepOutput::Success(serde_json::json!({"code": 200}))
+        }
+    }
+
+    #[test]
+    fn an_empty_registry_runs_no_engine_kind() {
+        let r = StepRegistry::default();
+        for t in DbtStepType::ALL {
+            assert!(r.find(t).is_none(), "{t:?}");
+        }
+        assert!(r.types().is_empty());
+    }
+
+    #[test]
+    fn a_registered_executor_is_found_by_the_types_it_supports_only() {
+        let mut r = StepRegistry::default();
+        r.register(Arc::new(Fake));
+        assert!(r.find(DbtStepType::HttpRequest).is_some());
+        assert!(r.find(DbtStepType::SqlQuery).is_none());
+        assert_eq!(r.types().len(), 1);
+    }
+
+    #[test]
+    fn only_the_engine_kinds_are_unavailable_and_each_names_what_it_requires() {
+        for t in DbtStepType::ALL {
+            assert_eq!(available(t), !t.is_engine_kind(), "{t:?}");
+            assert_eq!(
+                requires(t).first().map(String::as_str) == Some("engine_runtime"),
+                t.is_engine_kind(),
+                "{t:?}"
+            );
+        }
+        assert!(requires(DbtStepType::ScriptContainer).contains(&"pipeline:script".to_string()));
+        assert!(requires(DbtStepType::SqlQuery).contains(&"connection_access".to_string()));
+    }
+
+    #[test]
+    fn outputs_over_the_cap_are_replaced_not_cut() {
+        let big = serde_json::json!({"x": "a".repeat(MAX_OUTPUT_BYTES)});
+        assert_eq!(bounded(big), serde_json::json!({"truncated": true}));
+        let ok = serde_json::json!({"code": 200});
+        assert_eq!(bounded(ok.clone()), ok);
+    }
+}

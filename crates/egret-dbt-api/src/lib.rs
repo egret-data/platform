@@ -251,6 +251,7 @@ pub mod codes {
     pub const PLAN_STALE: &str = "plan_stale";
     /// 409: the plan token already started a backfill (even one that has finished).
     pub const PLAN_TOKEN_USED: &str = "plan_token_used";
+    pub const ENGINE_RUNTIME_REQUIRED: &str = "engine_runtime_required";
     /// 422: `max_parallel` is above the slots of the pool for this environment type.
     pub const MAX_PARALLEL_EXCEEDS_POOL: &str = "max_parallel_exceeds_pool";
     /// 409: an active backfill of the same pipeline and environment covers part of this range.

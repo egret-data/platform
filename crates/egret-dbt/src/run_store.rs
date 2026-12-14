@@ -364,9 +364,10 @@ impl RunRepo {
             Option<String>,
             Option<String>,
             Option<String>,
+            i32,
         );
         let steps: Vec<StepRow> = sqlx::query_as(
-            "SELECT idx, command, status, step_id, step_type, label \
+            "SELECT idx, command, status, step_id, step_type, label, attempt \
                  FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
         )
         .bind(r.id)
@@ -429,14 +430,19 @@ impl RunRepo {
             steps: steps
                 .into_iter()
                 .map(
-                    |(index, command, status, step_id, step_type, label)| DbtRunStepDto {
+                    |(index, command, status, step_id, step_type, label, attempts)| DbtRunStepDto {
                         index,
                         command,
                         status: parse_status(&status),
                         invocation_id: None,
                         step_id,
+                        kind: step_type
+                            .as_deref()
+                            .and_then(egret_dbt_api::DbtStepType::from_name)
+                            .map(egret_dbt_api::DbtStepType::kind),
                         step_type,
                         label,
+                        attempts,
                     },
                 )
                 .collect(),

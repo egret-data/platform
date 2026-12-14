@@ -18,4 +18,10 @@ export const DbtStepType = {
   dbtsource_freshness: 'dbt.source_freshness',
   wait_asset: 'wait_asset',
   notify: 'notify',
+  sqlquery: 'sql.query',
+  httprequest: 'http.request',
+  waittime: 'wait.time',
+  waitsql: 'wait.sql',
+  waithttp: 'wait.http',
+  scriptcontainer: 'script.container',
 } as const;

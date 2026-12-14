@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtStepKind } from './dbtStepKind';
 import type { DbtStepType } from './dbtStepType';
 import type { DbtStepTypeDtoParamsSchema } from './dbtStepTypeDtoParamsSchema';
 
@@ -13,4 +14,21 @@ export interface DbtStepTypeDto {
   label: string;
   /** JSON Schema of `params`. */
   params_schema: DbtStepTypeDtoParamsSchema;
+  /** What the step does, for grouping. */
+  kind: DbtStepKind;
+  /**
+     * What must be on for the step to run, each one of `engine_runtime`, `connection_access`,
+     * `workflow_containers`, `pipeline:script`.
+     */
+  requires: string[];
+  /**
+     * Whether this build runs the step type. A file with a disabled type is refused with
+     * `kind_not_supported`.
+     */
+  enabled: boolean;
+  /**
+     * Why `enabled` is false (an issue code); absent when it is true.
+     * @nullable
+     */
+  disabled_reason?: string | null;
 }

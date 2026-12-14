@@ -73,6 +73,15 @@ pub struct Plan {
     pub steps: Vec<PlannedStep>,
 }
 
+impl Plan {
+    /// True when a step is of a kind only the engine runtime can run.
+    pub fn needs_engine(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| DbtStepType::from_name(&s.step_type).is_some_and(|t| t.is_engine_kind()))
+    }
+}
+
 fn parse_day(s: &str) -> Option<NaiveDate> {
     let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
     (d.format("%Y-%m-%d").to_string() == s).then_some(d)
@@ -87,6 +96,13 @@ fn command_of(t: DbtStepType) -> Option<&'static str> {
         DbtStepType::DbtSnapshot => "snapshot",
         DbtStepType::DbtSourceFreshness => "source freshness",
         DbtStepType::WaitAsset | DbtStepType::Notify => return None,
+        // The engine kinds are refused as `kind_not_supported` until an executor exists.
+        DbtStepType::SqlQuery
+        | DbtStepType::HttpRequest
+        | DbtStepType::WaitTime
+        | DbtStepType::WaitSql
+        | DbtStepType::WaitHttp
+        | DbtStepType::ScriptContainer => return None,
     })
 }
 
@@ -463,6 +479,9 @@ impl PipelineRunRepo {
         execution: Option<Uuid>,
         engine: bool,
     ) -> DbtResult<Result<Uuid, Refused>> {
+        if !engine && plan.needs_engine() {
+            return Err(ApiError::Domain(DbtHttpError::EngineRuntimeRequired));
+        }
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("dbt-pipeline-run:{env}:{name}"))
