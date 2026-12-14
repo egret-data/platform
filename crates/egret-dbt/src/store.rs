@@ -42,9 +42,23 @@ macro_rules! cols {
     };
 }
 
-impl From<Row> for DbtProjectDto {
-    fn from(r: Row) -> Self {
-        DbtProjectDto {
+impl TryFrom<Row> for DbtProjectDto {
+    type Error = Error;
+
+    fn try_from(r: Row) -> Result<Self> {
+        let Some(engine_kind) = DbtEngineKind::from_engine_name(&r.engine_kind) else {
+            tracing::warn!(
+                project = %r.id,
+                engine = %r.engine_kind,
+                "unknown engine kind for dbt project"
+            );
+            return Err(Error::Internal(anyhow::anyhow!(
+                "unknown engine kind for dbt project {}: {}",
+                r.id,
+                r.engine_kind
+            )));
+        };
+        Ok(DbtProjectDto {
             id: r.id,
             name: r.name,
             repo_url: r.repo_url,
@@ -52,16 +66,13 @@ impl From<Row> for DbtProjectDto {
             subdirectory: r.subdirectory,
             git_secret_id: r.git_secret_id,
             engine_database_id: r.engine_database_id,
+            engine_kind,
             dev_catalog: r.dev_catalog,
             dbt_version: r.dbt_version,
             created_by: r.created_by,
             created_at: r.created_at,
             updated_at: r.updated_at,
-            // query.databases.engine has a CHECK on (trino, starrocks); Trino is the
-            // backward-compatible fallback, matching Adapter::of.
-            engine_kind: DbtEngineKind::from_engine_name(&r.engine_kind)
-                .unwrap_or(DbtEngineKind::Trino),
-        }
+        })
     }
 }
 
@@ -133,7 +144,7 @@ impl ProjectRepo {
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        rows.into_iter().map(DbtProjectDto::try_from).collect()
     }
 
     pub async fn get(&self, ws: Uuid, id: Uuid) -> Result<DbtProjectDto> {
@@ -149,7 +160,8 @@ impl ProjectRepo {
         .fetch_optional(&self.db.pool)
         .await
         .map_err(internal)?;
-        row.map(Into::into)
+        row.map(DbtProjectDto::try_from)
+            .transpose()?
             .ok_or_else(|| Error::NotFound("dbt project".into()))
     }
 
@@ -176,7 +188,7 @@ impl ProjectRepo {
         .fetch_one(&self.db.pool)
         .await
         .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
-        Ok(row.into())
+        DbtProjectDto::try_from(row)
     }
 
     /// Replace every mutable column with `p` (the handler merges the patch over the current row).
@@ -202,7 +214,8 @@ impl ProjectRepo {
         .fetch_optional(&self.db.pool)
         .await
         .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
-        row.map(Into::into)
+        row.map(DbtProjectDto::try_from)
+            .transpose()?
             .ok_or_else(|| Error::NotFound("dbt project".into()))
     }
 
@@ -259,5 +272,32 @@ impl ProjectRepo {
             port,
             ranger_profile,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_engine_kind_is_an_internal_error_naming_the_engine() {
+        let row = Row {
+            id: Uuid::new_v4(),
+            name: "p".into(),
+            repo_url: "https://git.example.test/shop.git".into(),
+            default_branch: "main".into(),
+            subdirectory: String::new(),
+            git_secret_id: None,
+            engine_database_id: Uuid::new_v4(),
+            dev_catalog: "dbt_dev".into(),
+            dbt_version: "1.10".into(),
+            created_by: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            engine_kind: "postgres".into(),
+        };
+        let err = DbtProjectDto::try_from(row).unwrap_err();
+        assert!(matches!(err, Error::Internal(_)));
+        assert!(err.to_string().contains("postgres"), "{err}");
     }
 }

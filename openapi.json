@@ -82519,7 +82519,7 @@
       },
       "DbtAdapterCapabilities": {
         "type": "object",
-        "description": "What the dbt adapter supports for the project's engine (and connection profile).",
+        "description": "What the dbt adapter supports for the project's engine (and connection profile). These\nflags describe the engine's SQL paths and apply only when `adapter_ready` is true for the\nproject.",
         "required": [
           "personal_schema",
           "write_audit_publish",
@@ -94120,15 +94120,15 @@
           },
           "adapter_ready": {
             "type": "boolean",
-            "description": "The dbt adapter for this engine can be bound to projects yet. True for Trino; false for\nStarRocks until StarRocks project binding is switched on in `check_engine`."
+            "description": "The dbt adapter for this engine can be bound to projects yet. True for Trino; false for\nStarRocks until StarRocks projects can be created."
           },
           "capabilities": {
             "$ref": "#/components/schemas/DbtAdapterCapabilities",
-            "description": "What the dbt adapter supports for this project's engine and connection profile."
+            "description": "What the dbt adapter supports for this project's engine and connection profile. These\nflags describe the engine's SQL paths and are only usable when `adapter_ready` is true."
           },
           "personal_schema_supported": {
             "type": "boolean",
-            "description": "The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,\nembedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start\nanswers 422 `personal_schema_unsupported`."
+            "description": "The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,\nembedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start\nanswers 422 `personal_schema_unsupported`. Kept for compatibility; equals\n`capabilities.personal_schema`."
           }
         }
       },

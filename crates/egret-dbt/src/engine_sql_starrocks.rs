@@ -639,16 +639,31 @@ mod tests {
             ("select 'it''s;ok'", false),
             ("select 'a\\';b'", false),
             ("select \"a;b\"", false),
+            ("select \"a\\\";b\"", false),
             ("select `a;b`", false),
+            ("select `a``;b`", false),
+            ("select `a\\`", false),
+            ("select `a\\`; drop table t", true),
             ("select 1 -- ; ;\n", false),
+            ("select 1 --\t; ;\n", false),
+            ("select 2--1;x", true),
+            ("select 2--;x", true),
             ("select 1 /* ; */", false),
             ("select 1 /* a; b */ + 1", false),
             ("select 1;", false),
+            ("select 1;  \n", false),
             ("select 1;;", false),
+            ("select 1 /* c */;", false),
             ("select 1; select 2", true),
             ("select 'a;b'; select 'c;d'", true),
             ("select 1; -- trailing", true),
+            ("select 1; /* trailing */", true),
             ("select 1 /* ; */; select 2", true),
+            // Fail closed on ambiguous/unterminated input.
+            ("select 'unclosed", true),
+            ("select \"unclosed", true),
+            ("select `unclosed", true),
+            ("select 1 /* unclosed", true),
         ];
         for (sql, want) in cases {
             assert_eq!(
@@ -656,6 +671,74 @@ mod tests {
                 *want,
                 "sql={sql:?} expected separator={want}"
             );
+        }
+    }
+
+    struct NoTokens;
+
+    #[async_trait::async_trait]
+    impl DbtEngineTokens for NoTokens {
+        async fn mint(&self, _user: Uuid, _ttl_s: u64) -> Result<EngineIdentity, String> {
+            Err("unused".into())
+        }
+
+        async fn mint_service(&self, _name: &str, _ttl_s: u64) -> Result<EngineIdentity, String> {
+            Err("unused".into())
+        }
+    }
+
+    fn starrocks_sql() -> StarRocksEngineSql {
+        let db = egret_metastore::Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test")
+            .expect("lazy db");
+        StarRocksEngineSql::new(EngineDirectory::new(db), Arc::new(NoTokens))
+    }
+
+    #[tokio::test]
+    async fn select_within_and_execute_refuse_multiple_statements_but_accept_literals() {
+        let sql = starrocks_sql();
+        let ws = Uuid::new_v4();
+        let database = Uuid::new_v4();
+        let target = WapTarget {
+            workspace: ws,
+            database,
+            catalog: "lake".into(),
+            run_as: "svc_dbt_w_prod".into(),
+        };
+        for bad in ["select 1; select 2", "select 1; -- trailing"] {
+            let e = sql
+                .select_within(
+                    ws,
+                    database,
+                    "lake",
+                    "ci_ab12cd34_7",
+                    "svc_dbt_w_prod",
+                    bad,
+                    1,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(e, "refusing a statement with a separator", "{bad}");
+            let e = sql.execute(&target, bad).await.unwrap_err();
+            assert_eq!(e, "refusing a statement egret did not build", "{bad}");
+        }
+        for ok in ["select 'a;b'", "select `a;b`", "select 1 /* ; */"] {
+            let e = sql
+                .select_within(
+                    ws,
+                    database,
+                    "lake",
+                    "ci_ab12cd34_7",
+                    "svc_dbt_w_prod",
+                    ok,
+                    1,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(e, "the run-as principal cannot be used", "{ok}");
+            let e = sql.execute(&target, ok).await.unwrap_err();
+            assert_eq!(e, "the run-as principal cannot be used", "{ok}");
         }
     }
 

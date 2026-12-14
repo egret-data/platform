@@ -7,7 +7,9 @@
  */
 
 /**
- * What the dbt adapter supports for the project's engine (and connection profile).
+ * What the dbt adapter supports for the project's engine (and connection profile). These
+ * flags describe the engine's SQL paths and apply only when `adapter_ready` is true for the
+ * project.
  */
 export interface DbtAdapterCapabilities {
   /**

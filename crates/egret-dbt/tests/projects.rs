@@ -434,6 +434,43 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
 }
 
 #[tokio::test]
+async fn test_connection_trino_without_ranger_reports_personal_schema_false() {
+    let (fx, admin, _) = setup().await;
+    let trino = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = create(&fx, &admin, &body(trino, "NoRanger")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap();
+    // The connection can change after the project was created: unlink its Ranger profile.
+    sqlx::query("UPDATE query.databases SET engine_id = NULL WHERE id = $1")
+        .bind(trino)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    let (s, r) = fx
+        .send(
+            "POST",
+            &format!("/projects/{id}/test-connection"),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["engine_kind"], "trino");
+    assert_eq!(r["adapter_ready"], true);
+    assert_eq!(r["personal_schema_supported"], false);
+    assert_eq!(
+        r["capabilities"],
+        json!({
+            "personal_schema": false,
+            "write_audit_publish": true,
+            "data_diff": true,
+            "preview": true
+        })
+    );
+}
+
+#[tokio::test]
 async fn read_only_roles_cannot_write_and_viewers_see_nothing() {
     let (fx, admin, eng) = setup().await;
     let (_, p) = create(&fx, &admin, &body(eng, "RO")).await;

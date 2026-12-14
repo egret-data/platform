@@ -23,15 +23,19 @@ export interface DbtTestConnectionResponse {
   engine_kind: DbtEngineKind;
   /**
      * The dbt adapter for this engine can be bound to projects yet. True for Trino; false for
-     * StarRocks until StarRocks project binding is switched on in `check_engine`.
+     * StarRocks until StarRocks projects can be created.
      */
   adapter_ready: boolean;
-  /** What the dbt adapter supports for this project's engine and connection profile. */
+  /**
+     * What the dbt adapter supports for this project's engine and connection profile. These
+     * flags describe the engine's SQL paths and are only usable when `adapter_ready` is true.
+     */
   capabilities: DbtAdapterCapabilities;
   /**
      * The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,
      * embedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start
-     * answers 422 `personal_schema_unsupported`.
+     * answers 422 `personal_schema_unsupported`. Kept for compatibility; equals
+     * `capabilities.personal_schema`.
      */
   personal_schema_supported: boolean;
 }

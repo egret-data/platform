@@ -154,22 +154,29 @@ async fn check_secret(st: &DbtState, ws: Uuid, id: Uuid) -> Result<(), Error> {
     }
 }
 
-/// Whether the dbt adapter for `kind` can be bound to a project yet. Mirrors `check_engine`:
-/// Trino is ready; StarRocks stays false until its project/session path is enabled there.
+/// Whether the dbt adapter for `kind` can be bound to a project yet. Mirrors the binding gate
+/// in `check_engine`: Trino is ready; StarRocks stays false until its project/session path is
+/// enabled there.
 fn adapter_ready(kind: DbtEngineKind) -> bool {
     matches!(kind, DbtEngineKind::Trino)
 }
 
-/// What the dbt adapter supports for `kind` and this connection profile. Each flag names the
-/// code path that decides it; see the capability table in the PR description.
+/// What the dbt adapter supports for `kind` and this connection profile. `data_diff` and
+/// `preview` follow the same engine-support checks their callers use; `write_audit_publish` is
+/// the dialect rule in `wap_adopt.rs` (only Trino) and the StarRocks refusal in `wap_deploy.rs`
+/// / `release_store.rs` (`wap_unsupported_engine`); `personal_schema` is decided by the
+/// connection profile (`EngineInfo::personal_schema_supported`).
 fn adapter_capabilities(
     kind: DbtEngineKind,
     personal_schema_supported: bool,
 ) -> DbtAdapterCapabilities {
-    let (write_audit_publish, data_diff, preview) = match kind {
-        DbtEngineKind::Trino => (true, true, true),
-        DbtEngineKind::StarRocks => (false, true, true),
-    };
+    let name = kind.as_str();
+    let data_diff = crate::data_diff::Dialect::runnable(name).is_ok();
+    let write_audit_publish = matches!(
+        crate::data_diff::Dialect::runnable(name),
+        Ok(crate::data_diff::Dialect::Trino)
+    );
+    let preview = crate::engine_sql::supported_engine(Some(name)).is_ok();
     DbtAdapterCapabilities {
         personal_schema: personal_schema_supported,
         write_audit_publish,
@@ -677,4 +684,34 @@ fn audit_secret(
         Some(id.to_string()),
         serde_json::json!({ "name": name, "kind": kind }),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_flags_follow_the_engine_support_checks() {
+        for kind in [DbtEngineKind::Trino, DbtEngineKind::StarRocks] {
+            let caps = adapter_capabilities(kind, true);
+            assert_eq!(
+                caps.data_diff,
+                crate::data_diff::Dialect::runnable(kind.as_str()).is_ok()
+            );
+            assert_eq!(
+                caps.preview,
+                crate::engine_sql::supported_engine(Some(kind.as_str())).is_ok()
+            );
+            assert_eq!(
+                caps.write_audit_publish,
+                matches!(
+                    crate::data_diff::Dialect::runnable(kind.as_str()),
+                    Ok(crate::data_diff::Dialect::Trino)
+                )
+            );
+            assert_eq!(adapter_ready(kind), kind == DbtEngineKind::Trino);
+        }
+        assert!(adapter_capabilities(DbtEngineKind::Trino, true).personal_schema);
+        assert!(!adapter_capabilities(DbtEngineKind::Trino, false).personal_schema);
+    }
 }

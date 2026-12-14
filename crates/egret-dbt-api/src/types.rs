@@ -26,6 +26,14 @@ impl DbtEngineKind {
             _ => None,
         }
     }
+
+    /// The engine name as stored in `query.databases.engine`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trino => "trino",
+            Self::StarRocks => "starrocks",
+        }
+    }
 }
 
 /// A dbt project bound to a git repository.
@@ -123,7 +131,9 @@ pub struct DbtProbeResult {
     pub error: Option<String>,
 }
 
-/// What the dbt adapter supports for the project's engine (and connection profile).
+/// What the dbt adapter supports for the project's engine (and connection profile). These
+/// flags describe the engine's SQL paths and apply only when `adapter_ready` is true for the
+/// project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtAdapterCapabilities {
     /// The engine profile can enforce a personal schema (`write, create, manage`): a session can
@@ -152,13 +162,15 @@ pub struct DbtTestConnectionResponse {
     /// Engine family of the project's connection.
     pub engine_kind: DbtEngineKind,
     /// The dbt adapter for this engine can be bound to projects yet. True for Trino; false for
-    /// StarRocks until StarRocks project binding is switched on in `check_engine`.
+    /// StarRocks until StarRocks projects can be created.
     pub adapter_ready: bool,
-    /// What the dbt adapter supports for this project's engine and connection profile.
+    /// What the dbt adapter supports for this project's engine and connection profile. These
+    /// flags describe the engine's SQL paths and are only usable when `adapter_ready` is true.
     pub capabilities: DbtAdapterCapabilities,
     /// The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,
     /// embedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start
-    /// answers 422 `personal_schema_unsupported`.
+    /// answers 422 `personal_schema_unsupported`. Kept for compatibility; equals
+    /// `capabilities.personal_schema`.
     pub personal_schema_supported: bool,
 }
 

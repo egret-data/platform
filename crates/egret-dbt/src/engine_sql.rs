@@ -108,6 +108,13 @@ pub async fn require_runnable_engine(
 /// Like [`require_runnable_engine`], for callers that go through [`crate::AdaptiveEngineSql`]:
 /// StarRocks has an executor too, so only an engine with neither is refused. The Trino executor
 /// still gates itself with [`require_runnable_engine`] before each statement.
+pub(crate) fn supported_engine(kind: Option<&str>) -> Result<(), &'static str> {
+    match kind {
+        Some("starrocks") => Ok(()),
+        k => engine_gate(k),
+    }
+}
+
 pub async fn require_supported_engine(
     pool: &sqlx::PgPool,
     workspace: Uuid,
@@ -124,10 +131,7 @@ pub async fn require_supported_engine(
         tracing::error!(error = %e, "the engine of a project could not be read");
         "the engine of this project could not be read".to_string()
     })?;
-    match kind.as_deref() {
-        Some("starrocks") => Ok(()),
-        k => engine_gate(k).map_err(String::from),
-    }
+    supported_engine(kind.as_deref()).map_err(String::from)
 }
 
 /// Result of [`EngineSql::select`].
@@ -155,35 +159,76 @@ impl TrinoEngineSql {
     }
 }
 
+/// `--` starts a line comment only when the second dash is followed by whitespace or a
+/// control character, matching the MySQL/StarRocks lexer (MySQL 8.0 Reference Manual,
+/// "Comments": <https://dev.mysql.com/doc/refman/8.0/en/comments.html>; StarRocks follows
+/// MySQL comment syntax). Without that third character, as in `--;x`, it is ordinary code.
+fn starts_line_comment(bytes: &[u8], i: usize) -> bool {
+    bytes.get(i) == Some(&b'-')
+        && bytes.get(i + 1) == Some(&b'-')
+        && bytes.get(i + 2).is_some_and(|b| *b <= b' ' || *b == 0x7f)
+}
+
 /// Whether `sql` contains a statement separator (`;`) outside string literals, quoted
-/// identifiers and comments. `''`, `""`, ``` `` ``` and backslash escapes stay inside the
-/// quoted token; `--` and `/* ... */` comments are skipped. A trailing separator at the end of
-/// the input is allowed, matching the single-statement path egret sends.
+/// identifiers and comments. In `'...'` and `"..."`, doubling and backslash escapes apply;
+/// in a `` `...` `` identifier only doubling does (StarRocks/MySQL have no backslash escape
+/// in backticks). `--` line comments require whitespace/control after the dashes, and
+/// `/* ... */` block comments are skipped. A trailing separator at the end of the input is
+/// allowed, matching the single-statement path egret sends. Ambiguous input — an unclosed
+/// string, identifier or block comment — fails closed and returns `true`.
 pub(crate) fn has_statement_separator(sql: &str) -> bool {
     let sql = sql.trim_end().trim_end_matches(';');
     let bytes = sql.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\'' | b'"' | b'`' => {
+            b'\'' | b'"' => {
                 let quote = bytes[i];
                 i += 1;
+                let mut closed = false;
                 while i < bytes.len() {
                     if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
+                        if i + 1 >= bytes.len() {
+                            return true;
+                        }
+                        i += 2;
                     } else if bytes[i] == quote {
-                        i += 1;
-                        if i < bytes.len() && bytes[i] == quote {
-                            i += 1;
+                        if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                            i += 2;
                         } else {
+                            i += 1;
+                            closed = true;
                             break;
                         }
                     } else {
                         i += 1;
                     }
                 }
+                if !closed {
+                    return true;
+                }
             }
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+            b'`' => {
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'`' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return true;
+                }
+            }
+            b'-' if starts_line_comment(bytes, i) => {
                 i += 2;
                 while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
                     i += 1;
@@ -191,15 +236,17 @@ pub(crate) fn has_statement_separator(sql: &str) -> bool {
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 i += 2;
-                loop {
-                    if i >= bytes.len() {
-                        break;
-                    }
-                    if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                let mut closed = false;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                         i += 2;
+                        closed = true;
                         break;
                     }
                     i += 1;
+                }
+                if !closed {
+                    return true;
                 }
             }
             b';' => return true,
