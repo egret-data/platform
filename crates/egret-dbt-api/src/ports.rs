@@ -126,6 +126,17 @@ pub trait PipelineFlowPort: Send + Sync {
     async fn remove(&self, workspace: Uuid, environment: Uuid, pipeline: &str) -> Result<()>;
     /// Every `(workspace, environment, pipeline)` that has a hidden flow now.
     async fn existing(&self) -> Result<Vec<(Uuid, Uuid, String)>>;
+    /// R1.5 PR 5b: start the execution of the pipeline's hidden flow for a run dbt made
+    /// beforehand (manual, rerun, backfill, asset), with `run_id` as its input; `StartRun` binds
+    /// the run. Returns the execution. `NotFound` when the flow is not there (the environment's
+    /// `engine_runtime` is off, or the flow is not in step yet).
+    async fn start(
+        &self,
+        workspace: Uuid,
+        environment: Uuid,
+        pipeline: &str,
+        run: Uuid,
+    ) -> Result<Uuid>;
 }
 
 /// workflow -> dbt, for pipelines: what the `io.egret.dbt.RunPipeline` task calls.

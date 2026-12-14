@@ -173,7 +173,10 @@ pub async fn reconcile(db: &Db, flows: &dyn PipelineFlowPort) -> Result<usize> {
     let all = wanted(db, None).await?;
     let mut touched = 0;
     let mut keep = std::collections::HashSet::new();
-    for w in all.iter().filter(|w| !w.schedules.is_empty()) {
+    for w in all
+        .iter()
+        .filter(|w| !w.schedules.is_empty() || (w.engine_runtime && !w.steps.is_empty()))
+    {
         keep.insert((w.workspace, w.environment, w.pipeline.clone()));
         match push(flows, w).await {
             Ok(()) => touched += 1,
@@ -402,6 +405,40 @@ impl DbtPipelinePort for ScheduledPipelines {
 
 // ── Engine-driven runs (R1.5 PR 5a) ─────────────────────────────────────────────────────────
 
+impl ScheduledPipelines {
+    /// `StartRun` of an execution that was started for a run dbt had made already (5b).
+    async fn bind_run(
+        &self,
+        ws: Uuid,
+        env: Uuid,
+        pipeline: &str,
+        execution: Uuid,
+        run: Uuid,
+    ) -> Result<RunStart> {
+        if !self
+            .is_pipeline_flow_execution(ws, env, pipeline, execution)
+            .await?
+        {
+            return Err(egret_core::Error::Forbidden);
+        }
+        match self
+            .runner
+            .repo
+            .engine_bind(ws, env, pipeline, run, execution)
+            .await?
+        {
+            crate::run_store::Bound::Yes => Ok(RunStart::Started(run)),
+            // The run was cancelled (or swept) between its creation and the start: nothing runs.
+            crate::run_store::Bound::Ended => Ok(RunStart::Skipped {
+                run: None,
+                why: "the run ended before it started".into(),
+            }),
+            // Not a run of this pipeline, or driven by another execution.
+            crate::run_store::Bound::No => Err(egret_core::Error::Forbidden),
+        }
+    }
+}
+
 #[async_trait]
 impl DbtEngineRunPort for ScheduledPipelines {
     async fn start_run(
@@ -412,11 +449,10 @@ impl DbtEngineRunPort for ScheduledPipelines {
         execution: Uuid,
         run: Option<Uuid>,
     ) -> Result<RunStart> {
-        // TODO(5b): bind a run created beforehand (manual, backfill, asset) instead of making one.
-        if run.is_some() {
-            return Err(egret_core::Error::Internal(anyhow::anyhow!(
-                "binding a pre-created run is not supported yet"
-            )));
+        // A run made beforehand (manual, rerun, backfill, asset): dbt made the row and the steps
+        // and checked pause and overlap where it made them; here it is bound to this execution.
+        if let Some(run) = run {
+            return self.bind_run(ws, env, pipeline, execution, run).await;
         }
         let Prepared {
             project,

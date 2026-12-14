@@ -260,3 +260,50 @@ async fn run_pipeline_follows_the_run_and_a_paused_pipeline_is_a_quiet_skip() {
         assert_eq!(h.run(&task(bad)).await.unwrap().state, RunState::Failed);
     }
 }
+
+#[tokio::test]
+async fn an_engine_pipeline_keeps_its_flow_without_a_schedule_and_start_runs_it_with_the_run_id() {
+    use egret_dbt_api::ports::PipelineFlowStep;
+    let Some(db) = common::db().await else { return };
+    let (ws, _) = common::seed_workspace(&db).await;
+    let (other, _) = common::seed_workspace(&db).await;
+    let port = HiddenPipelineFlows::new(db.clone());
+    let env = Uuid::new_v4();
+    let mut s = spec(ws, env, "manual", &[], true);
+    // Off: no schedule, no flow, and nothing to start.
+    port.sync(&s).await.unwrap();
+    assert!(flows(&db, ws).await.is_empty());
+    let run = Uuid::new_v4();
+    assert!(port.start(ws, env, "manual", run).await.is_err());
+    // On: the flow stays, with no trigger, and an execution can be started on it (R1.5 PR 5b).
+    s.engine_runtime = true;
+    s.steps = vec![PipelineFlowStep {
+        id: "a".into(),
+        step_type: "dbt.build".into(),
+        timeout_s: None,
+        continue_on_failure: false,
+    }];
+    port.sync(&s).await.unwrap();
+    let f = flows(&db, ws).await;
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].3, "live");
+    assert!(triggers(&db, ws).await.is_empty());
+    let ex = port.start(ws, env, "manual", run).await.unwrap();
+    let (inputs, flow): (serde_json::Value, String) = sqlx::query_as(
+        "SELECT e.inputs, f.flow_id FROM workflow.executions e \
+           JOIN workflow.flows f ON f.id = e.flow_id WHERE e.id = $1 AND e.workspace_id = $2",
+    )
+    .bind(ex)
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(inputs["run_id"], run.to_string());
+    assert_eq!(flow, format!("pipe-{env}-manual"));
+    // Another workspace has no such flow.
+    assert!(port.start(other, env, "manual", run).await.is_err());
+    // The switch turned off again: the flow goes (no schedule) and start has nothing to run.
+    s.engine_runtime = false;
+    port.sync(&s).await.unwrap();
+    assert!(flows(&db, ws).await.is_empty());
+}

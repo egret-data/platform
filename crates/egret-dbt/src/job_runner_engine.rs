@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egret_core::Result;
-use egret_dbt_api::ports::{ExecutionEnd, StepRequest, StepResult};
+use egret_dbt_api::ports::{ExecutionEnd, PipelineFlowPort, StepRequest, StepResult};
 use egret_dbt_api::DbtRunStatus;
 use serde_json::json;
 use uuid::Uuid;
@@ -32,6 +32,59 @@ fn result(status: &str, error: Option<String>, outputs: serde_json::Value) -> Re
 }
 
 impl JobRunner {
+    /// Let runs made beforehand (manual, rerun, backfill, asset) start on the engine in the
+    /// environments that switched `engine_runtime` on. Once; later calls are ignored.
+    pub fn set_pipeline_flows(&self, flows: Arc<dyn PipelineFlowPort>) {
+        let _ = self.engine_flows.set(flows);
+    }
+
+    /// The workspace of `env` when a run of `pipeline` there goes through the engine: the
+    /// environment's switch is on and the workflow side is wired. The hidden flow is brought in
+    /// step first (cheap when it already is), so a switch flipped a minute ago does not strand
+    /// the run. `None`: the JobRunner runs it, as before.
+    pub async fn engine_route(&self, env: Uuid, pipeline: &str) -> Option<Uuid> {
+        let flows = self.engine_flows.get()?;
+        let (ws, on): (Uuid, bool) = sqlx::query_as(
+            "SELECT p.workspace_id, e.engine_runtime FROM dbt.environments e \
+               JOIN dbt.projects p ON p.id = e.project_id WHERE e.id = $1",
+        )
+        .bind(env)
+        .fetch_optional(&self.repo.db().pool)
+        .await
+        .ok()
+        .flatten()?;
+        if !on {
+            return None;
+        }
+        crate::pipeline_flows::sync_pipeline(
+            &Some(flows.clone()),
+            &self.repo.db(),
+            ws,
+            env,
+            pipeline,
+        )
+        .await;
+        Some(ws)
+    }
+
+    /// Start the execution that drives `run` (made by `create_on(true, ..)`). A start that fails
+    /// ends the run with the reason: nobody else would pick a `queued` engine run up.
+    pub async fn engine_launch(&self, ws: Uuid, env: Uuid, pipeline: &str, run: Uuid) {
+        let Some(flows) = self.engine_flows.get() else {
+            return;
+        };
+        if let Err(e) = flows.start(ws, env, pipeline, run).await {
+            tracing::warn!(%run, error = %e, "dbt pipeline: the engine execution did not start");
+            // Boxed: ending a run can publish assets, which can start runs (this function).
+            let _ = Box::pin(self.engine_finish(
+                run,
+                ExecutionEnd::Failed,
+                Some("the run could not be started on the Workflows engine"),
+            ))
+            .await;
+        }
+    }
+
     /// Run one step of an engine-driven run and follow it until it ends. The first step makes the
     /// pod; the next ones reuse it. A retry (`attempt` > 1) runs the step again in the same pod.
     pub async fn engine_step(&self, req: &StepRequest) -> Result<StepResult> {
@@ -51,6 +104,15 @@ impl JobRunner {
         let Some((idx, command, step_type, params)) =
             self.repo.step_by_id(req.run, &req.step).await?
         else {
+            // A rerun from the failed step keeps only the steps that did not succeed: the flow
+            // still lists the others, and they have nothing to do.
+            if self.repo.is_rerun(req.run).await? {
+                return result(
+                    "success",
+                    None,
+                    json!({"skipped": "not part of this rerun"}),
+                );
+            }
             return result(
                 "error",
                 Some(format!("step {} is not in the run", req.step)),
@@ -379,6 +441,33 @@ impl JobRunner {
             .await?;
             self.system_audit(None, "dbt.run.swept", *run, json!({"state": state}));
         }
-        Ok(orphans.len())
+        let unstarted = self
+            .repo
+            .engine_runs_unstarted(Duration::from_secs(300), self.only_workspace)
+            .await?;
+        let mut swept = 0;
+        for run in &unstarted {
+            let Some(plan) = self.repo.plan(*run).await? else {
+                continue;
+            };
+            let why = "the run was never started on the Workflows engine";
+            // Guarded in the statement itself: a run bound since the list was read stays `running`.
+            if !self
+                .repo
+                .finish_unstarted(*run, DbtRunStatus::Error, Some(why))
+                .await?
+            {
+                continue;
+            }
+            swept += 1;
+            self.run_ended(&plan, DbtRunStatus::Error, Some(why)).await;
+            self.system_audit(
+                None,
+                "dbt.run.swept",
+                *run,
+                json!({"state": "never started"}),
+            );
+        }
+        Ok(orphans.len() + swept)
     }
 }

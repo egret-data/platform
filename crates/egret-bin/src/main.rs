@@ -4425,6 +4425,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             egret_dbt::ScheduledPipelines::new(d.jobs.clone(), db.clone()),
         ));
         if let Some(flows) = &d.pipeline_flows {
+            // R1.5 PR 5b: manual, backfill and asset runs start on the engine where it is on.
+            d.jobs.set_pipeline_flows(flows.clone());
             egret_dbt::pipeline_flows::spawn_reconciler(
                 db.clone(),
                 flows.clone(),

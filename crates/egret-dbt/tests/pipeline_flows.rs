@@ -79,6 +79,8 @@ const SLOWRUN: &str =
     "name: slowrun\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: slow\n";
 /// `a` fails but the pipeline goes on (`on_failure: continue`); `b` is what fails the run.
 const TOLERANT: &str = "name: tolerant\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: bust\n";
+/// `a` succeeds and `b` fails (`bust`): a rerun from the failed step keeps only `b`.
+const PARTIAL: &str = "name: partial\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: bust\n";
 const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \"0 2 * * *\"\n    timezone: UTC\n  - kind: schedule\n    cron: \"0 14 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
@@ -100,6 +102,127 @@ struct Rec {
     synced: Mutex<Vec<PipelineFlowSpec>>,
     removed: Mutex<Vec<(Uuid, String)>>,
     stale: Mutex<Vec<(Uuid, Uuid, String)>>,
+    /// R1.5 PR 5b: every `start` (environment, pipeline, run) the engine was asked for.
+    started: Mutex<Vec<(Uuid, String, Uuid)>>,
+    /// With a `Sim` set, `start` plays the workflow engine: StartRun, RunStep per step, FinishRun.
+    sim: Mutex<Option<Sim>>,
+    fail_start: std::sync::atomic::AtomicBool,
+}
+
+/// What stands in for the workflow engine in these tests.
+#[derive(Clone)]
+struct Sim {
+    port: Arc<egret_dbt::ScheduledPipelines>,
+    db: egret_metastore::Db,
+    ws: Uuid,
+    flows: Arc<tokio::sync::Mutex<()>>,
+    rec: std::sync::Weak<Rec>,
+}
+
+impl Sim {
+    /// The execution the engine would have made: the hidden flow's row (once) and a new execution.
+    async fn execution(&self, env: Uuid, name: &str) -> Uuid {
+        let _g = self.flows.lock().await;
+        let key = format!("pipe-{env}-{name}");
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM workflow.flows WHERE workspace_id=$1 AND namespace='egret.dbt.pipeline' \
+             AND flow_id=$2",
+        )
+        .bind(self.ws)
+        .bind(&key)
+        .fetch_optional(&self.db.pool)
+        .await
+        .unwrap();
+        let flow = match found {
+            Some(f) => f,
+            None => sqlx::query_scalar(
+                "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by) \
+                 VALUES ($1, 'egret.dbt.pipeline', $2, 'x', '{}', 'release') RETURNING id",
+            )
+            .bind(self.ws)
+            .bind(&key)
+            .fetch_one(&self.db.pool)
+            .await
+            .unwrap(),
+        };
+        sqlx::query_scalar(
+            "INSERT INTO workflow.executions (workspace_id, flow_id, namespace, flow_key, source, state, history) \
+             VALUES ($1, $2, 'egret.dbt.pipeline', $3, 'x', 'RUNNING', '[]') RETURNING id",
+        )
+        .bind(self.ws)
+        .bind(flow)
+        .bind(&key)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn ended(&self, ex: Uuid, state: &str) {
+        sqlx::query("UPDATE workflow.executions SET state=$2, ended_at=now() WHERE id=$1")
+            .bind(ex)
+            .bind(state)
+            .execute(&self.db.pool)
+            .await
+            .unwrap();
+    }
+
+    /// StartRun (binding `run`), a RunStep per step of the synced flow, FinishRun.
+    async fn drive(self, env: Uuid, name: String, run: Uuid, ex: Uuid) {
+        use egret_dbt_api::ports::DbtEngineRunPort as _;
+        let started = self
+            .port
+            .start_run(self.ws, env, &name, ex, Some(run))
+            .await
+            .unwrap();
+        let egret_dbt_api::ports::RunStart::Started(run) = started else {
+            self.ended(ex, "SUCCESS").await;
+            return;
+        };
+        let steps = self
+            .rec
+            .upgrade()
+            .and_then(|r| r.last(env, &name))
+            .map(|s| s.steps)
+            .unwrap_or_default();
+        let (mut failed, mut cancelled) = (false, false);
+        for step in steps {
+            let res = self
+                .port
+                .run_step(&StepRequest {
+                    workspace: self.ws,
+                    environment: env,
+                    pipeline: name.clone(),
+                    run,
+                    step: step.id.clone(),
+                    execution: ex,
+                    attempt: 1,
+                    vars: Default::default(),
+                })
+                .await
+                .unwrap();
+            match res.status.as_str() {
+                "success" => {}
+                "cancelled" => {
+                    cancelled = true;
+                    break;
+                }
+                _ if step.continue_on_failure => {}
+                _ => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        let (end, state) = if cancelled {
+            (ExecutionEnd::Killed, "KILLED")
+        } else if failed {
+            (ExecutionEnd::Failed, "FAILED")
+        } else {
+            (ExecutionEnd::Success, "SUCCESS")
+        };
+        self.ended(ex, state).await;
+        self.port.finish_run(self.ws, run, end, None).await.unwrap();
+    }
 }
 
 #[async_trait::async_trait]
@@ -114,6 +237,20 @@ impl PipelineFlowPort for Rec {
     }
     async fn existing(&self) -> egret_core::Result<Vec<(Uuid, Uuid, String)>> {
         Ok(self.stale.lock().unwrap().clone())
+    }
+    async fn start(&self, _ws: Uuid, env: Uuid, p: &str, run: Uuid) -> egret_core::Result<Uuid> {
+        self.started.lock().unwrap().push((env, p.to_string(), run));
+        if self.fail_start.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(egret_core::Error::Conflict("the engine is down".into()));
+        }
+        let Some(sim) = self.sim.lock().unwrap().clone() else {
+            return Err(egret_core::Error::NotFound(
+                "no engine in this fixture".into(),
+            ));
+        };
+        let ex = sim.execution(env, p).await;
+        tokio::spawn(sim.drive(env, p.to_string(), run, ex));
+        Ok(ex)
     }
 }
 
@@ -193,6 +330,7 @@ async fn world() -> (W, Arc<Rec>) {
             ("slowrun.yml", SLOWRUN),
             ("tolerant.yml", TOLERANT),
             ("manual.yml", MANUAL),
+            ("partial.yml", PARTIAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
             ("rawbad.yml", RAWBAD),
@@ -287,17 +425,29 @@ async fn execution_of(
     namespace: &str,
     managed_by: Option<&str>,
 ) -> Uuid {
-    let flow: Uuid = sqlx::query_scalar(
-        "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by) \
-         VALUES ($1, $2, $3, 'x', '{}', $4) RETURNING id",
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM workflow.flows WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3",
     )
     .bind(w.fx.ws.0)
     .bind(namespace)
     .bind(format!("pipe-{env}-{name}"))
-    .bind(managed_by)
-    .fetch_one(&w.fx.db.pool)
+    .fetch_optional(&w.fx.db.pool)
     .await
     .unwrap();
+    let flow: Uuid = match existing {
+        Some(f) => f,
+        None => sqlx::query_scalar(
+            "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by) \
+             VALUES ($1, $2, $3, 'x', '{}', $4) RETURNING id",
+        )
+        .bind(w.fx.ws.0)
+        .bind(namespace)
+        .bind(format!("pipe-{env}-{name}"))
+        .bind(managed_by)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap(),
+    };
     sqlx::query_scalar(
         "INSERT INTO workflow.executions (workspace_id, flow_id, namespace, flow_key, source, state, history) \
          VALUES ($1, $2, $3, $4, 'x', 'CREATED', '[]') RETURNING id",
@@ -3069,4 +3219,542 @@ async fn a_step_of_another_execution_is_refused() {
         .await
         .is_err());
     assert!(w.exec.commands.lock().unwrap().is_empty());
+}
+
+// ── R1.5 PR 5b: manual, rerun, backfill and asset runs on the engine ────────────────────────
+
+/// A world whose runner starts engine runs on `rec`, which plays the workflow engine.
+async fn engine_world() -> (W, Arc<Rec>) {
+    let (w, rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    *rec.sim.lock().unwrap() = Some(Sim {
+        port,
+        db: w.fx.db.clone(),
+        ws: w.fx.ws.0,
+        flows: Default::default(),
+        rec: Arc::downgrade(&rec),
+    });
+    w.fx.state.jobs.set_pipeline_flows(rec.clone());
+    (w, rec)
+}
+
+async fn switch(w: &W, env: Uuid, on: bool) {
+    sqlx::query("UPDATE dbt.environments SET engine_runtime = $2 WHERE id = $1")
+        .bind(env)
+        .bind(on)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+/// `(executor, workflow_execution_id)` of a run.
+async fn driver(w: &W, run: Uuid) -> (String, Option<Uuid>) {
+    sqlx::query_as("SELECT executor, workflow_execution_id FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+fn started_of(rec: &Rec) -> Vec<Uuid> {
+    rec.started.lock().unwrap().iter().map(|s| s.2).collect()
+}
+
+#[tokio::test]
+async fn a_manual_run_goes_through_the_engine_only_when_the_switch_is_on() {
+    let (w, rec) = engine_world().await;
+    // Off: the JobRunner runs it, the engine is never asked.
+    let off = run_now(&w, w.staging, "manual", "").await;
+    assert_eq!(finished(&w, off).await, "success");
+    assert_eq!(driver(&w, off).await, ("jobrunner".into(), None));
+    assert!(started_of(&rec).is_empty());
+    // On: the run is an engine run, bound to the execution that was started for it.
+    switch(&w, w.staging, true).await;
+    let on = run_now(&w, w.staging, "manual", "").await;
+    assert_eq!(finished(&w, on).await, "success");
+    let (executor, ex) = driver(&w, on).await;
+    assert_eq!(executor, "engine");
+    assert!(ex.is_some());
+    assert_eq!(started_of(&rec), vec![on]);
+    assert_eq!(step_row(&w, on, "a").await.0, "success");
+    // Only the environment that switched.
+    let other = run_now(&w, w.production, "manual", "").await;
+    assert_eq!(finished(&w, other).await, "success");
+    assert_eq!(driver(&w, other).await.0, "jobrunner");
+    assert_eq!(started_of(&rec), vec![on]);
+}
+
+#[tokio::test]
+async fn a_queued_engine_run_is_not_claimed_by_the_job_runner() {
+    let (w, rec) = engine_world().await;
+    // The engine is down: nothing binds the run, and the JobRunner must not take it.
+    rec.fail_start
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *rec.sim.lock().unwrap() = None;
+    switch(&w, w.staging, true).await;
+    let run = run_now(&w, w.staging, "manual", "").await;
+    // A failed start ends the run with the reason, instead of leaving it queued for ever.
+    assert_eq!(status(&w, run).await, "error");
+    let why: Option<String> = sqlx::query_scalar("SELECT error FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(why.unwrap().contains("Workflows engine"));
+    // A run that is created and never started (a crash in between) stays queued under the
+    // runner, and the sweep ends it after its grace.
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let stranded = engine_queued(&w, &repo).await;
+    w.fx.state.jobs.tick().await.unwrap();
+    w.fx.state.jobs.reap().await.unwrap();
+    assert_eq!(status(&w, stranded).await, "queued");
+    sqlx::query("UPDATE dbt.job_runs SET queued_at = now() - interval '10 minutes' WHERE id = $1")
+        .bind(stranded)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let _ = w.fx.drain_audit().await;
+    w.fx.state.jobs.reap().await.unwrap();
+    assert_eq!(status(&w, stranded).await, "error");
+    // The sweep ends the run for good, so it audits the finish like any other end (and tells the
+    // job's targets), then notes that it swept it.
+    let seen: Vec<(String, Option<String>, Option<Uuid>, String)> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|ev| match ev {
+                egret_audit::AuditEvent::Mutation {
+                    action,
+                    resource_type,
+                    resource_id,
+                    workspace_id,
+                    detail,
+                    ..
+                } if resource_type == "dbt_run" => {
+                    Some((action, resource_id, workspace_id, detail.to_string()))
+                }
+                _ => None,
+            })
+            .collect();
+    let id = Some(stranded.to_string());
+    let finish = seen
+        .iter()
+        .find(|(a, r, ..)| a == "dbt.run.finish" && *r == id)
+        .unwrap_or_else(|| panic!("no dbt.run.finish for the swept run: {seen:?}"));
+    assert!(finish.2.is_some(), "the finish row names its workspace");
+    assert!(finish.3.contains("never started"), "{}", finish.3);
+    assert!(
+        seen.iter()
+            .any(|(a, r, ..)| a == "dbt.run.swept" && *r == id),
+        "{seen:?}"
+    );
+}
+
+async fn engine_queued(w: &W, repo: &egret_dbt::pipeline_run::PipelineRunRepo) -> Uuid {
+    let spec = egret_dbt::pipeline_spec::parse_yaml(MANUAL)
+        .ok()
+        .unwrap()
+        .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &Default::default(),
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .ok()
+    .unwrap();
+    repo.create_on(
+        true,
+        w.project,
+        w.staging,
+        "manual",
+        spec.on_overlap,
+        &plan,
+        egret_dbt::pipeline_run::RunBy::Schedule,
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .ok()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn start_run_binds_only_a_queued_engine_run_of_this_pipeline_once() {
+    use egret_dbt_api::ports::DbtEngineRunPort as _;
+    let (w, _rec) = engine_world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    // A run of the old kind (made first: `manual` skips overlaps).
+    let manual = run_now(&w, w.staging, "manual", "").await;
+    assert_eq!(finished(&w, manual).await, "success");
+    let run = engine_queued(&w, &repo).await;
+    let ex = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    // Another pipeline's, or another environment's, flow does not bind it.
+    let wrong = execution_of(
+        &w,
+        w.staging,
+        "nightly",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert!(port
+        .start_run(w.fx.ws.0, w.staging, "nightly", wrong, Some(run))
+        .await
+        .is_err());
+    assert_eq!(status(&w, run).await, "queued");
+    // Another workspace cannot reach it.
+    assert!(port
+        .start_run(Uuid::new_v4(), w.staging, "manual", ex, Some(run))
+        .await
+        .is_err());
+    assert_eq!(status(&w, run).await, "queued");
+    let got = port
+        .start_run(w.fx.ws.0, w.staging, "manual", ex, Some(run))
+        .await
+        .unwrap();
+    assert_eq!(got, RunStart::Started(run));
+    assert_eq!(status(&w, run).await, "running");
+    assert_eq!(driver(&w, run).await, ("engine".into(), Some(ex)));
+    // An engine retry of StartRun is the same answer; another execution is refused.
+    let again = port
+        .start_run(w.fx.ws.0, w.staging, "manual", ex, Some(run))
+        .await
+        .unwrap();
+    assert_eq!(again, RunStart::Started(run));
+    let other = execution_of(
+        &w,
+        w.production,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert!(port
+        .start_run(w.fx.ws.0, w.production, "manual", other, Some(run))
+        .await
+        .is_err());
+    // A run of the old kind cannot be bound.
+    let third = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert!(port
+        .start_run(w.fx.ws.0, w.staging, "manual", third, Some(manual))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_run_cancelled_before_it_was_bound_starts_nothing() {
+    use egret_dbt_api::ports::DbtEngineRunPort as _;
+    let (w, _rec) = engine_world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let run = engine_queued(&w, &repo).await;
+    w.fx.state.jobs.cancel(run).await.unwrap();
+    let ex = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    let got = port
+        .start_run(w.fx.ws.0, w.staging, "manual", ex, Some(run))
+        .await
+        .unwrap();
+    assert!(
+        matches!(got, RunStart::Skipped { run: None, .. }),
+        "{got:?}"
+    );
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_rerun_from_the_failed_step_goes_through_the_engine_and_skips_the_steps_it_dropped() {
+    let (w, rec) = engine_world().await;
+    for on in [false, true] {
+        switch(&w, w.staging, on).await;
+        let first = run_now(&w, w.staging, "partial", "").await;
+        assert_eq!(finished(&w, first).await, "error");
+        let (s, r) = api(
+            &w,
+            &w.admin,
+            "POST",
+            &format!("/runs/{first}/rerun"),
+            json!({"from": "failed"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+        let again: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(finished(&w, again).await, "error");
+        assert_eq!(
+            driver(&w, again).await.0,
+            if on { "engine" } else { "jobrunner" }
+        );
+        assert_eq!(started_of(&rec).contains(&again), on);
+        let steps: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM dbt.job_run_steps WHERE run_id = $1")
+                .bind(again)
+                .fetch_one(&w.fx.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(steps, 1, "only the failed step is repeated");
+        assert_eq!(step_row(&w, again, "b").await.0, "error");
+        // Wait for any pipeline-level cleanup before the next round.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_backfill_runs_its_days_through_the_engine_only_when_the_switch_is_on() {
+    for on in [false, true] {
+        let w = built_world_with_engine(on).await;
+        let (s, b) = create(
+            &w.0,
+            &w.0.admin,
+            w.0.staging,
+            json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        let id = b["id"].as_str().unwrap().to_string();
+        let done = settled(&w.0, &id).await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let runs = runs_of(&backfill(&w.0, &w.0.admin, &id).await);
+        assert_eq!(runs.len(), 1);
+        let (executor, ex) = driver(&w.0, runs[0]).await;
+        assert_eq!(executor, if on { "engine" } else { "jobrunner" });
+        assert_eq!(ex.is_some(), on);
+        assert!(started_of(&w.1).contains(&runs[0]) == on);
+        // The backfill still owns the run.
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT backfill_id FROM dbt.job_runs WHERE id = $1")
+                .bind(runs[0])
+                .fetch_one(&w.0.fx.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(owner.map(|o| o.to_string()), Some(id));
+    }
+}
+
+/// The two days `waiter` waits for are built before the switch is set (so the setup itself runs
+/// on the JobRunner whatever `on` is).
+async fn built_world_with_engine(on: bool) -> (W, Arc<Rec>) {
+    let (w, rec) = engine_world().await;
+    for d in ["2026-03-01", "2026-03-02"] {
+        let raw = run_now(&w, w.staging, "raw", d).await;
+        assert_eq!(finished(&w, raw).await, "success");
+    }
+    let built = run_now(&w, w.staging, "waiter", "2026-03-01").await;
+    assert_eq!(finished(&w, built).await, "success");
+    switch(&w, w.staging, on).await;
+    rec.started.lock().unwrap().clear();
+    (w, rec)
+}
+
+#[tokio::test]
+async fn an_asset_trigger_starts_its_run_on_the_engine_only_when_the_switch_is_on() {
+    for on in [false, true] {
+        let (w, rec) = engine_world().await;
+        switch(&w, w.staging, on).await;
+        let raw = run_now(&w, w.staging, "raw", "2026-03-05").await;
+        assert_eq!(finished(&w, raw).await, "success");
+        // `mart` listens to raw.orders: its run for the same day follows.
+        let mut mart = Vec::new();
+        for _ in 0..100 {
+            mart = asset_runs(&w, w.staging, "mart").await;
+            if !mart.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(mart.len(), 1, "{mart:?}");
+        let run = mart[0].0;
+        assert_eq!(finished(&w, run).await, "success");
+        assert_eq!(mart[0].1, "asset");
+        let (executor, _) = driver(&w, run).await;
+        assert_eq!(executor, if on { "engine" } else { "jobrunner" });
+        assert_eq!(started_of(&rec).contains(&run), on);
+        assert_eq!(started_of(&rec).contains(&raw), on);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_run_the_engine_drives_stops_its_step_and_ends_it_cancelled() {
+    let (w, rec) = engine_world().await;
+    switch(&w, w.staging, true).await;
+    // `slowrun`: one step that waits until it is stopped.
+    let run = run_now(&w, w.staging, "slowrun", "").await;
+    ran(&w, "slow").await;
+    assert_eq!(status(&w, run).await, "running");
+    assert_eq!(driver(&w, run).await.0, "engine");
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, run).await, "cancelled");
+    // The execution ends killed (the engine reports it) and the run stays cancelled.
+    let ex = driver(&w, run).await.1.unwrap();
+    for _ in 0..100 {
+        let st: String = sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+            .bind(ex)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+        if st == "KILLED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status(&w, run).await, "cancelled");
+    assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
+    assert_eq!(started_of(&rec), vec![run]);
+    // A late FinishRun (the engine ended the execution after the cancel) changes nothing.
+    w.fx.state
+        .jobs
+        .sweep_engine_runs(Duration::from_secs(0))
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn the_sweep_loses_to_a_bind_that_lands_after_it_read_the_list() {
+    use egret_dbt_api::ports::DbtEngineRunPort as _;
+    let (w, _rec) = engine_world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let run = engine_queued(&w, &repo).await;
+    sqlx::query("UPDATE dbt.job_runs SET queued_at = now() - interval '10 minutes' WHERE id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    // The sweep read the list while the run was still unbound ...
+    let listed =
+        w.fx.state
+            .jobs
+            .repo
+            .engine_runs_unstarted(Duration::from_secs(300), None)
+            .await
+            .unwrap();
+    assert_eq!(listed, vec![run]);
+    // ... StartRun bound it a moment before the sweep ends it ...
+    let ex = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert_eq!(
+        port.start_run(w.fx.ws.0, w.staging, "manual", ex, Some(run))
+            .await
+            .unwrap(),
+        RunStart::Started(run)
+    );
+    // ... so the guarded end does nothing, and a whole sweep leaves the run running.
+    assert!(!w
+        .fx
+        .state
+        .jobs
+        .repo
+        .finish_unstarted(run, egret_dbt_api::DbtRunStatus::Error, Some("late"))
+        .await
+        .unwrap());
+    w.fx.state.jobs.reap().await.unwrap();
+    assert_eq!(status(&w, run).await, "running");
+    assert_eq!(driver(&w, run).await.1, Some(ex));
+}
+
+#[tokio::test]
+async fn bind_refuses_a_queued_run_that_already_has_an_execution() {
+    use egret_dbt_api::ports::DbtEngineRunPort as _;
+    let (w, _rec) = engine_world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let run = engine_queued(&w, &repo).await;
+    let first = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    // Another execution already owns it, whatever the status says.
+    sqlx::query("UPDATE dbt.job_runs SET workflow_execution_id = $2 WHERE id = $1")
+        .bind(run)
+        .bind(first)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let second = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert!(port
+        .start_run(w.fx.ws.0, w.staging, "manual", second, Some(run))
+        .await
+        .is_err());
+    assert_eq!(status(&w, run).await, "queued");
+    assert_eq!(driver(&w, run).await.1, Some(first));
+}
+
+#[tokio::test]
+async fn a_step_missing_from_a_run_that_is_not_a_rerun_is_an_error() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let got =
+        w.fx.state
+            .jobs
+            .engine_step(&step_req(&w, w.staging, run, ex, "nope", 1))
+            .await
+            .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert!(got.error.unwrap().contains("not in the run"));
+    // A rerun, which keeps only some steps, answers success for the ones it dropped.
+    let other = {
+        let (r2, e2) = engine_run(&w, w.production, "nightly").await;
+        sqlx::query("UPDATE dbt.job_runs SET retry_of = $2 WHERE id = $1")
+            .bind(r2)
+            .bind(run)
+            .execute(&w.fx.db.pool)
+            .await
+            .unwrap();
+        (r2, e2)
+    };
+    let mut req = step_req(&w, w.production, other.0, other.1, "nope", 1);
+    req.environment = w.production;
+    let got = w.fx.state.jobs.engine_step(&req).await.unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
 }

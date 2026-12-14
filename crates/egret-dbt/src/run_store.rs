@@ -10,6 +10,17 @@ use egret_metastore::Db;
 use sqlx::FromRow;
 use uuid::Uuid;
 
+/// How [`RunRepo::engine_bind`] came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// The run is `running`, driven by this execution.
+    Yes,
+    /// The run ended before it was bound (a cancel): nothing to run.
+    Ended,
+    /// No such run here, or another execution drives it.
+    No,
+}
+
 #[derive(Clone)]
 pub struct RunRepo {
     db: Db,
@@ -921,6 +932,42 @@ impl RunRepo {
         Ok(n == 1)
     }
 
+    /// End an engine run that was never bound: `queued` with no execution. One statement, so a
+    /// `StartRun` that binds it a moment earlier wins and the run stays `running`. `true` when
+    /// this call ended it.
+    pub async fn finish_unstarted(
+        &self,
+        run: Uuid,
+        status: DbtRunStatus,
+        error: Option<&str>,
+    ) -> Result<bool> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let n = sqlx::query(
+            "UPDATE dbt.job_runs SET status=$2, error=$3, finished_at=now() \
+             WHERE id=$1 AND executor='engine' AND status='queued' \
+               AND workflow_execution_id IS NULL",
+        )
+        .bind(run)
+        .bind(status_str(status))
+        .bind(error)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        if n == 1 {
+            sqlx::query(
+                "UPDATE dbt.job_run_steps SET status = 'cancelled', finished_at=now() \
+                 WHERE run_id=$1 AND status IN ('queued','running')",
+            )
+            .bind(run)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(n == 1)
+    }
+
     pub async fn request_cancel(&self, run: Uuid) -> Result<()> {
         sqlx::query("UPDATE dbt.job_runs SET cancel_requested = true WHERE id = $1")
             .bind(run)
@@ -956,6 +1003,58 @@ impl RunRepo {
     // A run with `executor = 'engine'` is driven by a workflow execution (StartRun, RunStep,
     // FinishRun): the JobRunner never claims, heartbeats or reaps it (see `queued`, `claim`,
     // `reap_stale`), so the rows below are the only way it moves.
+
+    /// R1.5 PR 5b: bind a run dbt made for the engine (`executor = 'engine'`, still `queued`
+    /// with no execution) to the execution that starts it: it is `running` from now on.
+    /// Idempotent for the same execution (an engine retry of `StartRun`).
+    pub async fn engine_bind(
+        &self,
+        ws: Uuid,
+        env: Uuid,
+        pipeline: &str,
+        run: Uuid,
+        execution: Uuid,
+    ) -> Result<Bound> {
+        let moved = sqlx::query(
+            "UPDATE dbt.job_runs r SET status = 'running', started_at = now(), \
+                    claimed_by = 'engine', workflow_execution_id = $5 \
+              FROM dbt.projects p \
+              WHERE r.id = $1 AND p.id = r.project_id AND p.workspace_id = $2 \
+                AND r.environment_id = $3 AND r.pipeline_name = $4 \
+                AND r.executor = 'engine' AND r.status = 'queued' \
+                AND r.workflow_execution_id IS NULL",
+        )
+        .bind(run)
+        .bind(ws)
+        .bind(env)
+        .bind(pipeline)
+        .bind(execution)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        if moved > 0 {
+            return Ok(Bound::Yes);
+        }
+        let row: Option<(Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT r.workflow_execution_id, r.status::text FROM dbt.job_runs r \
+               JOIN dbt.projects p ON p.id = r.project_id \
+              WHERE r.id = $1 AND p.workspace_id = $2 AND r.environment_id = $3 \
+                AND r.pipeline_name = $4 AND r.executor = 'engine'",
+        )
+        .bind(run)
+        .bind(ws)
+        .bind(env)
+        .bind(pipeline)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(match row {
+            Some((Some(x), _)) if x == execution => Bound::Yes,
+            Some((None, status)) if status != "queued" && status != "running" => Bound::Ended,
+            _ => Bound::No,
+        })
+    }
 
     /// The step of a run named by the pipeline's step id: `(idx, command, step_type, params)`.
     pub async fn step_by_id(
@@ -1037,6 +1136,27 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// Engine runs made for an execution that never started (dbt crashed between the two):
+    /// still `queued` with no execution after `grace`.
+    pub async fn engine_runs_unstarted(
+        &self,
+        grace: std::time::Duration,
+        ws: Option<Uuid>,
+    ) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT r.id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+              WHERE r.executor = 'engine' AND r.status = 'queued' \
+                AND r.workflow_execution_id IS NULL \
+                AND r.queued_at < now() - make_interval(secs => $1) \
+                AND ($2::uuid IS NULL OR p.workspace_id = $2)",
+        )
+        .bind(grace.as_secs_f64())
+        .bind(ws)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// The first step of `run` that ended in error or timed out (one marked `on_failure: continue`
     /// is skipped: the run went on past it): `(status, one-line failure)`.
     pub async fn first_failed_step(&self, run: Uuid) -> Result<Option<(String, Option<String>)>> {
@@ -1049,6 +1169,16 @@ impl RunRepo {
         .fetch_optional(&self.db.pool)
         .await
         .map_err(internal)
+    }
+
+    /// Whether `run` reruns another one (a rerun from the failed step keeps only some steps).
+    pub async fn is_rerun(&self, run: Uuid) -> Result<bool> {
+        sqlx::query_scalar("SELECT retry_of IS NOT NULL FROM dbt.job_runs WHERE id = $1")
+            .bind(run)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map(|b| b.unwrap_or(false))
+            .map_err(internal)
     }
 
     /// The workflow execution that drives an engine run.
