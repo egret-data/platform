@@ -4251,6 +4251,47 @@ async fn http_steps_are_checked_for_the_host_and_for_secret_permission_at_valida
     assert!(!r.to_string().contains("secret_not_permitted"));
 }
 
+/// An engine step in a file whose project has no environment with the engine runtime on is a
+/// warning at validate (the run would be a 409); it is gone once one environment turns it on, and
+/// a dbt-only file never gets it.
+#[tokio::test]
+async fn validate_warns_when_no_environment_has_the_engine_runtime() {
+    let (w, _rec) = world().await;
+    let ask = |yaml: &'static str| {
+        let w = &w;
+        async move {
+            let (s, r) =
+                w.fx.send_json(
+                    "POST",
+                    &format!("/projects/{}/pipelines/validate", w.project),
+                    Some(&w.admin),
+                    true,
+                    &json!({"yaml": yaml}).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            r
+        }
+    };
+    let wait = "name: w\nsteps:\n  - id: a\n    type: wait.time\n    params:\n      duration_s: 60\n      timeout_s: 3600\n";
+    let warned = |r: &Value| -> Vec<String> {
+        r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["code"] == "engine_runtime_required")
+            .map(|e| e["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let r = ask(wait).await;
+    assert_eq!(r["valid"], true, "a warning does not invalidate: {r}");
+    assert_eq!(warned(&r), ["steps[0]"], "{r}");
+    let r = ask("name: d\nsteps:\n  - id: a\n    type: dbt.build\n").await;
+    assert!(warned(&r).is_empty(), "{r}");
+    switch(&w, w.production, true).await;
+    assert!(warned(&ask(wait).await).is_empty());
+}
+
 async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
     let yaml = format!(
         "name: hooks\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: {host}\n      headers:\n        X-Key: \"{header}\"\n      timeout_s: 30\n"

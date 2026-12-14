@@ -432,7 +432,7 @@ impl JobRunner {
         };
         let (status, outputs, why) = match out {
             StepOutput::Success(v) => (DbtRunStatus::Success, bounded(v), None),
-            StepOutput::Failed(w) => (DbtRunStatus::Error, json!({}), Some(w)),
+            StepOutput::Failed(w) => (DbtRunStatus::Error, json!({}), Some(bounded_why(w))),
             StepOutput::TimedOut => (DbtRunStatus::TimedOut, json!({}), None),
             StepOutput::Cancelled => (DbtRunStatus::Cancelled, json!({}), None),
         };
@@ -455,6 +455,7 @@ impl JobRunner {
         idx: i32,
         why: String,
     ) -> Result<StepResult> {
+        let why = bounded_why(why);
         let _ = self
             .repo
             .step_attempt_end(req.run, idx, DbtRunStatus::Error, None, Some(&why))
@@ -616,6 +617,21 @@ impl JobRunner {
     }
 }
 
+/// The longest reason a failed engine step keeps, in characters.
+const MAX_WHY_CHARS: usize = 1000;
+
+/// A failure reason on one line and at most `MAX_WHY_CHARS` long: an executor may hand back an
+/// engine's whole error text, and it is stored, listed and returned as is.
+fn bounded_why(why: String) -> String {
+    let one: String = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= MAX_WHY_CHARS {
+        return one;
+    }
+    let mut cut: String = one.chars().take(MAX_WHY_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
 /// `params.timeout_s` of an engine step, if it is a positive whole number of seconds.
 fn step_budget(params: &serde_json::Value) -> Option<Duration> {
     params
@@ -627,7 +643,7 @@ fn step_budget(params: &serde_json::Value) -> Option<Duration> {
 
 #[cfg(test)]
 mod budget_tests {
-    use super::step_budget;
+    use super::{bounded_why, step_budget, MAX_WHY_CHARS};
     use serde_json::json;
     use std::time::Duration;
 
@@ -640,5 +656,18 @@ mod budget_tests {
         assert_eq!(step_budget(&json!({"timeout_s": 0})), None);
         assert_eq!(step_budget(&json!({"timeout_s": "7"})), None);
         assert_eq!(step_budget(&json!({})), None);
+    }
+
+    #[test]
+    fn a_failure_reason_is_one_line_and_bounded() {
+        assert_eq!(bounded_why("a\n  b\tc".into()), "a b c");
+        let long = "é".repeat(5000);
+        let got = bounded_why(long);
+        assert_eq!(got.chars().count(), MAX_WHY_CHARS);
+        assert!(got.ends_with('…'));
+        assert_eq!(
+            bounded_why("x".repeat(MAX_WHY_CHARS)).chars().count(),
+            MAX_WHY_CHARS
+        );
     }
 }
