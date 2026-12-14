@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -33,5 +34,5 @@ export function LegacyWorkflowsRedirect() {
   const ws = useParams().workspace!;
   const rest = useParams()["*"] ?? "";
   const { search, hash } = useLocation();
-  return <Navigate to={`/explore/${ws}/settings/advanced/workflow-engine${rest ? `/${rest}` : ""}${search}${hash}`} replace />;
+  return <Navigate to={`${legacyWorkflowsBase(ws)}${rest ? `/${rest}` : ""}${search}${hash}`} replace />;
 }

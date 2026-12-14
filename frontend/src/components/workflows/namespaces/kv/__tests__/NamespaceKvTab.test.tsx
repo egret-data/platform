@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -52,7 +53,7 @@ function Where() {
   return <output data-testid="where">{`${l.pathname}${l.search}`}</output>;
 }
 
-const at = (search = "") => `/explore/${KV_WS}/settings/advanced/workflow-engine/namespaces/${NS}/kv${search}`;
+const at = (search = "") => `${legacyWorkflowsBase(KV_WS)}/namespaces/${NS}/kv${search}`;
 
 let requests: KvRequest[] = [];
 
@@ -71,7 +72,7 @@ function renderTab({ search = "", canManage = true, world = {} }: { search?: str
         <MemoryRouter initialEntries={[at(search)]}>
           <Routes>
             <Route
-              path="/explore/:workspace/settings/advanced/workflow-engine/namespaces/:namespace/:tab"
+              path={`${legacyWorkflowsBase(":workspace")}/namespaces/:namespace/:tab`}
               element={
                 <>
                   <NamespaceKvTab
@@ -681,7 +682,7 @@ describe("inherited keys", () => {
     expect(zeta).toHaveTextContent("Overridden by this namespace");
     expect(within(zeta).getByRole("link", { name: "company" })).toHaveAttribute(
       "href",
-      `/explore/${KV_WS}/settings/advanced/workflow-engine/namespaces/company/kv`,
+      `${legacyWorkflowsBase(KV_WS)}/namespaces/company/kv`,
     );
     expect(within(sheet).getByRole("row", { name: /shared/ })).not.toHaveTextContent("Overridden");
   });

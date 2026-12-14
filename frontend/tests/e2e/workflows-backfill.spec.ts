@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { execFileSync } from "node:child_process";
 import { test, expect, type Browser, type Locator, type Page } from "@playwright/test";
 import { csrf, firstWorkspace, loginLocalAdmin, postJson } from "./helpers";
@@ -366,7 +367,7 @@ test.describe("W7f backfill: §6 scenarios 1-7 and the measurement", () => {
     await setTheme(page, "light");
     ws = (await firstWorkspace(page.request)).slug;
     api = `/api/ws/${ws}/workflows`;
-    base = `/explore/${ws}/settings/advanced/workflow-engine`;
+    base = `${legacyWorkflowsBase(ws)}`;
     return csrf(context);
   }
 

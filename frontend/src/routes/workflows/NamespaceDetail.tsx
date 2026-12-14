@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { Fragment, lazy, Suspense, useState, type ComponentType } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { RotateCw } from "lucide-react";
@@ -83,7 +84,7 @@ export default function NamespaceDetail() {
 
 function NamespaceFrame({ ws, namespace, tab }: { ws: string; namespace: string; tab: NamespaceTab }) {
   const navigate = useNavigate();
-  const listHref = `/explore/${ws}/settings/advanced/workflow-engine/namespaces`;
+  const listHref = `${legacyWorkflowsBase(ws)}/namespaces`;
   const query = useWorkflowGetNamespace(ws, namespace, { query: { queryKey: workflowsKeys.namespace(ws, namespace) } });
   const detail = query.data?.status === 200 ? query.data.data : undefined;
   // The kept tabs shown so far (adjusted during render, React's documented

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -38,9 +39,9 @@ function renderNew() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/new`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/new`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/*" element={<WorkflowsRoutes />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/*`} element={<WorkflowsRoutes />} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -74,7 +75,7 @@ describe("FlowNew", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/edit`));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/edit`));
     expect(screen.getByTestId("path")).toHaveAttribute("data-nav", "REPLACE");
     expect(server.callsTo("POST", `${BASE}/flows`)[0].body).toEqual({ source: flowSource("mine") });
     expect(await screen.findByRole("heading", { level: 1, name: "hello" })).toBeInTheDocument();
@@ -99,7 +100,7 @@ describe("FlowNew", () => {
 
     expect(await screen.findByText("conflict: a flow already exists at company.team/hello in this workspace")).toBeInTheDocument();
     expect(screen.getByText("The flow was not created")).toBeInTheDocument();
-    expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/flows/new`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/flows/new`);
     expect(screen.getByRole("textbox", { name: "Flow source" })).toHaveValue(flowSource("taken"));
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
   });

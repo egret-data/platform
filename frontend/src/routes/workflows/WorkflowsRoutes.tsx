@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { lazy, Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -58,7 +59,7 @@ function FlowPage({ children }: { children: ReactNode }) {
  */
 export default function WorkflowsRoutes() {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = `${legacyWorkflowsBase(ws)}`;
   return (
     <Routes>
       <Route index element={<Navigate to={`${base}/flows`} replace />} />

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { ApiError } from "@/api/client";
 import { useWorkflowGetFlow, useWorkflowListFlowTriggers } from "@/api/generated/workflow/workflow";
 import { TriggerDetailsDrawer } from "@/components/workflows/triggers/TriggerDetailsDrawer";
@@ -53,7 +54,7 @@ export default function GlobalTriggerDrawer({
       ctx={{ flowDisabled: page?.flow_disabled ?? false, flowDeleted: page?.flow_deleted ?? false }}
       webhooksEnabled={page?.webhooks_enabled ?? true}
       block={source === undefined ? null : triggerBlock(source, triggerId)}
-      base={`/explore/${ws}/settings/advanced/workflow-engine`}
+      base={`${legacyWorkflowsBase(ws)}`}
       flowName={flowName}
       pending={pending && !triggers.isError}
       failure={triggers.isError && !page ? `${DETAILS_UNREADABLE}${readError(triggers.error)}` : null}

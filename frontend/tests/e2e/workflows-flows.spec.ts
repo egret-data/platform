@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { firstWorkspace, loginLocalAdmin } from "./helpers";
 
@@ -139,7 +140,7 @@ test.describe("W7a flows: author, run, version, panels", () => {
     const ws = (await firstWorkspace(page.request)).slug;
 
     // ── 1. Create a flow ────────────────────────────────────────────────
-    await page.goto(`/explore/${ws}/settings/advanced/workflow-engine/flows/new`);
+    await page.goto(`${legacyWorkflowsBase(ws)}/flows/new`);
     await expect(page.getByRole("heading", { name: "New flow" })).toBeVisible();
     await expect(codeEditor(page)).toBeVisible({ timeout: 30_000 });
     // The template validates clean first: the schema and the worker are up.

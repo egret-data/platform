@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -47,7 +48,7 @@ function setup(path: string, permissions: string[] = ADMIN, tweak?: (s: FakeDbtS
             <Route path="/explore/:workspace/dbt/*" element={<DbtRoutes />} />
             <Route path="/explore/:workspace/settings/pools" element={<PoolsPage />} />
             <Route path="/explore/:workspace/workflows/*" element={<LegacyWorkflowsRedirect />} />
-            <Route path="/explore/:workspace/settings/advanced/workflow-engine/*" element={<p>engine</p>} />
+            <Route path={`${legacyWorkflowsBase(":workspace")}/*`} element={<p>engine</p>} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
@@ -275,6 +276,6 @@ describe("Old Workflows links", () => {
   it("land on the same page under Advanced → Workflow engine, keeping the query", async () => {
     setup(`/explore/${WS}/workflows/executions/abc?tab=logs`);
     await screen.findByText("engine", {}, LONG);
-    expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions/abc?tab=logs`);
+    expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/executions/abc?tab=logs`);
   });
 });

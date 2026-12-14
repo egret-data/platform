@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -72,10 +73,10 @@ function renderAt(search = "") {
   return render(
     <QueryClientProvider client={qc}>
     <TooltipProvider>
-      <MemoryRouter initialEntries={[`/explore/eng/settings/advanced/workflow-engine/flows${search}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase("eng")}/flows${search}`]}>
         <Routes>
           <Route
-            path="/explore/:workspace/settings/advanced/workflow-engine/flows"
+            path={`${legacyWorkflowsBase(":workspace")}/flows`}
             element={
               <>
                 <FlowsList />
@@ -148,7 +149,7 @@ describe("FlowsList — the three states", () => {
     const empty = screen.getByText("No flows yet").parentElement as HTMLElement;
     expect(within(empty).getByRole("link", { name: "New flow" })).toHaveAttribute(
       "href",
-      "/explore/eng/settings/advanced/workflow-engine/flows/new",
+      `${legacyWorkflowsBase("eng")}/flows/new`,
     );
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
@@ -169,7 +170,7 @@ describe("FlowsList — the three states", () => {
     mockFlows(FLOWS);
     renderAt();
     expect(screen.getByRole("heading", { level: 1, name: "Flows" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "New flow" })).toHaveAttribute("href", "/explore/eng/settings/advanced/workflow-engine/flows/new");
+    expect(screen.getByRole("link", { name: "New flow" })).toHaveAttribute("href", `${legacyWorkflowsBase("eng")}/flows/new`);
   });
 });
 
@@ -186,7 +187,7 @@ describe("FlowsList — the namespace tree", () => {
     renderAt();
     expect(screen.getByRole("link", { name: "etl" })).toHaveAttribute(
       "href",
-      "/explore/eng/settings/advanced/workflow-engine/flows/id-company.team-etl/edit",
+      `${legacyWorkflowsBase("eng")}/flows/id-company.team-etl/edit`,
     );
   });
 

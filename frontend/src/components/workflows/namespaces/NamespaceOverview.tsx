@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { History, RotateCw } from "lucide-react";
@@ -73,7 +74,7 @@ function Section({ id, title, action, children }: { id: string; title: string; a
  * one of them is not finished, as the list is.
  */
 function RecentExecutions({ ws, namespace }: { ws: string; namespace: string }) {
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = `${legacyWorkflowsBase(ws)}`;
   const query = useWorkflowListExecutions(
     ws,
     { namespace_prefix: namespace, root_only: true, limit: RECENT_EXECUTIONS, offset: 0 },

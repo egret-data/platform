@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -248,9 +249,9 @@ function renderPage(search = "") {
   render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/triggers${search}`]}>
+        <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/triggers${search}`]}>
           <Routes>
-            <Route path="/explore/:workspace/settings/advanced/workflow-engine/triggers" element={<TriggersList />} />
+            <Route path={`${legacyWorkflowsBase(":workspace")}/triggers`} element={<TriggersList />} />
             <Route path="*" element={null} />
           </Routes>
           <Where />
@@ -294,11 +295,11 @@ describe("TriggersList: the page", () => {
     const second = bodyRows()[2];
     expect(within(second).getByRole("link", { name: "company.data" })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/namespaces/company.data/overview`,
+      `${legacyWorkflowsBase(WS)}/namespaces/company.data/overview`,
     );
     expect(within(second).getByRole("link", { name: "load" })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_B}/triggers`,
+      `${legacyWorkflowsBase(WS)}/flows/${FLOW_B}/triggers`,
     );
     // A list row carries no webhook (§3.5), and the page never shows a key.
     expect(document.body.textContent).not.toContain("s3cr3t-key");
@@ -447,7 +448,7 @@ describe("TriggersList: the filters", () => {
       await user.click(screen.getByRole("button", { name: "Clear filters" }));
       await vi.advanceTimersByTimeAsync(1000);
       await waitFor(() => expect(bodyRows()).toHaveLength(4));
-      expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/triggers`);
+      expect(where()).toBe(`${legacyWorkflowsBase(WS)}/triggers`);
       expect(screen.getByLabelText("Search triggers")).toHaveValue("");
       expect(server.lists().some((q) => q.get("q") === "nomatchx")).toBe(false);
     } finally {
@@ -466,7 +467,7 @@ describe("TriggersList: the filters", () => {
       await user.click(screen.getByRole("button", { name: "Clear filters" }));
       await vi.advanceTimersByTimeAsync(1000);
       await waitFor(() => expect(bodyRows()).toHaveLength(4));
-      expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/triggers`);
+      expect(where()).toBe(`${legacyWorkflowsBase(WS)}/triggers`);
       expect(screen.getByLabelText("Search triggers")).toHaveValue("");
       expect(server.lists().some((q) => q.get("q") === "x")).toBe(false);
     } finally {
@@ -481,7 +482,7 @@ describe("TriggersList: the filters", () => {
     expect(screen.queryByText("No triggers yet")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(bodyRows()).toHaveLength(4));
-    expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/triggers`);
+    expect(where()).toBe(`${legacyWorkflowsBase(WS)}/triggers`);
     expect(screen.getByLabelText("Search triggers")).toHaveValue("");
     const q = lastList();
     expect([...q.keys()].sort()).toEqual(["limit", "offset"]);
@@ -597,7 +598,7 @@ describe("TriggersList: states", () => {
     server.listReply = null;
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(bodyRows()).toHaveLength(4));
-    expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/triggers`);
+    expect(where()).toBe(`${legacyWorkflowsBase(WS)}/triggers`);
   });
 
   it.each([

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -64,7 +65,7 @@ function renderAt(path: string, world: Partial<NamespaceWorld> = {}) {
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route
-              path="/explore/:workspace/settings/advanced/workflow-engine/*"
+              path={`${legacyWorkflowsBase(":workspace")}/*`}
               element={
                 <>
                   <WorkflowsRoutes />
@@ -80,7 +81,7 @@ function renderAt(path: string, world: Partial<NamespaceWorld> = {}) {
   return requests;
 }
 
-const at = (ns: string, tab: string) => `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/${ns}/${tab}`;
+const at = (ns: string, tab: string) => `${legacyWorkflowsBase(NS_WS)}/namespaces/${ns}/${tab}`;
 const where = () => screen.getByTestId("where").textContent;
 
 afterEach(() => vi.unstubAllGlobals());
@@ -119,14 +120,14 @@ describe("NamespaceDetail: the frame", () => {
   });
 
   it("sends a bare namespace to Overview", async () => {
-    renderAt(`/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces/company.team`);
+    renderAt(`${legacyWorkflowsBase(NS_WS)}/namespaces/company.team`);
     await waitFor(() => expect(where()).toBe(at("company.team", "overview")), LAZY);
   });
 
   it("links each breadcrumb segment to its namespace, and the first to the list", async () => {
     renderAt(at("company.team.etl", "flows"));
     const crumbs = await screen.findByRole("navigation", { name: "breadcrumb" }, LAZY);
-    expect(within(crumbs).getByRole("link", { name: "Namespaces" })).toHaveAttribute("href", `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces`);
+    expect(within(crumbs).getByRole("link", { name: "Namespaces" })).toHaveAttribute("href", `${legacyWorkflowsBase(NS_WS)}/namespaces`);
     expect(within(crumbs).getByRole("link", { name: "company" })).toHaveAttribute("href", at("company", "overview"));
     expect(within(crumbs).getByRole("link", { name: "team" })).toHaveAttribute("href", at("company.team", "overview"));
     // The last segment is the page itself, not a link.
@@ -146,7 +147,7 @@ describe("NamespaceDetail: the frame", () => {
   it("shows 'not found' with a link back to the list for an unknown namespace", async () => {
     renderAt(at("retired.team", "overview"));
     expect(await screen.findByRole("heading", { level: 1, name: "Namespace not found" }, LAZY)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to namespaces" })).toHaveAttribute("href", `/explore/${NS_WS}/settings/advanced/workflow-engine/namespaces`);
+    expect(screen.getByRole("link", { name: "Back to namespaces" })).toHaveAttribute("href", `${legacyWorkflowsBase(NS_WS)}/namespaces`);
     expect(screen.queryByRole("tablist")).toBeNull();
   });
 

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -43,10 +44,10 @@ function renderAt(tab = "edit", id = FLOW_ID) {
     <QueryClientProvider client={client}>
       {/* The app's shell provides it (`AppShell.tsx`); the Executions tab's Refresh is a tooltip button. */}
       <TooltipProvider>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${id}/${tab}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/${id}/${tab}`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows" element={<h1>The flow list</h1>} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/flows/:id/:tab`} element={<FlowDetail />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/flows`} element={<h1>The flow list</h1>} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -644,8 +645,8 @@ describe("FlowDetail: Delete", () => {
     expect(server.callsTo("DELETE", FLOW_PATH)).toHaveLength(0);
     await userEvent.type(within(dialog).getByRole("textbox"), "delete");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/flows`));
-    expect(screen.getByTestId("path").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/flows`);
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/flows`));
+    expect(screen.getByTestId("path").textContent).toBe(`${legacyWorkflowsBase(WS)}/flows`);
     expect(server.callsTo("DELETE", FLOW_PATH)).toHaveLength(1);
     expect(toast.success).not.toHaveBeenCalled();
   });
@@ -674,7 +675,7 @@ describe("FlowDetail: routing and states", () => {
     server = new FakeWorkflowServer(null);
     renderAt();
     expect(await screen.findByRole("heading", { level: 1, name: "Flow not found" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to flows" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/flows`);
+    expect(screen.getByRole("link", { name: "Back to flows" })).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/flows`);
     expect(screen.queryByRole("textbox", { name: "Flow source" })).not.toBeInTheDocument();
   });
 

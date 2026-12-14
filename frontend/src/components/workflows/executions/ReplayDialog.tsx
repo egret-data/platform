@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -363,7 +364,7 @@ function ReplayBody({
   const goTo = (id: string) => {
     void queryClient.invalidateQueries({ queryKey: workflowsKeys.executions(ws) });
     // The new execution is the result: go there, no toast (FE-ACTION-2).
-    navigate(`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(id)}/overview`);
+    navigate(`${legacyWorkflowsBase(ws)}/executions/${encodeURIComponent(id)}/overview`);
   };
 
   const runReplay = async (source: string) => {

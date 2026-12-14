@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { csrf, firstWorkspace, loginLocalAdmin, postJson } from "./helpers";
 
@@ -415,7 +416,7 @@ test.describe("W7c topology: editor, execution, Loop, Subflow, measured", () => 
     const ws = (await firstWorkspace(page.request)).slug;
     const api = `/api/ws/${ws}/workflows`;
     const h = await csrf(context);
-    const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+    const base = `${legacyWorkflowsBase(ws)}`;
 
     // ── 1. The two flows, created through the API (W7a drives the editor) ──
     const child = await postJson(page.request, `${api}/flows`, h, { source: CHILD });

@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
@@ -39,7 +40,7 @@ async function go(page: Page, path: string, theme: "light" | "dark" = "light", w
   await page.clock.install({ time: new Date(RUNS_NOW) });
   await page.setViewportSize({ width, height });
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
-  await page.goto(`/explore/${WS}/${path}`);
+  await page.goto(path.startsWith("/") ? path : `/explore/${WS}/${path}`);
 }
 const noHScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
@@ -113,8 +114,8 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     await expect(page.getByRole("button", { name: /^Workflows$/ })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Executions" })).toHaveCount(0);
 
-    await page.goto(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED`);
-    await expect(page).toHaveURL(new RegExp(`/explore/${WS}/settings/advanced/workflow-engine/executions\\?state=FAILED`));
+    await page.goto(`${legacyWorkflowsBase(WS)}/executions?state=FAILED`);
+    await expect(page).toHaveURL(new RegExp(`${legacyWorkflowsBase(WS)}/executions\\?state=FAILED`));
     await expect(page.getByTestId("workflow-engine-banner")).toContainText("Pipelines are managed from Data processing");
     await expect(page.getByRole("link", { name: "Concurrency pools" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Workflow engine" }).first()).toBeVisible();
@@ -124,7 +125,7 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
   test("without workflow:manage the engine is refused and its link is not offered", async ({ page }) => {
     const server = new FakeDbtServer({ permissions: ["dbt:read", "workflow:read"] });
     await mockApi(page, server);
-    await go(page, "settings/advanced/workflow-engine/flows", "light", 1440, 900);
+    await go(page, `${legacyWorkflowsBase(WS)}/flows`, "light", 1440, 900);
     await expect(page.getByText(/workflow:manage/)).toBeVisible();
   });
 });

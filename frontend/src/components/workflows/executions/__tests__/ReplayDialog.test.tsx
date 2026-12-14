@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -143,7 +144,7 @@ describe("ReplayDialog: replay", () => {
     expect(call.query.get("source")).toBe("frozen");
     expect(call.query.get("taskRunId")).toBeNull();
     expect(call.body).toEqual({});
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${NEW}/overview`));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${NEW}/overview`));
     expect(toast.success).not.toHaveBeenCalled();
   });
 

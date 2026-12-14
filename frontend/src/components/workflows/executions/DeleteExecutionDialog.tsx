@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -76,7 +77,7 @@ export function DeleteExecutionDialog({
       queryClient.removeQueries({ queryKey: workflowsKeys.execution(execution.id) });
       void queryClient.invalidateQueries({ queryKey: workflowsKeys.executions(ws) });
       onOpenChange(false);
-      navigate(`/explore/${ws}/settings/advanced/workflow-engine/executions`);
+      navigate(`${legacyWorkflowsBase(ws)}/executions`);
       toast.success(`Deleted execution ${execution.id}`);
     } catch (e) {
       // A coded refusal says the page may be stale: read the execution again.
@@ -133,7 +134,7 @@ export function DeleteExecutionDialog({
                     <li key={dep}>
                       <Link
                         className="font-mono text-xs underline-offset-2 hover:underline"
-                        to={`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(dep)}/overview`}
+                        to={`${legacyWorkflowsBase(ws)}/executions/${encodeURIComponent(dep)}/overview`}
                       >
                         {dep}
                       </Link>

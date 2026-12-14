@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { keepPreviousData } from "@tanstack/react-query";
@@ -181,7 +182,7 @@ function readOpen(value: string | null): { flowUuid: string; triggerId: string }
  */
 export default function TriggersList() {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
+  const base = `${legacyWorkflowsBase(ws)}`;
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => readFilters(params), [params]);
   const request = useMemo(() => toParams(filters), [filters]);

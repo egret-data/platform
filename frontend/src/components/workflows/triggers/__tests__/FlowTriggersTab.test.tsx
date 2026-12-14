@@ -1,3 +1,4 @@
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -74,7 +75,7 @@ describe("FlowTriggersTab: the table", () => {
     expect(within(rowOf("daily")).getByText("Success")).toBeInTheDocument();
     expect(within(rowOf("daily")).getByRole("link", { name: "Execution aaaaaaaa-0000-4000-8000-000000000009" })).toHaveAttribute(
       "href",
-      `/explore/${WS}/settings/advanced/workflow-engine/executions/aaaaaaaa-0000-4000-8000-000000000009/overview`,
+      `${legacyWorkflowsBase(WS)}/executions/aaaaaaaa-0000-4000-8000-000000000009/overview`,
     );
     // A Leaf trigger's switch is disabled, with the reason beside it (FE-ACTION-4).
     const poll = await theSwitch("poll");
@@ -356,7 +357,7 @@ describe("FlowTriggersTab: banners, empty, read-only", () => {
   it("says a flow without triggers has none, with the way to the editor", async () => {
     renderTriggersTab(server);
     expect(await screen.findByText("This flow has no triggers")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open the editor" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/edit`);
+    expect(screen.getByRole("link", { name: "Open the editor" })).toHaveAttribute("href", `${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/edit`);
   });
 
   it("shows the error, not an empty tab, when the triggers cannot be read", async () => {

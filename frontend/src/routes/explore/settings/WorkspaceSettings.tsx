@@ -13,6 +13,7 @@ import {
 import { Navigate, NavLink, Outlet, useParams } from "react-router-dom";
 
 import { useMyWorkspaces } from "@/api/hooks";
+import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
@@ -64,7 +65,7 @@ const GROUPS: SettingsGroup[] = [
   {
     // P4.4: the old Workflows screens, for people who manage the engine.
     heading: "Advanced",
-    items: [{ to: "advanced/workflow-engine", label: "Workflow engine", icon: Cog, perm: "workflow:manage", prefix: true }],
+    items: [{ to: LEGACY_WORKFLOWS_SETTINGS_PATH, label: "Workflow engine", icon: Cog, perm: "workflow:manage", prefix: true }],
   },
 ];
 

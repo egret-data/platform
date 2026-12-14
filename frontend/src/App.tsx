@@ -32,6 +32,7 @@ import { exploreRedirectTo, useDefaultExplorePath } from "@/hooks/useWorkspaceFe
 import PrintObject from "@/routes/print/PrintObject";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
+import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 
 /**
  * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings → Advanced), code-split (FE-ROUTE-2): the first lazy route area in
@@ -473,7 +474,7 @@ function ExploreRoutes() {
               }
             />
             <Route
-              path="advanced/workflow-engine/*"
+              path={`${LEGACY_WORKFLOWS_SETTINGS_PATH}/*`}
               element={
                 <RequireFeature feature="workflows">
                   <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
