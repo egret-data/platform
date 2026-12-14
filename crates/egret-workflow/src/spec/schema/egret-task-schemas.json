@@ -47,6 +47,41 @@
       {"name": "status", "type": "string", "description": "The run's final status, when one ran."}
     ]
   },
+  "io.egret.dbt.StartRun": {
+    "title": "Record the run of a dbt pipeline (engine-driven).",
+    "markdownDescription": "egret's own task, used by the hidden flow of a scheduled dbt pipeline whose environment runs on the engine. Records the run (pause, overlap and partition rules apply) and outputs `run_id` and `skipped`. You do not write this task yourself.",
+    "properties": {
+      "environment": {"type": "string", "minLength": 1, "title": "The dbt environment, by id."},
+      "pipeline": {"type": "string", "minLength": 1, "title": "The pipeline, by name."},
+      "run": {"type": "string", "title": "A run recorded beforehand to bind (manual and backfill runs)."}
+    },
+    "required": ["environment", "pipeline"],
+    "x-egret-outputs": [
+      {"name": "run_id", "type": "string", "description": "The id of the run."},
+      {"name": "skipped", "type": "boolean", "description": "True when nothing runs."},
+      {"name": "reason", "type": "string", "description": "Why nothing runs."}
+    ]
+  },
+  "io.egret.dbt.RunStep": {
+    "title": "Run one step of a dbt pipeline run (engine-driven).",
+    "markdownDescription": "egret's own task: runs the pipeline step `step` of run `run` and follows it until it ends. The steps of one run share a pod. Cancelling the execution cancels the step. You do not write this task yourself.",
+    "properties": {
+      "environment": {"type": "string", "minLength": 1},
+      "pipeline": {"type": "string", "minLength": 1},
+      "run": {"type": "string", "minLength": 1, "title": "The run, usually `{{ outputs.start.run_id }}`."},
+      "step": {"type": "string", "minLength": 1, "title": "The pipeline's step id."},
+      "vars": {"type": "object", "title": "Params rendered by the engine."}
+    },
+    "required": ["environment", "pipeline", "run", "step"]
+  },
+  "io.egret.dbt.FinishRun": {
+    "title": "Settle the run of a dbt pipeline (engine-driven).",
+    "markdownDescription": "egret's own task, run in `afterExecution`: settles the run from `{{ execution.state }}`, publishes assets, sends notify steps and removes the pod. You do not write this task yourself.",
+    "properties": {
+      "run": {"type": "string", "title": "The run, usually `{{ outputs.start.run_id }}`."},
+      "state": {"type": "string", "title": "`{{ execution.state }}`."}
+    }
+  },
   "io.egret.dbt.RunJob": {
     "title": "Run one dbt job and wait for it to finish.",
     "markdownDescription": "egret's own task, used by the hidden flow of a scheduled dbt job. `job` is the id of a dbt job in this workspace. The task starts a run of that job as a schedule-triggered run and succeeds when the run succeeds; it fails when the run ends in any other state. If the job already has an active run and its `on_overlap` is `skip`, no run starts and the task succeeds with `overlap_skipped: true`. Cancelling the execution cancels the run.\n\nYou do not write this task yourself: egret keeps one flow per scheduled job (namespace `egret.dbt`) and refuses changes to it.",

@@ -89,10 +89,30 @@ pub struct PipelineFlowSpec {
     pub pipeline: String,
     /// `(cron, timezone)` of each schedule trigger of the pinned release's file.
     pub schedules: Vec<(String, String)>,
+    /// R1.5: compile the flow to StartRun -> RunStep... -> FinishRun (the environment's
+    /// `engine_runtime` switch is on) instead of the single `RunPipeline` task. `steps` is then
+    /// the pinned file's steps in run order.
+    pub engine_runtime: bool,
+    pub steps: Vec<PipelineFlowStep>,
     /// A paused pipeline keeps its flow with every trigger switched off, so resuming needs no new
     /// flow and never catches up on what it missed.
     pub enabled: bool,
     pub by: Option<Uuid>,
+}
+
+/// One step of the pinned pipeline file, as the compiled flow needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineFlowStep {
+    /// The pipeline's own step id (`^[a-z][a-z0-9_]{0,40}$`): also the task id in the flow.
+    pub id: String,
+    /// `dbt.build`, `sql`, `wait_asset`, ... (informational: RunStep reads the stamped run row).
+    pub step_type: String,
+    /// The step's `timeout_s`, when its params give one.
+    pub timeout_s: Option<u32>,
+    /// `on_failure: continue`: the flow goes on after this step fails (`allowFailure`).
+    pub continue_on_failure: bool,
+    // TODO(PR 3, G16): retry policy and templated params; PR 4: pool. RunStep already accepts
+    // `retry`/`pool` hooks in the flow; the compile fills them once the spec carries them.
 }
 
 /// dbt -> workflow, for pipelines (P4.4). One hidden flow (`managed_by = 'release'`) per
@@ -123,6 +143,86 @@ pub trait DbtPipelinePort: Send + Sync {
     ) -> Result<ScheduledStart>;
     async fn progress(&self, ws: Uuid, run: Uuid) -> Result<RunProgress>;
     async fn cancel(&self, ws: Uuid, run: Uuid) -> Result<()>;
+}
+
+// ── Engine-driven runs (R1.5 PR 5a) ─────────────────────────────────────────────────────────
+
+/// How `StartRun` came out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunStart {
+    /// A run is recorded and `running`; the steps follow.
+    Started(Uuid),
+    /// Nothing runs (paused, overlap skipped, partition already running, pipeline gone...).
+    /// `run` is set when a skipped run was recorded.
+    Skipped { run: Option<Uuid>, why: String },
+}
+
+/// What one `RunStep` attempt asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRequest {
+    pub workspace: Uuid,
+    pub environment: Uuid,
+    pub pipeline: String,
+    pub run: Uuid,
+    /// The pipeline's step id.
+    pub step: String,
+    /// The execution (checked to belong to the pipeline's hidden flow and to be the run's).
+    pub execution: Uuid,
+    /// 1-based attempt of the engine's task retry.
+    pub attempt: i32,
+    /// Params the engine rendered (`{{ inputs.* }}`, `{{ outputs.* }}`), to merge over what the
+    /// plan stamped. TODO(PR 3, G16): consumed once the plan carries templated params; today
+    /// empty.
+    pub vars: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What one `RunStep` attempt came to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepResult {
+    /// `success`, `error`, `timed_out` or `cancelled`.
+    pub status: String,
+    pub error: Option<String>,
+    /// What `{{ outputs.<step> }}` reads in later tasks.
+    pub outputs: serde_json::Value,
+}
+
+/// The execution's end, as `FinishRun` sees it (`{{ execution.state }}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionEnd {
+    Success,
+    Failed,
+    Killed,
+}
+
+/// workflow -> dbt, for engine-driven pipeline runs: what `io.egret.dbt.StartRun`, `RunStep` and
+/// `FinishRun` call. Every method is idempotent per execution/run, so an engine retry is safe.
+#[async_trait]
+pub trait DbtEngineRunPort: Send + Sync {
+    /// Record the run of this execution (or bind the pre-created `run`, 5b). Checks, as
+    /// [`DbtPipelinePort::start_scheduled`] does, that `execution` is the hidden flow of this
+    /// pipeline (`Forbidden` otherwise); pause, overlap and partition rules apply.
+    async fn start_run(
+        &self,
+        ws: Uuid,
+        environment: Uuid,
+        pipeline: &str,
+        execution: Uuid,
+        run: Option<Uuid>,
+    ) -> Result<RunStart>;
+    /// Run one step and follow it until it ends. The pod of the run is made by the first step
+    /// that needs it and reused by the next (one pod per linear chain of steps).
+    async fn run_step(&self, req: &StepRequest) -> Result<StepResult>;
+    /// Stop the step an attempt is running (the engine's kill or timeout). Idempotent.
+    async fn cancel_step(&self, ws: Uuid, run: Uuid) -> Result<()>;
+    /// Settle the run from how the execution ended: status, assets, notify steps, pod removal.
+    /// Idempotent: a run that already ended is left alone.
+    async fn finish_run(
+        &self,
+        ws: Uuid,
+        run: Uuid,
+        end: ExecutionEnd,
+        error: Option<&str>,
+    ) -> Result<()>;
 }
 
 /// A port filled in after the processes that need it are built: the workflow runtime starts
@@ -162,5 +262,36 @@ impl DbtJobPort for Late<dyn DbtJobPort> {
     }
     async fn cancel(&self, workspace: Uuid, run: Uuid) -> Result<()> {
         self.get()?.cancel(workspace, run).await
+    }
+}
+
+#[async_trait]
+impl DbtEngineRunPort for Late<dyn DbtEngineRunPort> {
+    async fn start_run(
+        &self,
+        ws: Uuid,
+        environment: Uuid,
+        pipeline: &str,
+        execution: Uuid,
+        run: Option<Uuid>,
+    ) -> Result<RunStart> {
+        self.get()?
+            .start_run(ws, environment, pipeline, execution, run)
+            .await
+    }
+    async fn run_step(&self, req: &StepRequest) -> Result<StepResult> {
+        self.get()?.run_step(req).await
+    }
+    async fn cancel_step(&self, ws: Uuid, run: Uuid) -> Result<()> {
+        self.get()?.cancel_step(ws, run).await
+    }
+    async fn finish_run(
+        &self,
+        ws: Uuid,
+        run: Uuid,
+        end: ExecutionEnd,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.get()?.finish_run(ws, run, end, error).await
     }
 }

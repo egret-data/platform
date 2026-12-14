@@ -9,7 +9,7 @@ use egret_core::http::ApiError;
 use egret_core::Error;
 use egret_dbt_api::{
     DbtDeploymentType, DbtInputType, DbtPipelineOverlap, DbtPipelineSpec, DbtRunPipelineRequest,
-    DbtStepType,
+    DbtStepOnFailure, DbtStepType,
 };
 use egret_metastore::Db;
 use serde_json::Value;
@@ -60,6 +60,8 @@ pub struct PlannedStep {
     /// "timeout_s"}` on a `wait_asset` step (`partition` is the key to wait for, `""` when the
     /// pipeline is not partitioned).
     pub params: Option<Value>,
+    /// `on_failure: continue`: the step failing does not make the run's error.
+    pub continue_on_failure: bool,
 }
 
 /// What a request becomes once it is checked against the file.
@@ -205,6 +207,7 @@ pub fn plan_with(
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: format!("wait_asset {asset}"),
                 params: Some(serde_json::json!({
                     "asset": asset, "partition": key, "timeout_s": timeout_s
@@ -234,6 +237,7 @@ pub fn plan_with(
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: "notify email".into(),
                 params: Some(serde_json::json!({
                     "channel": "email", "to": to, "when": when,
@@ -275,6 +279,7 @@ pub fn plan_with(
             step_id: step.id.clone(),
             step_type: type_name(step.step_type),
             label: step.label.clone(),
+            continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
             command,
             params: (!step.publish_assets.is_empty())
                 .then(|| serde_json::json!({ "publish": step.publish_assets })),
@@ -387,6 +392,53 @@ impl PipelineRunRepo {
         retry_of: Option<Uuid>,
         asset: Option<&str>,
     ) -> DbtResult<Result<Uuid, Refused>> {
+        self.create_with(
+            project, env, name, on_overlap, plan, by, retry_of, asset, None,
+        )
+        .await
+    }
+
+    /// [`create`](Self::create) for a run a workflow execution drives (R1.5 PR 5a, `execution`):
+    /// the run is born `running` with `executor = 'engine'`, so the JobRunner never sees it as
+    /// queued. The overlap and partition rules are the same.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_for_engine(
+        &self,
+        project: Uuid,
+        env: Uuid,
+        name: &str,
+        on_overlap: DbtPipelineOverlap,
+        plan: &Plan,
+        by: RunBy,
+        execution: Uuid,
+    ) -> DbtResult<Result<Uuid, Refused>> {
+        self.create_with(
+            project,
+            env,
+            name,
+            on_overlap,
+            plan,
+            by,
+            None,
+            None,
+            Some(execution),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_with(
+        &self,
+        project: Uuid,
+        env: Uuid,
+        name: &str,
+        on_overlap: DbtPipelineOverlap,
+        plan: &Plan,
+        by: RunBy,
+        retry_of: Option<Uuid>,
+        asset: Option<&str>,
+        execution: Option<Uuid>,
+    ) -> DbtResult<Result<Uuid, Refused>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("dbt-pipeline-run:{env}:{name}"))
@@ -420,9 +472,13 @@ impl PipelineRunRepo {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
              triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of, \
-             triggered_asset) \
+             triggered_asset, executor, workflow_execution_id, status, started_at, claimed_by) \
              SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
-               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10 \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10, \
+               CASE WHEN $11::uuid IS NULL THEN 'jobrunner' ELSE 'engine' END, $11, \
+               CASE WHEN $11::uuid IS NULL THEN 'queued' ELSE 'running' END, \
+               CASE WHEN $11::uuid IS NULL THEN NULL ELSE now() END, \
+               CASE WHEN $11::uuid IS NULL THEN NULL ELSE 'engine' END \
              FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id",
         )
         .bind(project)
@@ -442,13 +498,14 @@ impl PipelineRunRepo {
             RunBy::Asset => "asset",
         })
         .bind(asset)
+        .bind(execution)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
         for (i, s) in plan.steps.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label, params) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label, params, \
+                 continue_on_failure) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
             )
             .bind(id)
             .bind(i as i32)
@@ -457,6 +514,7 @@ impl PipelineRunRepo {
             .bind(&s.step_type)
             .bind(&s.label)
             .bind(&s.params)
+            .bind(s.continue_on_failure)
             .execute(&mut *tx)
             .await
             .map_err(internal)?;

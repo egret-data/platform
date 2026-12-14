@@ -23,6 +23,8 @@ fn spec(ws: Uuid, env: Uuid, name: &str, crons: &[&str], enabled: bool) -> Pipel
             .iter()
             .map(|c| (c.to_string(), "Asia/Ho_Chi_Minh".to_string()))
             .collect(),
+        engine_runtime: false,
+        steps: vec![],
         enabled,
         by: None,
     }

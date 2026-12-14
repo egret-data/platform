@@ -45,6 +45,8 @@ export interface DbtEnvironmentDto {
   promotion_policy: DbtPromotionPolicy;
   /** Write-audit-publish state (P4.2). */
   wap: DbtWapState;
+  /** Scheduled pipelines of this environment run on the Workflows engine (R1.5). Off by default. */
+  engine_runtime?: boolean;
   state?: null | DbtEnvironmentState;
   viewer_can?: null | DbtEnvViewerCan;
   /** @nullable */

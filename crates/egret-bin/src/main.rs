@@ -4419,6 +4419,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         egret_workflow::worker::handlers::dbt_run_pipeline::install(std::sync::Arc::new(
             egret_dbt::ScheduledPipelines::new(d.jobs.clone(), db.clone()),
         ));
+        // R1.5 PR 5a: the tasks of an engine-driven pipeline run (environments with
+        // `engine_runtime` on); the same object serves both ports.
+        egret_workflow::worker::handlers::dbt_engine_run::install(std::sync::Arc::new(
+            egret_dbt::ScheduledPipelines::new(d.jobs.clone(), db.clone()),
+        ));
         if let Some(flows) = &d.pipeline_flows {
             egret_dbt::pipeline_flows::spawn_reconciler(
                 db.clone(),

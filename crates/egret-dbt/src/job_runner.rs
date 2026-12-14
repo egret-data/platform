@@ -19,6 +19,22 @@ use uuid::Uuid;
 use crate::engine::{DbtEngineTokens, EngineDirectory, SERVICE_PRINCIPAL_PREFIX};
 use crate::run_store::{Deferral, RunPlanRow, RunRepo};
 
+#[path = "job_runner_engine.rs"]
+mod engine;
+
+/// How long an engine run may stay active after its execution ended before `reap` settles it.
+const ENGINE_SWEEP_GRACE: Duration = Duration::from_secs(30);
+
+/// An execution's state, as the run ends.
+pub(crate) fn end_of_state(state: &str) -> egret_dbt_api::ports::ExecutionEnd {
+    use egret_dbt_api::ports::ExecutionEnd;
+    match state {
+        "SUCCESS" | "WARNING" => ExecutionEnd::Success,
+        "KILLED" | "CANCELLED" => ExecutionEnd::Killed,
+        _ => ExecutionEnd::Failed,
+    }
+}
+
 /// The only artifacts a run keeps.
 /// What a step says when its executor cannot run custom checks. The check fails with this
 /// message (its code first); it never passes unrun.
@@ -685,8 +701,10 @@ impl JobRunner {
     /// Cancel a queued run (no pod is ever made) or a running one (kill the step, then clean
     /// up). `Ok(false)` when the run had already finished.
     pub async fn cancel(&self, run: Uuid) -> Result<bool> {
-        let pod = self.repo.pod_of(run).await?;
+        // The flag first, the pod after: a driver that sets its pod and then looks at the flag
+        // either sees the flag or is seen here.
         self.repo.request_cancel(run).await?;
+        let pod = self.repo.pod_of(run).await?;
         let ended = self.repo.finish(run, DbtRunStatus::Cancelled, None).await?;
         if !ended {
             return Ok(false);
@@ -1128,57 +1146,9 @@ impl JobRunner {
             };
             let idx = i as i32;
             let _ = self.repo.step_start(plan.id, idx).await;
-            let (tx, mut rx) = mpsc::unbounded_channel::<LogLine>();
-            let repo = self.repo.clone();
-            let run = plan.id;
             let token = ident.token.clone();
             let token2 = token.clone();
-            let limits = self.limits;
-            let tally = progress.clone();
-            let drain = tokio::spawn(async move {
-                let mut denied: Option<String> = None;
-                let mut lines = 0usize;
-                let mut bytes = 0usize;
-                let mut truncated = false;
-                while let Some(l) = rx.recv().await {
-                    let mut batch: Vec<LogLine> = Vec::new();
-                    let mut next = Some(l);
-                    let mut moved = false;
-                    while let Some(l) = next.take().or_else(|| rx.try_recv().ok()) {
-                        moved |= tally.lock().unwrap().line(&l.1);
-                        if denied.is_none() && l.1.to_ascii_lowercase().contains("access denied") {
-                            denied = Some(l.1.clone());
-                        }
-                        if truncated {
-                            continue; // read and dropped: the step is never held up for its log
-                        }
-                        let msg = cut(&redact(&l.1, &token), MAX_LOG_LINE_BYTES);
-                        if lines >= limits.log_lines || bytes + msg.len() > limits.log_bytes {
-                            truncated = true;
-                            batch.push((
-                                "warn".into(),
-                                format!(
-                                    "log truncated: a step keeps at most {} lines and {} bytes",
-                                    limits.log_lines, limits.log_bytes
-                                ),
-                            ));
-                            continue;
-                        }
-                        lines += 1;
-                        bytes += msg.len();
-                        batch.push((redact(&l.0, &token), msg));
-                    }
-                    let _ = repo.append_logs(run, idx, &batch).await;
-                    if moved {
-                        let (done, total) = {
-                            let t = tally.lock().unwrap();
-                            (t.done(), t.total())
-                        };
-                        let _ = repo.set_progress(run, done, total).await;
-                    }
-                }
-                denied
-            });
+            let (tx, drain) = self.spawn_drain(plan.id, idx, token, progress.clone());
             let end = exec
                 .run_step(&started.pod_ref, i, command, &engine, remaining, tx)
                 .await;
@@ -1234,6 +1204,70 @@ impl JobRunner {
             }
         }
         (DbtRunStatus::Success, None)
+    }
+
+    /// The log of one step: lines are redacted, limited and tallied for progress as they arrive.
+    /// Returns the sender the executor writes to and the task that ends with the first
+    /// `access denied` line, if any (shared by `drive` and the engine's `RunStep`).
+    fn spawn_drain(
+        &self,
+        run: Uuid,
+        idx: i32,
+        token: String,
+        progress: Arc<std::sync::Mutex<crate::run_progress::Tally>>,
+    ) -> (
+        mpsc::UnboundedSender<LogLine>,
+        tokio::task::JoinHandle<Option<String>>,
+    ) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<LogLine>();
+        let repo = self.repo.clone();
+        let limits = self.limits;
+        let tally = progress;
+        let drain = tokio::spawn(async move {
+            let mut denied: Option<String> = None;
+            let mut lines = 0usize;
+            let mut bytes = 0usize;
+            let mut truncated = false;
+            while let Some(l) = rx.recv().await {
+                let mut batch: Vec<LogLine> = Vec::new();
+                let mut next = Some(l);
+                let mut moved = false;
+                while let Some(l) = next.take().or_else(|| rx.try_recv().ok()) {
+                    moved |= tally.lock().unwrap().line(&l.1);
+                    if denied.is_none() && l.1.to_ascii_lowercase().contains("access denied") {
+                        denied = Some(l.1.clone());
+                    }
+                    if truncated {
+                        continue; // read and dropped: the step is never held up for its log
+                    }
+                    let msg = cut(&redact(&l.1, &token), MAX_LOG_LINE_BYTES);
+                    if lines >= limits.log_lines || bytes + msg.len() > limits.log_bytes {
+                        truncated = true;
+                        batch.push((
+                            "warn".into(),
+                            format!(
+                                "log truncated: a step keeps at most {} lines and {} bytes",
+                                limits.log_lines, limits.log_bytes
+                            ),
+                        ));
+                        continue;
+                    }
+                    lines += 1;
+                    bytes += msg.len();
+                    batch.push((redact(&l.0, &token), msg));
+                }
+                let _ = repo.append_logs(run, idx, &batch).await;
+                if moved {
+                    let (done, total) = {
+                        let t = tally.lock().unwrap();
+                        (t.done(), t.total())
+                    };
+                    let _ = repo.set_progress(run, done, total).await;
+                }
+            }
+            denied
+        });
+        (tx, drain)
     }
 
     /// Store what dbt reports for each node after a step, failed or not: the run's
@@ -1340,6 +1374,9 @@ impl JobRunner {
             }
             self.system_audit(None, "dbt.run.reaped", *id, json!({}));
             let _ = self.repo.set_pod(*id, None, None).await;
+        }
+        if let Err(e) = self.sweep_engine_runs(ENGINE_SWEEP_GRACE).await {
+            tracing::warn!(error = %e, "dbt: sweeping engine runs failed");
         }
         // A pod no queued or running run of any replica names (and old enough not to be one
         // still being started).

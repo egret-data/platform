@@ -41,6 +41,7 @@
 
 pub mod assert;
 pub mod container;
+pub mod dbt_engine_run;
 pub mod dbt_run_job;
 pub mod dbt_run_pipeline;
 pub mod fail;

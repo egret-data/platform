@@ -51,6 +51,7 @@ struct EnvRow {
     release_id: Option<Uuid>,
     promotion_policy: serde_json::Value,
     wap: serde_json::Value,
+    engine_runtime: bool,
     state_run_id: Option<Uuid>,
     state_at: Option<DateTime<Utc>>,
     created_by: Option<Uuid>,
@@ -76,7 +77,7 @@ macro_rules! env_select {
     () => {
         "SELECT e.id, e.project_id, e.name, e.deployment_type, e.git_ref, \
      e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.run_as_principal, \
-     e.release_id, e.promotion_policy, e.wap, \
+     e.release_id, e.promotion_policy, e.wap, e.engine_runtime, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
      st.id AS state_run_id, st.at AS state_at, \
      e.created_by, e.created_at, e.updated_at \
@@ -139,6 +140,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             promotion_policy: serde_json::from_value(r.promotion_policy)
                 .unwrap_or_else(|_| default_promotion_policy()),
             wap: crate::wap::wap_state(&r.wap),
+            engine_runtime: r.engine_runtime,
             state: r
                 .state_run_id
                 .zip(r.state_at)
@@ -324,11 +326,16 @@ impl DeployRepo {
         project: Uuid,
         env: Uuid,
         e: &NewEnvironment,
+        engine_runtime: Option<bool>,
     ) -> std::result::Result<DbtEnvironmentDto, EnvWriteError> {
+        // One statement: the switch (when asked) changes with the rest of the environment or not
+        // at all. It sends the scheduled pipelines of `env` to the Workflows engine (or back);
+        // the hidden flows follow on the next reconcile and runs in flight finish where they began.
         let n = sqlx::query(
             "UPDATE dbt.environments e SET name=$4, deployment_type=$5, git_ref=$6, \
              target_catalog=$7, target_schema=$8, dbt_version=$9, env_vars=$10, \
-             run_as_principal=$11, updated_at=now() \
+             run_as_principal=$11, engine_runtime=COALESCE($12, e.engine_runtime), \
+             updated_at=now() \
              FROM dbt.projects p WHERE p.id = e.project_id AND p.workspace_id = $1 \
              AND p.id = $2 AND e.id = $3",
         )
@@ -343,6 +350,7 @@ impl DeployRepo {
         .bind(&e.dbt_version)
         .bind(serde_json::to_value(&e.env_vars).unwrap_or_default())
         .bind(&e.run_as_principal)
+        .bind(engine_runtime)
         .execute(&self.db.pool)
         .await
         .map_err(env_write_error)?

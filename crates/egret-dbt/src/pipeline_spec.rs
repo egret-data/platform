@@ -511,7 +511,7 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
 /// Indexes of the steps in run order: topological, ties in file order. The flag is `true` when the
 /// `after` lists have a cycle (the order then falls back to file order). Unknown `after` ids are
 /// ignored here; they are reported separately.
-fn topo_order(steps: &[DbtPipelineStepDto]) -> (Vec<usize>, bool) {
+pub(crate) fn topo_order(steps: &[DbtPipelineStepDto]) -> (Vec<usize>, bool) {
     let idx: BTreeMap<&str, usize> = steps
         .iter()
         .enumerate()

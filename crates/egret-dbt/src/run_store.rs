@@ -538,7 +538,8 @@ impl RunRepo {
                SELECT r.id, r.queued_at, p.workspace_id, \
                       row_number() OVER (PARTITION BY p.workspace_id ORDER BY r.queued_at, r.id) AS rn \
                  FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
-                WHERE r.status = 'queued' AND ($2::uuid IS NULL OR p.workspace_id = $2)) q \
+                WHERE r.status = 'queued' AND r.executor = 'jobrunner' \
+                    AND ($2::uuid IS NULL OR p.workspace_id = $2)) q \
              WHERE q.rn <= $3 - (SELECT count(*) FROM dbt.job_runs rr \
                                    JOIN dbt.projects pp ON pp.id = rr.project_id \
                                   WHERE rr.status = 'running' AND pp.workspace_id = q.workspace_id) \
@@ -702,7 +703,7 @@ impl RunRepo {
         .map_err(internal)?;
         let res = sqlx::query(
             "UPDATE dbt.job_runs SET status='running', started_at=now(), claimed_by=$2, \
-             heartbeat_at=now() WHERE id=$1 AND status='queued' \
+             heartbeat_at=now() WHERE id=$1 AND status='queued' AND executor='jobrunner' \
              AND (SELECT count(*) FROM dbt.job_runs rr JOIN dbt.projects pp ON pp.id = rr.project_id \
                    WHERE rr.status = 'running' AND pp.workspace_id = $3) < $4",
         )
@@ -951,6 +952,140 @@ impl RunRepo {
         Ok(())
     }
 
+    // ── Engine-driven runs (R1.5 PR 5a) ─────────────────────────────────────────────────────
+    // A run with `executor = 'engine'` is driven by a workflow execution (StartRun, RunStep,
+    // FinishRun): the JobRunner never claims, heartbeats or reaps it (see `queued`, `claim`,
+    // `reap_stale`), so the rows below are the only way it moves.
+
+    /// The step of a run named by the pipeline's step id: `(idx, command, step_type, params)`.
+    pub async fn step_by_id(
+        &self,
+        run: Uuid,
+        step_id: &str,
+    ) -> Result<Option<(i32, String, Option<String>, Option<serde_json::Value>)>> {
+        sqlx::query_as(
+            "SELECT idx, command, step_type, params FROM dbt.job_run_steps \
+              WHERE run_id = $1 AND step_id = $2",
+        )
+        .bind(run)
+        .bind(step_id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// A RunStep attempt starts: the step is `running` (again, on a retry) with its attempt.
+    pub async fn step_attempt_start(&self, run: Uuid, idx: i32, attempt: i32) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status='running', attempt=$3, error=NULL, \
+             started_at=COALESCE(started_at, now()), finished_at=NULL \
+             WHERE run_id=$1 AND idx=$2 AND status IN ('queued','running','error','timed_out')",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(attempt)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// A RunStep attempt ends: status, what the task reports and its one-line failure.
+    pub async fn step_attempt_end(
+        &self,
+        run: Uuid,
+        idx: i32,
+        status: DbtRunStatus,
+        outputs: Option<&serde_json::Value>,
+        error: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status=$3, outputs=$4, error=$5, finished_at=now() \
+             WHERE run_id=$1 AND idx=$2 AND status='running'",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(status_str(status))
+        .bind(outputs)
+        .bind(error)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Engine runs still active whose execution ended more than `grace` ago: FinishRun did not
+    /// settle them (a worker died, or a kill landed in the after phase). `(run, execution state)`.
+    pub async fn engine_runs_orphaned(
+        &self,
+        grace: std::time::Duration,
+        ws: Option<Uuid>,
+    ) -> Result<Vec<(Uuid, String)>> {
+        sqlx::query_as(
+            "SELECT r.id, x.state FROM dbt.job_runs r \
+               JOIN dbt.projects p ON p.id = r.project_id \
+               JOIN workflow.executions x ON x.id = r.workflow_execution_id \
+              WHERE r.executor = 'engine' AND r.status IN ('queued','running') \
+                AND x.state IN ('SUCCESS','WARNING','FAILED','KILLED','CANCELLED') \
+                AND x.ended_at < now() - make_interval(secs => $1) \
+                AND ($2::uuid IS NULL OR p.workspace_id = $2)",
+        )
+        .bind(grace.as_secs_f64())
+        .bind(ws)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The first step of `run` that ended in error or timed out (one marked `on_failure: continue`
+    /// is skipped: the run went on past it): `(status, one-line failure)`.
+    pub async fn first_failed_step(&self, run: Uuid) -> Result<Option<(String, Option<String>)>> {
+        sqlx::query_as(
+            "SELECT status, error FROM dbt.job_run_steps \
+              WHERE run_id = $1 AND status IN ('error','timed_out') AND NOT continue_on_failure \
+              ORDER BY idx LIMIT 1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The workflow execution that drives an engine run.
+    pub async fn engine_execution(&self, run: Uuid) -> Result<Option<Uuid>> {
+        sqlx::query_scalar("SELECT workflow_execution_id FROM dbt.job_runs WHERE id = $1")
+            .bind(run)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map(Option::flatten)
+            .map_err(internal)
+    }
+
+    /// The state of the execution that drives `run`, when there is one.
+    pub async fn engine_execution_state(&self, run: Uuid) -> Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT x.state FROM dbt.job_runs r JOIN workflow.executions x \
+               ON x.id = r.workflow_execution_id WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The engine's budget for a step ran out: the steps of `run` still running timed out.
+    pub async fn steps_timed_out(&self, run: Uuid) -> Result<u64> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status='timed_out', error='the step timed out', \
+             finished_at=now() WHERE run_id=$1 AND status='running'",
+        )
+        .bind(run)
+        .execute(&self.db.pool)
+        .await
+        .map(|r| r.rows_affected())
+        .map_err(internal)
+    }
+
     pub async fn step_finish(&self, run: Uuid, idx: i32, status: DbtRunStatus) -> Result<()> {
         sqlx::query(
             "UPDATE dbt.job_run_steps SET status=$3, finished_at=now() \
@@ -1179,7 +1314,8 @@ impl RunRepo {
         let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
             "WITH stale AS ( \
                SELECT r.id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
-               WHERE ((r.status = 'running' \
+               WHERE r.executor = 'jobrunner' \
+                 AND ((r.status = 'running' \
                        AND COALESCE(r.heartbeat_at, r.started_at, r.queued_at) \
                            < now() - make_interval(secs => $2)) \
                    OR (r.status = 'queued' AND r.pod_ref IS NOT NULL \

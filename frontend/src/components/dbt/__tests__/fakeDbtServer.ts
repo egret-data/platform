@@ -855,6 +855,7 @@ export class FakeDbtServer {
         for (const k of ["name", "deployment_type", "target_catalog", "target_schema", "dbt_version", "env_vars", "run_as", "git_ref"]) {
           if (b[k] !== undefined && b[k] !== null) next[k] = b[k];
         }
+        if (typeof b.engine_runtime === "boolean") next.engine_runtime = b.engine_runtime;
         if (b.clear_git_ref) next.git_ref = null;
         if (next.deployment_type === "production" && this.environments.some((e, j) => j !== i && e.deployment_type === "production")) {
           return err(409, "production_environment_exists", "the project already has a production environment");

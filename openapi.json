@@ -87117,6 +87117,10 @@
             "$ref": "#/components/schemas/DbtWapState",
             "description": "Write-audit-publish state (P4.2)."
           },
+          "engine_runtime": {
+            "type": "boolean",
+            "description": "Scheduled pipelines of this environment run on the Workflows engine (R1.5). Off by default."
+          },
           "state": {
             "oneOf": [
               {
@@ -94217,6 +94221,13 @@
                 "description": "Needs `dbt:environment:set_run_as`, and must name a principal egret manages for this\nworkspace (one of its environments' own principals)."
               }
             ]
+          },
+          "engine_runtime": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Switch the scheduled pipelines of this environment to the Workflows engine (or back).\nNeeds `dbt:environment:manage`; the hidden flows follow within the reconciler's period."
           }
         }
       },

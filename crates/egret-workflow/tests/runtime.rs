@@ -2737,6 +2737,14 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     want.push(egret_workflow::worker::handlers::purge_logs::TYPE_ID.to_string());
     // Package #14a Task 1: `PurgeExecutions`.
     want.push(egret_workflow::worker::handlers::purge_executions::TYPE_ID.to_string());
+    // R1.5 PR 5a: StartRun, RunStep, FinishRun.
+    for t in [
+        egret_workflow::worker::handlers::dbt_engine_run::START_TYPE_ID,
+        egret_workflow::worker::handlers::dbt_engine_run::STEP_TYPE_ID,
+        egret_workflow::worker::handlers::dbt_engine_run::FINISH_TYPE_ID,
+    ] {
+        want.push(t.to_string());
+    }
     // Package #14a Task 2: `PurgeStorage`.
     want.push(egret_workflow::worker::handlers::purge_storage::TYPE_ID.to_string());
     // Package #14a Task 3: `PurgeFlows`.
@@ -2822,8 +2830,12 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             // Package #4 Task C5.
             "egret.sql",
             // P3 BE#3: dbt's scheduled run, through a port.
+            // R1.5 PR 5a: the tasks of an engine-driven pipeline run.
+            "io.egret.dbt.FinishRun",
             "io.egret.dbt.RunJob",
             "io.egret.dbt.RunPipeline",
+            "io.egret.dbt.RunStep",
+            "io.egret.dbt.StartRun",
             // Package #14a Task 1.
             "io.kestra.plugin.core.execution.PurgeExecutions",
             // Package #14a Task 3.
@@ -2866,9 +2878,10 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     // The fifth `+ 1` is `TemplatedTask` (package #14b Task 1).
     // The sixth `+ 1` is `io.egret.dbt.RunJob` (P3 BE#3).
     // The seventh `+ 1` is `io.egret.dbt.RunPipeline` (P4.4).
+    // The `+ 3` is `io.egret.dbt.StartRun`, `RunStep` and `FinishRun` (R1.5 PR 5a).
     assert_eq!(
         reg.type_ids().len(),
-        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 18
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + 18
     );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(

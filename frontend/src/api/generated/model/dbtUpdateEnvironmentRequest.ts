@@ -32,4 +32,10 @@ export interface DbtUpdateEnvironmentRequest {
   /** @nullable */
   env_vars?: DbtUpdateEnvironmentRequestEnvVars;
   run_as?: null | DbtRunAs;
+  /**
+     * Switch the scheduled pipelines of this environment to the Workflows engine (or back).
+     * Needs `dbt:environment:manage`; the hidden flows follow within the reconciler's period.
+     * @nullable
+     */
+  engine_runtime?: boolean | null;
 }
