@@ -2,6 +2,10 @@ import { useState } from "react";
 
 import { useSecrets } from "@/api/secrets";
 import { pickableSecrets } from "@/lib/systemSecrets";
+import { errorText } from "@/lib/errorText";
+import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -40,8 +44,8 @@ const NEW = "__new__";
  *   - new secret    → `{ new_secret: { name, value } }`
  */
 export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerProps) {
-  const secrets = useSecrets(ws);
-  const items = pickableSecrets(secrets.data ?? []);
+  const { data: secretsData, isLoading, isError, error, refetch } = useSecrets(ws);
+  const items = pickableSecrets(secretsData ?? []);
 
   // Local fields for the inline "new secret" form.
   const [newName, setNewName] = useState(value.new_secret?.name ?? "");
@@ -83,20 +87,34 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
   return (
     <div className="space-y-2">
       <Label htmlFor="secret-picker">Secret</Label>
-      <Select value={selectValue} onValueChange={handleSelect}>
-        <SelectTrigger id="secret-picker" className="w-full">
-          <SelectValue placeholder="Select a secret" />
-        </SelectTrigger>
-        <SelectContent>
-          {hasExisting && <SelectItem value={KEEP}>Keep current secret</SelectItem>}
-          {items.map((s) => (
-            <SelectItem key={s.id} value={s.id}>
-              {s.name}
-            </SelectItem>
-          ))}
-          <SelectItem value={NEW}>＋ New secret</SelectItem>
-        </SelectContent>
-      </Select>
+      {isError && (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{errorText(error, "Could not load secrets.")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {isLoading ? (
+        <ListSkeleton rows={2} cols={1} />
+      ) : (
+        <Select value={selectValue} onValueChange={handleSelect}>
+          <SelectTrigger id="secret-picker" className="w-full">
+            <SelectValue placeholder="Select a secret" />
+          </SelectTrigger>
+          <SelectContent>
+            {hasExisting && <SelectItem value={KEEP}>Keep current secret</SelectItem>}
+            {items.map((s) => (
+              <SelectItem key={s.id} value={s.id}>
+                {s.name}
+              </SelectItem>
+            ))}
+            <SelectItem value={NEW}>＋ New secret</SelectItem>
+          </SelectContent>
+        </Select>
+      )}
 
       {showNew && (
         <div className="space-y-3 pt-1">

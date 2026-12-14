@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ListStates } from "@/components/explore/ListStates";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { errorText } from "@/lib/errorText";
 
@@ -29,7 +30,7 @@ export default function VersionsDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { data: versions } = useAppVersions(ws, appId);
+  const { data: versions, isLoading, isError, error, refetch } = useAppVersions(ws, appId);
   const restore = useRestoreVersion(ws, appId);
   const [confirming, setConfirming] = useState<AppVersionSummary | null>(null);
   // `restored_from` is a version id; the list holds every version, so it names the number.
@@ -56,11 +57,18 @@ export default function VersionsDialog({
               version — it never moves or removes anything.
             </DialogDescription>
           </DialogHeader>
-          {!versions || versions.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nothing has been published yet.</p>
-          ) : (
+          <ListStates
+            isLoading={isLoading}
+            isError={isError}
+            error={error}
+            errorText="Could not load versions."
+            onRetry={() => void refetch()}
+            hasData={(versions?.length ?? 0) > 0}
+            skeletonCols={2}
+            empty={<p className="text-sm text-muted-foreground">Nothing has been published yet.</p>}
+          >
             <ul className="max-h-96 divide-y overflow-y-auto">
-              {versions.map((v) => (
+              {(versions ?? []).map((v) => (
                 <li key={v.id} className="flex items-center justify-between gap-3 py-2 text-sm">
                   <div className="min-w-0">
                     <div className="font-medium">v{v.version_no}</div>
@@ -82,7 +90,7 @@ export default function VersionsDialog({
                 </li>
               ))}
             </ul>
-          )}
+          </ListStates>
         </DialogContent>
       </Dialog>
 

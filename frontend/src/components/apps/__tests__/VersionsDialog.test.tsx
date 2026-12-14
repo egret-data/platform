@@ -50,6 +50,29 @@ describe("VersionsDialog", () => {
     expect(rows.map((r) => r.textContent)).toEqual(["v2", "v1"]);
   });
 
+  it("shows a skeleton while versions load", () => {
+    useAppVersionsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false });
+    renderDialog();
+    expect(screen.getByTestId("list-skeleton")).toBeTruthy();
+    expect(screen.queryByText("Nothing has been published yet.")).toBeNull();
+  });
+
+  it("shows the error and retries instead of the empty state when loading versions fails", () => {
+    const refetch = vi.fn();
+    useAppVersionsMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("versions unavailable"),
+      refetch,
+    });
+    renderDialog();
+    expect(screen.getByText("versions unavailable")).toBeTruthy();
+    expect(screen.queryByText("Nothing has been published yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it("asks for useAppVersions/useRestoreVersion scoped to this workspace and app", () => {
     useAppVersionsMock.mockReturnValue({ data: [] });
     renderDialog();

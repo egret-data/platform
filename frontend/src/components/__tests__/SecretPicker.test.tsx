@@ -128,3 +128,33 @@ describe("SecretPicker and system secrets (KI-207)", () => {
     expect(values).not.toContain("sys-1");
   });
 });
+
+describe("SecretPicker loading and error states", () => {
+  it("shows a skeleton while secrets load", () => {
+    secretsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false, error: null });
+    render(<Harness onEmit={vi.fn()} />);
+    expect(screen.getByTestId("list-skeleton")).toBeTruthy();
+  });
+
+  it("shows the load error inline with Retry and still offers a new secret", async () => {
+    const refetch = vi.fn();
+    secretsMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("secrets unavailable"),
+      refetch,
+    });
+    render(<Harness onEmit={vi.fn()} />);
+    expect(screen.getByText("secrets unavailable")).toBeTruthy();
+    const values = Array.from(document.querySelectorAll("option")).map((o) => o.value);
+    expect(values).not.toContain("sec-1");
+    expect(values).toContain("__new__");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    selectOption("__new__");
+    await waitFor(() => screen.getByLabelText(/new secret name/i));
+  });
+});
