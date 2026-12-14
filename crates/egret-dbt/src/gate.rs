@@ -295,7 +295,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
                 });
                 if st == Unmet {
                     r.fix = fix(
-                        "Open the check, fix the cause and push, or rerun CI.",
+                        "Open the check, fix the cause and push, or re-run checks.",
                         action(
                             DbtGateActionKind::OpenCheck,
                             "Open check",
@@ -324,7 +324,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
                     );
                     r.fix = fix(
                         "Run CI on this head.",
-                        action(DbtGateActionKind::RerunCi, "Rerun CI", None),
+                        action(DbtGateActionKind::RerunCi, "Re-run checks", None),
                     );
                 }
             }
