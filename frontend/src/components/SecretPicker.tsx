@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useSecrets } from "@/api/secrets";
 import { pickableSecrets } from "@/lib/systemSecrets";
@@ -46,18 +46,55 @@ const NEW = "__new__";
 export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerProps) {
   const { data: secretsData, isLoading, isError, error, refetch } = useSecrets(ws);
   const items = pickableSecrets(secretsData ?? []);
-  // A selected id can be absent when the list failed to load or the secret was
-  // removed: keep a visible label instead of rendering an empty trigger.
+  const selectedSecret = value.secret_id
+    ? (secretsData ?? []).find((s) => s.id === value.secret_id)
+    : undefined;
+  // A selected id can be absent while the list is still loading or failed, or
+  // after a successful load because the secret was deleted or is system-managed.
   const missingSecretId =
     value.secret_id && !items.some((s) => s.id === value.secret_id) ? value.secret_id : null;
+  const fallbackSecretId = (isLoading || isError) ? missingSecretId : null;
+  const staleSecretId = !isLoading && !isError ? missingSecretId : null;
+
+  const [removedSecretId, setRemovedSecretId] = useState<string | null>(null);
+  const clearedStaleRef = useRef<string | null>(null);
+
+  // Keep the stale id visible as an error after the parent form drops it, and
+  // drop the error as soon as the form selects another valid secret.
+  if (staleSecretId && removedSecretId !== staleSecretId) {
+    setRemovedSecretId(staleSecretId);
+  }
+  if (
+    removedSecretId &&
+    (value.new_secret || (value.secret_id && value.secret_id !== removedSecretId))
+  ) {
+    setRemovedSecretId(null);
+  }
+
+  // A loaded list that no longer contains the selected id must clear it from
+  // the form so the old id cannot be submitted.
+  useEffect(() => {
+    if (!staleSecretId) {
+      clearedStaleRef.current = null;
+      return;
+    }
+    if (clearedStaleRef.current === staleSecretId) return;
+    clearedStaleRef.current = staleSecretId;
+    onChange({});
+  }, [staleSecretId, onChange]);
 
   // Local fields for the inline "new secret" form.
   const [newName, setNewName] = useState(value.new_secret?.name ?? "");
   const [newValue, setNewValue] = useState(value.new_secret?.value ?? "");
 
+  const showStaleError = Boolean(staleSecretId || removedSecretId);
+
   // Derive the current Select value from the controlled selection.
   let selectValue: string;
-  if (value.secret_id) {
+  if (showStaleError) {
+    // Leave the field unselected so the missing id is not shown as valid.
+    selectValue = "";
+  } else if (value.secret_id) {
     selectValue = value.secret_id;
   } else if (value.new_secret) {
     selectValue = NEW;
@@ -67,6 +104,7 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
   }
 
   function handleSelect(next: string) {
+    setRemovedSecretId(null);
     if (next === KEEP) {
       onChange({});
     } else if (next === NEW) {
@@ -102,13 +140,22 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
         </Alert>
       )}
       <Select value={selectValue} onValueChange={handleSelect} disabled={isLoading}>
-        <SelectTrigger id="secret-picker" className="w-full">
+        <SelectTrigger
+          id="secret-picker"
+          className="w-full"
+          aria-invalid={showStaleError || undefined}
+          aria-describedby={showStaleError ? "secret-picker-error" : undefined}
+        >
           <SelectValue placeholder="Select a secret" />
         </SelectTrigger>
         <SelectContent>
           {hasExisting && <SelectItem value={KEEP}>Keep current secret</SelectItem>}
-          {missingSecretId && (
-            <SelectItem value={missingSecretId}>Selected secret</SelectItem>
+          {fallbackSecretId && (
+            <SelectItem value={fallbackSecretId}>
+              {selectedSecret
+                ? `Selected secret: ${selectedSecret.name} (${fallbackSecretId})`
+                : `Selected secret: ${fallbackSecretId}`}
+            </SelectItem>
           )}
           {items.map((s) => (
             <SelectItem key={s.id} value={s.id}>
@@ -119,6 +166,11 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
         </SelectContent>
       </Select>
       {isLoading && <ListSkeleton rows={2} cols={1} />}
+      {showStaleError && (
+        <p id="secret-picker-error" className="text-xs text-destructive">
+          This secret no longer exists — pick another
+        </p>
+      )}
 
       {showNew && (
         <div className="space-y-3 pt-1">

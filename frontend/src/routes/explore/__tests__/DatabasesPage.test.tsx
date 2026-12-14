@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { ApiError } from "@/api/client";
 
 // ── Mock factories ────────────────────────────────────────────────────────────
+const secretsMock = vi.hoisted(() => vi.fn());
 const databasesMock = vi.fn();
 const createMutateAsync = vi.fn();
 const createMutation = vi.fn();
@@ -36,12 +37,7 @@ vi.mock("@/api/databases", async (importOriginal) => ({
 
 // SecretPicker pulls the named-secrets list; stub it so the Select renders.
 vi.mock("@/api/secrets", () => ({
-  useSecrets: () => ({
-    data: [{ id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" }],
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
+  useSecrets: () => secretsMock(),
 }));
 
 import DatabasesPage from "@/routes/explore/DatabasesPage";
@@ -61,6 +57,13 @@ async function fillNewSecret(name: string, value: string) {
   fireEvent.change(screen.getByLabelText(/new secret value/i), {
     target: { value },
   });
+}
+
+function selectSecretOption(value: string) {
+  const native = Array.from(document.querySelectorAll<HTMLSelectElement>("select"))
+    .find((s) => Array.from(s.options).some((o) => o.value === value));
+  if (!native) throw new Error(`SecretPicker option ${value} not found`);
+  fireEvent.change(native, { target: { value } });
 }
 
 // ── Render helper ─────────────────────────────────────────────────────────────
@@ -102,6 +105,13 @@ const mockDb2 = {
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
 beforeEach(() => {
+  secretsMock.mockReset();
+  secretsMock.mockReturnValue({
+    data: [{ id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" }],
+    isLoading: false,
+    isError: false,
+    error: null,
+  });
   databasesMock.mockReset();
   createMutation.mockReset();
   updateMutation.mockReset();
@@ -275,6 +285,45 @@ describe("DatabasesPage", () => {
         }),
       );
     });
+  });
+
+  it("does not submit a secret id that disappeared from the loaded list", async () => {
+    secretsMock.mockReturnValue({
+      data: [
+        { id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" },
+        { id: "sec-2", name: "deleted-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    renderAt();
+    fireEvent.click(screen.getByRole("button", { name: /add connection/i }));
+    await waitFor(() => screen.getByText("Add connection", { selector: "h2" }));
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: "new-db" } });
+    fireEvent.change(screen.getByLabelText(/^host$/i), { target: { value: "db.example.com" } });
+    fireEvent.change(screen.getByLabelText(/^port$/i), { target: { value: "8080" } });
+
+    selectSecretOption("sec-2");
+    secretsMock.mockReturnValue({
+      data: [{ id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" }],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    // Another edit re-renders the dialog, so the picker sees the refreshed list.
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: "new-db-2" } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/no longer exists/i)).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText("Secret")).toHaveTextContent("Select a secret");
+
+    fireEvent.click(screen.getByRole("button", { name: /add connection/i, hidden: false }));
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalled());
+    const submitted = createMutateAsync.mock.calls[0][0];
+    expect(submitted.secret_id).toBeUndefined();
+    expect(submitted.new_secret).toBeUndefined();
   });
 
   it("tests a new connection right after it is saved (KI-011)", async () => {
