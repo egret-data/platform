@@ -200,3 +200,35 @@ async fn a_plain_network_failure_is_not_session_tls_failed() {
         "{sess}"
     );
 }
+
+/// #1188: a first user call into a pod whose port is closed takes the `is_connect` branch of
+/// `resolve` (not the session state): 409 `session_not_ready`, the session fails as unreachable
+/// and is not `session_tls_failed`. The session is started on the manager so the clone at ready
+/// (#1172) does not run and the user call is the first one into the pod.
+#[tokio::test]
+async fn a_first_user_call_into_a_closed_port_is_session_not_ready_and_not_tls_failed() {
+    let mine = Arc::new(DbtCa::generate(chrono::Duration::hours(72)).unwrap());
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let r = rig_with(tls_launcher(port), false, "ranger").await;
+    let mgr = r.fx.studio.as_ref().unwrap();
+    mgr.set_ca(mine);
+    let project = r.fx.state.projects.get(r.fx.ws.0, r.project).await.unwrap();
+    mgr.start(r.fx.ws.0, &project, r.dev.id, &r.dev.email)
+        .await
+        .unwrap();
+    // Nothing has called into the pod yet, so the session is still `ready`.
+    assert_eq!(r.settle(&r.dev).await["state"], "ready");
+
+    let path = format!("/projects/{}/session/files", r.project);
+    let (s, b) = r.fx.send_json("GET", &path, Some(&r.dev), false, "").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "session_not_ready");
+
+    let (_, sess) = r.get(&r.dev).await;
+    assert_eq!(sess["state"], "failed", "{sess}");
+    let err = sess["error"].as_str().unwrap_or_default();
+    assert!(!err.starts_with("session_tls_failed"), "{sess}");
+    assert!(err.contains("unreachable"), "{sess}");
+}
