@@ -18,8 +18,10 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Exec {
     commands: Mutex<Vec<String>>,
-    /// How long `start` takes (a pod being made).
-    start_delay: Mutex<Duration>,
+    /// `start` waits for `release_start` (a pod being made); `start_entered` says it is waiting.
+    hang_start: std::sync::atomic::AtomicBool,
+    start_entered: tokio::sync::Notify,
+    release_start: tokio::sync::Notify,
     /// Woken by `cancel`: what stopping the command does to a `slow` step.
     stop: tokio::sync::Notify,
     abandoned: Mutex<u32>,
@@ -28,8 +30,10 @@ struct Exec {
 #[async_trait::async_trait]
 impl JobExecutor for Exec {
     async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
-        let delay = *self.start_delay.lock().unwrap();
-        tokio::time::sleep(delay).await;
+        if self.hang_start.load(std::sync::atomic::Ordering::SeqCst) {
+            self.start_entered.notify_one();
+            self.release_start.notified().await;
+        }
         Ok(Started {
             pod_ref: format!("pod-{}", run.id),
             git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
@@ -328,6 +332,7 @@ async fn world() -> (W, Arc<Rec>) {
         &[
             ("nightly.yml", NIGHTLY),
             ("slowrun.yml", SLOWRUN),
+            ("twosteps.yml", TWOSTEPS),
             ("tolerant.yml", TOLERANT),
             ("manual.yml", MANUAL),
             ("partial.yml", PARTIAL),
@@ -3075,15 +3080,21 @@ async fn a_cancel_while_the_pod_is_starting_starts_no_command_and_removes_the_po
         w.fx.db.clone(),
     ));
     let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
-    *w.exec.start_delay.lock().unwrap() = Duration::from_millis(1200);
+    w.exec
+        .hang_start
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let req = step_req(&w, w.staging, run, ex, "a", 1);
     let step = {
         let port = port.clone();
         tokio::spawn(async move { port.run_step(&req).await })
     };
-    // The pod is being made; the API cancels the run.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The pod is being made (`start` is called and hangs); the API cancels the run, and only then
+    // does the pod come up: no sleeps, the window is held open by the fake.
+    tokio::time::timeout(Duration::from_secs(30), w.exec.start_entered.notified())
+        .await
+        .expect("the step asked for its pod");
     assert!(w.fx.state.jobs.cancel(run).await.unwrap());
+    w.exec.release_start.notify_one();
     let res = step.await.unwrap().unwrap();
     assert_eq!(res.status, "cancelled", "{res:?}");
     assert!(
@@ -3141,6 +3152,41 @@ async fn a_step_whose_budget_runs_out_is_timed_out_and_so_is_the_run() {
     assert_eq!(
         (st.as_str(), why.as_deref()),
         ("timed_out", Some("the step timed out"))
+    );
+}
+
+/// `a` ends before `b` runs: the pipeline is sequential.
+const TWOSTEPS: &str = "name: twosteps\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: slow\n";
+
+/// `engine_cancel_step` marks every step of the run that is `running` as timed out, which is the
+/// one step in flight only because a pipeline runs its steps one after the other. A step that
+/// already ended, and one that has not begun, keep their own status.
+#[tokio::test]
+async fn a_timeout_marks_only_the_step_in_flight_as_timed_out() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "twosteps").await;
+    running(&w, ex).await;
+    let a = port
+        .run_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(a.status, "success", "{a:?}");
+    let req = step_req(&w, w.staging, run, ex, "b", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(step_row(&w, run, "a").await.0, "success");
+    assert_eq!(
+        step_row(&w, run, "b").await,
+        ("timed_out".into(), Some("the step timed out".into()))
     );
 }
 
