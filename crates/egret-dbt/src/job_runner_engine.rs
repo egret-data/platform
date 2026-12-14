@@ -417,9 +417,16 @@ impl JobRunner {
     /// kill by the run: nobody asked it to cancel and its execution is still `RUNNING`. Then the
     /// step is `timed_out` (and so the run, see `engine_finish`), not `cancelled`.
     ///
-    /// Assumes the steps of a run go one after the other (the Workflows flow is sequential): then
-    /// the only step that is `running` is the one whose budget ran out, and `steps_timed_out` marks
-    /// just that one. Steps that run side by side would need the engine to name the step.
+    /// Assumes only two callers: a timeout (no cancel flag, execution still `RUNNING`) and a
+    /// cancel (the cancel flag is set and/or the execution is leaving `RUNNING`). The steps of a
+    /// run also go one after the other (the Workflows flow is sequential), so the only step that
+    /// is `running` is the one whose budget ran out and `steps_timed_out` marks just that one.
+    ///
+    /// A third caller would be misclassified. If the engine one day cancels the other branches of
+    /// a parallel flow when one branch fails, while the execution is still `RUNNING` and nobody
+    /// asked to cancel the run, this check would mark every running branch `timed_out`; that path
+    /// needs the engine to name the failed branch (or tell a timeout from a branch cancel) instead
+    /// of inferring it from the execution state.
     pub async fn engine_cancel_step(&self, run: Uuid) -> Result<()> {
         let asked = self.repo.cancel_requested(run).await.unwrap_or(false);
         if !asked && self.repo.engine_execution_state(run).await?.as_deref() == Some("RUNNING") {
