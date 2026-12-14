@@ -3316,8 +3316,41 @@ async fn a_queued_engine_run_is_not_claimed_by_the_job_runner() {
         .execute(&w.fx.db.pool)
         .await
         .unwrap();
+    let _ = w.fx.drain_audit().await;
     w.fx.state.jobs.reap().await.unwrap();
     assert_eq!(status(&w, stranded).await, "error");
+    // The sweep ends the run for good, so it audits the finish like any other end (and tells the
+    // job's targets), then notes that it swept it.
+    let seen: Vec<(String, Option<String>, Option<Uuid>, String)> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|ev| match ev {
+                egret_audit::AuditEvent::Mutation {
+                    action,
+                    resource_type,
+                    resource_id,
+                    workspace_id,
+                    detail,
+                    ..
+                } if resource_type == "dbt_run" => {
+                    Some((action, resource_id, workspace_id, detail.to_string()))
+                }
+                _ => None,
+            })
+            .collect();
+    let id = Some(stranded.to_string());
+    let finish = seen
+        .iter()
+        .find(|(a, r, ..)| a == "dbt.run.finish" && *r == id)
+        .unwrap_or_else(|| panic!("no dbt.run.finish for the swept run: {seen:?}"));
+    assert!(finish.2.is_some(), "the finish row names its workspace");
+    assert!(finish.3.contains("never started"), "{}", finish.3);
+    assert!(
+        seen.iter()
+            .any(|(a, r, ..)| a == "dbt.run.swept" && *r == id),
+        "{seen:?}"
+    );
 }
 
 async fn engine_queued(w: &W, repo: &egret_dbt::pipeline_run::PipelineRunRepo) -> Uuid {
