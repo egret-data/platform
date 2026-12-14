@@ -58,7 +58,8 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// A per-run scratch directory removed when the ask finishes (or unwinds).
+/// A per-run scratch directory removed when the ask finishes successfully; a panicking test
+/// keeps it and prints the path so its JVM logs can be inspected.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -69,6 +70,13 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "keeping ranger scratch directory for debugging: {}",
+                self.0.display()
+            );
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -261,5 +269,23 @@ mod tests {
             "scratch dir left behind: {}",
             path.display()
         );
+    }
+
+    #[test]
+    fn scratch_dir_is_kept_on_panic() {
+        let mut kept = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let work = scratch("test", "panic");
+            kept = Some(work.0.clone());
+            panic!("boom");
+        }));
+        assert!(result.is_err());
+        let path = kept.expect("path recorded before panic");
+        assert!(
+            path.is_dir(),
+            "scratch dir should be kept for debugging: {}",
+            path.display()
+        );
+        let _ = std::fs::remove_dir_all(path);
     }
 }
