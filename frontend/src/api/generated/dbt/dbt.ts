@@ -15756,7 +15756,7 @@ export const getDbtLegacyFlowReportUrl = (workspace: string,
 }
 
 /**
- * Lists the workflows people wrote in this workspace (egret's hidden schedule flows and trashed flows are left out) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).
+ * Lists the workflows people wrote in this workspace that the caller may read (`workflow:read` on the flow itself, so a deny on a flow or its folder leaves it out; egret's hidden schedule flows and trashed flows are left out too) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).
  * @summary Report the workspace's own workflows against pipelines
  */
 export const dbtLegacyFlowReport = async (workspace: string,

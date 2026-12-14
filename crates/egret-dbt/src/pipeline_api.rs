@@ -286,6 +286,26 @@ async fn need_legacy(
     need_to(st, ctx, "workflow:read", what).await
 }
 
+/// `workflow:read` on this one flow: a grant or a deny on the flow, its folder, the workspace or
+/// the platform all reach it, as in the workflow routes. `Ok(false)` is a refusal.
+async fn may_read_flow(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    f: &egret_dbt_api::ports::LegacyFlowSource,
+) -> DbtResult<bool> {
+    let obj = egret_core::authz::ObjectRef {
+        kind: "workflow".into(),
+        id: f.id,
+        folder_id: f.folder_id,
+        workspace_id: ctx.workspace_id,
+    };
+    match egret_core::authz::require_object(&*st.pdp, ctx, "workflow:read", obj).await {
+        Ok(()) => Ok(true),
+        Err(egret_core::Error::Forbidden) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn connection_map(rows: Vec<(Uuid, String)>) -> std::collections::HashMap<Uuid, String> {
     rows.into_iter().collect()
 }
@@ -294,7 +314,7 @@ fn connection_map(rows: Vec<(Uuid, String)>) -> std::collections::HashMap<Uuid, 
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows",
     summary = "Report the workspace's own workflows against pipelines",
-    description = "Lists the workflows people wrote in this workspace (egret's hidden schedule flows and trashed flows are left out) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).",
+    description = "Lists the workflows people wrote in this workspace that the caller may read (`workflow:read` on the flow itself, so a deny on a flow or its folder leaves it out; egret's hidden schedule flows and trashed flows are left out too) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -322,6 +342,11 @@ async fn legacy_flow_report(
     let conns = connection_map(port.connections(ws).await?);
     let mut out = vec![];
     for f in flows {
+        // A flow the caller may not read is left out, as if it were not there: its name and the
+        // reasons drawn from its source would show what the policy hides.
+        if !may_read_flow(&st, &ctx, &f).await? {
+            continue;
+        }
         let (enabled, mappable, name, reasons, notes) =
             match crate::flow_export::map_flow(&f.source, &f.flow_id, &conns) {
                 Ok(m) => (m.enabled, true, Some(m.spec.name), vec![], m.notes),
@@ -369,7 +394,7 @@ fn flow_enabled(source: &str) -> bool {
     responses(
         (status = 200, description = "OK", body = DbtLegacyFlowExport),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:develop or workflow:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop or workflow:read (on the workspace or on this flow), or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or flow not found (a trashed flow, egret's own hidden flow and another workspace's flow are all not found)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`dbt_not_configured`: the workflow engine is not part of this server", body = ErrorBody),
@@ -385,6 +410,9 @@ async fn legacy_flow_export(
     let port = legacy_port(&st)?;
     let ws = ctx.workspace_id.0;
     let f = port.get(ws, flow).await?;
+    if !may_read_flow(&st, &ctx, &f).await? {
+        return Err(ApiError::from(egret_core::Error::Forbidden));
+    }
     let conns = connection_map(port.connections(ws).await?);
     let out = match crate::flow_export::map_flow(&f.source, &f.flow_id, &conns) {
         Ok(m) => {

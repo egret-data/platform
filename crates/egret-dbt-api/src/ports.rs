@@ -407,6 +407,8 @@ pub struct LegacyFlowSource {
     pub id: Uuid,
     pub namespace: String,
     pub flow_id: String,
+    /// The folder the flow sits in; a grant or a deny on it reaches the flow.
+    pub folder_id: Option<Uuid>,
     /// The draft's YAML.
     pub source: String,
 }

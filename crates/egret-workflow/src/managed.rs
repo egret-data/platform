@@ -596,8 +596,8 @@ impl egret_dbt_api::ports::LegacyFlowPort for UserFlows {
         workspace: Uuid,
         limit: i64,
     ) -> Result<(Vec<egret_dbt_api::ports::LegacyFlowSource>, bool)> {
-        let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-            "SELECT id, namespace, flow_id, source FROM workflow.flows \
+        let rows: Vec<(Uuid, String, String, Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT id, namespace, flow_id, folder_id, source FROM workflow.flows \
               WHERE workspace_id = $1 AND deleted_at IS NULL AND managed_by IS NULL \
               ORDER BY updated_at DESC, id LIMIT $2",
         )
@@ -610,14 +610,15 @@ impl egret_dbt_api::ports::LegacyFlowPort for UserFlows {
         Ok((
             rows.into_iter()
                 .take(limit.max(0) as usize)
-                .map(
-                    |(id, namespace, flow_id, source)| egret_dbt_api::ports::LegacyFlowSource {
+                .map(|(id, namespace, flow_id, folder_id, source)| {
+                    egret_dbt_api::ports::LegacyFlowSource {
                         id,
                         namespace,
                         flow_id,
+                        folder_id,
                         source,
-                    },
-                )
+                    }
+                })
                 .collect(),
             truncated,
         ))
@@ -628,8 +629,8 @@ impl egret_dbt_api::ports::LegacyFlowPort for UserFlows {
         workspace: Uuid,
         id: Uuid,
     ) -> Result<egret_dbt_api::ports::LegacyFlowSource> {
-        let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
-            "SELECT id, namespace, flow_id, source FROM workflow.flows \
+        let row: Option<(Uuid, String, String, Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT id, namespace, flow_id, folder_id, source FROM workflow.flows \
               WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL AND managed_by IS NULL",
         )
         .bind(workspace)
@@ -637,14 +638,15 @@ impl egret_dbt_api::ports::LegacyFlowPort for UserFlows {
         .fetch_optional(&self.db.pool)
         .await
         .map_err(db_err)?;
-        row.map(
-            |(id, namespace, flow_id, source)| egret_dbt_api::ports::LegacyFlowSource {
+        row.map(|(id, namespace, flow_id, folder_id, source)| {
+            egret_dbt_api::ports::LegacyFlowSource {
                 id,
                 namespace,
                 flow_id,
+                folder_id,
                 source,
-            },
-        )
+            }
+        })
         .ok_or_else(|| egret_core::Error::NotFound("flow not found".into()))
     }
 

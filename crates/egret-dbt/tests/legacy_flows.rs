@@ -57,6 +57,7 @@ fn flow(flow_id: &str, source: &str) -> LegacyFlowSource {
         id: Uuid::new_v4(),
         namespace: "ops".into(),
         flow_id: flow_id.into(),
+        folder_id: None,
         source: source.into(),
     }
 }
@@ -294,4 +295,114 @@ async fn without_the_workflow_engine_the_answer_is_503() {
         b["error"]["code"].as_str().or(b["code"].as_str()),
         Some("dbt_not_configured")
     );
+}
+
+/// A deny of `workflow:read` for `user` on one object (a flow, or a folder holding flows).
+async fn deny_read(fx: &Fixture, user: &common::User, object_type: &str, object: Uuid) {
+    let (role,): (Uuid,) = sqlx::query_as("SELECT id FROM roles WHERE name = 'dbt_deny_wf_read'")
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, granted_by) \
+         VALUES ('user', $1, $2, 'object', $3, $4, 'deny', $5)",
+    )
+    .bind(user.id)
+    .bind(role)
+    .bind(object_type)
+    .bind(object)
+    .bind(fx.owner.0)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_deny_on_one_flow_leaves_it_out_of_the_report_and_refuses_its_export() {
+    let (fx, pid, fake, ids, _) = setup().await;
+    let u = fx.member("dbt_dev_and_wf").await;
+    let list = format!("/projects/{pid}/pipelines/legacy-flows");
+    // Before the deny the caller reads both.
+    let (s, b) = fx.send_json("GET", &list, Some(&u), true, "").await;
+    assert_eq!((s, b["total"].as_i64()), (StatusCode::OK, Some(2)), "{b}");
+    deny_read(&fx, &u, "workflow", ids[0]).await;
+    let (s, b) = fx.send_json("GET", &list, Some(&u), true, "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["total"], 1, "{b}");
+    let shown: Vec<_> = b["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].clone())
+        .collect();
+    assert_eq!(shown, vec![json!(ids[1].to_string())]);
+    assert!(
+        !b.to_string().contains("nightly"),
+        "the denied flow's name leaked: {b}"
+    );
+    // The export of the denied flow is a 403 and audits nothing; the other still exports.
+    fx.drain_audit().await;
+    let (s, b) = fx
+        .send_json(
+            "POST",
+            &format!("{list}/{}/export", ids[0]),
+            Some(&u),
+            true,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        !b.to_string().contains("nightly") && !b.to_string().contains("select 1"),
+        "{b}"
+    );
+    assert!(fx
+        .drain_audit()
+        .await
+        .iter()
+        .all(|e| !format!("{e:?}").contains("legacy_flow_export")));
+    let (s, _) = fx
+        .send_json(
+            "POST",
+            &format!("{list}/{}/export", ids[1]),
+            Some(&u),
+            true,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    // Someone the deny does not name still reads both.
+    let other = fx.member("dbt_dev_and_wf").await;
+    let (_, b) = fx.send_json("GET", &list, Some(&other), true, "").await;
+    assert_eq!(b["total"], 2, "{b}");
+    assert!(*fake.gets.lock().unwrap() >= 2);
+}
+
+#[tokio::test]
+async fn a_deny_on_the_folder_of_a_flow_reaches_the_flow() {
+    let (fx, pid, fake, ids, _) = setup().await;
+    let folder = Uuid::new_v4();
+    for (_, f) in fake.flows.lock().unwrap().iter_mut() {
+        if f.id == ids[0] {
+            f.folder_id = Some(folder);
+        }
+    }
+    let u = fx.member("dbt_dev_and_wf").await;
+    deny_read(&fx, &u, "folder", folder).await;
+    let list = format!("/projects/{pid}/pipelines/legacy-flows");
+    let (s, b) = fx.send_json("GET", &list, Some(&u), true, "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["total"], 1, "{b}");
+    assert_eq!(b["flows"][0]["id"], ids[1].to_string());
+    let (s, b) = fx
+        .send_json(
+            "POST",
+            &format!("{list}/{}/export", ids[0]),
+            Some(&u),
+            true,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
 }

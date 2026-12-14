@@ -305,6 +305,8 @@ async fn seed_roles(db: &Db) {
     // A run-as service account, or the person who made a release, that may call `secret()` in a
     // pipeline step.
     roles.push(("dbt_runas_secrets".into(), vec!["workflow:use_secrets"]));
+    // The permission a test denies on one object (the PDP learns roles when it is built).
+    roles.push(("dbt_deny_wf_read".into(), vec!["workflow:read"]));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
