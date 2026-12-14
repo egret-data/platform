@@ -161,8 +161,9 @@ describe("Problems of the new kinds", () => {
     const help = await screen.findByTestId("template-help");
     for (const v of ["{{ ds }}", "{{ partition }}", "{{ logical_date }}", "{{ data_interval_start }}", "{{ data_interval_end }}", "{{ params.<name> }}", "{{ outputs.<step>.<key> }}"]) expect(help.textContent).toContain(v);
     expect(screen.getByLabelText("Triggers and partition").textContent).toContain("var('egret_partition')");
-    // On an http.request step the help says the url takes no variable.
-    expect((await screen.findByTestId("template-help-http")).textContent).toContain("url");
+    // On an http.request step the help says a variable in the url is for the path and the query only.
+    const http = (await screen.findByTestId("template-help-http")).textContent;
+    expect(http).toContain("path and the query only");
   });
 
   it("lists an old type as before when the server has no step-types route data", async () => {

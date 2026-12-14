@@ -49,6 +49,7 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   connection_unknown: "This workspace has no connection with that name.",
   connection_not_permitted: "You are not allowed to use this connection.",
   host_not_allowed: "This address is not allowed. Steps cannot call internal hosts.",
+  http_url_origin_templated: "Write the scheme, host and port of the address as they are. A variable is for the path and the query only.",
   script_disabled: "Container scripts are switched off for this workspace, or you lack the pipeline:script permission.",
   image_not_allowed: "This image is not on the workspace's list of allowed images.",
 };
