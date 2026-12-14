@@ -72,6 +72,7 @@ const SYNTAX: &str = "name: syntax\nsteps:\n  - id: a\n    type: dbt.build\n    
 const BAD_PARAM: &str = "name: badparam\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ params.zone }}\n";
 const BAD_PVAR: &str = "name: badpvar\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\n  partition_var: Bad-Name\nsteps:\n  - id: a\n    type: dbt.build\n";
 const NOVAL: &str = "name: noval\ninputs:\n  - name: region\n    type: string\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ params.region }}\n";
+const SEL: &str = "name: sel\ninputs:\n  - name: sel\n    type: string\n    default: tag:a\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: \"{{ params.sel }}\"\n";
 const OUTPUTS: &str = "name: outputs\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:{{ outputs.a.tag }}\n";
 
 struct W {
@@ -101,7 +102,13 @@ async fn world() -> W {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
     let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
-    let sha = "a".repeat(40);
+    // The fake pipeline map is process-global and keyed by sha: one sha per test, or parallel
+    // tests overwrite each other's files.
+    let sha = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
     let ctx_yaml = CTX.replace("ADMIN_EMAIL", &admin.email);
     set_pipelines(
         &sha,
@@ -113,6 +120,7 @@ async fn world() -> W {
             ("nopart.yml", NOPART),
             ("noval.yml", NOVAL),
             ("outputs.yml", OUTPUTS),
+            ("sel.yml", SEL),
         ],
     );
     let (s, r) = fx
@@ -478,4 +486,77 @@ async fn secret_env_is_checked_when_it_is_written() {
         "{b}"
     );
     assert!(!b.to_string().contains(SECRET));
+}
+
+#[tokio::test]
+async fn a_rendered_selector_cannot_smuggle_a_flag() {
+    let w = world().await;
+    for bad in [
+        "x --full-refresh",
+        "x\t--full-refresh",
+        "--full-refresh",
+        "a\nb",
+        "x;y",
+    ] {
+        let (s, b) = w.run("sel", json!({"vars": {"sel": bad}})).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}: {b}");
+        assert_eq!(b["code"], "param_invalid", "{b}");
+    }
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+    let (s, b) = w.run("sel", json!({"vars": {"sel": "tag:b"}})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    w.until_done(b["id"].as_str().unwrap()).await;
+    assert!(last_command(&w).contains("--select tag:b"));
+    assert!(!last_command(&w).contains("--full-refresh"));
+}
+
+#[tokio::test]
+async fn an_environment_with_bound_secrets_is_changed_only_with_the_bind_right() {
+    let w = world().await;
+    w.secret("wh-pw", SECRET).await;
+    let secure = w
+        .env_with("secure2", json!({"secret_env": {"WAREHOUSE_PW": "wh-pw"}}))
+        .await;
+    let plain = w.env_with("plain2", json!({})).await;
+    let weak = w.fx.member("dbt_env_manager_and_run_as").await;
+    async fn patch(w: &W, user: &User, env: Uuid, body: Value) -> (StatusCode, Value) {
+        w.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}/environments/{env}", w.project),
+            Some(user),
+            true,
+            &body.to_string(),
+        )
+        .await
+    }
+    // Not only `secret_env`: a git_ref or env_vars edit would run new code with the secrets.
+    for body in [json!({"git_ref": "evil"}), json!({"env_vars": {"A": "b"}})] {
+        let (s, b) = patch(&w, &weak, secure, body).await;
+        assert_eq!(
+            (s, b["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("secret_bind_forbidden")),
+            "{b}"
+        );
+    }
+    // A job of that environment is the same.
+    let job_mgr = w.fx.member(&common::only_role("dbt:job:manage")).await;
+    let (s, b) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/jobs", w.project),
+            Some(&job_mgr),
+            true,
+            &json!({"name": "j1", "environment_id": secure, "steps": ["build"]}).to_string(),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("secret_bind_forbidden")),
+        "{b}"
+    );
+    // Without secrets, or with the right, the edit goes through.
+    let (s, b) = patch(&w, &weak, plain, json!({"git_ref": "main"})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = patch(&w, &w.admin, secure, json!({"git_ref": "main"})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
 }

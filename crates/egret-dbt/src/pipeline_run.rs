@@ -325,6 +325,16 @@ pub fn plan_with(
                 _ => sp.get(key).and_then(Value::as_str),
             };
             if let Some(v) = v {
+                // The step is re-split on whitespace by `deploy_validate::step`, so a rendered
+                // value with a space or a leading `-` would smuggle a flag (`--full-refresh`).
+                if !deploy_validate::selector_ok(v) {
+                    return Err(ApiError::Domain(param_invalid(
+                        &step.id,
+                        key,
+                        "the value must be a selector: letters, digits and _ . : + @ * / , only"
+                            .into(),
+                    )));
+                }
                 raw = format!("{raw} {flag} {v}");
             }
         }

@@ -447,12 +447,24 @@ fn redact(text: &str, secret: &str) -> String {
 
 /// Replace every one of `secrets` in `text`.
 pub(crate) fn redact_all(text: &str, secrets: &[String]) -> String {
-    secrets.iter().fold(text.to_string(), |t, s| redact(&t, s))
+    // Longest first: a secret that is a prefix of another must not leave the tail of the longer one.
+    let mut sorted: Vec<&String> = secrets.iter().collect();
+    sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    sorted
+        .into_iter()
+        .fold(text.to_string(), |t, s| redact(&t, s))
 }
 
 #[cfg(test)]
 mod redaction_tests {
-    use super::redact;
+    use super::{redact, redact_all};
+
+    #[test]
+    fn a_secret_that_prefixes_another_does_not_leak_the_longer_tail() {
+        let secrets = vec!["pass".to_string(), "pass-word-longer".to_string()];
+        let out = redact_all("login pass-word-longer ok", &secrets);
+        assert!(!out.contains("longer") && !out.contains("word"), "{out}");
+    }
 
     /// The step's JWT is replaced wherever dbt prints it (a connection error echoing the token,
     /// a compiled-SQL line, a path-less message), on every line stored for the run.

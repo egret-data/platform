@@ -1006,6 +1006,43 @@ mod environments {
         Ok(created)
     }
 
+    /// The right to bind workspace secrets (`secret:use`, else `secret:read`), as 403
+    /// `secret_bind_forbidden`.
+    async fn require_secret_bind(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+    ) -> DbtResult<()> {
+        crate::projects::require_bind(
+            st,
+            ctx,
+            DbtHttpError::design(
+                StatusCode::FORBIDDEN,
+                "secret_bind_forbidden",
+                "forbidden",
+                serde_json::json!({}),
+            ),
+        )
+        .await
+    }
+
+    /// An environment that has secrets bound is changed only by someone who may bind them:
+    /// otherwise a `git_ref`, `env_vars` or job-step edit would run attacker-chosen code with
+    /// secrets the editor cannot use.
+    pub(super) async fn guard_bound_secrets(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        env: Uuid,
+    ) -> DbtResult<()> {
+        let cur = repo(st)
+            .get_environment(ctx.workspace_id.0, project, env)
+            .await?;
+        if cur.secret_env.is_empty() {
+            return Ok(());
+        }
+        require_secret_bind(st, ctx).await
+    }
+
     /// `secret_env` as written: the shape, the right to bind secrets when it is not empty,
     /// and that every named secret is in this workspace (422 `secret_not_found`; the name is
     /// never read to a value here).
@@ -1018,17 +1055,7 @@ mod environments {
         if m.is_empty() {
             return Ok(m);
         }
-        crate::projects::require_bind(
-            st,
-            ctx,
-            DbtHttpError::design(
-                StatusCode::FORBIDDEN,
-                "secret_bind_forbidden",
-                "forbidden",
-                serde_json::json!({}),
-            ),
-        )
-        .await?;
+        require_secret_bind(st, ctx).await?;
         let names: Vec<String> = m.values().cloned().collect();
         let have = repo(st).secrets_present(ctx.workspace_id.0, &names).await?;
         let missing: Vec<&String> = m
@@ -1057,6 +1084,11 @@ mod environments {
         let ws = ctx.workspace_id.0;
         let r = repo(st);
         let cur = r.get_environment(ws, project, env).await?;
+        // Any update of an environment that has secrets bound needs the bind right, not only one
+        // that touches `secret_env` itself.
+        if !cur.secret_env.is_empty() {
+            require_secret_bind(st, ctx).await?;
+        }
         let mut changed: Vec<&str> = Vec::new();
         let name = match req.name.as_deref() {
             Some(n) => {
@@ -1372,6 +1404,8 @@ mod jobs {
             notifications: v::notifications(&req.notifications.unwrap_or_default())?,
         };
         check_refs(&r, ws, project, new.environment_id, &new.defer_to, None).await?;
+        // A job runs with the environment's bound secrets.
+        super::environments::guard_bound_secrets(st, ctx, project, new.environment_id).await?;
         let created = r
             .insert_job(ws, project, ctx.principal.user_id.0, &new)
             .await?;
@@ -1470,6 +1504,10 @@ mod jobs {
             Some(job),
         )
         .await?;
+        super::environments::guard_bound_secrets(st, ctx, project, cur.environment_id).await?;
+        if new.environment_id != cur.environment_id {
+            super::environments::guard_bound_secrets(st, ctx, project, new.environment_id).await?;
+        }
         let updated = r.update_job(ws, project, job, &new).await?;
         crate::job_flows::sync_job(&st.flows, ws, &updated, Some(ctx.principal.user_id.0)).await;
         audit(

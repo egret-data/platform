@@ -200,7 +200,7 @@ const STEP_COMMANDS: [&str; 7] = [
     "source freshness",
 ];
 
-fn selector_ok(v: &str) -> bool {
+pub(crate) fn selector_ok(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 500
         && !v.starts_with('-')

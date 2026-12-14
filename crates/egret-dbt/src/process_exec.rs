@@ -257,7 +257,8 @@ impl JobExecutor for ProcessJobExecutor {
                         })
                         .chain(secret_lines)
                         .collect();
-                    let _ = tokio::fs::write(dir.join(".env"), env.join("\n")).await;
+                    // Holds secret values: owner-only from creation, not after a umask-0644 write.
+                    let _ = write_private(&dir.join(".env"), env.join("\n").as_bytes()).await;
                 }
                 Ok(Started {
                     pod_ref: pod,
@@ -884,5 +885,32 @@ mod tests {
             .await;
         assert!(matches!(bad, StepEnd::Failed(_)), "{bad:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Write `bytes` to `path` with mode 0600 (set at creation, so there is no readable window).
+async fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut o = tokio::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    let mut f = o.open(path).await?;
+    f.write_all(bytes).await?;
+    f.flush().await
+}
+
+#[cfg(all(test, unix))]
+mod private_file_tests {
+    #[tokio::test]
+    async fn the_env_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("egret-env-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(".env");
+        super::write_private(&p, b"A=1").await.unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(mode, 0o600);
     }
 }
