@@ -104,6 +104,9 @@ pub struct WorkspaceDto {
 ///   need `read`, the Studio session needs `develop`, creating or binding a project needs
 ///   `manage` (`egret-dbt`'s `DBT_READ`, `DBT_DEVELOP`, `DBT_MANAGE`). The UI reads them from
 ///   here, so a key missing from this list shows the page as forbidden to everybody.
+/// - `dbt:design:read`, `dbt:design:write`, `dbt:design:approve`: the Designs pages of dbt Studio
+///   (list and read; create, edit, submit and comment; approve or request changes), migration
+///   0290 (`egret-dbt`'s `DBT_DESIGN_READ`, `DBT_DESIGN_WRITE`, `DBT_DESIGN_APPROVE`).
 /// - `pipeline:manage`, `pipeline:backfill`: the Run now, Pause, Resume, Cancel, Edit and Backfill
 ///   buttons of dbt Pipelines (`egret-dbt`'s `DBT_PIPELINE_MANAGE`, `DBT_PIPELINE_BACKFILL`).
 /// - `alert:manage`: "Alert me" on a dbt model (editor and admin, migration 0110).
@@ -137,6 +140,9 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "dbt:cr:create",
     "dbt:ci:run",
     "dbt:ci:preview",
+    "dbt:design:read",
+    "dbt:design:write",
+    "dbt:design:approve",
     "pipeline:manage",
     "pipeline:backfill",
     "alert:manage",

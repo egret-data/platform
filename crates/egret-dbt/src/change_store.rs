@@ -194,6 +194,14 @@ pub struct CrRow {
     pub ci_head: Option<String>,
     pub ci_finished: Option<DateTime<Utc>>,
     pub release_ids: Vec<Uuid>,
+    pub design_id: Option<Uuid>,
+    pub design_name: Option<String>,
+    pub design_title: Option<String>,
+    pub design_state: Option<String>,
+    pub design_approved_revision: Option<i32>,
+    pub design_approved_by: Option<Uuid>,
+    pub design_approved_by_name: Option<String>,
+    pub design_approved_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -215,8 +223,14 @@ const CR_SELECT: &str = "SELECT cr.id, cr.project_id, cr.number, cr.title, cr.de
     cr.updated_at, ci.status AS ci_status, ci.id AS ci_id, ci.head_sha AS ci_head, \
     ci.finished_at AS ci_finished, \
     ARRAY(SELECT r.id FROM dbt.releases r WHERE r.project_id = cr.project_id \
-          AND cr.number = ANY(r.change_requests) ORDER BY r.created_at) AS release_ids \
+          AND cr.number = ANY(r.change_requests) ORDER BY r.created_at) AS release_ids, \
+    cr.design_id, d.name AS design_name, d.title AS design_title, d.state AS design_state, \
+    d.approved_revision AS design_approved_revision, d.approved_by AS design_approved_by, \
+    COALESCE(NULLIF(du.name, ''), du.email::text) AS design_approved_by_name, \
+    d.approved_at AS design_approved_at \
     FROM dbt.change_requests cr JOIN dbt.projects p ON p.id = cr.project_id \
+    LEFT JOIN dbt.designs d ON d.id = cr.design_id AND d.project_id = cr.project_id \
+    LEFT JOIN users du ON du.id = d.approved_by \
     LEFT JOIN users au ON au.id = cr.author_user_id \
     LEFT JOIN users cu ON cu.id = cr.closed_by \
     LEFT JOIN LATERAL (SELECT r.id, r.status, r.head_sha, r.finished_at FROM dbt.ci_runs r \

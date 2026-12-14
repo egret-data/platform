@@ -12,6 +12,7 @@ import { ScrollX } from "@/components/ui/scroll-cue";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
+import { PipelineStageBadge, designPath } from "@/routes/pipelines/designs/designUi";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { dbtGetPipeline, dbtListEnvironments, dbtListPipelines, dbtPausePipeline, dbtResumePipeline, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineListItem, DbtPipelineStatus } from "@/api/generated/model";
@@ -143,7 +144,7 @@ export default function PipelinesListPage() {
         error={projectsQ.error}
         errorText="Could not load projects."
         hasData={rows.length > 0}
-        skeletonCols={7}
+        skeletonCols={8}
         empty={failed.length > 0 ? <span /> : <EmptyState icon={Workflow} title="No pipelines yet" description="A pipeline runs dbt on a schedule or when data arrives. Add pipelines/<name>.yml to the project, or use New pipeline in its editor." />}
       >
         <ScrollX>
@@ -152,6 +153,7 @@ export default function PipelinesListPage() {
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Stage</TableHead>
                 <TableHead>Trigger</TableHead>
                 <TableHead>Last run</TableHead>
                 <TableHead>Partitions (14 days)</TableHead>
@@ -183,6 +185,13 @@ export default function PipelinesListPage() {
                       {item.error ? <div className="text-xs text-destructive">{item.error.message}</div> : null}
                     </TableCell>
                     <TableCell><StatusBadge tone={st.tone}>{st.label}</StatusBadge></TableCell>
+                    <TableCell>
+                      {item.stage ? (
+                        item.design ? (
+                          <Link to={designPath(ws, item.design.project_id, item.design.name)} title={`Design: ${item.design.title}`}><PipelineStageBadge stage={item.stage} /></Link>
+                        ) : <PipelineStageBadge stage={item.stage} />
+                      ) : <span className="text-muted-foreground" aria-label="No stage">—</span>}
+                    </TableCell>
                     <TableCell className="text-sm">{triggerText(item)}</TableCell>
                     <TableCell className="text-sm">
                       {item.last_run ? (

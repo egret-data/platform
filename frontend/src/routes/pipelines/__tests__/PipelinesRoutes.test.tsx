@@ -25,6 +25,8 @@ vi.mock("@/routes/dbt/RunPage", () => ({ default: () => <p>RunPage</p> }));
 vi.mock("@/routes/dbt/RunDocsPage", () => ({ default: () => <p>RunDocsPage</p> }));
 vi.mock("@/routes/dbt/RunResultsPage", () => ({ default: () => <p>RunResultsPage</p> }));
 vi.mock("@/routes/dbt/StudioPage", () => ({ default: () => <p>StudioPage</p> }));
+vi.mock("@/routes/pipelines/designs/DesignsListPage", () => ({ default: () => <p>DesignsListPage</p> }));
+vi.mock("@/routes/pipelines/designs/DesignPage", () => ({ default: () => <p>DesignPage</p> }));
 vi.mock("@/routes/pipelines/ConnectionsPage", () => ({ default: () => <p>ConnectionsPage</p> }));
 vi.mock("@/routes/NotFound", () => ({ NotFound: () => <p>NotFound</p> }));
 
@@ -51,6 +53,8 @@ const PAGES: [string, string][] = [
   ["/pipelines/acme/catalog/p1/model.x", "CatalogNodePage"],
   ["/pipelines/acme/backfills/p1/b1", "BackfillPage"],
   ["/pipelines/acme/connections", "ConnectionsPage"],
+  ["/pipelines/acme/designs", "DesignsListPage"],
+  ["/pipelines/acme/designs/p1/orders-daily", "DesignPage"],
   ["/pipelines/acme/settings", "ProjectSettingsEntry"],
   ["/pipelines/acme/settings/projects", "ProjectSettingsEntry"],
   ["/pipelines/acme/abc/nightly", "PipelineDetailPage"],

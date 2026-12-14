@@ -7,6 +7,7 @@ pub mod alert_port;
 pub mod changes;
 pub mod deploy;
 pub mod deploy_gate;
+pub mod designs;
 pub mod observability;
 pub mod pipeline;
 pub mod ports;
@@ -18,6 +19,7 @@ pub use alert_port::*;
 pub use changes::*;
 pub use deploy::*;
 pub use deploy_gate::*;
+pub use designs::*;
 pub use observability::*;
 pub use pipeline::*;
 pub use release::*;
@@ -56,6 +58,46 @@ pub mod codes {
     pub const GIT_HOST_CHANGE_REQUIRES_BIND: &str = "git_host_change_requires_bind";
     /// 403: the caller has `dbt:deploy` but the environment's access list does not name them.
     pub const DEPLOY_NOT_ALLOWED_IN_ENV: &str = "deploy_not_allowed_in_env";
+    /// 403: the caller holds `dbt:design:write` but is not the design's author, an owner or a
+    /// holder of `dbt:manage`.
+    pub const DESIGN_NOT_EDITOR: &str = "design_not_editor";
+    /// 403: the author or the submitter of a design tried to approve or reject it.
+    pub const DESIGN_SELF_APPROVAL: &str = "design_self_approval";
+    /// 404: no such design (`details.name`), also for a change request naming an unknown design.
+    pub const DESIGN_NOT_FOUND: &str = "design_not_found";
+    /// 404: the design has no such revision (`details.revision`).
+    pub const DESIGN_REVISION_NOT_FOUND: &str = "design_revision_not_found";
+    /// 409: a design with this name exists in the project (`details.name`).
+    pub const DESIGN_EXISTS: &str = "design_exists";
+    /// 409: `base_revision` is not the current one (`details.current_revision`, `current_sha`).
+    pub const DESIGN_STALE: &str = "design_stale";
+    /// 409: the action is not valid in the design's state (`details.from`, `action`).
+    pub const DESIGN_BAD_STATE: &str = "design_bad_state";
+    /// 409: change requests link the design (`details.change_requests`).
+    pub const DESIGN_IN_USE: &str = "design_in_use";
+    /// 409: the design belongs to another project (`details.design_project_id`).
+    pub const DESIGN_PROJECT_MISMATCH: &str = "design_project_mismatch";
+    /// 422: the name is not a slug, is `new` or is empty (`details.field`).
+    pub const DESIGN_INVALID_NAME: &str = "design_invalid_name";
+    /// 422: the title is empty or over 200 characters (`details.field`).
+    pub const DESIGN_INVALID_TITLE: &str = "design_invalid_title";
+    /// 422: the deadline is not a date (`details.field`).
+    pub const DESIGN_DEADLINE_INVALID: &str = "design_deadline_invalid";
+    /// 422: too many owners or pipelines, or a pipeline name that is empty or too long
+    /// (`details.field`).
+    pub const DESIGN_TOO_MANY_ITEMS: &str = "design_too_many_items";
+    /// 422: an owner is not a member of the workspace (`details.user_ids`).
+    pub const DESIGN_OWNER_INVALID: &str = "design_owner_invalid";
+    /// 422: the body is over 262144 bytes (`details.max_bytes`).
+    pub const DESIGN_BODY_TOO_LARGE: &str = "design_body_too_large";
+    /// 422: submit with an empty body or the untouched template.
+    pub const DESIGN_EMPTY: &str = "design_empty";
+    /// 422: reject without a reason (`details.field`).
+    pub const DESIGN_REASON_REQUIRED: &str = "design_reason_required";
+    /// 422: an empty comment (`details.field`).
+    pub const DESIGN_COMMENT_EMPTY: &str = "design_comment_empty";
+    /// 422: a comment over its limit (`details.field`).
+    pub const DESIGN_COMMENT_TOO_LONG: &str = "design_comment_too_long";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
     /// 503: dbt Studio is not enabled on this server (`dbt.launcher` / `dbt.job_executor` = none).

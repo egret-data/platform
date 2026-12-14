@@ -423,7 +423,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 151,
-        "the contract declares 151 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream)"
+        checked, 166,
+        "the contract declares 166 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs)"
     );
 }

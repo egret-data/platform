@@ -26,6 +26,14 @@ pub enum DbtHttpError {
     ChangeRequestNotFound,
     /// 409: the change request is merged.
     ChangeRequestMerged,
+    /// Designs (PR 22): the status, `code`, text and `details` are chosen where the rule is
+    /// checked; the codes are listed in `egret_dbt_api::codes`.
+    Design {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
     /// 409: the project has no CI environment.
     CiNotConfigured,
     /// 409: a CI run is already active on this head.
@@ -267,6 +275,7 @@ impl DbtHttpError {
             | Self::PolicyForbids
             | Self::MissingPermission(_) => StatusCode::FORBIDDEN,
             Self::Validation(_) => StatusCode::BAD_REQUEST,
+            Self::Design { status, .. } => *status,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::NotConfigured | Self::SessionTlsFailed => StatusCode::SERVICE_UNAVAILABLE,
@@ -377,6 +386,7 @@ impl DbtHttpError {
 
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Design { code, .. } => code,
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
@@ -516,6 +526,7 @@ impl DbtHttpError {
             }
             Self::Validation(why) | Self::CloneFailed(why) => (*why).to_string(),
             Self::MissingPermission(msg) => msg.clone(),
+            Self::Design { message, .. } => message.clone(),
             Self::DeployNotAllowedInEnv(env) => format!("You need deploy access to {env}"),
             other => other.fixed_message().to_string(),
         }
@@ -676,6 +687,7 @@ impl DbtHttpError {
             Self::CommitNotOnDefaultBranch { .. }
             | Self::Validation(_)
             | Self::MissingPermission(_)
+            | Self::Design { .. }
             | Self::DeployNotAllowedInEnv(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
             Self::PersonalSchemaUnsupported => {
@@ -686,6 +698,21 @@ impl DbtHttpError {
 }
 
 impl DbtHttpError {
+    /// A design refusal (PR 22): `details` is `{}` when there is nothing to say.
+    pub fn design(
+        status: StatusCode,
+        code: &'static str,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        Self::Design {
+            status,
+            code,
+            message: message.into(),
+            details: Some(details),
+        }
+    }
+
     /// Facts a client needs to act on the code (`ErrorBody.details`).
     fn details(&self) -> Option<serde_json::Value> {
         match self {
@@ -693,6 +720,7 @@ impl DbtHttpError {
                 "missing": m,
                 "build_select": build_select(m),
             })),
+            Self::Design { details, .. } => details.clone(),
             _ => None,
         }
     }
@@ -1012,6 +1040,46 @@ mod tests {
                 DbtHttpError::CloneFailed("git clone failed"),
                 422,
                 "git_clone_failed",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::NOT_FOUND,
+                    egret_dbt_api::codes::DESIGN_NOT_FOUND,
+                    "no such design",
+                    serde_json::json!({}),
+                ),
+                404,
+                "design_not_found",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::CONFLICT,
+                    egret_dbt_api::codes::DESIGN_STALE,
+                    "stale",
+                    serde_json::json!({ "current_revision": 2 }),
+                ),
+                409,
+                "design_stale",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::FORBIDDEN,
+                    egret_dbt_api::codes::DESIGN_SELF_APPROVAL,
+                    "no",
+                    serde_json::json!({}),
+                ),
+                403,
+                "design_self_approval",
+            ),
+            (
+                DbtHttpError::design(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    egret_dbt_api::codes::DESIGN_DEADLINE_INVALID,
+                    "bad date",
+                    serde_json::json!({ "field": "deadline" }),
+                ),
+                422,
+                "design_deadline_invalid",
             ),
         ];
         for (e, status, code) in all {

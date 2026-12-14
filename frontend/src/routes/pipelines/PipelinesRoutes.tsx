@@ -4,6 +4,8 @@ import ProjectsList from "@/routes/dbt/ProjectsList";
 import ProjectForm from "@/routes/dbt/ProjectForm";
 import ProjectPage from "@/routes/dbt/ProjectPage";
 import DbtHome from "@/routes/dbt/DbtHome";
+import DesignsListPage from "@/routes/pipelines/designs/DesignsListPage";
+import DesignPage from "@/routes/pipelines/designs/DesignPage";
 import ConnectionsPage from "@/routes/pipelines/ConnectionsPage";
 import HealthPage from "@/routes/dbt/health/HealthPage";
 import CatalogPage from "@/routes/dbt/catalog/CatalogPage";
@@ -71,6 +73,8 @@ export default function PipelinesRoutes() {
       <Route path="catalog" element={<CatalogPage />} />
       <Route path="catalog/:projectId/:node" element={<CatalogNodePage />} />
       <Route path="backfills/:projectId/:id" element={<BackfillPage />} />
+      <Route path="designs" element={<DesignsListPage />} />
+      <Route path="designs/:projectId/:name" element={<DesignPage />} />
       <Route path="connections" element={<ConnectionsPage />} />
       <Route path="settings" element={<ProjectSettingsEntry />} />
       <Route path="settings/projects" element={<ProjectSettingsEntry />} />

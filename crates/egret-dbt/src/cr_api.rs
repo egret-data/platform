@@ -120,6 +120,7 @@ fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
         rerun_ci: open && v.run,
         preview: open && v.preview,
     };
+    let design = crate::design_store::ref_of_cr(&r);
     DbtChangeRequestDto {
         id: r.id,
         number: r.number,
@@ -179,6 +180,7 @@ fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
         },
         release_ids: r.release_ids,
         viewer_can: can,
+        design,
     }
 }
 
@@ -412,7 +414,14 @@ pub async fn update(
     st.projects.get(ws, project).await?;
     let cur = row(st, ctx, project, n).await?;
     let v = viewer(st, ctx).await;
-    author_or_manage(&v, &cur, "edit this change request")?;
+    let touches_host = req.title.is_some() || req.description.is_some() || req.draft.is_some();
+    // Linking a design is open to every `dbt:cr:create` holder; the rest is the author's.
+    if touches_host || req.design.is_none() {
+        author_or_manage(&v, &cur, "edit this change request")?;
+    }
+    if req.design.is_some() && cur.status != "open" {
+        return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+    }
     if cur.status == "merged" {
         return Err(ApiError::Domain(DbtHttpError::ChangeRequestMerged));
     }
@@ -421,32 +430,84 @@ pub async fn update(
             return Err(Error::InvalidInput("title must be 1 to 256 characters".into()).into());
         }
     }
-    let (host, repo, _) = open_host(st, ws, project).await?;
-    let mut pr = if req.title.is_some() || req.description.is_some() {
-        host.update_pr(
-            &repo,
-            n,
-            &PrPatch {
-                title: req.title.as_ref().map(|t| t.trim().to_string()),
-                body: req.description.clone(),
-                ..PrPatch::default()
-            },
-        )
-        .await
-        .map_err(host_error)?
-    } else {
-        host.get_pr(&repo, n).await.map_err(host_error)?
+    // Resolve the design first so a wrong name changes nothing.
+    let link = match &req.design {
+        Some(Some(name)) => {
+            crate::change_api::need_to(st, ctx, crate::DBT_DESIGN_READ, "link designs").await?;
+            Some(Some(
+                crate::design_api::for_link(st, ws, project, name.trim()).await?,
+            ))
+        }
+        Some(None) => Some(None),
+        None => None,
     };
-    if let Some(d) = req.draft.filter(|d| *d != pr.draft) {
-        let node = pr
-            .node_id
-            .clone()
-            .ok_or(ApiError::Domain(DbtHttpError::GitHostError))?;
-        host.set_draft(&node, d).await.map_err(host_error)?;
-        pr = host.get_pr(&repo, n).await.map_err(host_error)?;
+    if touches_host {
+        let (host, repo, _) = open_host(st, ws, project).await?;
+        let mut pr = if req.title.is_some() || req.description.is_some() {
+            host.update_pr(
+                &repo,
+                n,
+                &PrPatch {
+                    title: req.title.as_ref().map(|t| t.trim().to_string()),
+                    body: req.description.clone(),
+                    ..PrPatch::default()
+                },
+            )
+            .await
+            .map_err(host_error)?
+        } else {
+            host.get_pr(&repo, n).await.map_err(host_error)?
+        };
+        if let Some(d) = req.draft.filter(|d| *d != pr.draft) {
+            let node = pr
+                .node_id
+                .clone()
+                .ok_or(ApiError::Domain(DbtHttpError::GitHostError))?;
+            host.set_draft(&node, d).await.map_err(host_error)?;
+            pr = host.get_pr(&repo, n).await.map_err(host_error)?;
+        }
+        st.apply_pr_settled(ws, project, &pr, None, Some(v.user))
+            .await?;
     }
-    st.apply_pr_settled(ws, project, &pr, None, Some(v.user))
-        .await?;
+    if let Some(target) = link {
+        let new_id = target.as_ref().map(|d| d.id);
+        if cur.design_id != new_id {
+            // The link, its two timeline events and the design's history entries commit together.
+            let mut tx = st
+                .projects
+                .db()
+                .pool
+                .begin()
+                .await
+                .map_err(crate::design_store::internal)?;
+            sqlx::query("UPDATE dbt.change_requests SET design_id = $2 WHERE id = $1")
+                .bind(cur.id)
+                .bind(new_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::design_store::internal)?;
+            if let (Some(old), Some(name)) = (cur.design_id, cur.design_name.as_deref()) {
+                cr_design_event(&mut tx, cur.id, "design_unlinked", v.user, name).await?;
+                crate::design_api::note_link(&mut tx, old, v.user, false, n).await?;
+            }
+            if let Some(d) = &target {
+                cr_design_event(&mut tx, cur.id, "design_linked", v.user, &d.name).await?;
+                crate::design_api::note_link(&mut tx, d.id, v.user, true, n).await?;
+            }
+            tx.commit().await.map_err(crate::design_store::internal)?;
+            audit(
+                st,
+                ctx,
+                if target.is_some() {
+                    "dbt_change_request:link_design"
+                } else {
+                    "dbt_change_request:unlink_design"
+                },
+                cur.id,
+                serde_json::json!({"number": n, "design": target.as_ref().map(|d| d.name.clone())}),
+            );
+        }
+    }
     audit(
         st,
         ctx,
@@ -626,3 +687,26 @@ pub fn spawn_cr_reconciler(st: DbtState, every: Duration) {
 
 #[allow(dead_code)]
 fn _status_code_is_used(_: StatusCode) {}
+
+/// A `design_linked` / `design_unlinked` entry on the change request's timeline, inside the
+/// caller's transaction.
+async fn cr_design_event(
+    tx: &mut sqlx::PgConnection,
+    cr: uuid::Uuid,
+    kind: &str,
+    actor: uuid::Uuid,
+    design: &str,
+) -> DbtResult<()> {
+    sqlx::query(
+        "INSERT INTO dbt.change_request_events (project_id, cr_id, kind, actor, data) \
+         SELECT project_id, id, $2, $3, $4 FROM dbt.change_requests WHERE id = $1",
+    )
+    .bind(cr)
+    .bind(kind)
+    .bind(actor)
+    .bind(serde_json::json!({ "design": design }))
+    .execute(tx)
+    .await
+    .map_err(crate::design_store::internal)?;
+    Ok(())
+}

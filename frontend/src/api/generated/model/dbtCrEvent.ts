@@ -11,7 +11,8 @@ import type { DbtUserRef } from './dbtUserRef';
  * One entry of a change request's timeline. `kind`: `opened`, `edited`, `draft_changed`,
  * `head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,
  * `ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,
- * `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`.
+ * `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`
+ * (`data.design` is the design's name).
  */
 export interface DbtCrEvent {
   id: string;

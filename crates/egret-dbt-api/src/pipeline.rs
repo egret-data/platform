@@ -445,6 +445,14 @@ pub struct DbtPipelineListItem {
     pub partition_summary: Vec<DbtPartitionCell>,
     /// Set when `status` is `invalid`.
     pub error: Option<DbtPipelineError>,
+    /// The design of the project that names this pipeline: `approved` before `in_review` before
+    /// `draft` before `rejected`, then the newest. `null` when none.
+    #[serde(default)]
+    pub design: Option<crate::designs::DbtDesignRefDto>,
+    /// `failing` (in the requested `env`), `deployed` (in a release and ok, running or paused),
+    /// `in_review`, `designing`; `null` otherwise. Never `failing` without `env`.
+    #[serde(default)]
+    pub stage: Option<crate::designs::DbtPipelineStage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -5,11 +5,13 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtDesignRefDto } from './dbtDesignRefDto';
 import type { DbtPartitionCell } from './dbtPartitionCell';
 import type { DbtPipelineError } from './dbtPipelineError';
 import type { DbtPipelineLastRun } from './dbtPipelineLastRun';
 import type { DbtPipelinePartition } from './dbtPipelinePartition';
 import type { DbtPipelineSource } from './dbtPipelineSource';
+import type { DbtPipelineStage } from './dbtPipelineStage';
 import type { DbtPipelineStatus } from './dbtPipelineStatus';
 import type { DbtPipelineTriggerInfo } from './dbtPipelineTriggerInfo';
 
@@ -31,4 +33,6 @@ export interface DbtPipelineListItem {
   /** The 14 newest partitions; empty when the pipeline has none. */
   partition_summary: DbtPartitionCell[];
   error?: null | DbtPipelineError;
+  design?: null | DbtDesignRefDto;
+  stage?: null | DbtPipelineStage;
 }

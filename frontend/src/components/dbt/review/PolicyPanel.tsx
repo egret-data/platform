@@ -93,7 +93,13 @@ export function PolicyPanel({ ws, projectId }: { ws: string; projectId: string }
         <Row k="Path owners"><Owners rules={e.owners} /></Row>
         <Row k="Project owners">{e.project_owners.length ? e.project_owners.map(owner).join(", ") : "None"}</Row>
         <Row k="Protected paths">{e.protected_paths.length ? <span className="font-mono text-xs">{e.protected_paths.join(", ")}</span> : "None"}</Row>
-        <Row k="Design record">{e.design_gate.enabled ? <>Required in <span className="font-mono text-xs">{e.design_gate.path}</span> with status {e.design_gate.status}</> : "Not required"}</Row>
+        <Row k="Design record">
+          {e.design_gate.enabled ? (
+            e.design_gate.require === "approved"
+              ? "A design linked to the change must be approved"
+              : <>Required in <span className="font-mono text-xs">{e.design_gate.path}</span> with status {e.design_gate.status}</>
+          ) : "Not required"}
+        </Row>
         <Row k="Workspace floor">
           At least {p.floor.min_approvals} approval{p.floor.min_approvals === 1 ? "" : "s"}
           {p.floor.forbid_self_approval ? ", no self-approval" : ""}

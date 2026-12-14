@@ -76,6 +76,7 @@ const STATIC_PAGES = new Set([
   "health",
   "catalog",
   "connections",
+  "designs",
   "settings",
   "settings/projects",
 ]);

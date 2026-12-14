@@ -222,6 +222,34 @@ async fn seed_roles(db: &Db) {
             "dbt_cr_manager".into(),
             vec!["dbt:read", "dbt:manage", "dbt:cr:read", "dbt:cr:create"],
         ),
+        // PR 22 (designs): each holds exactly what its name says.
+        ("dbt_d_reader".into(), vec!["dbt:read", "dbt:design:read"]),
+        (
+            "dbt_d_writer".into(),
+            vec!["dbt:read", "dbt:design:read", "dbt:design:write"],
+        ),
+        (
+            "dbt_d_owner".into(),
+            vec![
+                "dbt:read",
+                "dbt:design:read",
+                "dbt:design:write",
+                "dbt:design:approve",
+            ],
+        ),
+        (
+            "dbt_d_reviewer".into(),
+            vec!["dbt:read", "dbt:review", "dbt:design:read"],
+        ),
+        ("dbt_d_none".into(), vec!["dbt:read"]),
+        (
+            "dbt_d_noread".into(),
+            vec!["dbt:design:read", "dbt:design:write", "dbt:design:approve"],
+        ),
+        (
+            "dbt_d_blind".into(),
+            vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
+        ),
     ];
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));

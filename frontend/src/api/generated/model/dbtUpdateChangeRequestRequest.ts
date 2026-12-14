@@ -16,4 +16,9 @@ export interface DbtUpdateChangeRequestRequest {
   description?: string | null;
   /** @nullable */
   draft?: boolean | null;
+  /**
+     * The `name` of the design to link; `null` unlinks; absent leaves it as it is.
+     * @nullable
+     */
+  design?: string | null;
 }

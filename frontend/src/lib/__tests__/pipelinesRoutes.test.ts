@@ -67,9 +67,10 @@ describe("pipelinesPathAfterSwitch", () => {
     ["/pipelines/acme/projects", "/pipelines/globex/projects", true],
     ["/pipelines/acme/connections", "/pipelines/globex/connections", true],
     ["/pipelines/acme/settings/projects", "/pipelines/globex/settings/projects", true],
-    // No such route in Pipelines (Pools is still under Explore settings; Designs/Connections have no page).
+    // No such route in Pipelines (Pools is still under Explore settings).
     ["/pipelines/acme/settings/pools", "/pipelines/globex", false],
-    ["/pipelines/acme/designs", "/pipelines/globex", false],
+    ["/pipelines/acme/designs", "/pipelines/globex/designs", true],
+    ["/pipelines/acme/designs/p1/orders-daily", "/pipelines/globex", false],
     ["/pipelines/acme/health/", "/pipelines/globex/health", true],
     ["/pipelines/acme/runs/p1/r1", "/pipelines/globex", false],
     ["/pipelines/acme/p1/nightly", "/pipelines/globex", false],

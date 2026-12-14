@@ -65,7 +65,18 @@ async fn list_pipelines(
     };
     let stored = repo.list(at.release_id).await?;
     let live = list_state(&st, &at, &stored).await?;
-    Ok(Json(page_of(&at, &stored, &q, &live)))
+    let mut page = page_of(&at, &stored, &q, &live);
+    let designs = crate::design_store::by_pipeline(&st, id).await?;
+    for item in &mut page.items {
+        item.design = designs.get(&item.name).cloned();
+        item.stage = crate::design_store::stage_of(
+            item.status,
+            q.env.is_some(),
+            item.release_id.is_some(),
+            item.design.as_ref(),
+        );
+    }
+    Ok(Json(page))
 }
 #[utoipa::path(
     get,
@@ -2353,6 +2364,8 @@ fn item_of(at: &Resolved, s: &Stored, live: &Live) -> DbtPipelineListItem {
         status,
         release_id: (status != DbtPipelineStatus::NotDeployed).then_some(at.release_id),
         last_run: None,
+        design: None,
+        stage: None,
         partition_summary: live.strips.get(&s.name).cloned().unwrap_or_default(),
         error: s.errors.first().map(|e| DbtPipelineError {
             code: e.code.clone(),
