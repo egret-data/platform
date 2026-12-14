@@ -502,6 +502,27 @@ mod tests {
         assert!(e.is_connect() && !is_tls_failure(&e), "{e:?}");
     }
 
+    /// #1188: ECONNREFUSED (a port nobody listens on) is a network failure, never a TLS one,
+    /// while a real TLS refusal on a live port still is.
+    #[tokio::test]
+    async fn a_refused_connection_is_not_a_tls_failure_but_a_real_tls_refusal_is() {
+        let (mine, theirs) = (ca(), ca());
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let host = host_for(Uuid::new_v4());
+        let c = mine.client_for(&route(&host), port).unwrap();
+        let e = get(&c, &host, port).await.unwrap_err();
+        assert!(e.is_connect(), "{e:?}");
+        assert!(!is_tls_failure(&e), "{e:?}");
+
+        let foreign = theirs.issue_pod(Uuid::new_v4()).unwrap();
+        let port = server(&foreign, theirs.ca_pem()).await;
+        let c = mine.client_for(&route(&foreign.host), port).unwrap();
+        let e = get(&c, &foreign.host, port).await.unwrap_err();
+        assert!(is_tls_failure(&e), "{e:?}");
+    }
+
     #[tokio::test]
     async fn a_rotation_anchor_lets_old_and_new_pods_talk_to_egret() {
         // Phase 1: egret still signs with `old`, `new` is the anchor: a pod started now trusts both.
