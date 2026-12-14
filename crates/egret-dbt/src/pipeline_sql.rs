@@ -1,0 +1,234 @@
+//! R1.5 PR 3: the `sql.query` step.
+//!
+//! One statement, run on a workspace connection as the environment's run-as principal (never as
+//! the author of the file). The text is sent as written: nothing is substituted into it, so no
+//! value of a run can change the statement. `outputs` holds a hash of the statement and the
+//! elapsed time, never the SQL and never a row.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use egret_dbt_api::{
+    issue_codes as code, DbtPipelineIssue, DbtPipelineSpec, DbtPipelineStepDto, DbtStepKind,
+    DbtStepType,
+};
+use egret_metastore::Db;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::pipeline_spec::step_issue;
+use crate::step_exec::{StepCtx, StepExecutor, StepOutput};
+use crate::wap_adopt::{WapSql, WapTarget};
+
+const MAX_SQL: usize = 20_000;
+const MAX_NAME: usize = 128;
+
+fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_NAME
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// A statement ends at its end: one trailing `;` is fine, another one inside is a second
+/// statement.
+fn statement(sql: &str) -> &str {
+    sql.trim().trim_end_matches(';').trim_end()
+}
+
+/// Pure checks of `params` (the connection's existence is `connection_issues`).
+pub fn check_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    let bad = |errors: &mut Vec<DbtPipelineIssue>, key: &str, msg: &str| {
+        errors.push(step_issue(
+            i,
+            s,
+            &format!("params.{key}"),
+            code::PARAM_INVALID,
+            msg.into(),
+        ))
+    };
+    match s.params.get("connection").and_then(Value::as_str) {
+        Some(c) if !c.trim().is_empty() && c.len() <= MAX_NAME => {}
+        _ => bad(
+            errors,
+            "connection",
+            "`connection` is the name of a connection",
+        ),
+    }
+    match s.params.get("catalog").and_then(Value::as_str) {
+        Some(c) if plain(c) => {}
+        _ => bad(
+            errors,
+            "catalog",
+            "`catalog` is letters, digits, `_` or `-`, at most 128",
+        ),
+    }
+    match s.params.get("sql").and_then(Value::as_str) {
+        Some(q) if statement(q).is_empty() || q.len() > MAX_SQL => bad(
+            errors,
+            "sql",
+            "`sql` is one statement of at most 20000 bytes",
+        ),
+        Some(q) if q.contains("{{") || q.contains("{%") => bad(
+            errors,
+            "sql",
+            "`sql` is sent as written: templating is not supported",
+        ),
+        Some(q) if statement(q).contains(';') => bad(
+            errors,
+            "sql",
+            "`sql` is one statement: remove the inner `;`",
+        ),
+        Some(_) => {}
+        None => bad(errors, "sql", "`sql` is required"),
+    }
+}
+
+/// `connection_unknown` for a name that is no connection of the workspace and
+/// `connection_not_permitted` when the one who validates may not run queries.
+pub async fn connection_issues(
+    db: &Db,
+    workspace: Uuid,
+    spec: &DbtPipelineSpec,
+    may_query: bool,
+) -> Vec<DbtPipelineIssue> {
+    let mut out = Vec::new();
+    for (i, s) in spec.steps.iter().enumerate() {
+        if s.step_type != DbtStepType::SqlQuery {
+            continue;
+        }
+        let Some(name) = s.params.get("connection").and_then(Value::as_str) else {
+            continue;
+        };
+        if connection_id(db, workspace, name).await.is_none() {
+            out.push(step_issue(
+                i,
+                s,
+                "params.connection",
+                code::CONNECTION_UNKNOWN,
+                "no connection of this workspace has this name".into(),
+            ));
+        } else if !may_query {
+            out.push(step_issue(
+                i,
+                s,
+                "params.connection",
+                code::CONNECTION_NOT_PERMITTED,
+                "you may not run queries on this workspace's connections".into(),
+            ));
+        }
+    }
+    out
+}
+
+async fn connection_id(db: &Db, workspace: Uuid, name: &str) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT id FROM query.databases WHERE workspace_id = $1 AND name = $2")
+        .bind(workspace)
+        .bind(name)
+        .fetch_optional(&db.pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+pub struct SqlQueryExecutor {
+    pub db: Db,
+    pub sql: Arc<dyn WapSql>,
+}
+
+#[async_trait]
+impl StepExecutor for SqlQueryExecutor {
+    fn kind(&self) -> DbtStepKind {
+        DbtStepKind::Sql
+    }
+    fn supports(&self, t: DbtStepType) -> bool {
+        t == DbtStepType::SqlQuery
+    }
+
+    async fn run(&self, ctx: &StepCtx) -> StepOutput {
+        let p = |k: &str| ctx.params.get(k).and_then(Value::as_str);
+        let (Some(conn), Some(catalog), Some(text)) = (p("connection"), p("catalog"), p("sql"))
+        else {
+            return StepOutput::Failed("the step has no connection, catalog or sql".into());
+        };
+        if !plain(catalog) || text.contains("{{") || text.contains("{%") {
+            return StepOutput::Failed("the step's parameters are not valid".into());
+        }
+        let stmt = statement(text);
+        if stmt.is_empty() || stmt.contains(';') || stmt.len() > MAX_SQL {
+            return StepOutput::Failed("`sql` is not one statement".into());
+        }
+        let Some(database) = connection_id(&self.db, ctx.workspace, conn).await else {
+            return StepOutput::Failed("the connection no longer exists".into());
+        };
+        let target = WapTarget {
+            workspace: ctx.workspace,
+            database,
+            catalog: catalog.to_string(),
+            run_as: ctx.principal.clone(),
+        };
+        let started = Instant::now();
+        match self.sql.execute(&target, stmt).await {
+            Ok(()) => StepOutput::Success(json!({
+                "statement_sha256": hex::encode(&Sha256::digest(stmt.as_bytes())[..8]),
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            })),
+            Err(e) => StepOutput::Failed(
+                e.lines()
+                    .next()
+                    .unwrap_or("failed")
+                    .chars()
+                    .take(300)
+                    .collect(),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issues(params: Value) -> Vec<String> {
+        let spec =
+            format!("name: n\nsteps:\n  - id: q\n    type: sql.query\n    params: {params}\n");
+        let spec = crate::pipeline_spec::parse_yaml(&spec).ok().unwrap().spec;
+        let mut out = Vec::new();
+        check_params(&mut out, 0, &spec.steps[0]);
+        out.into_iter().map(|i| i.path).collect()
+    }
+
+    fn ok() -> Value {
+        json!({"connection": "wh", "catalog": "hive", "sql": "select 1;", "timeout_s": 60})
+    }
+
+    #[test]
+    fn a_complete_statement_passes_with_or_without_the_closing_semicolon() {
+        assert!(issues(ok()).is_empty());
+        let mut p = ok();
+        p["sql"] = json!("select 1");
+        assert!(issues(p).is_empty());
+    }
+
+    #[test]
+    fn missing_or_unsafe_params_are_named_by_path() {
+        for (k, v, path) in [
+            ("connection", json!(""), "steps[0].params.connection"),
+            ("catalog", json!("a.b"), "steps[0].params.catalog"),
+            ("sql", json!("   ;"), "steps[0].params.sql"),
+            ("sql", json!("select {{ x }}"), "steps[0].params.sql"),
+            (
+                "sql",
+                json!("select 1; drop table t"),
+                "steps[0].params.sql",
+            ),
+            ("sql", json!("x".repeat(20_001)), "steps[0].params.sql"),
+        ] {
+            let mut p = ok();
+            p[k] = v;
+            assert_eq!(issues(p), vec![path.to_string()], "{k}");
+        }
+    }
+}

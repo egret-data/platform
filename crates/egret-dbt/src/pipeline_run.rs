@@ -315,6 +315,29 @@ pub fn plan_with(
             });
             continue;
         }
+        if step.step_type == DbtStepType::SqlQuery {
+            let p = |k: &str| step.params.get(k).and_then(Value::as_str);
+            let (Some(conn), Some(catalog), Some(sql), Some(t)) = (
+                p("connection"),
+                p("catalog"),
+                p("sql"),
+                step.params.get("timeout_s").and_then(Value::as_i64),
+            ) else {
+                return refuse(DbtHttpError::PipelineInvalid);
+            };
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                // The text of the statement stays out of the run's command line.
+                command: format!("sql.query {conn}"),
+                params: Some(serde_json::json!({
+                    "connection": conn, "catalog": catalog, "sql": sql, "timeout_s": t
+                })),
+            });
+            continue;
+        }
         if step.step_type.is_engine_kind() && crate::step_exec::available(step.step_type) {
             // The other engine kinds keep their params as written; the executor reads them.
             steps.push(PlannedStep {

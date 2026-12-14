@@ -182,6 +182,18 @@ async fn validate_pipeline(
         let mut more =
             crate::pipeline_notify::member_issues(&st.jobs.repo, ctx.workspace_id.0, &spec).await;
         more.extend(crate::step_issues::kind_issues(&st, &ctx, &spec).await);
+        let may_query = egret_core::authz::require(&*st.pdp, &ctx, "query:run")
+            .await
+            .is_ok();
+        more.extend(
+            crate::pipeline_sql::connection_issues(
+                &st.jobs.repo.db(),
+                ctx.workspace_id.0,
+                &spec,
+                may_query,
+            )
+            .await,
+        );
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);

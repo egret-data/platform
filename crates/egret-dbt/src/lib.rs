@@ -47,6 +47,7 @@ mod pipeline_assets;
 pub mod pipeline_notify;
 pub mod pipeline_run;
 pub mod pipeline_spec;
+pub mod pipeline_sql;
 pub mod pipeline_state;
 pub mod pipeline_store;
 pub mod pipeline_template;

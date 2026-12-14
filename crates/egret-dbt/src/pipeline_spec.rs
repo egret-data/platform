@@ -414,6 +414,7 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
                 }
             }
         }
+        DbtStepType::SqlQuery => crate::pipeline_sql::check_params(errors, i, s),
         _ => {}
     }
     if let Some(m) = origin_templated {
@@ -965,14 +966,14 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
     match t {
         DbtStepType::SqlQuery => json!({
             "type": "object",
-            "required": ["connection", "sql", "timeout_s"],
+            "required": ["connection", "catalog", "sql", "timeout_s"],
             "properties": {
-                "connection": {"type": "string", "minLength": 1,
+                "connection": {"type": "string", "minLength": 1, "maxLength": 128,
                     "description": "name of a connection of the workspace"},
+                "catalog": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "pattern": "^[A-Za-z0-9_-]+$"},
                 "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
-                    "description": "`{{ vars.x }}` values are bound, never written into the text. The statement should be idempotent: a retry runs it again. Cancelling the run does not kill the statement on the engine."},
-                "fetch": {"enum": ["none", "one", "count"], "default": "none"},
-                "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+                    "description": "One statement, written as it runs: `{{ }}` is refused, nothing is substituted into it. It should be idempotent: a retry runs it again. Cancelling the run does not stop the statement on the engine. No rows are kept."},
                 "timeout_s": timeout
             },
             "additionalProperties": false
@@ -1439,7 +1440,7 @@ steps:
     #[test]
     fn an_engine_kind_needs_timeout_s_and_is_not_supported_yet() {
         let mut s = good();
-        s.steps = vec![engine_step(DbtStepType::SqlQuery, json!({}))];
+        s.steps = vec![engine_step(DbtStepType::ScriptContainer, json!({}))];
         let c = check(&s, None);
         assert_eq!(
             codes_of(&c),
@@ -1447,7 +1448,7 @@ steps:
         );
         assert_eq!(c.errors[0].path, "steps[0].params.timeout_s");
         s.steps = vec![engine_step(
-            DbtStepType::SqlQuery,
+            DbtStepType::ScriptContainer,
             json!({"timeout_s": 3601}),
         )];
         assert_eq!(codes_of(&check(&s, None))[0], code::LIMIT_EXCEEDED);
@@ -1595,12 +1596,12 @@ steps:
         };
         assert!(by("dbt.build").enabled && by("dbt.build").requires.is_empty());
         assert!(by("notify").enabled && by("wait_asset").enabled);
-        for n in ["http.request", "wait.time"] {
+        for n in ["http.request", "wait.time", "sql.query"] {
             let t = by(n);
             assert!(t.enabled && t.disabled_reason.is_none(), "{n}");
             assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
         }
-        for n in ["sql.query", "wait.sql", "wait.http", "script.container"] {
+        for n in ["wait.sql", "wait.http", "script.container"] {
             let t = by(n);
             assert!(!t.enabled, "{n}");
             assert_eq!(t.disabled_reason.as_deref(), Some("kind_not_supported"));
