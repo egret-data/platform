@@ -7,7 +7,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { ListStates } from "@/components/explore/ListStates";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { StateBadge } from "@/routes/explore/Alerts";
 
@@ -37,55 +37,61 @@ export function RunLogTable({
   limit?: number;
 }) {
   const hasValue = type !== "report";
-  const { data, isLoading } = useScheduleRuns(ws, scheduleId);
+  const { data, isLoading, isError, error, refetch } = useScheduleRuns(ws, scheduleId);
   const all = data ?? [];
   const runs = limit ? all.slice(0, limit) : all;
 
-  if (isLoading) return <ListSkeleton />;
-  if (runs.length === 0) {
-    return (
-      <p className="py-8 text-center text-sm text-muted-foreground">
-        This schedule has not run yet.
-      </p>
-    );
-  }
-
   return (
-    <Table>
-      <TableHeader>
-        <TableRow className="hover:bg-transparent">
-          <TableHead className="w-28 font-medium text-muted-foreground">State</TableHead>
-          <TableHead className="w-32 font-medium text-muted-foreground">Started</TableHead>
-          {hasValue && (
-            <TableHead className="w-24 font-medium text-muted-foreground">Value</TableHead>
-          )}
-          <TableHead className="font-medium text-muted-foreground">Detail</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {runs.map((r) => (
-          <TableRow key={r.id} className="align-top">
-            <TableCell className="py-2">
-              <StateBadge state={r.state} />
-            </TableCell>
-            <TableCell className="py-2 text-muted-foreground">
-              <RelativeTime iso={r.started_at} />
-            </TableCell>
-            {hasValue && <TableCell className="py-2 tabular-nums">{r.value ?? "—"}</TableCell>}
-            {/* Detail is the one column that wraps: it carries the server's
-                error message verbatim, which can be long. */}
-            <TableCell className="whitespace-normal break-words py-2 text-muted-foreground">
-              {r.error ? (
-                <span className="text-destructive">{r.error}</span>
-              ) : r.notification_sent_at ? (
-                "Notification sent"
-              ) : (
-                "—"
-              )}
-            </TableCell>
+    <ListStates
+      isLoading={isLoading}
+      isError={isError}
+      error={error}
+      errorText="Could not load the run log."
+      onRetry={() => void refetch()}
+      hasData={runs.length > 0}
+      skeletonCols={hasValue ? 4 : 3}
+      empty={
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          This schedule has not run yet.
+        </p>
+      }
+    >
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-28 font-medium text-muted-foreground">State</TableHead>
+            <TableHead className="w-32 font-medium text-muted-foreground">Started</TableHead>
+            {hasValue && (
+              <TableHead className="w-24 font-medium text-muted-foreground">Value</TableHead>
+            )}
+            <TableHead className="font-medium text-muted-foreground">Detail</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {runs.map((r) => (
+            <TableRow key={r.id} className="align-top">
+              <TableCell className="py-2">
+                <StateBadge state={r.state} />
+              </TableCell>
+              <TableCell className="py-2 text-muted-foreground">
+                <RelativeTime iso={r.started_at} />
+              </TableCell>
+              {hasValue && <TableCell className="py-2 tabular-nums">{r.value ?? "—"}</TableCell>}
+              {/* Detail is the one column that wraps: it carries the server's
+                  error message verbatim, which can be long. */}
+              <TableCell className="whitespace-normal break-words py-2 text-muted-foreground">
+                {r.error ? (
+                  <span className="text-destructive">{r.error}</span>
+                ) : r.notification_sent_at ? (
+                  "Notification sent"
+                ) : (
+                  "—"
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </ListStates>
   );
 }

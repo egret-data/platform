@@ -2,6 +2,10 @@ import { useState } from "react";
 
 import { useSecrets } from "@/api/secrets";
 import { pickableSecrets } from "@/lib/systemSecrets";
+import { errorText } from "@/lib/errorText";
+import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -40,8 +44,12 @@ const NEW = "__new__";
  *   - new secret    → `{ new_secret: { name, value } }`
  */
 export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerProps) {
-  const secrets = useSecrets(ws);
-  const items = pickableSecrets(secrets.data ?? []);
+  const { data: secretsData, isLoading, isError, error, refetch } = useSecrets(ws);
+  const items = pickableSecrets(secretsData ?? []);
+  // A selected id can be absent when the list failed to load or the secret was
+  // removed: keep a visible label instead of rendering an empty trigger.
+  const missingSecretId =
+    value.secret_id && !items.some((s) => s.id === value.secret_id) ? value.secret_id : null;
 
   // Local fields for the inline "new secret" form.
   const [newName, setNewName] = useState(value.new_secret?.name ?? "");
@@ -83,12 +91,25 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
   return (
     <div className="space-y-2">
       <Label htmlFor="secret-picker">Secret</Label>
-      <Select value={selectValue} onValueChange={handleSelect}>
+      {isError && (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{errorText(error, "Could not load secrets.")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      <Select value={selectValue} onValueChange={handleSelect} disabled={isLoading}>
         <SelectTrigger id="secret-picker" className="w-full">
           <SelectValue placeholder="Select a secret" />
         </SelectTrigger>
         <SelectContent>
           {hasExisting && <SelectItem value={KEEP}>Keep current secret</SelectItem>}
+          {missingSecretId && (
+            <SelectItem value={missingSecretId}>Selected secret</SelectItem>
+          )}
           {items.map((s) => (
             <SelectItem key={s.id} value={s.id}>
               {s.name}
@@ -97,6 +118,7 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
           <SelectItem value={NEW}>＋ New secret</SelectItem>
         </SelectContent>
       </Select>
+      {isLoading && <ListSkeleton rows={2} cols={1} />}
 
       {showNew && (
         <div className="space-y-3 pt-1">
