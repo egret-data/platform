@@ -1340,6 +1340,7 @@ pub struct DbtPoolDto {
     /// `^[a-z][a-z0-9_]{0,40}$`.
     pub name: String,
     pub description: Option<String>,
+    /// 1 to 256 for each type; outside it is `slots_invalid`.
     pub slots: DbtPoolSlots,
     /// Runs holding a slot now.
     pub used: DbtPoolSlots,
@@ -1348,6 +1349,31 @@ pub struct DbtPoolDto {
     /// From the releases the environments pin.
     pub pipelines: Vec<DbtPoolPipelineRef>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// One run waiting for a slot of the pool, oldest first.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolQueueItem {
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    /// Pipeline name.
+    pub pipeline: String,
+    /// The environment type whose slots it waits for.
+    pub deployment_type: DbtDeploymentType,
+    /// 1-based place in the queue of this pool and environment type (same as `waiting.position` on the run).
+    pub position: i32,
+    pub since: DateTime<Utc>,
+}
+
+/// A pool with the runs queued for it: what `GET .../pools/{name}` returns.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolDetail {
+    #[serde(flatten)]
+    pub pool: DbtPoolDto,
+    /// Runs holding a slot now (`used`), oldest first.
+    pub holders: Vec<DbtPoolQueueItem>,
+    /// Runs waiting for a slot, in queue order.
+    pub queue: Vec<DbtPoolQueueItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

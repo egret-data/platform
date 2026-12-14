@@ -63,7 +63,8 @@ fn internal(e: sqlx::Error) -> Error {
 
 pub fn status_str(s: DbtRunStatus) -> &'static str {
     match s {
-        DbtRunStatus::Queued => "queued",
+        // `waiting` is a read value; the column holds `queued` (a filter adds the wait join).
+        DbtRunStatus::Queued | DbtRunStatus::Waiting => "queued",
         DbtRunStatus::Running => "running",
         DbtRunStatus::Success => "success",
         DbtRunStatus::Error => "error",
@@ -84,7 +85,10 @@ pub(crate) fn parse_status(s: &str) -> DbtRunStatus {
 }
 
 pub fn is_final(s: DbtRunStatus) -> bool {
-    !matches!(s, DbtRunStatus::Queued | DbtRunStatus::Running)
+    !matches!(
+        s,
+        DbtRunStatus::Queued | DbtRunStatus::Waiting | DbtRunStatus::Running
+    )
 }
 
 /// Who started a run.

@@ -82,6 +82,7 @@ export function rowStatus(r: DbtRunRowDto): { label: string; tone: StatusTone } 
   if (r.kind === "backfill" && r.raw_status === "rejected") return { label: "Rejected", tone: "inactive" };
   switch (r.status) {
     case "queued": return { label: "Queued", tone: "neutral" };
+    case "waiting": return { label: "Waiting", tone: "highlight" };
     case "running": return { label: "Running", tone: "primary" };
     case "success": return { label: "Succeeded", tone: "success" };
     case "error": return { label: "Failed", tone: "destructive" };
@@ -90,7 +91,7 @@ export function rowStatus(r: DbtRunRowDto): { label: string; tone: StatusTone } 
   }
 }
 
-export const isActiveRow = (r: DbtRunRowDto) => r.status === "queued" || r.status === "running";
+export const isActiveRow = (r: DbtRunRowDto) => r.status === "queued" || r.status === "waiting" || r.status === "running";
 
 /** `2026-12-09` as `Dec 9`, with no time zone shift (a partition is a calendar day). */
 export function dayLabel(day: string | null | undefined): string {

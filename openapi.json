@@ -36004,7 +36004,7 @@
           "dbt"
         ],
         "summary": "List pools",
-        "description": "Workspace pools with their slots, use and waiting runs, by environment type. P4.4 contract: 501 until its PR lands.",
+        "description": "Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`. P4.4 contract: 501 until its PR lands.",
         "operationId": "list_pools",
         "parameters": [
           {
@@ -36091,7 +36091,7 @@
           "dbt"
         ],
         "summary": "Create a pool",
-        "description": "Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`). P4.4 contract: 501 until its PR lands.",
         "operationId": "create_pool",
         "parameters": [
           {
@@ -36207,12 +36207,118 @@
       }
     },
     "/api/ws/{workspace}/dbt/pools/{name}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get a pool",
+        "description": "The pool with the runs that hold its slots and the runs queued for it, in queue order. P4.4 contract: 501 until its PR lands.",
+        "operationId": "get_pool",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPoolDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pool_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "dbt"
         ],
         "summary": "Delete a pool",
-        "description": "Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`). P4.4 contract: 501 until its PR lands.",
         "operationId": "delete_pool",
         "parameters": [
           {
@@ -36323,7 +36429,7 @@
           "dbt"
         ],
         "summary": "Change a pool",
-        "description": "Lowering slots below the runs in use is allowed: they finish, new ones wait. Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`. P4.4 contract: 501 until its PR lands.",
         "operationId": "update_pool",
         "parameters": [
           {
@@ -55774,7 +55880,7 @@
           "dbt"
         ],
         "summary": "List runs of every project in the workspace",
-        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.",
+        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` (kind `pool` or `asset`, the pool or asset key, `since`, and for a pool the 1-based `position`) is set on a run whose status is `waiting`. Contract of the pool queue (#1139): until it lands `waiting` stays `null` and `status=waiting` is refused (400). The environment access list is not applied to this read.",
         "operationId": "list_workspace_runs",
         "parameters": [
           {
@@ -55844,7 +55950,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "Repeat; `waiting` is queued with a `waiting` reason",
+            "description": "Repeat. `waiting` is a queued run that has a stored wait reason (full pool or upstream asset); `queued` then means queued with no reason yet",
             "required": false,
             "schema": {
               "type": "array",
@@ -91765,6 +91871,37 @@
           "default"
         ]
       },
+      "DbtPoolDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtPoolDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "holders",
+              "queue"
+            ],
+            "properties": {
+              "holders": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPoolQueueItem"
+                },
+                "description": "Runs holding a slot now (`used`), oldest first."
+              },
+              "queue": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPoolQueueItem"
+                },
+                "description": "Runs waiting for a slot, in queue order."
+              }
+            }
+          }
+        ],
+        "description": "A pool with the runs queued for it: what `GET .../pools/{name}` returns."
+      },
       "DbtPoolDto": {
         "type": "object",
         "required": [
@@ -91787,7 +91924,8 @@
             ]
           },
           "slots": {
-            "$ref": "#/components/schemas/DbtPoolSlots"
+            "$ref": "#/components/schemas/DbtPoolSlots",
+            "description": "1 to 256 for each type; outside it is `slots_invalid`."
           },
           "used": {
             "$ref": "#/components/schemas/DbtPoolSlots",
@@ -91837,6 +91975,45 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "DbtPoolQueueItem": {
+        "type": "object",
+        "description": "One run waiting for a slot of the pool, oldest first.",
+        "required": [
+          "run_id",
+          "project_id",
+          "pipeline",
+          "deployment_type",
+          "position",
+          "since"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pipeline": {
+            "type": "string",
+            "description": "Pipeline name."
+          },
+          "deployment_type": {
+            "$ref": "#/components/schemas/DbtDeploymentType",
+            "description": "The environment type whose slots it waits for."
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1-based place in the queue of this pool and environment type (same as `waiting.position` on the run)."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -93546,6 +93723,7 @@
         "type": "string",
         "enum": [
           "queued",
+          "waiting",
           "running",
           "success",
           "error",

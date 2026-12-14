@@ -5,8 +5,8 @@
 //! there. CI rows need `dbt:cr:read` and are *left out* without it (`sources[ci] = forbidden`).
 //! The environment access list narrows writes only and is not applied to this read.
 //!
-//! `waiting` is always `null` and `status=waiting` is refused: nothing stores why a run is queued
-//! (follow-up of #1128, it needs the pool queue).
+//! `waiting` is always `null` and `status=waiting` is refused until the pool queue stores why a run
+//! is queued (#1139; contract in `docs` design: `dbt.run_waits`).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::Error;
@@ -78,7 +78,14 @@ impl Query {
                 "kind" => q.kinds.push(enum_of(&v, "kind")?),
                 "pipeline" => q.pipeline = Some(v).filter(|s| !s.is_empty()),
                 "model" => q.model = Some(v).filter(|s| !s.is_empty()),
-                "status" => q.statuses.push(enum_of(&v, "status")?),
+                "status" => {
+                    let st: DbtRunStatus = enum_of(&v, "status")?;
+                    // The reason a run is queued is stored by the pool queue (#1139), not yet.
+                    if st == DbtRunStatus::Waiting {
+                        return Err(bad("invalid status"));
+                    }
+                    q.statuses.push(st)
+                }
                 "triggered_by" => q.triggered_by = Some(enum_of(&v, "triggered_by")?),
                 "partition" => {
                     NaiveDate::parse_from_str(&v, "%Y-%m-%d")

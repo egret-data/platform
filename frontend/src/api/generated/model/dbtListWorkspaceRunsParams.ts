@@ -31,7 +31,7 @@ pipeline?: string;
  */
 model?: string;
 /**
- * Repeat; `waiting` is queued with a `waiting` reason
+ * Repeat. `waiting` is a queued run that has a stored wait reason (full pool or upstream asset); `queued` then means queued with no reason yet
  */
 status?: DbtRunStatus[];
 /**
