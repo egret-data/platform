@@ -9,12 +9,24 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+#[derive(Default)]
 struct Rows {
     seen: Mutex<Vec<String>>,
+    /// The dialect this fake executor reports, as the StarRocks one does.
+    starrocks: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
 impl EngineSql for Rows {
+    async fn dialect(&self, _: Uuid, _: Uuid) -> Result<egret_dbt::data_diff::Dialect, String> {
+        Ok(
+            if self.starrocks.load(std::sync::atomic::Ordering::SeqCst) {
+                egret_dbt::data_diff::Dialect::StarRocks
+            } else {
+                egret_dbt::data_diff::Dialect::Trino
+            },
+        )
+    }
     async fn drop_schema(&self, _: Uuid, _: Uuid, _: &str, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
@@ -351,9 +363,7 @@ async fn preview_is_off_by_default_and_refused_in_order_when_on() {
             .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
 
-    let rows = Arc::new(Rows {
-        seen: Default::default(),
-    });
+    let rows = Arc::new(Rows::default());
     let c = Ctx {
         fx: c.fx.with_preview(rows.clone()),
         ..c
@@ -492,9 +502,7 @@ async fn preview_is_off_by_default_and_refused_in_order_when_on() {
 #[tokio::test]
 async fn preview_needs_the_callers_own_read_on_the_published_name() {
     let (c, admin, pid, cr, head) = seeded().await;
-    let rows = Arc::new(Rows {
-        seen: Default::default(),
-    });
+    let rows = Arc::new(Rows::default());
     let c = Ctx {
         fx: c.fx.with_preview(rows.clone()),
         ..c
@@ -664,9 +672,7 @@ async fn a_run_with_no_environment_is_ci_not_ready_not_a_server_error() {
 /// the catalog id and the preview URL.
 async fn column_ready() -> (Ctx, Arc<Rows>, User, Uuid, String) {
     let (c, _admin, pid, cr, head) = seeded().await;
-    let rows = Arc::new(Rows {
-        seen: Default::default(),
-    });
+    let rows = Arc::new(Rows::default());
     let c = Ctx {
         fx: c.fx.with_preview(rows.clone()),
         ..c
@@ -847,10 +853,14 @@ async fn a_starrocks_project_reaches_the_executor_it_is_given() {
     .execute(&c.fx.db.pool)
     .await
     .unwrap();
+    rows.starrocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let (s, b) = preview_status(&c, &who, &url).await;
     assert_eq!(s, StatusCode::OK, "{b}");
-    assert!(
-        !rows.seen.lock().unwrap().is_empty(),
-        "the executor was not called"
-    );
+    let seen = rows.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "the executor was not called once: {seen:?}");
+    // The statement the executor receives is spelled for StarRocks: backticks, never Trino's
+    // double quotes.
+    assert!(seen[0].contains("`orders` LIMIT 6"), "{seen:?}");
+    assert!(!seen[0].contains("\"orders\""), "{seen:?}");
 }

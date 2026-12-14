@@ -104,6 +104,10 @@ impl EngineSql for Sql {
         s: &str,
         who: &str,
     ) -> Result<(), String> {
+        // Like the real executors: a schema egret did not name is never dropped.
+        if !egret_dbt::is_ci_schema_name(s) {
+            return Err("refusing to drop a schema egret did not name".into());
+        }
         self.log
             .lock()
             .unwrap()
@@ -581,6 +585,50 @@ async fn a_starrocks_project_is_dropped_through_the_executor_it_is_given() {
     let log = r.log.lock().unwrap().clone();
     assert!(log[0].starts_with("drop:analytics.ci_"), "{log:?}");
     assert_eq!(r.state().await, ("dropped".into(), 0, false));
+}
+
+#[tokio::test]
+async fn a_schema_that_is_not_the_ci_one_is_neither_dropped_nor_released() {
+    // The change request points at a schema egret did not create (a published one). The executor
+    // refuses it, so nothing is dropped, and since the drop did not happen the guard must not
+    // release the grants of that schema either.
+    for engine_kind in ["trino", "starrocks"] {
+        for schema in [
+            "prod_marts",
+            "analytics",
+            "ci_*",
+            "ci_abcdef12_0",
+            "orders__r2",
+        ] {
+            let r = rig(false).await;
+            set_engine(&r, engine_kind).await;
+            sqlx::query(
+                "UPDATE dbt.change_requests SET schema_name = $2, status = 'closed' WHERE id = $1",
+            )
+            .bind(r.cr)
+            .bind(schema)
+            .execute(&r.c.fx.db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                r.cleaner.sweep(Some(r.pid)).await.unwrap(),
+                0,
+                "{engine_kind} {schema}"
+            );
+            let (st, attempts, _) = r.state().await;
+            assert_eq!(
+                (st.as_str(), attempts),
+                ("drop_failed", 1),
+                "{engine_kind} {schema}"
+            );
+            let log = r.log.lock().unwrap().clone();
+            assert!(log.is_empty(), "{engine_kind} {schema}: {log:?}");
+            assert!(
+                r.guard.released.lock().unwrap().is_empty(),
+                "{engine_kind} {schema}: grants were released"
+            );
+        }
+    }
 }
 
 #[tokio::test]
