@@ -445,13 +445,22 @@ impl JobRunner {
             .repo
             .engine_runs_unstarted(Duration::from_secs(300), self.only_workspace)
             .await?;
+        let mut swept = 0;
         for run in &unstarted {
-            self.engine_finish(
-                *run,
-                ExecutionEnd::Failed,
-                Some("the run was never started on the Workflows engine"),
-            )
-            .await?;
+            let Some(plan) = self.repo.plan(*run).await? else {
+                continue;
+            };
+            let why = "the run was never started on the Workflows engine";
+            // Guarded in the statement itself: a run bound since the list was read stays `running`.
+            if !self
+                .repo
+                .finish_unstarted(*run, DbtRunStatus::Error, Some(why))
+                .await?
+            {
+                continue;
+            }
+            swept += 1;
+            self.run_ended(&plan, DbtRunStatus::Error, Some(why)).await;
             self.system_audit(
                 None,
                 "dbt.run.swept",
@@ -459,6 +468,6 @@ impl JobRunner {
                 json!({"state": "never started"}),
             );
         }
-        Ok(orphans.len() + unstarted.len())
+        Ok(orphans.len() + swept)
     }
 }

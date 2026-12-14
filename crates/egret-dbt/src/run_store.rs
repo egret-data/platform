@@ -932,6 +932,42 @@ impl RunRepo {
         Ok(n == 1)
     }
 
+    /// End an engine run that was never bound: `queued` with no execution. One statement, so a
+    /// `StartRun` that binds it a moment earlier wins and the run stays `running`. `true` when
+    /// this call ended it.
+    pub async fn finish_unstarted(
+        &self,
+        run: Uuid,
+        status: DbtRunStatus,
+        error: Option<&str>,
+    ) -> Result<bool> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let n = sqlx::query(
+            "UPDATE dbt.job_runs SET status=$2, error=$3, finished_at=now() \
+             WHERE id=$1 AND executor='engine' AND status='queued' \
+               AND workflow_execution_id IS NULL",
+        )
+        .bind(run)
+        .bind(status_str(status))
+        .bind(error)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        if n == 1 {
+            sqlx::query(
+                "UPDATE dbt.job_run_steps SET status = 'cancelled', finished_at=now() \
+                 WHERE run_id=$1 AND status IN ('queued','running')",
+            )
+            .bind(run)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(n == 1)
+    }
+
     pub async fn request_cancel(&self, run: Uuid) -> Result<()> {
         sqlx::query("UPDATE dbt.job_runs SET cancel_requested = true WHERE id = $1")
             .bind(run)

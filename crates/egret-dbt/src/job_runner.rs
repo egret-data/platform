@@ -722,6 +722,22 @@ impl JobRunner {
         Ok(true)
     }
 
+    /// The audit row and notifications of a run another call already moved to its final status.
+    pub(crate) async fn run_ended(
+        &self,
+        plan: &RunPlanRow,
+        status: DbtRunStatus,
+        error: Option<&str>,
+    ) {
+        self.system_audit(
+            Some(plan.workspace_id),
+            "dbt.run.finish",
+            plan.id,
+            json!({"job_id": plan.job_id, "status": crate::run_store::status_str(status), "error": error}),
+        );
+        self.notify(plan, status, error).await;
+    }
+
     async fn end(&self, plan: &RunPlanRow, status: DbtRunStatus, error: Option<&str>) {
         let changed = self
             .repo

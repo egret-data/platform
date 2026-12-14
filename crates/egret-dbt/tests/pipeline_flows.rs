@@ -3608,3 +3608,120 @@ async fn cancelling_a_run_the_engine_drives_stops_its_step_and_ends_it_cancelled
         .unwrap();
     assert_eq!(status(&w, run).await, "cancelled");
 }
+
+#[tokio::test]
+async fn the_sweep_loses_to_a_bind_that_lands_after_it_read_the_list() {
+    use egret_dbt_api::ports::DbtEngineRunPort as _;
+    let (w, _rec) = engine_world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let run = engine_queued(&w, &repo).await;
+    sqlx::query("UPDATE dbt.job_runs SET queued_at = now() - interval '10 minutes' WHERE id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    // The sweep read the list while the run was still unbound ...
+    let listed =
+        w.fx.state
+            .jobs
+            .repo
+            .engine_runs_unstarted(Duration::from_secs(300), None)
+            .await
+            .unwrap();
+    assert_eq!(listed, vec![run]);
+    // ... StartRun bound it a moment before the sweep ends it ...
+    let ex = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert_eq!(
+        port.start_run(w.fx.ws.0, w.staging, "manual", ex, Some(run))
+            .await
+            .unwrap(),
+        RunStart::Started(run)
+    );
+    // ... so the guarded end does nothing, and a whole sweep leaves the run running.
+    assert!(!w
+        .fx
+        .state
+        .jobs
+        .repo
+        .finish_unstarted(run, egret_dbt_api::DbtRunStatus::Error, Some("late"))
+        .await
+        .unwrap());
+    w.fx.state.jobs.reap().await.unwrap();
+    assert_eq!(status(&w, run).await, "running");
+    assert_eq!(driver(&w, run).await.1, Some(ex));
+}
+
+#[tokio::test]
+async fn bind_refuses_a_queued_run_that_already_has_an_execution() {
+    use egret_dbt_api::ports::DbtEngineRunPort as _;
+    let (w, _rec) = engine_world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let run = engine_queued(&w, &repo).await;
+    let first = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    // Another execution already owns it, whatever the status says.
+    sqlx::query("UPDATE dbt.job_runs SET workflow_execution_id = $2 WHERE id = $1")
+        .bind(run)
+        .bind(first)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let second = execution_of(
+        &w,
+        w.staging,
+        "manual",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    assert!(port
+        .start_run(w.fx.ws.0, w.staging, "manual", second, Some(run))
+        .await
+        .is_err());
+    assert_eq!(status(&w, run).await, "queued");
+    assert_eq!(driver(&w, run).await.1, Some(first));
+}
+
+#[tokio::test]
+async fn a_step_missing_from_a_run_that_is_not_a_rerun_is_an_error() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let got =
+        w.fx.state
+            .jobs
+            .engine_step(&step_req(&w, w.staging, run, ex, "nope", 1))
+            .await
+            .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert!(got.error.unwrap().contains("not in the run"));
+    // A rerun, which keeps only some steps, answers success for the ones it dropped.
+    let other = {
+        let (r2, e2) = engine_run(&w, w.production, "nightly").await;
+        sqlx::query("UPDATE dbt.job_runs SET retry_of = $2 WHERE id = $1")
+            .bind(r2)
+            .bind(run)
+            .execute(&w.fx.db.pool)
+            .await
+            .unwrap();
+        (r2, e2)
+    };
+    let mut req = step_req(&w, w.production, other.0, other.1, "nope", 1);
+    req.environment = w.production;
+    let got = w.fx.state.jobs.engine_step(&req).await.unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+}
