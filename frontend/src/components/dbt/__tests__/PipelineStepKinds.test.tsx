@@ -89,6 +89,16 @@ describe("Type picker", () => {
     expect(within(screen.getByTestId("step-list")).getByText("sql_query").closest("button")!.querySelector("[data-kind=sql]")).toBeTruthy();
   });
 
+  it("draws the form of a wait.http step: headers, status codes and a JSON path, no box for json_equals", async () => {
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; });
+    await openPicker();
+    await user().click(await screen.findByRole("option", { name: /Wait for HTTP/ }));
+    expect((await screen.findByLabelText(/Time limit/) as HTMLInputElement).value).toBe("3600");
+    expect(screen.getByLabelText(/^Headers/).tagName).toBe("TEXTAREA");
+    expect(screen.getByLabelText(/Json path/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Json equals/i)).toBeNull();
+  });
+
   it("blocks a time limit above the maximum and keeps the last good value", async () => {
     setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; });
     await openPicker();

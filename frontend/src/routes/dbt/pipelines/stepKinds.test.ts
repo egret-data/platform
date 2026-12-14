@@ -50,6 +50,14 @@ describe("step kinds", () => {
     expect(f.find((x) => x.key === "catalog")).toMatchObject({ kind: "string", required: true });
   });
 
+  it("draws wait.http from its schema: headers as a map, json_path as text, and leaves json_equals (no type) out", () => {
+    const f = schemaFields(schema("wait.http"));
+    expect(f.map((x) => [x.key, x.kind, x.required])).toEqual([
+      ["url", "string", true], ["interval_s", "integer", true], ["headers", "map", false], ["expect", "ints", false], ["json_path", "string", false], ["timeout_s", "integer", true],
+    ]);
+    expect(f.find((x) => x.key === "interval_s")).toMatchObject({ min: 30, max: 86400 });
+  });
+
   it("draws lists, maps and status codes as their own boxes", () => {
     expect(schemaFields(schema("http.request")).map((x) => [x.key, x.kind])).toEqual([
       ["method", "enum"], ["url", "string"], ["headers", "map"], ["body", "text"], ["expect", "ints"], ["timeout_s", "integer"],

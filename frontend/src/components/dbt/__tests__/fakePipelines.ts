@@ -152,7 +152,12 @@ export const ENGINE_TYPES = [
     sql: { type: "string", minLength: 1, maxLength: 20000, description: "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept." },
     interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
   { type: "wait.http", label: "Wait for HTTP", kind: "wait", requires: [], params_schema: { type: "object", required: ["url", "interval_s", "timeout_s"], additionalProperties: false, properties: {
-    url: { type: "string", minLength: 1 }, expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 } }, interval_s: { type: "integer", minimum: 30 }, timeout_s: TIMEOUT(3600, 172800) } } },
+    url: { type: "string", minLength: 1, description: "http or https; no template or secret in the URL" },
+    headers: { type: "object", additionalProperties: { type: "string" }, description: "values may call secret('NAME'); the author needs workflow:use_secrets" },
+    expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 }, description: "statuses that count as yes; default any 2xx" },
+    json_path: { type: "string", maxLength: 200, description: "names and [n] indexes joined by dots, read from a JSON body of at most 256 KiB" },
+    json_equals: { description: "the value json_path must hold; without it json_path must be there and not null, false, 0 or empty" },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
   { type: "script.container", label: "Container script", kind: "script", requires: ["container"], params_schema: { type: "object", required: ["image", "commands", "timeout_s"], additionalProperties: false, properties: {
     image: { type: "string", minLength: 1, description: "must be on the workspace's image allowlist" }, commands: { type: "array", minItems: 1, items: { type: "string" } },
     env: { type: "object", additionalProperties: { type: "string" }, description: "values may be `{{ secret('NAME') }}`" }, timeout_s: TIMEOUT(600, 3600) } } },
