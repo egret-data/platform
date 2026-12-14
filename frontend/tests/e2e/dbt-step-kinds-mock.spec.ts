@@ -63,6 +63,7 @@ test.describe("dbt pipeline step kinds on the mock API", () => {
         await page.getByRole("option", { name: /SQL query/ }).click();
         await expect(page.getByLabel(/Time limit/)).toHaveValue("300");
         await page.getByRole("textbox", { name: "Connection", exact: true }).fill("warehouse");
+        await page.getByRole("textbox", { name: "Catalog", exact: true }).fill("analytics");
         await page.getByLabel("SQL", { exact: true }).fill("select count(*) from raw.orders");
         await page.getByLabel(/Time limit/).fill("5000");
         await expect(page.getByTestId("timeout_s-error")).toHaveText("At most 3600 seconds (1 h).");

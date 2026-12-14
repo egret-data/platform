@@ -45,10 +45,9 @@ describe("step kinds", () => {
 
   it("draws the fields of sql.query from its schema: required first, time limit last", () => {
     const f = schemaFields(schema("sql.query"));
-    expect(f.map((x) => x.key)).toEqual(["connection", "sql", "fetch", "max_rows", "timeout_s"]);
+    expect(f.map((x) => x.key)).toEqual(["connection", "catalog", "sql", "timeout_s"]);
     expect(f.find((x) => x.key === "sql")).toMatchObject({ kind: "text", required: true, label: "SQL" });
-    expect(f.find((x) => x.key === "fetch")).toMatchObject({ kind: "enum", options: ["none", "one", "count"] });
-    expect(f.find((x) => x.key === "max_rows")).toMatchObject({ kind: "integer", max: 1000, required: false });
+    expect(f.find((x) => x.key === "catalog")).toMatchObject({ kind: "string", required: true });
   });
 
   it("draws lists, maps and status codes as their own boxes", () => {

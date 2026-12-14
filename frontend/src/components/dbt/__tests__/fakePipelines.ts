@@ -90,6 +90,10 @@ export function validateSpec(spec: Spec, engineKinds = false) {
       else if (!Number.isInteger(p.timeout_s) || (p.timeout_s as number) < 1 || (p.timeout_s as number) > max) errors.push(issue(`steps[${i}].params.timeout_s`, "limit_exceeded", `timeout_s is 1 to ${max}`, { step_id: s.id }));
       if (!engineKinds) errors.push(issue(`steps[${i}].type`, "kind_not_supported", `\`${s.type}\` cannot run in this build`, { step_id: s.id }));
     }
+    if (s.type === "sql.query" || s.type === "wait.sql") {
+      if (typeof p.catalog !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(p.catalog)) errors.push(issue(`steps[${i}].params.catalog`, "param_invalid", "`catalog` is letters, digits, `_` or `-`, at most 128", { step_id: s.id }));
+      if (typeof p.sql === "string" && (p.sql.includes("{{") || p.sql.includes("{%"))) errors.push(issue(`steps[${i}].params.sql`, "param_invalid", "`sql` is sent as written: templating is not supported", { step_id: s.id }));
+    }
     if (s.type === "notify" && !p.channel) errors.push(issue(`steps[${i}].params.channel`, "channel_required", "Choose where to send the message.", { step_id: s.id }));
   });
   // A cycle: a step that can reach itself through `after`.
@@ -132,18 +136,21 @@ const toYaml = (spec: Spec) => stringify(spec, { lineWidth: 0 });
 const TIMEOUT = (def: number, max: number) => ({ type: "integer", minimum: 1, maximum: max, default: def });
 /** The six R1.5 types, with the `params_schema` the server sends (crates/egret-dbt/src/pipeline_spec.rs). */
 export const ENGINE_TYPES = [
-  { type: "sql.query", label: "SQL query", kind: "sql", requires: ["connection"], params_schema: { type: "object", required: ["connection", "sql", "timeout_s"], additionalProperties: false, properties: {
-    connection: { type: "string", minLength: 1, description: "name of a connection of the workspace" },
-    sql: { type: "string", minLength: 1, maxLength: 20000, description: "`{{ vars.x }}` values are bound, never written into the text. The statement should be idempotent: a retry runs it again." },
-    fetch: { enum: ["none", "one", "count"], default: "none" }, max_rows: { type: "integer", minimum: 1, maximum: 1000 }, timeout_s: TIMEOUT(300, 3600) } } },
+  { type: "sql.query", label: "SQL query", kind: "sql", requires: ["connection"], params_schema: { type: "object", required: ["connection", "catalog", "sql", "timeout_s"], additionalProperties: false, properties: {
+    connection: { type: "string", minLength: 1, maxLength: 128, description: "name of a connection of the workspace" },
+    catalog: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$", description: "catalog the statement runs in: letters, digits, `_` or `-`" },
+    sql: { type: "string", minLength: 1, maxLength: 20000, description: "One statement, written as it runs: `{{ }}` is refused, nothing is substituted into it. It should be idempotent: a retry runs it again. Cancelling the run does not stop the statement on the engine. No rows are kept." },
+    timeout_s: TIMEOUT(300, 3600) } } },
   { type: "http.request", label: "HTTP request", kind: "http", requires: [], params_schema: { type: "object", required: ["method", "url", "timeout_s"], additionalProperties: false, properties: {
     method: { enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] }, url: { type: "string", minLength: 1 }, headers: { type: "object", additionalProperties: { type: "string" } }, body: { type: "string" },
     expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 } }, timeout_s: TIMEOUT(60, 600) } } },
   { type: "wait.time", label: "Wait for a time", kind: "wait", requires: [], params_schema: { type: "object", required: ["timeout_s"], additionalProperties: false, properties: {
     duration_s: { type: "integer", minimum: 1, description: "wait this long; give this or `until`" }, until: { type: "string", pattern: "^[0-2][0-9]:[0-5][0-9]$", description: "wait until this time of day (`HH:MM`) in `timezone`" },
     timezone: { type: "string" }, timeout_s: TIMEOUT(3600, 172800) } } },
-  { type: "wait.sql", label: "Wait for SQL", kind: "wait", requires: ["connection"], params_schema: { type: "object", required: ["connection", "sql", "interval_s", "timeout_s"], additionalProperties: false, properties: {
-    connection: { type: "string", minLength: 1 }, sql: { type: "string", minLength: 1, maxLength: 20000, description: "done when it returns a row" }, interval_s: { type: "integer", minimum: 30 }, timeout_s: TIMEOUT(3600, 172800) } } },
+  { type: "wait.sql", label: "Wait for SQL", kind: "wait", requires: ["connection"], params_schema: { type: "object", required: ["connection", "catalog", "sql", "interval_s", "timeout_s"], additionalProperties: false, properties: {
+    connection: { type: "string", minLength: 1, maxLength: 128 }, catalog: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" },
+    sql: { type: "string", minLength: 1, maxLength: 20000, description: "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept." },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
   { type: "wait.http", label: "Wait for HTTP", kind: "wait", requires: [], params_schema: { type: "object", required: ["url", "interval_s", "timeout_s"], additionalProperties: false, properties: {
     url: { type: "string", minLength: 1 }, expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 } }, interval_s: { type: "integer", minimum: 30 }, timeout_s: TIMEOUT(3600, 172800) } } },
   { type: "script.container", label: "Container script", kind: "script", requires: ["container"], params_schema: { type: "object", required: ["image", "commands", "timeout_s"], additionalProperties: false, properties: {

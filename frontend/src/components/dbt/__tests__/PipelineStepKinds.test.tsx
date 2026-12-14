@@ -83,7 +83,7 @@ describe("Type picker", () => {
     expect(screen.getByTestId("timeout_s-hint").textContent).toContain("at most 3600 (1 h)");
     expect(screen.getByLabelText("Connection")).toBeTruthy();
     expect(screen.getByLabelText("SQL").tagName).toBe("TEXTAREA");
-    expect(screen.getByRole("combobox", { name: /Fetch/ })).toBeTruthy();
+    expect(screen.getByLabelText("Catalog")).toBeTruthy();
     await waitFor(() => expect(lastSpec().steps.at(-1)).toMatchObject({ id: "sql_query", type: "sql.query", params: { timeout_s: 300 } }), LONG);
     // The step list names the kind.
     expect(within(screen.getByTestId("step-list")).getByText("sql_query").closest("button")!.querySelector("[data-kind=sql]")).toBeTruthy();

@@ -82,7 +82,6 @@ const LABELS: Record<string, string> = {
   interval_s: "Check every (seconds)",
   duration_s: "Wait for (seconds)",
   until: "Wait until (HH:MM)",
-  max_rows: "Most rows to keep",
   expect: "Accepted status codes",
   commands: "Commands (one per line)",
   headers: "Headers (name: value, one per line)",
@@ -91,7 +90,7 @@ const LABELS: Record<string, string> = {
 const label = (key: string) => LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, " ");
 
 /** Keys the schema may not say, that the editor shows first. */
-const FIRST = ["connection", "method", "url", "image", "commands", "sql", "duration_s", "until", "timezone", "interval_s"];
+const FIRST = ["connection", "catalog", "method", "url", "image", "commands", "sql", "duration_s", "until", "timezone", "interval_s"];
 
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
