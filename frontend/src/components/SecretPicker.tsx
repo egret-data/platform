@@ -46,6 +46,10 @@ const NEW = "__new__";
 export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerProps) {
   const { data: secretsData, isLoading, isError, error, refetch } = useSecrets(ws);
   const items = pickableSecrets(secretsData ?? []);
+  // A selected id can be absent when the list failed to load or the secret was
+  // removed: keep a visible label instead of rendering an empty trigger.
+  const missingSecretId =
+    value.secret_id && !items.some((s) => s.id === value.secret_id) ? value.secret_id : null;
 
   // Local fields for the inline "new secret" form.
   const [newName, setNewName] = useState(value.new_secret?.name ?? "");
@@ -97,24 +101,24 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
           </AlertDescription>
         </Alert>
       )}
-      {isLoading ? (
-        <ListSkeleton rows={2} cols={1} />
-      ) : (
-        <Select value={selectValue} onValueChange={handleSelect}>
-          <SelectTrigger id="secret-picker" className="w-full">
-            <SelectValue placeholder="Select a secret" />
-          </SelectTrigger>
-          <SelectContent>
-            {hasExisting && <SelectItem value={KEEP}>Keep current secret</SelectItem>}
-            {items.map((s) => (
-              <SelectItem key={s.id} value={s.id}>
-                {s.name}
-              </SelectItem>
-            ))}
-            <SelectItem value={NEW}>＋ New secret</SelectItem>
-          </SelectContent>
-        </Select>
-      )}
+      <Select value={selectValue} onValueChange={handleSelect} disabled={isLoading}>
+        <SelectTrigger id="secret-picker" className="w-full">
+          <SelectValue placeholder="Select a secret" />
+        </SelectTrigger>
+        <SelectContent>
+          {hasExisting && <SelectItem value={KEEP}>Keep current secret</SelectItem>}
+          {missingSecretId && (
+            <SelectItem value={missingSecretId}>Selected secret</SelectItem>
+          )}
+          {items.map((s) => (
+            <SelectItem key={s.id} value={s.id}>
+              {s.name}
+            </SelectItem>
+          ))}
+          <SelectItem value={NEW}>＋ New secret</SelectItem>
+        </SelectContent>
+      </Select>
+      {isLoading && <ListSkeleton rows={2} cols={1} />}
 
       {showNew && (
         <div className="space-y-3 pt-1">

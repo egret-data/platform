@@ -25,12 +25,14 @@ function selectOption(value: string) {
 // when it lives inside a <form>, matching how the connection dialogs mount it.
 function Harness({
   hasExisting,
+  initialValue,
   onEmit,
 }: {
   hasExisting?: boolean;
+  initialValue?: SecretSelection;
   onEmit: (v: SecretSelection) => void;
 }) {
-  const [val, setVal] = useState<SecretSelection>({});
+  const [val, setVal] = useState<SecretSelection>(initialValue ?? {});
   return (
     <form>
       <SecretPicker
@@ -130,10 +132,12 @@ describe("SecretPicker and system secrets (KI-207)", () => {
 });
 
 describe("SecretPicker loading and error states", () => {
-  it("shows a skeleton while secrets load", () => {
+  it("shows a skeleton while secrets load with the labelled trigger kept mounted and disabled", () => {
     secretsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false, error: null });
     render(<Harness onEmit={vi.fn()} />);
     expect(screen.getByTestId("list-skeleton")).toBeTruthy();
+    const trigger = screen.getByLabelText("Secret");
+    expect(trigger).toBeDisabled();
   });
 
   it("shows the load error inline with Retry and still offers a new secret", async () => {
@@ -146,7 +150,7 @@ describe("SecretPicker loading and error states", () => {
       refetch,
     });
     render(<Harness onEmit={vi.fn()} />);
-    expect(screen.getByText("secrets unavailable")).toBeTruthy();
+    expect(screen.getByRole("alert")).toHaveTextContent("secrets unavailable");
     const values = Array.from(document.querySelectorAll("option")).map((o) => o.value);
     expect(values).not.toContain("sec-1");
     expect(values).toContain("__new__");
@@ -156,5 +160,30 @@ describe("SecretPicker loading and error states", () => {
 
     selectOption("__new__");
     await waitFor(() => screen.getByLabelText(/new secret name/i));
+  });
+
+  it("keeps 'Keep current secret' available and emits {} when loading fails with an existing secret", () => {
+    secretsMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("secrets unavailable"),
+      refetch: vi.fn(),
+    });
+    const onEmit = vi.fn();
+    render(
+      <Harness
+        hasExisting
+        initialValue={{ secret_id: "sec-missing" }}
+        onEmit={onEmit}
+      />,
+    );
+    expect(screen.getByRole("combobox")).toHaveTextContent("Selected secret");
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    const options = Array.from(document.querySelectorAll("option"));
+    expect(options.map((o) => o.textContent)).toContain("Keep current secret");
+
+    selectOption("__keep__");
+    expect(onEmit).toHaveBeenLastCalledWith({});
   });
 });

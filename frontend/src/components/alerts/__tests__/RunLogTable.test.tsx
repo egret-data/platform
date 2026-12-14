@@ -34,9 +34,29 @@ describe("RunLogTable", () => {
       refetch,
     });
     render(<RunLogTable ws="eng" scheduleId="s1" type="alert" />);
-    expect(screen.getByText("run log unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("run log unavailable");
     expect(screen.queryByText("This schedule has not run yet.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders runs after a successful load", () => {
+    runsMock.mockReturnValue({
+      data: [
+        {
+          id: "r1",
+          state: "success",
+          started_at: "2026-09-01T00:00:00Z",
+          value: 3,
+          error: null,
+          notification_sent_at: null,
+        },
+      ],
+      isLoading: false,
+      isError: false,
+    });
+    render(<RunLogTable ws="eng" scheduleId="s1" type="alert" />);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByText("success")).toBeInTheDocument();
   });
 });

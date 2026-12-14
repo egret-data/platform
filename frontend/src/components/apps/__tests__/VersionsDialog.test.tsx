@@ -67,7 +67,7 @@ describe("VersionsDialog", () => {
       refetch,
     });
     renderDialog();
-    expect(screen.getByText("versions unavailable")).toBeTruthy();
+    expect(screen.getByRole("alert")).toHaveTextContent("versions unavailable");
     expect(screen.queryByText("Nothing has been published yet.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledTimes(1);
