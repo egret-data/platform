@@ -3155,6 +3155,62 @@ async fn a_step_whose_budget_runs_out_is_timed_out_and_so_is_the_run() {
     );
 }
 
+#[tokio::test]
+async fn a_timeout_with_no_cancel_flag_marks_the_running_step_timed_out() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    running(&w, ex).await;
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    assert!(!w.fx.state.jobs.repo.cancel_requested(run).await.unwrap());
+    // The task's timeout expired: execution still RUNNING, nobody asked to cancel the run.
+    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(
+        step_row(&w, run, "a").await,
+        ("timed_out".into(), Some("the step timed out".into()))
+    );
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "timed_out");
+}
+
+#[tokio::test]
+async fn a_cancel_with_the_flag_marks_the_running_step_cancelled_not_timed_out() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    running(&w, ex).await;
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    // The API asked to cancel the run while the execution is still RUNNING: the flag, not the
+    // execution state, says this stop is a cancel and must not be labelled a timeout.
+    w.fx.state.jobs.repo.request_cancel(run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(step_row(&w, run, "a").await, ("cancelled".into(), None));
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
 /// `a` ends before `b` runs: the pipeline is sequential.
 const TWOSTEPS: &str = "name: twosteps\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: slow\n";
 
