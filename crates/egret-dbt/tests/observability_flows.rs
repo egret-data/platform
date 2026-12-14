@@ -1847,3 +1847,106 @@ async fn a_failed_run_older_than_the_grid_no_longer_makes_a_pipeline_failing() {
     insert("error", 8 * 24 * 60).await;
     assert_eq!(failing().await, 0);
 }
+
+/// #1182: the Health row of a failing pipeline says which run failed and why, from the same
+/// batch as the failing flag.
+#[tokio::test]
+async fn a_failing_pipeline_row_names_its_latest_failed_run() {
+    let e = Env::new().await;
+    let insert = |status: &'static str, ago_min: i32, error: Option<String>| {
+        let (pool, project, env, release) = (e.fx.db.pool.clone(), e.project, e.env, e.release);
+        async move {
+            let id: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
+                 status, triggered_kind, started_at, finished_at, error) \
+                 VALUES ($1, $2, 'adhoc', $3, $4, 'user', now() - make_interval(mins => $5), \
+                 now() - make_interval(mins => $5), $6) RETURNING id",
+            )
+            .bind(project)
+            .bind(env)
+            .bind(release)
+            .bind(status)
+            .bind(ago_min)
+            .bind(error)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let adhoc = || async {
+        let h = e.ok("/health").await;
+        h["partitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pipeline"] == "adhoc")
+            .unwrap()
+            .clone()
+    };
+    // Nothing ran: no reason.
+    assert!(adhoc().await["last_run_failed"].is_null());
+
+    // An error, with a long first line carrying a token and a path, and a second line.
+    let long = format!(
+        "dbt failed: Bearer abc123secret token=hunter2 {} /srv/work/models/x.sql\nsecond line",
+        "x1".repeat(200)
+    );
+    let err = insert("error", 30, Some(long)).await;
+    let row = adhoc().await;
+    let f = &row["last_run_failed"];
+    assert_eq!(f["run_id"], err.to_string());
+    assert_eq!(f["status"], "error");
+    assert!(f["finished_at"].is_string(), "{f}");
+    let short = f["error_short"].as_str().unwrap();
+    assert!(short.chars().count() <= 300, "{short}");
+    assert!(
+        !short.contains('\n') && !short.contains("second line"),
+        "{short}"
+    );
+    for leak in ["abc123secret", "hunter2", "/srv/work", "x1x1x1x1x1x1x1x1"] {
+        assert!(!short.contains(leak), "{short}");
+    }
+    assert!(short.starts_with("dbt failed:"), "{short}");
+
+    // A later cancelled run is neither: the error is still the reason.
+    insert("cancelled", 20, None).await;
+    assert_eq!(adhoc().await["last_run_failed"]["run_id"], err.to_string());
+
+    // A later timed_out run replaces it, with no error text.
+    let slow = insert("timed_out", 10, None).await;
+    let f = adhoc().await["last_run_failed"].clone();
+    assert_eq!(f["run_id"], slow.to_string());
+    assert_eq!(f["status"], "timed_out");
+    assert!(f["error_short"].is_null(), "{f}");
+
+    // A later success ends it.
+    insert("success", 1, None).await;
+    assert!(adhoc().await["last_run_failed"].is_null());
+}
+
+/// #1182: a failure older than the 7-day window gives no reason, as it gives no failing flag.
+#[tokio::test]
+async fn a_failed_run_older_than_the_grid_gives_no_reason() {
+    let e = Env::new().await;
+    sqlx::query(
+        "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
+         status, triggered_kind, started_at, finished_at, error) \
+         VALUES ($1, $2, 'adhoc', $3, 'error', 'user', now() - interval '8 days', \
+         now() - interval '8 days', 'boom')",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .bind(e.release)
+    .execute(&e.fx.db.pool)
+    .await
+    .unwrap();
+    let h = e.ok("/health").await;
+    let row = h["partitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["pipeline"] == "adhoc")
+        .unwrap();
+    assert!(row["last_run_failed"].is_null(), "{row}");
+}

@@ -277,12 +277,23 @@ async fn pipeline_health(
                         DbtPartitionCell { key, status }
                     })
                     .collect();
-            let failing = last_failed.contains(&(*env, s.name.clone()))
-                || cells.iter().any(|c| c.status == DbtPartitionStatus::Failed);
+            let last = last_failed.get(&(*env, s.name.clone()));
+            let failing =
+                last.is_some() || cells.iter().any(|c| c.status == DbtPartitionStatus::Failed);
             rows.push(PipelineHealth {
                 row: DbtHealthPartitionRow {
                     pipeline: s.name.clone(),
                     cells,
+                    last_run_failed: last.map(|f| DbtHealthLastRunFailed {
+                        run_id: f.run_id,
+                        status: if f.timed_out {
+                            DbtHealthLastRunStatus::TimedOut
+                        } else {
+                            DbtHealthLastRunStatus::Error
+                        },
+                        finished_at: f.finished_at,
+                        error_short: f.error.as_deref().and_then(run_error_short),
+                    }),
                 },
                 failing,
             });
@@ -290,6 +301,591 @@ async fn pipeline_health(
         out.insert(*env, rows);
     }
     Ok(out)
+}
+
+/// How much of the line a sensitive label hides.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// The next word only (`password hunter2`, `Bearer x`).
+    Word,
+    /// Everything up to the next separator (`;`, `&`, `,`), a closing bracket or quote, or the end
+    /// of the line (`password=hunter two`, `;Pwd=a b;`).
+    Sep,
+    /// The rest of the line (`Cookie: a=b; c=d`).
+    Line,
+}
+
+/// What the next word of the line is, after a label that may be followed by its value.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Keep,
+    /// The value of a sensitive label (`password: x`, `Bearer x`): hidden whatever it looks like.
+    Mask(Mode),
+    /// The value of a bare `key`: hidden only when it looks like a credential, so that
+    /// `primary key: duplicate` reads as written.
+    MaskIfKeylike,
+    /// The value of a weak label (`pass`, `session_id`): hidden unless it is a plain number.
+    MaskUnlessNumber,
+}
+
+/// Words still being hidden, after the one that opened the value.
+#[derive(Clone, Copy, PartialEq)]
+enum Skip {
+    /// Up to the word that closes this quote.
+    Quote(char),
+    Line,
+    /// The next word, and up to this many more while each still reads as part of the value: the rest
+    /// of an unquoted value that has spaces in it (a passphrase of up to four words).
+    Word(u8),
+}
+
+/// How a word reads as the name of a value.
+#[derive(Clone, Copy, PartialEq)]
+enum Label {
+    No,
+    /// The value is hidden whatever it looks like.
+    Always,
+    /// A `key` that may be a database key: the value is hidden only when it looks like a credential.
+    Cond,
+    /// A cookie: the whole rest of the line is hidden.
+    Line,
+}
+
+/// The name is a sensitive label when the whole word, or its last `_`/`-`/`.` part, is `pwd`,
+/// `authorization` or `key`, or ends in `password`, `passwd`, `passphrase`, `secret`, `token` or
+/// `apikey` (`db_password`, `db.password`, `sslpassword`, `x-api-key`, `aws_secret_access_key`,
+/// `private_key`), but not when the label is only a prefix (`token_count`, `passwords`). `pass`, `pw`,
+/// `credentials`, `cookie` and `sessionid` count only before `=` or `:`. `key` alone, and `primary_key`-like names, are `Cond`, unless the word before
+/// it makes it a credential (`api key`, `secret key`, `private key`).
+fn label_of(name: &str, prev: &str, delim: bool) -> Label {
+    let n = name
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_ascii_lowercase();
+    let segs: Vec<&str> = n.split(['_', '-', '.']).filter(|x| !x.is_empty()).collect();
+    let Some(last) = segs.last() else {
+        return Label::No;
+    };
+    // `sslpassword`, `dbtoken`: a name that ends in the label word is the label.
+    const ENDS: [&str; 12] = [
+        "passw0rd",
+        "passcode",
+        "privatekey",
+        "secretkey",
+        "accesskey",
+        "authkey",
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+    ];
+    if ENDS.iter().any(|e| last.ends_with(e)) {
+        return Label::Always;
+    }
+    match *last {
+        "pwd" | "authorization" => Label::Always,
+        // Short or common words: a label only when written as `name=value` or `name: value`
+        // (`pass: x`, not `did not pass validation`).
+        "pass" | "pw" | "auth" | "credential" | "credentials" | "sessionid" if delim => {
+            Label::Always
+        }
+        "cookie" if delim => Label::Line,
+        "id" if delim && segs.len() > 1 && segs[segs.len() - 2] == "session" => Label::Always,
+        "key" => {
+            const CREDENTIAL: [&str; 8] = [
+                "api",
+                "secret",
+                "private",
+                "access",
+                "signing",
+                "encryption",
+                "ssh",
+                "master",
+            ];
+            const DATABASE: [&str; 12] = [
+                "primary",
+                "foreign",
+                "partition",
+                "sort",
+                "cluster",
+                "clustering",
+                "unique",
+                "distribution",
+                "hash",
+                "shard",
+                "order",
+                "join",
+            ];
+            if segs.len() == 1 {
+                if CREDENTIAL.contains(&prev) {
+                    Label::Always
+                } else {
+                    Label::Cond
+                }
+            } else if DATABASE.contains(&segs[segs.len() - 2]) {
+                Label::Cond
+            } else {
+                Label::Always
+            }
+        }
+        _ => Label::No,
+    }
+}
+
+/// Words that follow a bare label in an ordinary message (`password authentication failed`,
+/// `token expired`) and are not its value.
+fn message_word(w: &str) -> bool {
+    matches!(
+        w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase()
+            .as_str(),
+        "authentication"
+            | "auth"
+            | "expired"
+            | "missing"
+            | "invalid"
+            | "required"
+            | "failed"
+            | "incorrect"
+            | "denied"
+    )
+}
+
+/// A value that looks like a credential: a known token prefix, a JWT, or a long unbroken run of
+/// letters and digits that has both (so a table name with `_` or a host with `.` is not one), or
+/// a long hex or base64 string.
+fn keylike(word: &str) -> bool {
+    let w = word
+        .trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | ';' | ')' | '(' | '…'))
+        .trim_end_matches('.');
+    const PREFIXES: [&str; 8] = [
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "sk-",
+        "xoxb-",
+        "xoxp-",
+    ];
+    if w.len() >= 12 && (PREFIXES.iter().any(|p| w.starts_with(p)) || w.starts_with("AKIA")) {
+        return true;
+    }
+    if w.starts_with("eyJ") && w.matches('.').count() == 2 {
+        return true;
+    }
+    if w.chars().count() < 24
+        || !w
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '=' | '/'))
+    {
+        return false;
+    }
+    w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// The word after `Basic` looks like the base64 of `user:password`. Real base64 is padded to a
+/// multiple of 4 characters, which is what tells it from a word; the rules, for a word of the
+/// base64 alphabet:
+/// - it ends in `=` padding (4 or more characters), or
+/// - it has a digit, `+` or `/` and is 8 or more characters, or exactly 4 (`Zm9v`), or
+/// - it is letters only: 4 characters with a lower-case letter and one or two capitals (`dTpw`,
+///   `YTpi`; `SQLx` has three and is a name), or 8 or more characters, a multiple of 4, with at least two capitals after the first letter.
+///
+/// So `Basic SQL error`, `Basic McDonald`, `Basic OAuth`, `Basic SQLx` and `Basic authentication`
+/// are messages. Not caught: unpadded letters-only base64 whose length is not a multiple of 4, and
+/// 5 to 7 characters with a digit and no padding.
+fn base64ish(word: &str) -> bool {
+    let w =
+        word.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | ';' | ')' | '(' | '…'));
+    let n = w.chars().count();
+    if n < 4
+        || !w
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+    {
+        return false;
+    }
+    if w.ends_with('=') {
+        return true;
+    }
+    let symbol = w
+        .chars()
+        .any(|c| c.is_ascii_digit() || matches!(c, '+' | '/' | '='));
+    if symbol {
+        return n >= 8 || n == 4;
+    }
+    let caps_after_first = w.chars().skip(1).filter(|c| c.is_ascii_uppercase()).count();
+    if n == 4 {
+        let caps = w.chars().filter(|c| c.is_ascii_uppercase()).count();
+        return w.chars().any(|c| c.is_ascii_lowercase()) && caps_after_first >= 1 && caps <= 2;
+    }
+    n >= 8 && n % 4 == 0 && caps_after_first >= 2
+}
+
+/// Where a value ends: the first separator, else the closing characters that trail it.
+fn value_tail(v: &str) -> &str {
+    if let Some(i) = v.find([';', '&']) {
+        return &v[i..];
+    }
+    let n = v
+        .trim_end_matches([')', ']', '}', '>', '.', ',', '"', '\''])
+        .len();
+    &v[n..]
+}
+
+/// A word that is a credential, with the punctuation around it kept (`(ghp_x…)` is `(***)`).
+fn mask_keylike(w: &str) -> String {
+    let open = w
+        .find(|c: char| !matches!(c, '\'' | '"' | '`' | '('))
+        .unwrap_or(w.len());
+    let close = w
+        .trim_end_matches(['\'', '"', '`', ',', ';', ')', '.', '…'])
+        .len()
+        .max(open);
+    format!("{}***{}", &w[..open], &w[close..])
+}
+
+/// A value that is hidden, whatever it looks like: `***` and what trails it (`;`, `)`, the closing
+/// quote's tail). The second part is what keeps hiding the words after it.
+fn mask_value(v: &str, mode: Mode, ahead: &str) -> (String, Option<Skip>) {
+    if mode == Mode::Line {
+        return ("***".into(), Some(Skip::Line));
+    }
+    if let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        // A quoted value runs to the closing quote, spaces included.
+        let body = &v[1..];
+        return match body.rfind(q) {
+            Some(i) => (format!("***{}", &body[i + 1..]), None),
+            None => ("***".into(), Some(Skip::Quote(q))),
+        };
+    }
+    // An unquoted value is one token: it ends at the next space (commas inside it are part of it).
+    let tail = value_tail(v);
+    // A value with a space in it (`hunter\ two`, or `hunter two` after a strong label) is hidden
+    // through the next word as well; see `spaced_value`.
+    let skip = (mode == Mode::Sep && spaced_value(v, tail, ahead)).then_some(Skip::Word(3));
+    (format!("***{tail}"), skip)
+}
+
+/// Whether an unquoted value continues into the word after it. Heuristic, because the line does
+/// not say where a password ends: yes when nothing closes it (no `;`, `,`, `.`, closing bracket or quote at its end) and the next word is
+/// plain text: not `key=value`, not part of the message (`failed`, `expired`, see `message_word`)
+/// and not a connective (`and`, `for`, `retry`). `password=hunter two` hides `two`;
+/// `token=x failed` and `password=hunter, retry` keep their words. A password that is followed by
+/// an ordinary word the lists do not know is hidden with it: over-masking is the safe side.
+fn spaced_value(v: &str, tail: &str, ahead: &str) -> bool {
+    if ahead.is_empty() {
+        return false;
+    }
+    const CONNECTIVE: [&str; 24] = [
+        "and", "or", "but", "for", "in", "on", "at", "to", "is", "was", "by", "with", "then", "so",
+        "as", "the", "a", "an", "of", "not", "retry", "again", "please", "ok",
+    ];
+    let word = ahead.trim_matches(|c: char| !c.is_alphanumeric());
+    tail.is_empty()
+        && !v.ends_with([';', '&', ',', '.'])
+        && word.chars().count() > 1
+        && !ahead.contains(['=', ':', ';', '&'])
+        && !ahead.starts_with(|c: char| !c.is_alphanumeric())
+        && !message_word(ahead)
+        && !CONNECTIVE.contains(&word.to_ascii_lowercase().as_str())
+}
+
+fn ahead_of<'a>(toks: &[(&'a str, bool)], i: usize) -> &'a str {
+    toks.get(i + 1).map(|t| t.0).unwrap_or("")
+}
+
+/// Stand for `\"` and `\'` while a quoted value is read: the escaped quote does not close it.
+const ESCAPED_DQUOTE: char = '\u{2}';
+const ESCAPED_SQUOTE: char = '\u{3}';
+
+/// Stands for the space of `\ ` while a value is read as one token.
+const ESCAPED_SPACE: char = '\u{1}';
+
+/// `password=hunter\ two`: a sensitive label whose value ends in `\` before a space continues in
+/// the next word (the backslash is how a shell writes a space in a value). The two are joined into
+/// one word before `short_error` runs, which would otherwise take the word for a path and leave
+/// `two` showing. Any other word with a `\` (a Windows path) is left alone.
+fn join_escaped_spaces(error: &str) -> String {
+    let mut out = String::with_capacity(error.len());
+    let mut join = false;
+    for (n, w) in error.split(' ').enumerate() {
+        if n > 0 {
+            out.push(if join { ESCAPED_SPACE } else { ' ' });
+        }
+        let joined = join;
+        join = false;
+        if let Some(head) = w.strip_suffix('\\') {
+            let label = !joined
+                && w.split_once(['=', ':']).is_some_and(|(name, value)| {
+                    !value.is_empty()
+                        && matches!(label_of(name, "", true), Label::Always | Label::Line)
+                });
+            // The next word of a value that is already joined joins on as well (`a\ b\ c`).
+            if label || joined {
+                out.push_str(head);
+                join = true;
+                continue;
+            }
+        }
+        out.push_str(w);
+    }
+    out
+}
+
+/// The first line of a run's error for the Health page: no paths (see `short_error`) and no value
+/// that looks like a credential, at most 200 characters. Rules, per word (a `;` or `&` also ends a
+/// word, so `Server=x;Pwd=y;` reads as two):
+/// - `Bearer`, and `Basic` followed by a base64 value (see `base64ish`): the next word is hidden.
+/// - a sensitive label (see `label_of`) followed by `=` or `:`: the value is hidden, in the same
+///   word or, when it is empty, in the next one. An unquoted value runs to the next `;`, `&` or
+///   `,`, a closing bracket or quote, or the end of the line. A strong label also hides the next
+///   word when nothing closes the value (`password=hunter two`, `hunter\ two`; see
+///   `spaced_value`); a weak label does not. A value in quotes is hidden up to the closing quote, spaces included. A cookie hides
+///   the rest of the line. The bare label (`password hunter2`, `api key abc`) hides the next
+///   word, or the one after `is`/`was`/`key`/`token`. Not hidden: a word that is part of the
+///   message (`password authentication failed`, `token expired`, see `message_word`).
+/// - a `key` that may be a database key (`primary key: duplicate`) hides only a value that looks
+///   like a credential.
+/// - any other word that is `keylike`.
+///
+/// Known limits: a weak label (`pw`, `pass`, `session_id`) hides one token, so `pw=12 34 56` shows
+/// `34 56`; a name that merely ends in a weak label (`mypw : hunter2`) is not a label.
+/// Labels and schemes are matched as ASCII, so a look-alike spelling (`pаssword` with
+/// a Cyrillic `а`) is not recognised; a value that is keylike is still hidden.
+fn run_error_short(error: &str) -> Option<String> {
+    // `password="a\"b c"`: the escaped quote is part of the value, and a word with a `\` would be
+    // taken for a path by `short_error`.
+    let error = error
+        .replace("\\\"", &ESCAPED_DQUOTE.to_string())
+        .replace("\\'", &ESCAPED_SQUOTE.to_string());
+    let joined = join_escaped_spaces(&error);
+    let line = crate::run_results::short_error(&joined)?;
+    // Words, cut after every `;` and `&` (glued: no space before it in the line).
+    let mut toks: Vec<(&str, bool)> = vec![];
+    for w in line.split_whitespace() {
+        let mut from = 0;
+        for (i, c) in w.char_indices() {
+            if matches!(c, ';' | '&') {
+                toks.push((&w[from..i + 1], from > 0));
+                from = i + 1;
+            }
+        }
+        if from < w.len() {
+            toks.push((&w[from..], from > 0));
+        }
+    }
+    let mut next = Next::Keep;
+    let mut skip: Option<Skip> = None;
+    let mut prev = String::new();
+    let mut words: Vec<(String, bool)> = vec![];
+    for (i, &(w, glued)) in toks.iter().enumerate() {
+        let before = std::mem::replace(
+            &mut prev,
+            w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                .to_ascii_lowercase(),
+        );
+        // Inside a hidden value: dropped up to where it ends; what trails the end is kept.
+        if let Some(sk) = skip {
+            if let Skip::Word(more) = sk {
+                // The value goes on while the word after this one is plain text again.
+                if let Some(last) = words.last_mut() {
+                    last.0.push_str(value_tail(w));
+                }
+                skip = (more > 1 && spaced_value(w, value_tail(w), ahead_of(&toks, i)))
+                    .then_some(Skip::Word(more - 1));
+                continue;
+            }
+            let tail = match sk {
+                Skip::Line | Skip::Word(_) => None,
+                Skip::Quote(q) => w.rfind(q).map(|i| &w[i + 1..]),
+            };
+            if let Some(t) = tail {
+                skip = None;
+                if let Some(last) = words.last_mut() {
+                    last.0.push_str(t);
+                }
+            }
+            continue;
+        }
+        let pending = std::mem::replace(&mut next, Next::Keep);
+        let low = w.to_ascii_lowercase();
+        let ahead = ahead_of(&toks, i);
+        // `pw =hunter2`: a delimiter glued to the value is kept, and the value is judged without it.
+        let (lead, wv) = if matches!(pending, Next::Mask(_) | Next::MaskUnlessNumber)
+            && w.len() > 1
+            && w.starts_with(['=', ':'])
+        {
+            w.split_at(1)
+        } else {
+            ("", w)
+        };
+        if let Next::Mask(mode) = pending {
+            // The words between a label and its value (`password is x`, `secret key is x`,
+            // `Bearer token x`) are kept, unless what follows is the message (`token missing`).
+            if matches!(
+                low.as_str(),
+                "is" | "was" | "=" | ":" | "key" | "token" | "bearer" | "basic"
+            ) {
+                if !message_word(ahead) {
+                    // After a scheme (`Basic x`) the credential is one word.
+                    next = match (low.as_str(), mode) {
+                        ("bearer" | "basic", Mode::Sep) => Next::Mask(Mode::Word),
+                        _ => pending,
+                    };
+                }
+                words.push((w.to_string(), glued));
+            } else if message_word(wv) {
+                words.push((w.to_string(), glued));
+            } else {
+                let (masked, sk) = mask_value(wv, mode, ahead);
+                skip = sk;
+                words.push((format!("{lead}{masked}"), glued));
+            }
+            continue;
+        }
+        if pending == Next::MaskUnlessNumber && matches!(w, "=" | ":") {
+            // `pw : hunter2`: the delimiter on its own, the value is the next word.
+            next = pending;
+            words.push((w.to_string(), glued));
+            continue;
+        }
+        if pending == Next::MaskUnlessNumber
+            && !(wv.len() <= 6 && wv.chars().all(|c| c.is_ascii_digit()))
+        {
+            if !message_word(wv) {
+                // A quoted value runs to its closing quote, spaces included.
+                let (masked, sk) = mask_value(wv, Mode::Word, ahead);
+                skip = sk;
+                words.push((format!("{lead}{masked}"), glued));
+            } else {
+                words.push((w.to_string(), glued));
+            }
+            continue;
+        }
+        if pending == Next::MaskIfKeylike && keylike(w) {
+            words.push((mask_keylike(w), glued));
+            continue;
+        }
+        if low == "bearer" || (low == "basic" && base64ish(ahead)) {
+            next = Next::Mask(Mode::Word);
+            words.push((w.to_string(), glued));
+            continue;
+        }
+        if let Some((name, value)) = w.split_once(['=', ':']) {
+            let mut label = label_of(name, &before, true);
+            // `PASS=3`, `pass=1 tests`, `session_id: 5 expired`: a count or an id is not a secret.
+            let weak = matches!(
+                name.to_ascii_lowercase()
+                    .replace(['_', '-', '.'], "")
+                    .as_str(),
+                "pass" | "pw" | "sessionid"
+            );
+            if weak && label == Label::Always {
+                // Only a short plain number (up to 6 digits) is a count; the case of the name says nothing.
+                if !value.is_empty()
+                    && value.len() <= 6
+                    && value.chars().all(|c| c.is_ascii_digit())
+                {
+                    label = Label::No;
+                } else if value.is_empty() {
+                    next = Next::MaskUnlessNumber;
+                    words.push((w.to_string(), glued));
+                    continue;
+                }
+            }
+            if label != Label::No {
+                let delim = &w[name.len()..name.len() + 1];
+                // Only a strong label hides the word after a value that has a space (`spaced_value`).
+                let mode = if label == Label::Line {
+                    Mode::Line
+                } else if weak {
+                    Mode::Word
+                } else {
+                    Mode::Sep
+                };
+                if value == ";" {
+                    // `Pwd=;`: an empty value, nothing to hide.
+                    words.push((w.to_string(), glued));
+                } else if value.is_empty() {
+                    next = if label == Label::Cond {
+                        Next::MaskIfKeylike
+                    } else {
+                        Next::Mask(mode)
+                    };
+                    words.push((w.to_string(), glued));
+                } else if label != Label::Cond
+                    && matches!(value.to_ascii_lowercase().as_str(), "bearer" | "basic")
+                {
+                    // `Authorization:Bearer abc`: the scheme is kept, the credential after it is not.
+                    next = Next::Mask(if mode == Mode::Sep { Mode::Word } else { mode });
+                    words.push((w.to_string(), glued));
+                } else if label != Label::Cond {
+                    let (masked, sk) = mask_value(value, mode, ahead);
+                    skip = sk;
+                    words.push((format!("{name}{delim}{masked}"), glued));
+                } else if keylike(value) {
+                    words.push((format!("{name}{delim}{}", mask_keylike(value)), glued));
+                } else {
+                    words.push((w.to_string(), glued));
+                }
+                continue;
+            }
+        }
+        // `auth=Basic dTpw`, `x:Bearer abc`: a scheme after any name hides the credential after it.
+        if let Some((_, v)) = w.split_once(['=', ':']) {
+            if v.eq_ignore_ascii_case("bearer")
+                || (v.eq_ignore_ascii_case("basic") && base64ish(ahead))
+            {
+                next = Next::Mask(Mode::Word);
+                words.push((w.to_string(), glued));
+                continue;
+            }
+        } else if !w.contains('.') {
+            // A bare label, or one with a space before its delimiter (`pw : x`, `pw =x`).
+            let spaced = ahead.starts_with(['=', ':']);
+            let label = label_of(w, &before, spaced);
+            if matches!(label, Label::Always | Label::Line) {
+                let weak = matches!(
+                    low.replace(['_', '-', '.'], "").as_str(),
+                    "pass" | "pw" | "sessionid"
+                );
+                next = if label == Label::Line {
+                    Next::Mask(Mode::Line)
+                } else if weak {
+                    Next::MaskUnlessNumber
+                } else {
+                    Next::Mask(Mode::Word)
+                };
+                words.push((w.to_string(), glued));
+                continue;
+            }
+        }
+        // Not a label: a value that looks like a credential is still hidden, after `=`/`:` too.
+        let shown = match w.split_once(['=', ':']) {
+            Some((n, v)) if keylike(v) => {
+                format!("{n}{}{}", &w[n.len()..n.len() + 1], mask_keylike(v))
+            }
+            _ if keylike(w) => mask_keylike(w),
+            _ => w.to_string(),
+        };
+        words.push((shown, glued));
+    }
+    let mut out = String::new();
+    for (n, (w, glued)) in words.iter().enumerate() {
+        if n > 0 && !glued {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    // An escaped space that nothing hid (`pw=12\ 3`) reads as a space again.
+    let out = out
+        .replace(ESCAPED_SPACE, " ")
+        .replace(ESCAPED_DQUOTE, "\\\"")
+        .replace(ESCAPED_SQUOTE, "\\'");
+    Some(out)
 }
 
 pub async fn project_health(
@@ -1634,6 +2230,401 @@ pub async fn lineage(
 
 #[cfg(test)]
 mod tests {
+    use super::run_error_short;
+
+    #[test]
+    fn run_error_short_hides_credentials_and_keeps_the_rest() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("password=hunter2", Some("password=***")),
+            ("password: hunter2", Some("password: ***")),
+            ("password hunter2", Some("password ***")),
+            ("password is hunter2 ok", Some("password is *** ok")),
+            ("token: abc123def", Some("token: ***")),
+            ("token=x failed", Some("token=*** failed")),
+            ("db_password=x", Some("db_password=***")),
+            (
+                "Authorization: Bearer abc.def",
+                Some("Authorization: Bearer ***"),
+            ),
+            ("Bearer abc123secret now", Some("Bearer *** now")),
+            ("Basic dXNlcjpwYXNz now", Some("Basic *** now")),
+            ("api_key=zzz", Some("api_key=***")),
+            // Not credentials.
+            (
+                "relation sales_daily_aggregated_by_region_v2 does not exist",
+                Some("relation sales_daily_aggregated_by_region_v2 does not exist"),
+            ),
+            ("token_count=5 too high", Some("token_count=5 too high")),
+            ("primary key: duplicate", Some("primary key: duplicate")),
+            (
+                "host warehouse.internal.example.test unreachable",
+                Some("host warehouse.internal.example.test unreachable"),
+            ),
+            // Credentials by look.
+            ("key=AbCdEf0123456789AbCdEf0123456789", Some("key=***")),
+            ("key: AbCdEf0123456789AbCdEf0123456789", Some("key: ***")),
+            (
+                "used ghp_abcdefghijklmnopqrstuvwxyz0123 here",
+                Some("used *** here"),
+            ),
+            (
+                "saw 0123456789abcdef0123456789abcdef here",
+                Some("saw *** here"),
+            ),
+            // Paths go, the first line only.
+            ("cannot read /srv/x/y.sql\nsecond", Some("cannot read …")),
+            ("", None),
+            ("\n  \n", None),
+            // QA: names ending in key/secret/passphrase, in either separator, with short values.
+            ("x-api-key: x", Some("x-api-key: ***")),
+            (
+                "aws_secret_access_key=abc",
+                Some("aws_secret_access_key=***"),
+            ),
+            ("private_key: abc", Some("private_key: ***")),
+            ("private-key=abc", Some("private-key=***")),
+            ("passphrase: abc", Some("passphrase: ***")),
+            ("api key: abc", Some("api key: ***")),
+            ("secret key is abc", Some("secret key is ***")),
+            ("primary_key: duplicate", Some("primary_key: duplicate")),
+            // A quoted value with spaces goes to the closing quote.
+            ("password=\"hunter two\" bad", Some("password=*** bad")),
+            ("password: \"hunter two\" bad", Some("password: *** bad")),
+            ("token='a b c' bad", Some("token=*** bad")),
+            // A message about a label is not its value.
+            (
+                "password authentication failed for user bob",
+                Some("password authentication failed for user bob"),
+            ),
+            ("token expired", Some("token expired")),
+            ("Basic auth failed", Some("Basic auth failed")),
+            ("bearer token missing", Some("bearer token missing")),
+            ("secret is required", Some("secret is required")),
+            ("Bearer token abc", Some("Bearer token ***")),
+            ("token: expired", Some("token: expired")),
+            // A dotted or prefixed name ends in the label.
+            ("db.password=hunter2 x", Some("db.password=*** x")),
+            ("db.password: hunter2", Some("db.password: ***")),
+            ("sslpassword=hunter2", Some("sslpassword=***")),
+            ("sslpassword: hunter2 x", Some("sslpassword: *** x")),
+            ("ssl.key.password=hunter2", Some("ssl.key.password=***")),
+            // The scheme may follow the colon with or without a space.
+            (
+                "Authorization:Bearer abc.def",
+                Some("Authorization:Bearer ***"),
+            ),
+            ("Authorization:Bearer abc", Some("Authorization:Bearer ***")),
+            (
+                "Authorization: Bearer abc",
+                Some("Authorization: Bearer ***"),
+            ),
+            (
+                "authorization=Basic dXNlcjpwYXNz",
+                Some("authorization=Basic ***"),
+            ),
+            (
+                "Authorization: Basic SQL error",
+                Some("Authorization: Basic *** error"),
+            ),
+            // `Basic` alone is a credential only when a base64 value follows.
+            ("Basic SQL error", Some("Basic SQL error")),
+            (
+                "Basic authentication is required",
+                Some("Basic authentication is required"),
+            ),
+            (
+                "Basic Credentials rejected",
+                Some("Basic Credentials rejected"),
+            ),
+            ("Basic dXNlcjpwYXNzd29yZA== bad", Some("Basic *** bad")),
+            // Names that merely contain a label are kept.
+            ("monkey: banana", Some("monkey: banana")),
+            ("passwords differ", Some("passwords differ")),
+        ];
+        for &(input, want) in cases {
+            assert_eq!(run_error_short(input).as_deref(), want, "{input:?}");
+        }
+    }
+
+    /// One table per rule: (input, expected).
+    fn check(cases: &[(&str, &str)]) {
+        for &(input, want) in cases {
+            assert_eq!(run_error_short(input).as_deref(), Some(want), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn run_error_short_hides_a_passphrase_of_several_words() {
+        check(&[
+            ("password=correct horse battery staple", "password=***"),
+            (
+                "password=correct horse battery failed",
+                "password=*** failed",
+            ),
+            (
+                "password=correct horse battery, retry",
+                "password=***, retry",
+            ),
+            ("password=aa bb cc dd ee ff", "password=*** ee ff"),
+            (
+                "password: correct horse battery staple x=1",
+                "password: *** x=1",
+            ),
+            ("token=one two three user=bob", "token=*** user=bob"),
+            ("password=hunter two and more", "password=*** and more"),
+            // A word that is not ASCII is part of the password too.
+            ("password=hunter mật khẩu", "password=***"),
+            ("password=mật khẩu failed", "password=*** failed"),
+            ("password=hunter đây khác", "password=***"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_knows_more_names_of_a_credential() {
+        check(&[
+            ("passw0rd=hunter2", "passw0rd=***"),
+            ("db_passw0rd: hunter2 x", "db_passw0rd: *** x"),
+            ("auth=hunter2", "auth=***"),
+            ("auth: hunter2", "auth: ***"),
+            ("passcode=1234567", "passcode=***"),
+            ("private_key=abc", "private_key=***"),
+            ("privatekey=abc", "privatekey=***"),
+            ("AWS_SECRETKEY=abc", "AWS_SECRETKEY=***"),
+            ("accesskey=abc", "accesskey=***"),
+            ("authkey=abc", "authkey=***"),
+            // A bare `auth` is a word of the message, not a label.
+            ("auth failed for the user", "auth failed for the user"),
+            ("authentication failed", "authentication failed"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_quoted_value_with_an_escaped_quote_to_its_closing_quote() {
+        check(&[
+            (r#"password="a\"b c" failed"#, "password=*** failed"),
+            (r#"password="ab\" cd" end"#, "password=*** end"),
+            (r#"password='it\'s secret' end"#, "password=*** end"),
+            (r#"token="x\"y" ok"#, "token=*** ok"),
+            (r#"pw="a\"b c" failed"#, "pw=*** failed"),
+            // Outside a hidden value the text is kept as it was written.
+            (r#"say \"hi\" now"#, r#"say \"hi\" now"#),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_an_unquoted_value_to_the_end_of_its_token() {
+        // Rule: an unquoted value ends at `;` or `&`, or at a closing character (`,` `.` `)`), or at
+        // the next space; when nothing closes it, the next word is plain text and not part of the
+        // message, it is the rest of a password with a space in it (`spaced_value`).
+        check(&[
+            ("password=hunter two", "password=***"),
+            ("password=hunter two three", "password=***"),
+            ("password: hunter two", "password: ***"),
+            ("password=hunter\\ two", "password=***"),
+            ("password=hunter\\ two ok", "password=*** ok"),
+            ("password=a\\ b\\ c ok", "password=*** ok"),
+            // A backslash after another word is a path: it is left to `short_error`.
+            ("C:\\Program Files failed", "… Files failed"),
+            ("pw=12\\ 3", "pw=***"),
+            ("token=a,b cd", "token=***"),
+            ("token=a,b c", "token=*** c"),
+            ("token=x failed", "token=*** failed"),
+            ("token=x expired", "token=*** expired"),
+            ("token=x and more", "token=*** and more"),
+            ("password=a,b", "password=***"),
+            ("password=hunter, retry", "password=***, retry"),
+            ("password=hunter. retry", "password=***. retry"),
+            ("password=hunter; user=bob", "password=***; user=bob"),
+            ("password=hunter user=bob", "password=*** user=bob"),
+            ("token: ab cd & more", "token: *** & more"),
+            ("token: a b & more", "token: *** b & more"),
+            ("x (password=hunter) y", "x (password=***) y"),
+            ("password: \"a b\" failed", "password: *** failed"),
+            ("password=hunter", "password=***"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_basic_base64_is_told_from_a_word_by_its_shape() {
+        check(&[
+            // Short base64: a digit (`foo` is `Zm9v`), padding, or mixed case.
+            ("Basic Zm9v", "Basic ***"),
+            ("Basic Zm9v bad", "Basic *** bad"),
+            ("Basic YTpi= bad", "Basic *** bad"),
+            ("Basic dXNlcjpwYXNz", "Basic ***"),
+            ("Basic dXNlcjpwYXNzd29yZA==", "Basic ***"),
+            ("Basic AbCdEfGh", "Basic ***"),
+            // Words and names are messages, not credentials.
+            ("Basic McDonald", "Basic McDonald"),
+            ("Basic OAuth", "Basic OAuth"),
+            ("Basic SQLx", "Basic SQLx"),
+            ("Basic PostgreSQL", "Basic PostgreSQL"),
+            ("Basic SQLAlchemy", "Basic SQLAlchemy"),
+            ("Basic authentication", "Basic authentication"),
+            ("Basic Auth", "Basic Auth"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_keeps_counts_and_ids_after_weak_labels() {
+        check(&[
+            (
+                "Done. PASS=3 WARN=0 ERROR=1 SKIP=0 TOTAL=4",
+                "Done. PASS=3 WARN=0 ERROR=1 SKIP=0 TOTAL=4",
+            ),
+            ("pass=1 tests", "pass=1 tests"),
+            ("pw=2 failed", "pw=2 failed"),
+            ("session_id: 5 expired", "session_id: 5 expired"),
+            ("session_id=5 expired", "session_id=5 expired"),
+            ("pass=hunter2 tests", "pass=*** tests"),
+            ("pass: hunter2 tests", "pass: *** tests"),
+            ("session_id: abc12 expired", "session_id: *** expired"),
+            // The case of the name does not exempt a value; a long number is not a count.
+            ("PW=hunter2", "PW=***"),
+            ("PASS=hunter2", "PASS=***"),
+            ("SESSION_ID=abc123def", "SESSION_ID=***"),
+            ("pw=12345678", "pw=***"),
+            // Up to 6 digits is a count, from 7 digits it is hidden (`session_id` is an id).
+            ("pw=123456", "pw=123456"),
+            ("pw=1234567", "pw=***"),
+            ("pass=1234", "pass=1234"),
+            ("session_id=1234567890", "session_id=***"),
+            ("session_id: 1234567890 expired", "session_id: *** expired"),
+            ("pw=0123456789", "pw=***"),
+            // A strong label hides a number whatever its length.
+            ("token=123456789", "token=***"),
+            ("password=1", "password=***"),
+            // Capital letters are no exemption (S3).
+            ("Pw=hunter2", "Pw=***"),
+            ("SESSIONID=abc123", "SESSIONID=***"),
+            ("pass: 12345678 bad", "pass: *** bad"),
+            ("PASS=3 WARN=0 ERROR=1", "PASS=3 WARN=0 ERROR=1"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_value_after_a_label_with_spaces_around_the_delimiter() {
+        check(&[
+            ("pw : hunter2", "pw : ***"),
+            ("pw =hunter2", "pw =***"),
+            ("pass = hunter2 ok", "pass = *** ok"),
+            ("PASS : hunter2", "PASS : ***"),
+            ("session_id : abc123def x", "session_id : *** x"),
+            ("password : hunter2", "password : ***"),
+            ("token = abc", "token = ***"),
+            // `=` stays when the delimiter is glued to the value.
+            ("password =hunter2", "password =***"),
+            ("password :hunter2 x", "password :*** x"),
+            // The count exemption holds with spaces too; a long number is hidden.
+            ("pass = 3 WARN = 0", "pass = 3 WARN = 0"),
+            ("pw : 12345678", "pw : ***"),
+            ("cookie : a=b; c=d", "cookie : ***"),
+            // Not labels: no delimiter follows.
+            ("did not pass validation", "did not pass validation"),
+            ("pass the test = 4", "pass the test = 4"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_quoted_value_after_a_weak_label_in_full() {
+        check(&[
+            (r#"pw: "a b" x"#, "pw: *** x"),
+            ("pw : 'a b' x", "pw : *** x"),
+            (r#"Pass : "x y z""#, "Pass : ***"),
+            (r#"pass = "a b" ok"#, "pass = *** ok"),
+            // Regression: a number after a weak label is still not hidden.
+            ("pw: 3 x", "pw: 3 x"),
+            ("pass : 12 tests", "pass : 12 tests"),
+            ("pw : 12345678", "pw : ***"),
+            ("mypw : hunter2", "mypw : hunter2"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_short_basic_and_scheme_after_any_name() {
+        check(&[
+            ("auth=Basic dTpw", "auth=Basic ***"),
+            ("Basic dTpw", "Basic ***"),
+            ("Bearer x", "Bearer ***"),
+            ("hdr:Bearer abc failed", "hdr:Bearer *** failed"),
+            ("Basic SQL error", "Basic SQL error"),
+            ("Basic HTTP error", "Basic HTTP error"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_an_odbc_pwd_and_a_url_password() {
+        check(&[
+            (
+                "Driver={x};Server=h;Pwd=s3cret;UID=u",
+                "Driver={x};Server=h;Pwd=***;UID=u",
+            ),
+            ("DSN=x; PWD=a b; UID=u", "DSN=x; PWD=*** b; UID=u"),
+            ("Server=h;Pwd=last", "Server=h;Pwd=***"),
+            ("Server=h;Pwd=;UID=u", "Server=h;Pwd=;UID=u"),
+            ("user=u&password=p&x=1", "user=u&password=***&x=1"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_knows_pass_pw_cookie_credentials_and_sessionid() {
+        check(&[
+            ("pass: abc", "pass: ***"),
+            ("pw=abc", "pw=***"),
+            ("credentials=abc", "credentials=***"),
+            ("sessionid=abc12", "sessionid=***"),
+            ("session_id: abc", "session_id: ***"),
+            ("cookie: a=b; c=d", "cookie: ***"),
+            ("Set-Cookie: sid=abc; Path=/", "Set-Cookie: ***"),
+            // Common words are labels only before `=` or `:`.
+            ("did not pass validation", "did not pass validation"),
+            ("all checks pass", "all checks pass"),
+            ("credentials missing", "credentials missing"),
+            ("credentials: missing", "credentials: missing"),
+            ("no cookie sent", "no cookie sent"),
+            // A short base64 value after `Basic` counts when it is padded or mixed case (`dTpw`).
+            ("Basic YTpi= bad", "Basic *** bad"),
+            ("Basic YTpi bad", "Basic *** bad"),
+            ("Authorization: Basic YQ", "Authorization: Basic ***"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_keeps_the_closing_characters_of_a_hidden_value() {
+        check(&[
+            ("(password=hunter2)", "(password=***)"),
+            ("[token: abc]", "[token: ***]"),
+            ("'password=x'", "'password=***'"),
+            ("password=hunter2.", "password=***."),
+            ("{\"password\":\"abc\"}", "{\"password\":***}"),
+            ("(ghp_abcdefghijklmnopqrstuvwxyz0123)", "(***)"),
+            (
+                "saw 'AbCdEf0123456789AbCdEf0123456789', ok",
+                "saw '***', ok",
+            ),
+            ("password=\"a b\")", "password=***)"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_credential_value_behind_a_look_alike_label() {
+        // Known limit: a label spelled with a look-alike letter (Cyrillic `а`) is not recognised,
+        // so a short value after it stays. A value that looks like a credential is hidden anyway.
+        check(&[
+            ("p\u{430}ssword=hunter2", "p\u{430}ssword=hunter2"),
+            (
+                "p\u{430}ssword=AbCdEf0123456789AbCdEf0123456789",
+                "p\u{430}ssword=***",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_cuts_a_long_line_with_an_ellipsis() {
+        let out = run_error_short(&format!("failed {}", "ab ".repeat(300))).unwrap();
+        assert_eq!(out.chars().count(), 200);
+        assert!(out.ends_with('…'), "{out}");
+    }
     use super::*;
 
     #[test]

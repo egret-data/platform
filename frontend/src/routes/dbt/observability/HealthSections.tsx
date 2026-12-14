@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtCheckFreshness, dbtHealthFailures, dbtRerunRun } from "@/api/generated/dbt/dbt";
-import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtHealthPartitionRow, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
+import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtHealthLastRunFailed, DbtHealthPartitionRow, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { DBT_NOT_CONFIGURED_MESSAGE, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { catalogPath, hasCatalogPage, FAILURE_VIEW, FRESHNESS_VIEW, changeText, countText, policyText, runPath, secondsText, sortFreshness } from "@/routes/dbt/observability/obsModel";
@@ -298,7 +298,23 @@ const CELL_CLS: Record<string, string> = {
 };
 const CELL_WORD: Record<string, string> = { ready: "ready", running: "running", queued: "queued", failed: "failed", missing: "missing", waiting_asset: "waiting for data" };
 
-export function PartitionsRegion({ rows }: { rows: DbtHealthPartitionRow[] }) {
+/** Why a pipeline is failing: its latest run (inside the 7 days) did not finish well. Plain text, one line. */
+function LastRunFailed({ ws, projectId, f }: { ws: string; projectId: string; f: DbtHealthLastRunFailed }) {
+  const timedOut = f.status === "timed_out";
+  return (
+    <div className="min-w-0 text-sm" data-testid="last-run-failed" data-status={f.status}>
+      <p>
+        <span className="font-medium text-destructive">{timedOut ? "Latest run timed out" : "Latest run failed"}</span>{" "}
+        <RelativeTime iso={f.finished_at} className="text-muted-foreground" />
+        {" · "}
+        <Link className="underline" to={runPath(ws, projectId, f.run_id)}>Open the run</Link>
+      </p>
+      {f.error_short ? <p className="truncate text-xs text-muted-foreground" title={f.error_short}>{f.error_short}</p> : null}
+    </div>
+  );
+}
+
+export function PartitionsRegion({ ws, projectId, rows }: { ws: string; projectId: string; rows: DbtHealthPartitionRow[] }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground" data-testid="partitions-empty">No pipeline has partitions in this environment.</p>;
   return (
     <ScrollX>
@@ -319,6 +335,7 @@ export function PartitionsRegion({ rows }: { rows: DbtHealthPartitionRow[] }) {
                 </li>
               ))}
             </ul>
+            {r.last_run_failed ? <LastRunFailed ws={ws} projectId={projectId} f={r.last_run_failed} /> : null}
           </li>
         ))}
       </ul>
