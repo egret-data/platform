@@ -33,7 +33,8 @@ beforeAll(async () => {
 }, 120_000);
 
 function Where() {
-  return <output data-testid="path">{useLocation().pathname}</output>;
+  const l = useLocation();
+  return <output data-testid="path">{l.pathname + l.search + l.hash}</output>;
 }
 
 function renderAt(path: string) {
@@ -84,9 +85,15 @@ describe("WorkflowsRoutes", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Flows" })).toBeInTheDocument();
   });
 
-  it("sends a bare flow to its edit tab", () => {
-    renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1`);
-    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/edit`);
+  it("keeps query and hash when the root lands on the flow list", () => {
+    renderAt(`${legacyWorkflowsBase("eng")}?x=1#top`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows?x=1#top`);
+  });
+
+  it("sends a bare flow to its edit tab, keeping query and hash", async () => {
+    renderAt(`${legacyWorkflowsBase("eng")}/flows/f-1?tab=revisions#hook`);
+    await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), LAZY);
+    expect(screen.getByTestId("path")).toHaveTextContent(`${legacyWorkflowsBase("eng")}/flows/f-1/edit?tab=revisions#hook`);
   });
 
   it("keeps a known tab, and opens the flow page there", async () => {
