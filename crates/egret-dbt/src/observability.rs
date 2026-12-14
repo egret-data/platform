@@ -596,6 +596,15 @@ fn run_error_short(error: &str) -> Option<String> {
         let pending = std::mem::replace(&mut next, Next::Keep);
         let low = w.to_ascii_lowercase();
         let ahead = toks.get(i + 1).map(|t| t.0).unwrap_or("");
+        // `pw =hunter2`: a delimiter glued to the value is kept, and the value is judged without it.
+        let (lead, wv) = if matches!(pending, Next::Mask(_) | Next::MaskUnlessNumber)
+            && w.len() > 1
+            && w.starts_with(['=', ':'])
+        {
+            w.split_at(1)
+        } else {
+            ("", w)
+        };
         if let Next::Mask(mode) = pending {
             // The words between a label and its value (`password is x`, `secret key is x`,
             // `Bearer token x`) are kept, unless what follows is the message (`token missing`).
@@ -607,20 +616,26 @@ fn run_error_short(error: &str) -> Option<String> {
                     next = pending;
                 }
                 words.push((w.to_string(), glued));
-            } else if message_word(w) {
+            } else if message_word(wv) {
                 words.push((w.to_string(), glued));
             } else {
-                let (masked, sk) = mask_value(w, mode);
+                let (masked, sk) = mask_value(wv, mode);
                 skip = sk;
-                words.push((masked, glued));
+                words.push((format!("{lead}{masked}"), glued));
             }
             continue;
         }
+        if pending == Next::MaskUnlessNumber && matches!(w, "=" | ":") {
+            // `pw : hunter2`: the delimiter on its own, the value is the next word.
+            next = pending;
+            words.push((w.to_string(), glued));
+            continue;
+        }
         if pending == Next::MaskUnlessNumber
-            && !(w.len() <= 6 && w.chars().all(|c| c.is_ascii_digit()))
+            && !(wv.len() <= 6 && wv.chars().all(|c| c.is_ascii_digit()))
         {
-            if !message_word(w) {
-                words.push((mask_value(w, Mode::Word).0, glued));
+            if !message_word(wv) {
+                words.push((format!("{lead}{}", mask_value(wv, Mode::Word).0), glued));
             } else {
                 words.push((w.to_string(), glued));
             }
@@ -701,10 +716,25 @@ fn run_error_short(error: &str) -> Option<String> {
                 words.push((w.to_string(), glued));
                 continue;
             }
-        } else if !w.contains('.') && label_of(w, &before, false) == Label::Always {
-            next = Next::Mask(Mode::Word);
-            words.push((w.to_string(), glued));
-            continue;
+        } else if !w.contains('.') {
+            // A bare label, or one with a space before its delimiter (`pw : x`, `pw =x`).
+            let spaced = ahead.starts_with(['=', ':']);
+            let label = label_of(w, &before, spaced);
+            if matches!(label, Label::Always | Label::Line) {
+                let weak = matches!(
+                    low.replace(['_', '-', '.'], "").as_str(),
+                    "pass" | "pw" | "sessionid"
+                );
+                next = if label == Label::Line {
+                    Next::Mask(Mode::Line)
+                } else if weak {
+                    Next::MaskUnlessNumber
+                } else {
+                    Next::Mask(Mode::Word)
+                };
+                words.push((w.to_string(), glued));
+                continue;
+            }
         }
         // Not a label: a value that looks like a credential is still hidden, after `=`/`:` too.
         let shown = match w.split_once(['=', ':']) {
@@ -2229,6 +2259,29 @@ mod tests {
             ("pw=12345678", "pw=***"),
             ("pass: 12345678 bad", "pass: *** bad"),
             ("PASS=3 WARN=0 ERROR=1", "PASS=3 WARN=0 ERROR=1"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_value_after_a_label_with_spaces_around_the_delimiter() {
+        check(&[
+            ("pw : hunter2", "pw : ***"),
+            ("pw =hunter2", "pw =***"),
+            ("pass = hunter2 ok", "pass = *** ok"),
+            ("PASS : hunter2", "PASS : ***"),
+            ("session_id : abc123def x", "session_id : *** x"),
+            ("password : hunter2", "password : ***"),
+            ("token = abc", "token = ***"),
+            // `=` stays when the delimiter is glued to the value.
+            ("password =hunter2", "password =***"),
+            ("password :hunter2 x", "password :*** x"),
+            // The count exemption holds with spaces too; a long number is hidden.
+            ("pass = 3 WARN = 0", "pass = 3 WARN = 0"),
+            ("pw : 12345678", "pw : ***"),
+            ("cookie : a=b; c=d", "cookie : ***"),
+            // Not labels: no delimiter follows.
+            ("did not pass validation", "did not pass validation"),
+            ("pass the test = 4", "pass the test = 4"),
         ]);
     }
 
