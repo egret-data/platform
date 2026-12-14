@@ -75,6 +75,7 @@ const NOVAL: &str = "name: noval\ninputs:\n  - name: region\n    type: string\ns
 const SEL: &str = "name: sel\ninputs:\n  - name: sel\n    type: string\n    default: tag:a\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: \"{{ params.sel }}\"\n";
 const HTTP_SECRET: &str = "name: httpsecret\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: https://hooks.example.test/x\n      headers:\n        Authorization: \"Bearer {{ secret('api_token') }}\"\n      body: \"{{ secret('api_token') }}\"\n      timeout_s: 30\n";
 const MSG: &str = "name: msg\ninputs:\n  - name: msg\n    type: string\n    default: hi\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ADMIN_EMAIL\n      message: \"{{ params.msg }}\"\n";
+const MSG2: &str = "name: msg2\ninputs:\n  - name: a\n    type: string\n    default: x\n  - name: b\n    type: string\n    default: y\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ADMIN_EMAIL\n      message: \"x={{ params.a }}{{ params.b }}\"\n";
 const OUTPUTS: &str = "name: outputs\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:{{ outputs.a.tag }}\n";
 
 struct W {
@@ -124,6 +125,7 @@ async fn world() -> W {
             ("outputs.yml", OUTPUTS),
             ("sel.yml", SEL),
             ("msg.yml", &MSG.replace("ADMIN_EMAIL", &admin.email)),
+            ("msg2.yml", &MSG2.replace("ADMIN_EMAIL", &admin.email)),
         ],
     );
     let (s, r) = fx
@@ -589,5 +591,19 @@ async fn a_secret_call_in_a_file_validates_and_an_input_never_opens_into_one() {
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
     assert_eq!(b["code"], "param_invalid", "{b}");
     let (s, b) = w.run("msg", json!({"vars": {"msg": "plain"}})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    // Two inputs side by side cannot join into a call either, nor can a lone brace.
+    let (s, b) = w
+        .run(
+            "msg2",
+            json!({"vars": {"a": "{", "b": "{ secret('api_token') }}"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "param_invalid", "{b}");
+    let (s, b) = w.run("msg2", json!({"vars": {"a": "{", "b": "ok"}})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "param_invalid", "{b}");
+    let (s, b) = w.run("msg2", json!({"vars": {"a": "p", "b": "q"}})).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{b}");
 }

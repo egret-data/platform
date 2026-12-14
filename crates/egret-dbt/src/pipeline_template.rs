@@ -133,7 +133,9 @@ fn day_start(d: NaiveDate, tz: chrono_tz::Tz) -> Result<String, String> {
 /// Renders `s`. The error says what is wrong, for a `param_invalid` answer.
 pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
     let mut out = String::new();
-    for seg in parse(s)? {
+    let segs = parse(s)?;
+    let written = segs.iter().filter(|g| matches!(g, Seg::Secret(_))).count();
+    for seg in segs {
         match seg {
             Seg::Lit(l) => out.push_str(l),
             // Kept as written: opened at run time from the planned text, which holds a `{{`
@@ -164,16 +166,24 @@ pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
                     }
                     _ => return Err(format!("unknown variable `{}`", p.join("."))),
                 };
-                // A value from a request must not be able to spell a `secret('…')` call.
-                if v.contains("{{") {
+                // A value from a request must not be able to spell a `secret('…')` call, alone or
+                // joined to the braces next to it: no brace at all.
+                if v.contains(['{', '}']) {
                     return Err(format!(
-                        "the value of `{}` cannot contain `{{{{`",
+                        "the value of `{}` cannot contain `{{` or `}}`",
                         p.join(".")
                     ));
                 }
                 out.push_str(&v);
             }
         }
+    }
+    // Second lock: the result holds exactly the `secret()` calls the file wrote.
+    let found = parse(&out)
+        .map(|v| v.iter().filter(|g| matches!(g, Seg::Secret(_))).count())
+        .unwrap_or(usize::MAX);
+    if found != written {
+        return Err("the rendered value holds a `secret()` call the file did not write".into());
     }
     Ok(out)
 }
@@ -223,6 +233,25 @@ mod tests {
         );
         // An input that holds a call is refused, so it is never opened at run time.
         assert!(render("{{ params.v }}", &c).is_err());
+    }
+
+    #[test]
+    fn two_inputs_cannot_join_into_a_secret_call() {
+        let p = json!({"a": "{", "b": "{ secret('tok') }}", "c": "x}"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let c = rc(&p, "UTC");
+        assert!(render("x={{ params.a }}{{ params.b }}", &c).is_err());
+        assert!(render("{{ params.a }}", &c).is_err());
+        assert!(render("{{ params.c }}", &c).is_err());
+        // A literal `{` of the file next to an input with a brace is refused too.
+        assert!(render("{{{ params.b }}", &c).is_err());
+        let q = json!({"d": "{ secret('tok') }}"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert!(render("{{{ params.d }}", &rc(&q, "UTC")).is_err());
     }
 
     #[test]
