@@ -215,6 +215,22 @@ describe("Concurrency pools", () => {
     expect(screen.queryByText(/\d+\/\d+/)).toBeNull();
   });
 
+  const NC = { status: 503, body: { error: { code: "dbt_not_configured", message: "x" }, code: "dbt_not_configured", message: "x" } };
+
+  it("answers 503 dbt_not_configured on the list with the plain not-switched-on message and no controls", async () => {
+    setup(POOLS, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, NC); });
+    const box = await screen.findByTestId("pools-not-configured", {}, LONG);
+    expect(box.textContent).toMatch(/not switched on for this server/);
+    expect(screen.queryByTestId("new-pool")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/Could not load/)).toBeNull();
+  });
+
+  it("answers 503 dbt_not_configured on the detail page the same way", async () => {
+    setup(`${POOLS}/lake_write`, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools/lake_write`, NC); });
+    expect(within(await screen.findByTestId("pool-missing", {}, LONG)).getAllByText(/not switched on for this server/).length).toBeGreaterThan(0);
+  });
+
   it.each([
     ["dark mode", () => document.documentElement.classList.add("dark"), () => document.documentElement.classList.remove("dark")],
     ["a narrow screen", () => { vi.stubGlobal("innerWidth", 390); window.dispatchEvent(new Event("resize")); }, () => undefined],

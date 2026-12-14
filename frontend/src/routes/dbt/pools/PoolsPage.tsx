@@ -14,7 +14,7 @@ import { useDbtDeletePool, useDbtListPools } from "@/api/generated/dbt/dbt";
 import type { DbtPoolDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { DBT_NOT_CONFIGURED_MESSAGE, dbtErrorKind, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { errBody, errCode } from "@/routes/dbt/pipelines/pipelineModel";
 import { PoolDialog } from "./PoolDialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -62,6 +62,16 @@ export default function PoolsPage() {
       if (code === "pool_not_found") await q.refetch();
     }
   };
+
+  if (isDbtNotConfigured(q.error)) {
+    return (
+      <ListPageShell title="Concurrency pools" description="A pool caps how many runs of the pipelines that use it go at once.">
+        <div data-testid="pools-not-configured">
+          <EmptyState icon={Gauge} title="dbt is not switched on for this server" description={DBT_NOT_CONFIGURED_MESSAGE} />
+        </div>
+      </ListPageShell>
+    );
+  }
 
   if (notEnabled) {
     return (

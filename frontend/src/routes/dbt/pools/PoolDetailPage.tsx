@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useDbtGetPool } from "@/api/generated/dbt/dbt";
 import type { DbtDeploymentType, DbtPoolQueueItem } from "@/api/generated/model";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { DBT_NOT_CONFIGURED_MESSAGE, dbtErrorKind, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { errCode } from "@/routes/dbt/pipelines/pipelineModel";
 
 const ENV_LABEL: Record<DbtDeploymentType, string> = { production: "Production", staging: "Staging" };
@@ -64,6 +64,7 @@ export default function PoolDetailPage() {
   if (q.isError && isForbidden(q.error)) return <Forbidden reason={refusalReason(q.error, "You need the dbt:read permission to see pools.")} />;
   const pool = q.data?.status === 200 ? q.data.data : null;
   const gone = q.isError && errCode(q.error) === "pool_not_found";
+  const notConfigured = q.isError && isDbtNotConfigured(q.error);
   const notEnabled = q.isError && dbtErrorKind(q.error) === "not_implemented";
 
   if (!pool) {
@@ -75,8 +76,8 @@ export default function PoolDetailPage() {
           <div data-testid="pool-missing">
             <EmptyState
               icon={Gauge}
-              title={gone ? "This pool does not exist" : notEnabled ? "Pools are not turned on in this version" : "Could not load this pool"}
-              description={gone ? "It may have been deleted. Go back to the list of pools." : notEnabled ? "Concurrency pools are planned for a later release." : "Try again in a moment."}
+              title={gone ? "This pool does not exist" : notConfigured ? "dbt is not switched on for this server" : notEnabled ? "Pools are not turned on in this version" : "Could not load this pool"}
+              description={gone ? "It may have been deleted. Go back to the list of pools." : notConfigured ? DBT_NOT_CONFIGURED_MESSAGE : notEnabled ? "Concurrency pools are planned for a later release." : "Try again in a moment."}
             />
           </div>
         )}

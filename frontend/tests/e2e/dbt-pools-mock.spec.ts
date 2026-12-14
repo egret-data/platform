@@ -1,7 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
-import { TODAY } from "../../src/components/dbt/__tests__/fakeBackfills";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
 import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 
