@@ -39,6 +39,24 @@ pub mod issue_codes {
     /// a member who holds a grant in it; checked where the workspace is known).
     pub const RECIPIENT_NOT_MEMBER: &str = "recipient_not_member";
     pub const YAML_SYNTAX: &str = "yaml_syntax";
+    /// R1.5: the step type is declared but nothing runs it in this build yet.
+    pub const KIND_NOT_SUPPORTED: &str = "kind_not_supported";
+    /// R1.5: the step type runs on the Workflows engine only, and the environment's
+    /// `engine_runtime` switch is off.
+    pub const ENGINE_RUNTIME_REQUIRED: &str = "engine_runtime_required";
+    /// R1.5: a `sql.query` / `wait.sql` step names a connection the workspace does not have.
+    pub const CONNECTION_UNKNOWN: &str = "connection_unknown";
+    /// R1.5: the author of the file may not use the connection the step names.
+    pub const CONNECTION_NOT_PERMITTED: &str = "connection_not_permitted";
+    /// R1.5: the host of an `http.request` / `wait.http` step is refused by the egress guard.
+    pub const HOST_NOT_ALLOWED: &str = "host_not_allowed";
+    /// R1.5: `script.container` is off for the workspace (`workflow_containers`) or the author
+    /// lacks `pipeline:script`.
+    pub const SCRIPT_DISABLED: &str = "script_disabled";
+    /// R1.5: the image of a `script.container` step is not on the workspace's allowlist.
+    pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
+    /// R1.5: a non-dbt step states no `params.timeout_s`.
+    pub const TIMEOUT_REQUIRED: &str = "timeout_required";
 }
 
 // ── Shared ──────────────────────────────────────────────────────────────────
@@ -258,6 +276,137 @@ pub enum DbtStepType {
     WaitAsset,
     #[serde(rename = "notify")]
     Notify,
+    /// R1.5: run a statement on one of the workspace's connections.
+    #[serde(rename = "sql.query")]
+    SqlQuery,
+    /// R1.5: send one HTTP request through the egress guard.
+    #[serde(rename = "http.request")]
+    HttpRequest,
+    /// R1.5: wait for a duration or a time of day.
+    #[serde(rename = "wait.time")]
+    WaitTime,
+    /// R1.5: poll a query until it returns a row.
+    #[serde(rename = "wait.sql")]
+    WaitSql,
+    /// R1.5: poll a URL until it answers as expected.
+    #[serde(rename = "wait.http")]
+    WaitHttp,
+    /// R1.5: run commands in a container image the workspace allows.
+    #[serde(rename = "script.container")]
+    ScriptContainer,
+}
+
+/// What a step does, for grouping in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtStepKind {
+    Dbt,
+    Sql,
+    Http,
+    Wait,
+    Script,
+    Notify,
+    Asset,
+}
+
+impl DbtStepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dbt => "dbt",
+            Self::Sql => "sql",
+            Self::Http => "http",
+            Self::Wait => "wait",
+            Self::Script => "script",
+            Self::Notify => "notify",
+            Self::Asset => "asset",
+        }
+    }
+}
+
+impl DbtStepType {
+    /// The `type` as written in a file and stored on a run step.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DbtBuild => "dbt.build",
+            Self::DbtRun => "dbt.run",
+            Self::DbtTest => "dbt.test",
+            Self::DbtSeed => "dbt.seed",
+            Self::DbtSnapshot => "dbt.snapshot",
+            Self::DbtSourceFreshness => "dbt.source_freshness",
+            Self::WaitAsset => "wait_asset",
+            Self::Notify => "notify",
+            Self::SqlQuery => "sql.query",
+            Self::HttpRequest => "http.request",
+            Self::WaitTime => "wait.time",
+            Self::WaitSql => "wait.sql",
+            Self::WaitHttp => "wait.http",
+            Self::ScriptContainer => "script.container",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|t| t.as_str() == s)
+    }
+
+    pub const ALL: [Self; 14] = [
+        Self::DbtBuild,
+        Self::DbtRun,
+        Self::DbtTest,
+        Self::DbtSeed,
+        Self::DbtSnapshot,
+        Self::DbtSourceFreshness,
+        Self::WaitAsset,
+        Self::Notify,
+        Self::SqlQuery,
+        Self::HttpRequest,
+        Self::WaitTime,
+        Self::WaitSql,
+        Self::WaitHttp,
+        Self::ScriptContainer,
+    ];
+
+    pub fn kind(self) -> DbtStepKind {
+        match self {
+            Self::DbtBuild
+            | Self::DbtRun
+            | Self::DbtTest
+            | Self::DbtSeed
+            | Self::DbtSnapshot
+            | Self::DbtSourceFreshness => DbtStepKind::Dbt,
+            Self::WaitAsset => DbtStepKind::Asset,
+            Self::Notify => DbtStepKind::Notify,
+            Self::SqlQuery => DbtStepKind::Sql,
+            Self::HttpRequest => DbtStepKind::Http,
+            Self::WaitTime | Self::WaitSql | Self::WaitHttp => DbtStepKind::Wait,
+            Self::ScriptContainer => DbtStepKind::Script,
+        }
+    }
+
+    /// A step type the Workflows engine runs without a dbt pod (R1.5): it needs the
+    /// environment's `engine_runtime` switch on.
+    pub fn is_engine_kind(self) -> bool {
+        matches!(
+            self,
+            Self::SqlQuery
+                | Self::HttpRequest
+                | Self::WaitTime
+                | Self::WaitSql
+                | Self::WaitHttp
+                | Self::ScriptContainer
+        )
+    }
+
+    /// `(default, maximum)` of `params.timeout_s` in seconds, for the R1.5 types. A file must
+    /// state `timeout_s` itself (`timeout_required`); the default is what the editor fills in.
+    pub fn timeout_bounds(self) -> Option<(i64, i64)> {
+        Some(match self {
+            Self::SqlQuery => (300, 3_600),
+            Self::HttpRequest => (60, 600),
+            Self::WaitTime | Self::WaitSql | Self::WaitHttp => (3_600, 172_800),
+            Self::ScriptContainer => (600, 3_600),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -612,6 +761,17 @@ pub struct DbtStepTypeDto {
     /// JSON Schema of `params`.
     #[schema(value_type = Object)]
     pub params_schema: serde_json::Value,
+    /// What the step does, for grouping.
+    pub kind: DbtStepKind,
+    /// What must be on for the step to run, each one of `engine_runtime`, `connection_access`,
+    /// `workflow_containers`, `pipeline:script`.
+    pub requires: Vec<String>,
+    /// Whether this build runs the step type. A file with a disabled type is refused with
+    /// `kind_not_supported`.
+    pub enabled: bool,
+    /// Why `enabled` is false (an issue code); absent when it is true.
+    #[serde(default)]
+    pub disabled_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

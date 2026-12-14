@@ -234,7 +234,7 @@ export default function PipelineEditorPage() {
   }
 
   const typeList: { type: DbtStepType; label: string }[] =
-    types.data?.status === 200 ? types.data.data.items.map((t) => ({ type: t.type, label: t.label })) : FALLBACK_TYPES.map((t) => ({ type: t, label: STEP_LABEL[t] }));
+    types.data?.status === 200 ? types.data.data.items.filter((t) => t.enabled !== false).map((t) => ({ type: t.type, label: t.label })) : FALLBACK_TYPES.map((t) => ({ type: t, label: STEP_LABEL[t] }));
   /** A change from the form; `at` is the step to stay on (a rename moves the step's name in the URL). */
   const update = (next: DbtPipelineSpec, at = selected) => {
     setSpec(next);

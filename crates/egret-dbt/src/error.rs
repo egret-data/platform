@@ -102,6 +102,9 @@ pub enum DbtHttpError {
     PlanStale,
     /// 409: this plan token already started a backfill; plan again.
     PlanTokenUsed,
+    /// The pipeline has a step kind that only the engine runtime can run, and the environment
+    /// has the engine runtime off.
+    EngineRuntimeRequired,
     /// 422: `max_parallel` is above the slots of the pool for this environment type.
     MaxParallelExceedsPool,
     /// 409: an active backfill of the same pipeline and environment covers part of this range.
@@ -293,6 +296,7 @@ impl DbtHttpError {
             | Self::PlanExpired
             | Self::PlanStale
             | Self::PlanTokenUsed
+            | Self::EngineRuntimeRequired
             | Self::BackfillOverlap
             | Self::BackfillNotActive
             | Self::BackfillReleaseChanged
@@ -412,6 +416,7 @@ impl DbtHttpError {
             Self::PlanExpired => codes::PLAN_EXPIRED,
             Self::PlanStale => codes::PLAN_STALE,
             Self::PlanTokenUsed => codes::PLAN_TOKEN_USED,
+            Self::EngineRuntimeRequired => codes::ENGINE_RUNTIME_REQUIRED,
             Self::MaxParallelExceedsPool => codes::MAX_PARALLEL_EXCEEDS_POOL,
             Self::BackfillOverlap => codes::BACKFILL_OVERLAP,
             Self::BackfillNotActive => codes::BACKFILL_NOT_ACTIVE,
@@ -572,6 +577,7 @@ impl DbtHttpError {
             Self::PlanExpired => "the plan has expired; preview again",
             Self::PlanStale => "something changed since the plan; preview again",
             Self::PlanTokenUsed => "this plan already started a backfill; preview again",
+            Self::EngineRuntimeRequired => "this pipeline needs the engine runtime, which is off in this environment",
             Self::MaxParallelExceedsPool => "max_parallel is above the slots of the pool",
             Self::BackfillOverlap => "an active backfill already covers part of this range",
             Self::BackfillNotActive => "the backfill is not active",
@@ -802,6 +808,11 @@ mod tests {
             (DbtHttpError::PlanExpired, 409, "plan_expired"),
             (DbtHttpError::PlanStale, 409, "plan_stale"),
             (DbtHttpError::PlanTokenUsed, 409, "plan_token_used"),
+            (
+                DbtHttpError::EngineRuntimeRequired,
+                409,
+                "engine_runtime_required",
+            ),
             (
                 DbtHttpError::MaxParallelExceedsPool,
                 422,

@@ -338,6 +338,8 @@ pub struct JobRunner {
     /// R1.5 PR 5b: where an engine-driven run is started (set once, after the workflow side is
     /// built); empty means every run goes through the JobRunner.
     engine_flows: Arc<std::sync::OnceLock<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>>,
+    /// R1.5 PR 1: what runs the step kinds that are not dbt (empty until PR 2).
+    step_registry: crate::step_exec::StepRegistry,
 }
 
 /// The engine, the access guard and the dbt build behind write-audit-publish deployments.
@@ -486,7 +488,14 @@ impl JobRunner {
             wap: None,
             history_days: crate::history_store::DEFAULT_RETENTION_DAYS,
             engine_flows: Default::default(),
+            step_registry: Default::default(),
         }
+    }
+
+    /// The executors for the step kinds that are not dbt.
+    pub fn with_step_registry(mut self, r: crate::step_exec::StepRegistry) -> Self {
+        self.step_registry = r;
+        self
     }
 
     /// Send the job's `on_success` / `on_failure` notifications when a run ends.

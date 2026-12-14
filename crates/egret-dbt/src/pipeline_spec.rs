@@ -192,7 +192,46 @@ fn cron_ok(c: &str) -> bool {
 }
 
 fn is_dbt(t: DbtStepType) -> bool {
-    !matches!(t, DbtStepType::WaitAsset | DbtStepType::Notify)
+    !matches!(t, DbtStepType::WaitAsset | DbtStepType::Notify) && !t.is_engine_kind()
+}
+
+/// The findings of a step of one of the R1.5 kinds, in this order: the type has no executor in
+/// this build (`kind_not_supported`, and nothing else is said about a step that cannot run),
+/// then `timeout_s` missing (`timeout_required`) or outside the type's bounds.
+fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    if let Some((_, max)) = s.step_type.timeout_bounds() {
+        match s.params.get("timeout_s") {
+            None | Some(Value::Null) => errors.push(step_issue(
+                i,
+                s,
+                "params.timeout_s",
+                code::TIMEOUT_REQUIRED,
+                format!(
+                    "`{}` needs `timeout_s` (at most {max})",
+                    s.step_type.as_str()
+                ),
+            )),
+            Some(v) if !v.as_i64().is_some_and(|t| (1..=max).contains(&t)) => {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.timeout_s",
+                    code::LIMIT_EXCEEDED,
+                    format!("timeout_s is 1 to {max}"),
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    if !crate::step_exec::available(s.step_type) {
+        errors.push(step_issue(
+            i,
+            s,
+            "type",
+            code::KIND_NOT_SUPPORTED,
+            format!("`{}` steps are not available yet", s.step_type.as_str()),
+        ));
+    }
 }
 
 fn check_selector(
@@ -366,6 +405,8 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
             }
             check_selector(&mut errors, i, s, "select");
             check_selector(&mut errors, i, s, "exclude");
+        } else if s.step_type.is_engine_kind() {
+            check_engine_kind(&mut errors, i, s);
         } else if s.step_type == DbtStepType::WaitAsset {
             let asset_ok = s
                 .params
@@ -584,54 +625,164 @@ fn dbt_params_schema() -> Value {
     })
 }
 
-/// The step types the MVP runs, with the JSON Schema of each `params`.
-pub fn step_types() -> DbtStepTypeList {
-    let dbt = |t, l: &str| DbtStepTypeDto {
+fn entry(t: DbtStepType, label: &str, params_schema: Value) -> DbtStepTypeDto {
+    let enabled = crate::step_exec::available(t);
+    DbtStepTypeDto {
         step_type: t,
-        label: l.to_string(),
-        params_schema: dbt_params_schema(),
-    };
-    DbtStepTypeList {
-        items: vec![
-            dbt(DbtStepType::DbtBuild, "dbt build"),
-            dbt(DbtStepType::DbtRun, "dbt run"),
-            dbt(DbtStepType::DbtTest, "dbt test"),
-            dbt(DbtStepType::DbtSeed, "dbt seed"),
-            dbt(DbtStepType::DbtSnapshot, "dbt snapshot"),
-            dbt(DbtStepType::DbtSourceFreshness, "dbt source freshness"),
-            DbtStepTypeDto {
-                step_type: DbtStepType::WaitAsset,
-                label: "Wait for an asset".into(),
-                params_schema: json!({
-                    "type": "object",
-                    "required": ["asset", "timeout_s"],
-                    "properties": {
-                        "asset": {"type": "string", "minLength": 1},
-                        "partition": {"enum": ["same", "previous"], "default": "same"},
-                        "timeout_s": {"type": "integer", "minimum": 60, "maximum": 172800}
-                    },
-                    "additionalProperties": false
-                }),
-            },
-            DbtStepTypeDto {
-                step_type: DbtStepType::Notify,
-                label: "Notify".into(),
-                params_schema: json!({
-                    "type": "object",
-                    "required": ["channel"],
-                    "properties": {
-                        "channel": {"type": "string", "minLength": 1,
-                                    "description": "`email` is the only channel the runner delivers on; any other value is refused when a run starts (`kind_not_supported`)"},
-                        "to": {"type": "string",
-                               "description": "with `email`: an address, or the id of a user who is a member of the workspace"},
-                        "message": {"type": "string"},
-                        "when": {"enum": ["failure", "always"], "default": "failure"}
-                    },
-                    "additionalProperties": false
-                }),
-            },
-        ],
+        label: label.to_string(),
+        params_schema,
+        kind: t.kind(),
+        requires: crate::step_exec::requires(t),
+        enabled,
+        disabled_reason: (!enabled).then(|| code::KIND_NOT_SUPPORTED.to_string()),
     }
+}
+
+fn timeout_property(t: DbtStepType) -> Value {
+    let (default, max) = t.timeout_bounds().unwrap_or((60, 172_800));
+    json!({"type": "integer", "minimum": 1, "maximum": max, "default": default})
+}
+
+/// `params` of an R1.5 type. The properties are the contract the editor builds its form from;
+/// an executor may refuse more than the schema says (a host, a connection, an image).
+fn engine_kind_schema(t: DbtStepType) -> Value {
+    let timeout = timeout_property(t);
+    match t {
+        DbtStepType::SqlQuery => json!({
+            "type": "object",
+            "required": ["connection", "sql", "timeout_s"],
+            "properties": {
+                "connection": {"type": "string", "minLength": 1,
+                    "description": "name of a connection of the workspace"},
+                "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
+                    "description": "`{{ vars.x }}` values are bound, never written into the text. The statement should be idempotent: a retry runs it again. Cancelling the run does not kill the statement on the engine."},
+                "fetch": {"enum": ["none", "one", "count"], "default": "none"},
+                "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "timeout_s": timeout
+            },
+            "additionalProperties": false
+        }),
+        DbtStepType::HttpRequest => json!({
+            "type": "object",
+            "required": ["method", "url", "timeout_s"],
+            "properties": {
+                "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
+                "url": {"type": "string", "minLength": 1},
+                "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                "body": {"type": "string"},
+                "expect": {"type": "array", "items": {"type": "integer", "minimum": 100, "maximum": 599}},
+                "timeout_s": timeout
+            },
+            "additionalProperties": false
+        }),
+        DbtStepType::WaitTime => json!({
+            "type": "object",
+            "required": ["timeout_s"],
+            "properties": {
+                "duration_s": {"type": "integer", "minimum": 1,
+                    "description": "wait this long; give this or `until`"},
+                "until": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+                    "description": "wait until this time of day (`HH:MM`) in `timezone`"},
+                "timezone": {"type": "string"},
+                "timeout_s": timeout
+            },
+            "additionalProperties": false
+        }),
+        DbtStepType::WaitSql => json!({
+            "type": "object",
+            "required": ["connection", "sql", "interval_s", "timeout_s"],
+            "properties": {
+                "connection": {"type": "string", "minLength": 1},
+                "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
+                    "description": "done when it returns a row"},
+                "interval_s": {"type": "integer", "minimum": 30},
+                "timeout_s": timeout
+            },
+            "additionalProperties": false
+        }),
+        DbtStepType::WaitHttp => json!({
+            "type": "object",
+            "required": ["url", "interval_s", "timeout_s"],
+            "properties": {
+                "url": {"type": "string", "minLength": 1},
+                "expect": {"type": "array", "items": {"type": "integer", "minimum": 100, "maximum": 599}},
+                "interval_s": {"type": "integer", "minimum": 30},
+                "timeout_s": timeout
+            },
+            "additionalProperties": false
+        }),
+        DbtStepType::ScriptContainer => json!({
+            "type": "object",
+            "required": ["image", "commands", "timeout_s"],
+            "properties": {
+                "image": {"type": "string", "minLength": 1,
+                    "description": "must be on the workspace's image allowlist"},
+                "commands": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                "env": {"type": "object", "additionalProperties": {"type": "string"},
+                    "description": "values may be `{{ secret('NAME') }}`; no warehouse credential is added"},
+                "timeout_s": timeout
+            },
+            "additionalProperties": false
+        }),
+        _ => json!({"type": "object"}),
+    }
+}
+
+/// The step types, with the JSON Schema of each `params`. `enabled` says whether this build runs
+/// the type; the R1.5 types are declared before they run, so a file naming one is refused with
+/// `kind_not_supported` rather than as an unknown value.
+pub fn step_types() -> DbtStepTypeList {
+    let dbt = |t, l: &str| entry(t, l, dbt_params_schema());
+    let mut items = vec![
+        dbt(DbtStepType::DbtBuild, "dbt build"),
+        dbt(DbtStepType::DbtRun, "dbt run"),
+        dbt(DbtStepType::DbtTest, "dbt test"),
+        dbt(DbtStepType::DbtSeed, "dbt seed"),
+        dbt(DbtStepType::DbtSnapshot, "dbt snapshot"),
+        dbt(DbtStepType::DbtSourceFreshness, "dbt source freshness"),
+        entry(
+            DbtStepType::WaitAsset,
+            "Wait for an asset",
+            json!({
+                "type": "object",
+                "required": ["asset", "timeout_s"],
+                "properties": {
+                    "asset": {"type": "string", "minLength": 1},
+                    "partition": {"enum": ["same", "previous"], "default": "same"},
+                    "timeout_s": {"type": "integer", "minimum": 60, "maximum": 172800}
+                },
+                "additionalProperties": false
+            }),
+        ),
+        entry(
+            DbtStepType::Notify,
+            "Notify",
+            json!({
+                "type": "object",
+                "required": ["channel"],
+                "properties": {
+                    "channel": {"type": "string", "minLength": 1,
+                                "description": "`email` is the only channel the runner delivers on; any other value is refused when a run starts (`kind_not_supported`)"},
+                    "to": {"type": "string",
+                           "description": "with `email`: an address, or the id of a user who is a member of the workspace"},
+                    "message": {"type": "string"},
+                    "when": {"enum": ["failure", "always"], "default": "failure"}
+                },
+                "additionalProperties": false
+            }),
+        ),
+    ];
+    for (t, l) in [
+        (DbtStepType::SqlQuery, "SQL query"),
+        (DbtStepType::HttpRequest, "HTTP request"),
+        (DbtStepType::WaitTime, "Wait for a time"),
+        (DbtStepType::WaitSql, "Wait for a query"),
+        (DbtStepType::WaitHttp, "Wait for a URL"),
+        (DbtStepType::ScriptContainer, "Script in a container"),
+    ] {
+        items.push(entry(t, l, engine_kind_schema(t)));
+    }
+    DbtStepTypeList { items }
 }
 
 #[cfg(test)]
@@ -910,7 +1061,7 @@ steps:
     #[test]
     fn step_types_cover_every_type_once() {
         let l = step_types();
-        assert_eq!(l.items.len(), 8);
+        assert_eq!(l.items.len(), 14);
         let all: BTreeSet<String> = l
             .items
             .iter()
@@ -922,7 +1073,7 @@ steps:
                     .to_string()
             })
             .collect();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 14);
         assert!(all.contains("wait_asset") && all.contains("dbt.source_freshness"));
     }
 
@@ -959,5 +1110,65 @@ steps:
         let c = check(&s, None);
         assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
         assert_eq!(c.errors[0].path, "steps[0].params.message");
+    }
+
+    fn engine_step(t: DbtStepType, params: serde_json::Value) -> DbtPipelineStepDto {
+        DbtPipelineStepDto {
+            step_type: t,
+            params,
+            ..step("q", &[])
+        }
+    }
+
+    #[test]
+    fn an_engine_kind_needs_timeout_s_and_is_not_supported_yet() {
+        let mut s = good();
+        s.steps = vec![engine_step(DbtStepType::SqlQuery, json!({}))];
+        let c = check(&s, None);
+        assert_eq!(
+            codes_of(&c),
+            [code::TIMEOUT_REQUIRED, code::KIND_NOT_SUPPORTED]
+        );
+        assert_eq!(c.errors[0].path, "steps[0].params.timeout_s");
+        s.steps = vec![engine_step(
+            DbtStepType::SqlQuery,
+            json!({"timeout_s": 3601}),
+        )];
+        assert_eq!(codes_of(&check(&s, None))[0], code::LIMIT_EXCEEDED);
+        s.steps = vec![engine_step(
+            DbtStepType::HttpRequest,
+            json!({"timeout_s": 60}),
+        )];
+        assert_eq!(codes_of(&check(&s, None)), [code::KIND_NOT_SUPPORTED]);
+    }
+
+    #[test]
+    fn step_types_describe_kind_requirements_and_availability() {
+        let l = step_types();
+        let by = |n: &str| {
+            l.items
+                .iter()
+                .find(|t| t.step_type.as_str() == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        assert!(by("dbt.build").enabled && by("dbt.build").requires.is_empty());
+        assert!(by("notify").enabled && by("wait_asset").enabled);
+        for n in [
+            "sql.query",
+            "http.request",
+            "wait.time",
+            "wait.sql",
+            "wait.http",
+            "script.container",
+        ] {
+            let t = by(n);
+            assert!(!t.enabled, "{n}");
+            assert_eq!(t.disabled_reason.as_deref(), Some("kind_not_supported"));
+            assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
+            assert!(t.params_schema.get("properties").is_some(), "{n}");
+        }
+        assert!(by("script.container")
+            .requires
+            .contains(&"pipeline:script".to_string()));
     }
 }

@@ -163,6 +163,15 @@ impl JobRunner {
                 .await;
             return result(crate::run_store::status_str(status), why, json!({}));
         }
+        if let Some(t) = step_type
+            .as_deref()
+            .and_then(egret_dbt_api::DbtStepType::from_name)
+            .filter(|t| t.is_engine_kind())
+        {
+            return self
+                .engine_kind_step(req, idx, t, &plan, params, deadline)
+                .await;
+        }
         if !plan.run_as_principal.starts_with(SERVICE_PRINCIPAL_PREFIX) {
             return self
                 .engine_step_failed(req, idx, "the run-as principal is not valid".into())
@@ -313,6 +322,61 @@ impl JobRunner {
             .repo
             .step_attempt_end(req.run, idx, status, Some(&outputs), why.as_deref())
             .await;
+        result(crate::run_store::status_str(status), why, outputs)
+    }
+
+    /// A step of a kind that is not dbt: its executor runs it as the run-as principal. A type
+    /// with no executor in this build fails with `kind_not_supported`.
+    async fn engine_kind_step(
+        &self,
+        req: &StepRequest,
+        idx: i32,
+        t: egret_dbt_api::DbtStepType,
+        plan: &crate::run_store::RunPlanRow,
+        params: Option<serde_json::Value>,
+        deadline: Instant,
+    ) -> Result<StepResult> {
+        use crate::step_exec::{bounded, StepCtx, StepOutput};
+        let Some(exec) = self.step_registry.find(t) else {
+            return self
+                .engine_step_failed(req, idx, "kind_not_supported".into())
+                .await;
+        };
+        if !plan.run_as_principal.starts_with(SERVICE_PRINCIPAL_PREFIX) {
+            return self
+                .engine_step_failed(req, idx, "the run-as principal is not valid".into())
+                .await;
+        }
+        let ctx = StepCtx {
+            workspace: req.workspace,
+            environment: plan.environment_id,
+            run: req.run,
+            step_id: req.step.clone(),
+            attempt: req.attempt,
+            principal: plan.run_as_principal.clone(),
+            params: params.unwrap_or_else(|| json!({})),
+            timeout: deadline.saturating_duration_since(Instant::now()),
+        };
+        let out = tokio::select! {
+            o = exec.run(&ctx) => o,
+            _ = tokio::time::sleep(ctx.timeout) => StepOutput::TimedOut,
+        };
+        let (status, outputs, why) = match out {
+            StepOutput::Success(v) => (DbtRunStatus::Success, bounded(v), None),
+            StepOutput::Failed(w) => (DbtRunStatus::Error, json!({}), Some(w)),
+            StepOutput::TimedOut => (DbtRunStatus::TimedOut, json!({}), None),
+            StepOutput::Cancelled => (DbtRunStatus::Cancelled, json!({}), None),
+        };
+        let _ = self
+            .repo
+            .step_attempt_end(req.run, idx, status, Some(&outputs), why.as_deref())
+            .await;
+        self.system_audit(
+            Some(plan.workspace_id),
+            &format!("dbt.pipeline.step.{}", t.kind().as_str()),
+            req.run,
+            json!({"step": req.step, "type": t.as_str(), "status": crate::run_store::status_str(status)}),
+        );
         result(crate::run_store::status_str(status), why, outputs)
     }
 

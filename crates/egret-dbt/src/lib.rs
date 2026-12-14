@@ -51,6 +51,7 @@ pub mod pipeline_store;
 mod policy;
 mod review_api;
 mod review_store;
+pub mod step_exec;
 
 /// Called after a release is made, off the request: it can prepare things (the baseline
 /// manifest) and never decides whether the release exists.
