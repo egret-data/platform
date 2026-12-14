@@ -966,6 +966,7 @@ mod environments {
             None => proj.dbt_version.clone(),
         };
         let env_vars = v::env_vars(&req.env_vars.unwrap_or_default())?;
+        let secret_env = secret_env_checked(st, ctx, &req.secret_env.unwrap_or_default()).await?;
         let principal = resolve_principal(st, ctx, project, &name, req.run_as.as_ref()).await?;
         repo(st)
             .ensure_run_as_account(ws, &principal, ctx.principal.user_id.0)
@@ -978,6 +979,7 @@ mod environments {
             target_schema,
             dbt_version,
             env_vars,
+            secret_env,
             run_as_principal: principal,
         };
         let created = repo(st)
@@ -996,11 +998,53 @@ mod environments {
                 "target_catalog": created.target_catalog,
                 "target_schema": created.target_schema,
                 "env_var_names": created.env_vars.keys().collect::<Vec<_>>(),
+                "secret_env_names": created.secret_env.keys().collect::<Vec<_>>(),
                 "run_as": created.run_as.principal,
                 "run_as_explicit": req.run_as.is_some(),
             }),
         );
         Ok(created)
+    }
+
+    /// `secret_env` as written: the shape, the right to bind secrets when it is not empty,
+    /// and that every named secret is in this workspace (422 `secret_not_found`; the name is
+    /// never read to a value here).
+    async fn secret_env_checked(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        raw: &std::collections::BTreeMap<String, String>,
+    ) -> DbtResult<std::collections::BTreeMap<String, String>> {
+        let m = v::secret_env(raw)?;
+        if m.is_empty() {
+            return Ok(m);
+        }
+        crate::projects::require_bind(
+            st,
+            ctx,
+            DbtHttpError::design(
+                StatusCode::FORBIDDEN,
+                "secret_bind_forbidden",
+                "forbidden",
+                serde_json::json!({}),
+            ),
+        )
+        .await?;
+        let names: Vec<String> = m.values().cloned().collect();
+        let have = repo(st).secrets_present(ctx.workspace_id.0, &names).await?;
+        let missing: Vec<&String> = m
+            .iter()
+            .filter(|(_, n)| !have.contains(n))
+            .map(|(k, _)| k)
+            .collect();
+        if !missing.is_empty() {
+            return Err(ApiError::Domain(DbtHttpError::design(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "secret_not_found",
+                "a workspace secret named in secret_env does not exist",
+                serde_json::json!({"variables": missing}),
+            )));
+        }
+        Ok(m)
     }
 
     pub async fn update(
@@ -1058,6 +1102,13 @@ mod environments {
             }
             None => cur.env_vars.clone(),
         };
+        let secret_env = match &req.secret_env {
+            Some(m) => {
+                changed.push("secret_env");
+                secret_env_checked(st, ctx, m).await?
+            }
+            None => cur.secret_env.clone(),
+        };
         let deployment_type = match req.deployment_type {
             Some(t) => {
                 changed.push("deployment_type");
@@ -1081,6 +1132,7 @@ mod environments {
             target_schema,
             dbt_version,
             env_vars,
+            secret_env,
             run_as_principal,
         };
         // Only a real change is written (and audited).

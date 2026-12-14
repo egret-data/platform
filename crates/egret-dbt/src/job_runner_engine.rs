@@ -19,7 +19,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    one_line, redact, JobRunner, StepEnd, ARTIFACT_NAMES, ASSET_POLL, SERVICE_PRINCIPAL_PREFIX,
+    one_line, redact_all, JobRunner, StepEnd, ARTIFACT_NAMES, ASSET_POLL, SERVICE_PRINCIPAL_PREFIX,
 };
 use crate::run_store::Deferral;
 
@@ -284,7 +284,9 @@ impl JobRunner {
                     .await
             }
         };
-        let token = ident.token.clone();
+        let token: Vec<String> = std::iter::once(ident.token.clone())
+            .chain(plan.secret_values.values().cloned())
+            .collect();
         // The last look before the command starts: the setup above (state, token, profile) takes
         // time too, and a cancel in it has no command to stop.
         if self.stopped(req.workspace, req.run).await {
@@ -303,11 +305,11 @@ impl JobRunner {
         let (status, why) = match end {
             StepEnd::Success => (DbtRunStatus::Success, None),
             StepEnd::Failed(why) => {
-                let mut msg = one_line(&redact(&why, &token));
+                let mut msg = one_line(&redact_all(&why, &token));
                 if let Some(line) = denied {
                     msg.push_str(&super::denial_hint(
                         &plan.run_as_principal,
-                        &redact(&line, &token),
+                        &redact_all(&line, &token),
                     ));
                 }
                 (DbtRunStatus::Error, Some(msg))

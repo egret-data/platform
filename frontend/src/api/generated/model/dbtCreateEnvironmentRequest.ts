@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtCreateEnvironmentRequestEnvVars } from './dbtCreateEnvironmentRequestEnvVars';
+import type { DbtCreateEnvironmentRequestSecretEnv } from './dbtCreateEnvironmentRequestSecretEnv';
 import type { DbtDeploymentType } from './dbtDeploymentType';
 import type { DbtRunAs } from './dbtRunAs';
 
@@ -31,5 +32,12 @@ export interface DbtCreateEnvironmentRequest {
      * @nullable
      */
   env_vars?: DbtCreateEnvironmentRequestEnvVars;
+  /**
+     * Variable name (`^[A-Z][A-Z0-9_]{0,63}$`, no `DBT_ENV_SECRET_` prefix) to the name of an
+     * existing workspace secret; at most 20. Needs the right to bind secrets (`secret:use`).
+     * An unknown secret is 422 `secret_not_found`.
+     * @nullable
+     */
+  secret_env?: DbtCreateEnvironmentRequestSecretEnv;
   run_as?: null | DbtRunAs;
 }

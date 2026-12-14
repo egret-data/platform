@@ -462,7 +462,7 @@ fn mount(
             token_ttl_s: 3600,
         },
         jobs: egret_dbt::JobRunner::new(
-            egret_dbt::RunRepo::new(db.clone()),
+            egret_dbt::RunRepo::new(db.clone()).with_secrets(secrets.clone()),
             exec,
             Arc::new(FakeTokens),
             egret_dbt::EngineDirectory::new(db.clone()),
@@ -765,7 +765,7 @@ impl Fixture {
     ) {
         let (tx, rx) = egret_audit::AuditSink::new(64);
         let jobs = egret_dbt::JobRunner::new(
-            egret_dbt::RunRepo::new(self.db.clone()),
+            egret_dbt::RunRepo::new(self.db.clone()).with_secrets(self.secrets.clone()),
             None,
             Arc::new(FakeTokens),
             egret_dbt::EngineDirectory::new(self.db.clone()),

@@ -12,4 +12,11 @@ export interface DbtPipelinePartition {
   /** IANA time zone the day boundary is cut in. */
   timezone: string;
   start: string;
+  /**
+     * The dbt variable that carries the partition key (`YYYY-MM-DD`) to every dbt step:
+     * `var('<partition_var>')`. `^[a-z][a-z0-9_]{0,62}$`; default `egret_partition`. It may not
+     * be the name of an `inputs` entry.
+     * @nullable
+     */
+  partition_var?: string | null;
 }

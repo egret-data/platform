@@ -1,0 +1,256 @@
+//! `{{ name }}` templates in the string params of a pipeline step.
+//!
+//! Syntax: `{{ dotted.path }}` and nothing else (no filters, no expressions, no escape for a
+//! literal `{{`). Variables:
+//!
+//! - `partition`, `ds`: the partition key, `YYYY-MM-DD`;
+//! - `logical_date`, `data_interval_start`: start of the partition day, RFC 3339, in the
+//!   pipeline's time zone; `data_interval_end`: start of the next day;
+//! - `params.<input>`: a declared input (request value over its default);
+//! - `outputs.<step>.<key>`: an output of an upstream step. Step outputs do not exist yet:
+//!   the name is checked when the file is validated, but a run refuses it (the seam).
+//!
+//! The partition variables need a partitioned pipeline.
+
+use chrono::{Duration, NaiveDate, TimeZone};
+use serde_json::{Map, Value};
+
+#[derive(Debug, PartialEq)]
+enum Seg<'a> {
+    Lit(&'a str),
+    Var(Vec<&'a str>),
+    /// `{{ secret('NAME') }}`, as written. Not a variable: the step that runs it opens it
+    /// (`step_http::fill`), from the file's own text only.
+    Secret(&'a str),
+}
+
+fn ident(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse(s: &str) -> Result<Vec<Seg<'_>>, String> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("{{") {
+        if i > 0 {
+            out.push(Seg::Lit(&rest[..i]));
+        }
+        let after = &rest[i + 2..];
+        let Some(j) = after.find("}}") else {
+            return Err("`{{` is never closed".into());
+        };
+        let inner = after[..j].trim();
+        if inner.is_empty() {
+            return Err("an empty `{{ }}`".into());
+        }
+        if crate::step_http::parse_call(inner).is_some() {
+            out.push(Seg::Secret(&rest[i..i + 2 + j + 2]));
+            rest = &after[j + 2..];
+            continue;
+        }
+        let parts: Vec<&str> = inner.split('.').collect();
+        if !parts.iter().all(|p| ident(p)) {
+            return Err(format!(
+                "`{inner}` is not a variable: only `{{{{ name.path }}}}` is supported, no filters or expressions"
+            ));
+        }
+        out.push(Seg::Var(parts));
+        rest = &after[j + 2..];
+    }
+    if !rest.is_empty() {
+        out.push(Seg::Lit(rest));
+    }
+    Ok(out)
+}
+
+/// What a file lets a template name.
+pub struct CheckCtx<'a> {
+    pub partitioned: bool,
+    pub inputs: &'a [&'a str],
+    pub steps: &'a [&'a str],
+}
+
+const PARTITION_VARS: [&str; 5] = [
+    "partition",
+    "ds",
+    "logical_date",
+    "data_interval_start",
+    "data_interval_end",
+];
+
+/// Why a template of a file is wrong, or `Ok` (a string without `{{` always is).
+pub fn check(s: &str, c: &CheckCtx<'_>) -> Result<(), String> {
+    for seg in parse(s)? {
+        let Seg::Var(p) = seg else { continue };
+        match p.as_slice() {
+            [n] if PARTITION_VARS.contains(n) => {
+                if !c.partitioned {
+                    return Err(format!("`{n}` needs a partitioned pipeline"));
+                }
+            }
+            ["params", n] => {
+                if !c.inputs.contains(n) {
+                    return Err(format!("`params.{n}` is not a declared input"));
+                }
+            }
+            ["outputs", step, _key] => {
+                if !c.steps.contains(step) {
+                    return Err(format!("`{step}` is not a step of this pipeline"));
+                }
+            }
+            _ => return Err(format!("unknown variable `{}`", p.join("."))),
+        }
+    }
+    Ok(())
+}
+
+/// What a run lets a template read.
+pub struct RenderCtx<'a> {
+    /// The partition day and the pipeline's zone, when partitioned.
+    pub partition: Option<(NaiveDate, chrono_tz::Tz)>,
+    pub params: &'a Map<String, Value>,
+}
+
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn day_start(d: NaiveDate, tz: chrono_tz::Tz) -> Result<String, String> {
+    tz.from_local_datetime(&d.and_hms_opt(0, 0, 0).ok_or("bad date")?)
+        .earliest()
+        .map(|t| t.to_rfc3339())
+        .ok_or_else(|| "the day has no midnight in the pipeline's zone".to_string())
+}
+
+/// Renders `s`. The error says what is wrong, for a `param_invalid` answer.
+pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
+    let mut out = String::new();
+    for seg in parse(s)? {
+        match seg {
+            Seg::Lit(l) => out.push_str(l),
+            // Kept as written: opened at run time from the planned text, which holds a `{{`
+            // only where the file itself has one (a rendered value never does, below).
+            Seg::Secret(raw) => out.push_str(raw),
+            Seg::Var(p) => {
+                let v = match p.as_slice() {
+                    [n] if PARTITION_VARS.contains(n) => {
+                        let (d, tz) = c
+                            .partition
+                            .ok_or_else(|| format!("`{n}` needs a partitioned pipeline"))?;
+                        match *n {
+                            "partition" | "ds" => d.format("%Y-%m-%d").to_string(),
+                            "data_interval_end" => day_start(d + Duration::days(1), tz)?,
+                            _ => day_start(d, tz)?,
+                        }
+                    }
+                    ["params", n] => c
+                        .params
+                        .get(*n)
+                        .and_then(scalar)
+                        .ok_or_else(|| format!("`params.{n}` has no value"))?,
+                    ["outputs", ..] => {
+                        return Err(format!(
+                            "`{}` is not available: step outputs are not supported yet",
+                            p.join(".")
+                        ))
+                    }
+                    _ => return Err(format!("unknown variable `{}`", p.join("."))),
+                };
+                // A value from a request must not be able to spell a `secret('…')` call.
+                if v.contains("{{") {
+                    return Err(format!("the value of `{}` cannot contain `{{{{`", p.join(".")));
+                }
+                out.push_str(&v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rc<'a>(params: &'a Map<String, Value>, tz: &str) -> RenderCtx<'a> {
+        RenderCtx {
+            partition: Some(("2026-03-05".parse().unwrap(), tz.parse().unwrap())),
+            params,
+        }
+    }
+
+    #[test]
+    fn renders_every_variable() {
+        let p = json!({"region": "eu", "n": 3}).as_object().unwrap().clone();
+        let c = rc(&p, "Asia/Ho_Chi_Minh");
+        let r = |s: &str| render(s, &c).unwrap();
+        assert_eq!(r("{{ partition }}/{{ds}}"), "2026-03-05/2026-03-05");
+        assert_eq!(r("{{ logical_date }}"), "2026-03-05T00:00:00+07:00");
+        assert_eq!(r("{{ data_interval_start }}"), "2026-03-05T00:00:00+07:00");
+        assert_eq!(r("{{ data_interval_end }}"), "2026-03-06T00:00:00+07:00");
+        assert_eq!(r("tag:{{ params.region }}-{{ params.n }}"), "tag:eu-3");
+        assert_eq!(r("no template"), "no template");
+    }
+
+    #[test]
+    fn a_secret_call_is_kept_and_a_value_cannot_spell_one() {
+        let p = json!({"v": "{{ secret('x') }}", "ok": "a"}).as_object().unwrap().clone();
+        let c = rc(&p, "UTC");
+        let ck = CheckCtx { partitioned: true, inputs: &["v", "ok"], steps: &[] };
+        assert!(check("Bearer {{ secret('tok') }} {{ ds }}", &ck).is_ok());
+        assert!(check("{{ secret(tok) }}", &ck).is_err());
+        assert_eq!(
+            render("Bearer {{ secret('tok') }} {{ params.ok }}", &c).unwrap(),
+            "Bearer {{ secret('tok') }} a"
+        );
+        // An input that holds a call is refused, so it is never opened at run time.
+        assert!(render("{{ params.v }}", &c).is_err());
+    }
+
+    #[test]
+    fn errors_are_named() {
+        let p = Map::new();
+        let c = rc(&p, "UTC");
+        for bad in [
+            "{{ nope }}",
+            "{{ partition",
+            "{{ }}",
+            "{{ a | b }}",
+            "{{ params.x }}",
+            "{{ outputs.s.k }}",
+        ] {
+            assert!(render(bad, &c).is_err(), "{bad}");
+        }
+        let none = RenderCtx {
+            partition: None,
+            params: &p,
+        };
+        assert!(render("{{ ds }}", &none).is_err());
+    }
+
+    #[test]
+    fn check_knows_the_file() {
+        let c = CheckCtx {
+            partitioned: true,
+            inputs: &["region"],
+            steps: &["a"],
+        };
+        assert!(check("{{ ds }} {{ params.region }} {{ outputs.a.rows }}", &c).is_ok());
+        assert!(check("{{ params.zone }}", &c).is_err());
+        assert!(check("{{ outputs.b.rows }}", &c).is_err());
+        assert!(check("{{ bogus }}", &c).is_err());
+        let u = CheckCtx {
+            partitioned: false,
+            ..c
+        };
+        assert!(check("{{ ds }}", &u).is_err());
+    }
+}

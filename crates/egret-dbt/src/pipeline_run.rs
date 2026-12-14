@@ -29,8 +29,18 @@ fn internal(e: sqlx::Error) -> ApiError<DbtHttpError> {
     ApiError::from(Error::Internal(e.into()))
 }
 
-/// The variable that carries the partition key to dbt (`var('egret_partition')`).
+/// The default variable that carries the partition key to dbt (`var('egret_partition')`); a
+/// pipeline renames it with `partition.partition_var`.
 pub const PARTITION_VAR: &str = "egret_partition";
+
+fn param_invalid(step: &str, key: &str, msg: String) -> DbtHttpError {
+    DbtHttpError::design(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "param_invalid",
+        "a step param does not render",
+        serde_json::json!({"step_id": step, "path": format!("params.{key}"), "message": msg}),
+    )
+}
 
 fn type_ok(t: DbtInputType, v: &Value) -> bool {
     match t {
@@ -152,6 +162,11 @@ pub fn plan_with(
             }
         }
     };
+    let pvar = spec
+        .partition
+        .as_ref()
+        .and_then(|p| p.partition_var.as_deref())
+        .unwrap_or(PARTITION_VAR);
     let full_refresh = req.full_refresh.unwrap_or(false);
     if full_refresh
         && env == DbtDeploymentType::Production
@@ -164,7 +179,7 @@ pub fn plan_with(
         Some(Value::Object(m)) => {
             let declared = |k: &String| spec.inputs.iter().any(|i| &i.name == k);
             if !m.keys().all(declared)
-                || m.contains_key(PARTITION_VAR)
+                || m.contains_key(pvar)
                 || serde_json::to_vec(m).map_or(true, |b| b.len() > MAX_VARS_BYTES)
                 || !m.iter().all(|(k, v)| typed(spec, k, v))
             {
@@ -185,11 +200,18 @@ pub fn plan_with(
         dbt_vars.extend(m.clone());
     }
     if let Some(p) = &partition {
-        dbt_vars.insert(PARTITION_VAR.into(), Value::String(p.clone()));
+        dbt_vars.insert(pvar.to_string(), Value::String(p.clone()));
     }
     if !dbt_vars.is_empty() && deploy_validate::vars_arg(&dbt_vars).is_err() {
         return refuse(DbtHttpError::InvalidVars);
     }
+    let render_ctx = crate::pipeline_template::RenderCtx {
+        partition: partition.as_deref().and_then(|k| {
+            let tz = spec.partition.as_ref()?.timezone.parse().ok()?;
+            Some((parse_day(k)?, tz))
+        }),
+        params: &dbt_vars,
+    };
     let order: Vec<String> = pipeline_spec::check(spec, None)
         .graph
         .nodes
@@ -201,11 +223,24 @@ pub fn plan_with(
         let Some(step) = spec.steps.iter().find(|s| s.id == id) else {
             continue;
         };
+        // The string params of the step, templates rendered.
+        let mut sp = step.params.clone();
+        if let Some(m) = sp.as_object_mut() {
+            for (k, v) in m.iter_mut() {
+                let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
+                    continue;
+                };
+                match crate::pipeline_template::render(t, &render_ctx) {
+                    Ok(r) => *v = Value::String(r),
+                    Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
+                }
+            }
+        }
         if step.step_type == DbtStepType::WaitAsset {
-            let Some(asset) = step.params.get("asset").and_then(Value::as_str) else {
+            let Some(asset) = sp.get("asset").and_then(Value::as_str) else {
                 return refuse(DbtHttpError::PipelineInvalid);
             };
-            let previous = step.params.get("partition").and_then(Value::as_str) == Some("previous");
+            let previous = sp.get("partition").and_then(Value::as_str) == Some("previous");
             let key = match (&partition, previous) {
                 (Some(k), true) => parse_day(k)
                     .and_then(|d| d.pred_opt())
@@ -233,18 +268,17 @@ pub fn plan_with(
         }
         if step.step_type == DbtStepType::Notify {
             // Only email is delivered; a webhook or a chat channel is a later change.
-            if step.params.get("channel").and_then(Value::as_str) != Some("email") {
+            if sp.get("channel").and_then(Value::as_str) != Some("email") {
                 return refuse(DbtHttpError::KindNotSupported);
             }
-            let Some(to) = step
-                .params
+            let Some(to) = sp
                 .get("to")
                 .and_then(Value::as_str)
                 .filter(|t| crate::pipeline_notify::valid_recipient(t))
             else {
                 return refuse(DbtHttpError::PipelineInvalid);
             };
-            let when = match step.params.get("when").and_then(Value::as_str) {
+            let when = match sp.get("when").and_then(Value::as_str) {
                 None | Some("failure") => "failure",
                 Some("always") => "always",
                 Some(_) => return refuse(DbtHttpError::PipelineInvalid),
@@ -257,7 +291,7 @@ pub fn plan_with(
                 command: "notify email".into(),
                 params: Some(serde_json::json!({
                     "channel": "email", "to": to, "when": when,
-                    "message": step.params.get("message").and_then(Value::as_str)
+                    "message": sp.get("message").and_then(Value::as_str)
                 })),
             });
             continue;
@@ -288,7 +322,7 @@ pub fn plan_with(
         for (flag, key) in [("--select", "select"), ("--exclude", "exclude")] {
             let v = match (key, select_override) {
                 ("select", Some(o)) => Some(o),
-                _ => step.params.get(key).and_then(Value::as_str),
+                _ => sp.get(key).and_then(Value::as_str),
             };
             if let Some(v) = v {
                 raw = format!("{raw} {flag} {v}");

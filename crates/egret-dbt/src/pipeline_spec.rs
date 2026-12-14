@@ -336,6 +336,49 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
     }
 }
 
+/// Every string of the step's params is a valid template for this file.
+fn check_templates(
+    errors: &mut Vec<DbtPipelineIssue>,
+    spec: &DbtPipelineSpec,
+    i: usize,
+    s: &DbtPipelineStepDto,
+) {
+    let inputs: Vec<&str> = spec.inputs.iter().map(|x| x.name.as_str()).collect();
+    let steps: Vec<&str> = spec.steps.iter().map(|x| x.id.as_str()).collect();
+    let ctx = crate::pipeline_template::CheckCtx {
+        partitioned: spec.partition.is_some(),
+        inputs: &inputs,
+        steps: &steps,
+    };
+    fn walk(
+        v: &Value,
+        path: String,
+        ctx: &crate::pipeline_template::CheckCtx<'_>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        match v {
+            Value::String(t) if t.contains("{{") => {
+                if let Err(m) = crate::pipeline_template::check(t, ctx) {
+                    out.push((path, m));
+                }
+            }
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .for_each(|(n, x)| walk(x, format!("{path}[{n}]"), ctx, out)),
+            Value::Object(m) => m
+                .iter()
+                .for_each(|(k, x)| walk(x, format!("{path}.{k}"), ctx, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(&s.params, "params".into(), &ctx, &mut found);
+    for (path, m) in found {
+        errors.push(step_issue(i, s, &path, code::PARAM_INVALID, m));
+    }
+}
+
 fn check_selector(
     errors: &mut Vec<DbtPipelineIssue>,
     i: usize,
@@ -399,6 +442,19 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 code::TIMEZONE_INVALID,
                 format!("`{}` is not an IANA time zone", p.timezone),
             ));
+        }
+        if let Some(v) = &p.partition_var {
+            let shape = v.len() <= 63
+                && v.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && v.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !shape || spec.inputs.iter().any(|i| &i.name == v) {
+                errors.push(issue(
+                    "partition.partition_var",
+                    code::PARAM_INVALID,
+                    "partition_var starts with a lowercase letter, has up to 63 lowercase letters, digits or underscores, and is not the name of an input",
+                ));
+            }
         }
     }
     if spec.triggers.len() > MAX_TRIGGERS {
@@ -495,6 +551,7 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 ));
             }
         }
+        check_templates(&mut errors, spec, i, s);
         if is_dbt(s.step_type) {
             if s.params.get("full_refresh").and_then(Value::as_bool) == Some(true) {
                 errors.push(step_issue(

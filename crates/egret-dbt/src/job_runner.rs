@@ -445,6 +445,11 @@ fn redact(text: &str, secret: &str) -> String {
     }
 }
 
+/// Replace every one of `secrets` in `text`.
+pub(crate) fn redact_all(text: &str, secrets: &[String]) -> String {
+    secrets.iter().fold(text.to_string(), |t, s| redact(&t, s))
+}
+
 #[cfg(test)]
 mod redaction_tests {
     use super::redact;
@@ -927,8 +932,19 @@ impl JobRunner {
         let Some(exec) = self.exec.clone() else {
             return;
         };
-        let Ok(Some(plan)) = self.repo.plan(run).await else {
-            return;
+        let plan = match self.repo.plan(run).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return,
+            Err(e) => {
+                // A secret the environment names cannot be read: the run ends, it does not run
+                // without it. The message names the variable, never a value.
+                tracing::warn!(%run, "run plan failed: {e}");
+                let _ = self
+                    .repo
+                    .finish_unstarted(run, DbtRunStatus::Error, Some(&one_line(&e.to_string())))
+                    .await;
+                return;
+            }
         };
         self.driven.lock().expect("driven").insert(run);
         // The lease: while this task lives, the run's heartbeat is fresh and no replica's reaper
@@ -1178,8 +1194,12 @@ impl JobRunner {
             let idx = i as i32;
             let _ = self.repo.step_start(plan.id, idx).await;
             let token = ident.token.clone();
-            let token2 = token.clone();
-            let (tx, drain) = self.spawn_drain(plan.id, idx, token, progress.clone());
+            // The engine token and every secret the environment injects.
+            let scrub: Vec<String> = std::iter::once(token)
+                .chain(plan.secret_values.values().cloned())
+                .collect();
+            let scrub2 = scrub.clone();
+            let (tx, drain) = self.spawn_drain(plan.id, idx, scrub, progress.clone());
             let end = exec
                 .run_step(&started.pod_ref, i, command, &engine, remaining, tx)
                 .await;
@@ -1199,11 +1219,11 @@ impl JobRunner {
             match end {
                 StepEnd::Success => {}
                 StepEnd::Failed(why) => {
-                    let mut msg = one_line(&redact(&why, &token2));
+                    let mut msg = one_line(&redact_all(&why, &scrub2));
                     if let Some(line) = denied {
                         msg.push_str(&denial_hint(
                             &plan.run_as_principal,
-                            &redact(&line, &token2),
+                            &redact_all(&line, &scrub2),
                         ));
                     }
                     return (DbtRunStatus::Error, Some(msg));
@@ -1244,7 +1264,7 @@ impl JobRunner {
         &self,
         run: Uuid,
         idx: i32,
-        token: String,
+        token: Vec<String>,
         progress: Arc<std::sync::Mutex<crate::run_progress::Tally>>,
     ) -> (
         mpsc::UnboundedSender<LogLine>,
@@ -1271,7 +1291,7 @@ impl JobRunner {
                     if truncated {
                         continue; // read and dropped: the step is never held up for its log
                     }
-                    let msg = cut(&redact(&l.1, &token), MAX_LOG_LINE_BYTES);
+                    let msg = cut(&redact_all(&l.1, &token), MAX_LOG_LINE_BYTES);
                     if lines >= limits.log_lines || bytes + msg.len() > limits.log_bytes {
                         truncated = true;
                         batch.push((
@@ -1285,7 +1305,7 @@ impl JobRunner {
                     }
                     lines += 1;
                     bytes += msg.len();
-                    batch.push((redact(&l.0, &token), msg));
+                    batch.push((redact_all(&l.0, &token), msg));
                 }
                 let _ = repo.append_logs(run, idx, &batch).await;
                 if moved {

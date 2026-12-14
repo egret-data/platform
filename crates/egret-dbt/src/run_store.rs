@@ -24,6 +24,37 @@ pub enum Bound {
 #[derive(Clone)]
 pub struct RunRepo {
     db: Db,
+    /// Reads the secrets an environment's `secret_env` names, when a run is planned.
+    secrets: Option<egret_secrets::WorkspaceSecretStore>,
+}
+
+/// The values of an environment's `secret_env`, by variable name. Never printed, serialized or
+/// stored: `Debug` shows the names only.
+#[derive(Clone, Default)]
+pub struct SecretValues(std::collections::BTreeMap<String, String>);
+
+impl SecretValues {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
+    pub fn values(&self) -> impl Iterator<Item = &String> {
+        self.0.values()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for SecretValues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+impl From<std::collections::BTreeMap<String, String>> for SecretValues {
+    fn from(m: std::collections::BTreeMap<String, String>) -> Self {
+        Self(m)
+    }
 }
 
 fn internal(e: sqlx::Error) -> Error {
@@ -107,6 +138,11 @@ pub struct RunPlanRow {
     pub target_schema: String,
     pub dbt_version: String,
     pub env_vars: serde_json::Value,
+    /// `secret_env` as stored: variable name to secret name (read into `secret_values`).
+    pub secret_env: serde_json::Value,
+    /// The values of `secret_env`, for the executor only (`DBT_ENV_SECRET_<NAME>`).
+    #[sqlx(skip)]
+    pub secret_values: SecretValues,
     pub run_as_principal: String,
     pub engine_database_id: Uuid,
     pub repo_url: String,
@@ -208,7 +244,14 @@ impl RunRepo {
     }
 
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, secrets: None }
+    }
+
+    /// Lets runs read their environment's `secret_env`. Without it a run that names secrets
+    /// fails to start rather than run without them.
+    pub fn with_secrets(mut self, secrets: egret_secrets::WorkspaceSecretStore) -> Self {
+        self.secrets = Some(secrets);
+        self
     }
 
     /// Insert a queued run unless `on_overlap` is `skip` and the job has an active one. The job
@@ -678,13 +721,13 @@ impl RunRepo {
     }
 
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
-        sqlx::query_as(
+        let row: Option<RunPlanRow> = sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, (r.purpose = 'freshness') AS freshness, r.environment_id, r.git_ref, \
              CASE WHEN r.pipeline_name IS NULL THEN COALESCE(r.steps_override, j.steps, ARRAY[]::text[]) \
                   ELSE ARRAY(SELECT s.command FROM dbt.job_run_steps s WHERE s.run_id = r.id ORDER BY s.idx) END AS steps, \
              COALESCE(j.timeout_s, 14400) AS timeout_s, COALESCE(j.generate_docs, false) AS generate_docs, \
              e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
-             e.env_vars, e.run_as_principal, r.release_id, CASE WHEN r.release_id IS NOT NULL THEN r.git_sha END AS pinned_sha, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
+             e.env_vars, e.secret_env, e.run_as_principal, r.release_id, CASE WHEN r.release_id IS NOT NULL THEN r.git_sha END AS pinned_sha, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
              j.defer_environment_id, j.defer_job_id \
              FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
              LEFT JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
@@ -693,7 +736,44 @@ impl RunRepo {
         .bind(run)
         .fetch_optional(&self.db.pool)
         .await
-        .map_err(internal)
+        .map_err(internal)?;
+        let Some(mut row) = row else { return Ok(None) };
+        row.secret_values = self.read_secrets(&row).await?;
+        Ok(Some(row))
+    }
+
+    /// The values behind the environment's `secret_env`, from this workspace's secrets only.
+    /// A secret that is gone fails the run's start: it must not run without it.
+    async fn read_secrets(&self, row: &RunPlanRow) -> Result<SecretValues> {
+        let Some(map) = row.secret_env.as_object().filter(|m| !m.is_empty()) else {
+            return Ok(SecretValues::default());
+        };
+        // CI and freshness runs never get secrets.
+        if row.freshness {
+            return Ok(SecretValues::default());
+        }
+        let Some(store) = &self.secrets else {
+            return Err(Error::Internal(anyhow::anyhow!(
+                "the environment names secrets and no secret store is configured"
+            )));
+        };
+        let mut out = std::collections::BTreeMap::new();
+        for (var, name) in map {
+            let Some(name) = name.as_str() else { continue };
+            let typed = store
+                .resolve_typed_by_name(row.workspace_id, name)
+                .await
+                .map_err(|_| {
+                    Error::Internal(anyhow::anyhow!(
+                        "the secret for {var} cannot be read (it may have been deleted)"
+                    ))
+                })?;
+            let v = typed.data.get("value").cloned().unwrap_or_default();
+            if !v.is_empty() {
+                out.insert(var.clone(), v);
+            }
+        }
+        Ok(SecretValues(out))
     }
 
     /// queued -> running. `false` when it is no longer queued (cancelled meanwhile) or the job

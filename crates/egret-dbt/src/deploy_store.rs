@@ -46,6 +46,7 @@ struct EnvRow {
     target_schema: String,
     dbt_version: String,
     env_vars: serde_json::Value,
+    secret_env: serde_json::Value,
     run_as_principal: String,
     job_count: i64,
     release_id: Option<Uuid>,
@@ -76,7 +77,7 @@ macro_rules! job_select {
 macro_rules! env_select {
     () => {
         "SELECT e.id, e.project_id, e.name, e.deployment_type, e.git_ref, \
-     e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.run_as_principal, \
+     e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.secret_env, e.run_as_principal, \
      e.release_id, e.promotion_policy, e.wap, e.engine_runtime, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
      st.id AS state_run_id, st.at AS state_at, \
@@ -121,6 +122,8 @@ impl From<EnvRow> for DbtEnvironmentDto {
     fn from(r: EnvRow) -> Self {
         let env_vars: BTreeMap<String, String> =
             serde_json::from_value(r.env_vars).unwrap_or_default();
+        let secret_env: BTreeMap<String, String> =
+            serde_json::from_value(r.secret_env).unwrap_or_default();
         DbtEnvironmentDto {
             id: r.id,
             project_id: r.project_id,
@@ -132,6 +135,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             target_schema: r.target_schema,
             dbt_version: r.dbt_version,
             env_vars,
+            secret_env,
             run_as: DbtRunAs {
                 principal: r.run_as_principal,
             },
@@ -162,6 +166,7 @@ pub struct NewEnvironment {
     pub target_schema: String,
     pub dbt_version: String,
     pub env_vars: BTreeMap<String, String>,
+    pub secret_env: BTreeMap<String, String>,
     pub run_as_principal: String,
 }
 
@@ -297,8 +302,8 @@ impl DeployRepo {
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO dbt.environments (project_id, name, deployment_type, git_ref, \
              target_catalog, target_schema, dbt_version, env_vars, run_as_principal, created_by, \
-             promotion_policy) \
-             SELECT p.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 FROM dbt.projects p \
+             promotion_policy, secret_env) \
+             SELECT p.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 FROM dbt.projects p \
              WHERE p.workspace_id = $1 AND p.id = $2 RETURNING id",
         )
         .bind(ws)
@@ -313,11 +318,24 @@ impl DeployRepo {
         .bind(&e.run_as_principal)
         .bind(by)
         .bind(serde_json::to_value(&policy).unwrap_or_default())
+        .bind(serde_json::to_value(&e.secret_env).unwrap_or_default())
         .fetch_optional(&self.db.pool)
         .await
         .map_err(env_write_error)?;
         let id = id.ok_or_else(|| Error::NotFound("dbt project".into()))?;
         Ok(self.get_environment(ws, project, id).await?)
+    }
+
+    /// Which of the secret `names` the workspace has.
+    pub async fn secrets_present(&self, ws: Uuid, names: &[String]) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT name FROM workspace_secrets WHERE workspace_id = $1 AND name = ANY($2)",
+        )
+        .bind(ws)
+        .bind(names)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
     }
 
     pub async fn update_environment(
@@ -334,7 +352,7 @@ impl DeployRepo {
         let n = sqlx::query(
             "UPDATE dbt.environments e SET name=$4, deployment_type=$5, git_ref=$6, \
              target_catalog=$7, target_schema=$8, dbt_version=$9, env_vars=$10, \
-             run_as_principal=$11, engine_runtime=COALESCE($12, e.engine_runtime), \
+             run_as_principal=$11, engine_runtime=COALESCE($12, e.engine_runtime), secret_env=$13, \
              updated_at=now() \
              FROM dbt.projects p WHERE p.id = e.project_id AND p.workspace_id = $1 \
              AND p.id = $2 AND e.id = $3",
@@ -351,6 +369,7 @@ impl DeployRepo {
         .bind(serde_json::to_value(&e.env_vars).unwrap_or_default())
         .bind(&e.run_as_principal)
         .bind(engine_runtime)
+        .bind(serde_json::to_value(&e.secret_env).unwrap_or_default())
         .execute(&self.db.pool)
         .await
         .map_err(env_write_error)?

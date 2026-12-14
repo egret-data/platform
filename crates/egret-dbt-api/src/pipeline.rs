@@ -57,7 +57,11 @@ pub mod issue_codes {
     pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
     /// R1.5: a non-dbt step states no `params.timeout_s`.
     pub const TIMEOUT_REQUIRED: &str = "timeout_required";
-    /// R1.5: a parameter of a non-dbt step is missing or not valid (the message names it).
+    /// R1.5 (G16): a step param holds a `{{ ... }}` template that cannot be rendered: bad syntax,
+    /// an unknown variable, a variable the pipeline cannot supply (`partition` on a pipeline
+    /// with no partition, `params.x` that is not an input) or `outputs.<step>.<key>` of a step
+    /// that does not run before this one; also a parameter of a non-dbt step that is missing or not
+    /// valid (the message names it). `path` points at the param.
     pub const PARAM_INVALID: &str = "param_invalid";
     /// R1.5: the step calls `secret()` and the author of the file lacks `workflow:use_secrets`.
     pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
@@ -247,6 +251,11 @@ pub struct DbtPipelinePartition {
     /// IANA time zone the day boundary is cut in.
     pub timezone: String,
     pub start: NaiveDate,
+    /// The dbt variable that carries the partition key (`YYYY-MM-DD`) to every dbt step:
+    /// `var('<partition_var>')`. `^[a-z][a-z0-9_]{0,62}$`; default `egret_partition`. It may not
+    /// be the name of an `inputs` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_var: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

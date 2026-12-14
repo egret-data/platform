@@ -523,12 +523,17 @@ impl JobExecutor for KubernetesJobExecutor {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .ok_or_else(|| "the job pod's gate sent no grant".to_string())?;
+            // The environment's variables, then its secrets as `DBT_ENV_SECRET_<NAME>`.
+            let mut env = run.env_vars.as_object().cloned().unwrap_or_default();
+            for (k, v) in run.secret_values.iter() {
+                env.insert(format!("DBT_ENV_SECRET_{k}"), json!(v));
+            }
             let req = json!({
                 "grant": handle,
                 "git_ref": git_ref,
                 "default_branch": run.default_branch,
                 "subdirectory": run.subdirectory,
-                "env": run.env_vars,
+                "env": env,
             });
             let (code, out, _) = self
                 .exec_collect(
@@ -1108,6 +1113,8 @@ mod tests {
             target_schema: "s".into(),
             dbt_version: "1.10".into(),
             env_vars: json!({"MY_VAR": "x"}),
+            secret_env: json!({}),
+            secret_values: Default::default(),
             run_as_principal: "svc-nightly".into(),
             engine_database_id: uuid::Uuid::new_v4(),
             repo_url: "https://git.example/r.git".into(),

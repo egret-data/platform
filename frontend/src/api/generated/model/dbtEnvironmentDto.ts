@@ -7,6 +7,7 @@
  */
 import type { DbtDeploymentType } from './dbtDeploymentType';
 import type { DbtEnvironmentDtoEnvVars } from './dbtEnvironmentDtoEnvVars';
+import type { DbtEnvironmentDtoSecretEnv } from './dbtEnvironmentDtoSecretEnv';
 import type { DbtEnvironmentState } from './dbtEnvironmentState';
 import type { DbtEnvViewerCan } from './dbtEnvViewerCan';
 import type { DbtPromotionPolicy } from './dbtPromotionPolicy';
@@ -34,6 +35,12 @@ export interface DbtEnvironmentDto {
   dbt_version: string;
   /** Non-secret variables, name to value. Secrets do not belong here (see `env_vars` rules). */
   env_vars: DbtEnvironmentDtoEnvVars;
+  /**
+     * Secret environment (G16): variable name to the NAME of a workspace secret. Runs get the
+     * value as `DBT_ENV_SECRET_<NAME>`. Only the secret's
+     * name is returned here, never its value; the value is not in a log, an error or an audit event.
+     */
+  secret_env?: DbtEnvironmentDtoSecretEnv;
   run_as: DbtRunAs;
   job_count: number;
   /**

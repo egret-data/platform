@@ -132,6 +132,39 @@ pub fn env_value_allowed(v: &str) -> bool {
     v.len() <= MAX_ENV_VALUE && !v.contains(['\0', '\n', '\r'])
 }
 
+pub const MAX_SECRET_ENV: usize = 20;
+
+/// The shape of a `secret_env` variable name (also re-checked where the file is written).
+pub fn secret_env_name_ok(k: &str) -> bool {
+    let mut c = k.chars();
+    k.len() <= 64
+        && c.next().is_some_and(|c| c.is_ascii_uppercase())
+        && c.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !k.starts_with(SECRET_ENV_PREFIX)
+        && !k.starts_with("EGRET_")
+}
+
+/// `secret_env` of an environment: variable name to the name of a workspace secret. Only the
+/// shapes are checked here; that the secret exists is checked where the workspace is known.
+pub fn secret_env(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Error> {
+    if raw.len() > MAX_SECRET_ENV {
+        return Err(bad(format!("at most {MAX_SECRET_ENV} secret variables")));
+    }
+    for (k, v) in raw {
+        if !secret_env_name_ok(k) {
+            return Err(bad(format!(
+                "secret variable {k}: names are upper-case letters, digits and _, starting with a letter, at most 64, without the DBT_ENV_SECRET_ or EGRET_ prefix"
+            )));
+        }
+        if v.is_empty() || v.len() > 128 || v.chars().any(char::is_control) {
+            return Err(bad(format!(
+                "secret variable {k}: name the workspace secret (1 to 128 characters)"
+            )));
+        }
+    }
+    Ok(raw.clone())
+}
+
 pub fn env_vars(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Error> {
     if raw.len() > MAX_ENV_VARS {
         return Err(bad(format!("at most {MAX_ENV_VARS} environment variables")));

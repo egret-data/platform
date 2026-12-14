@@ -234,6 +234,15 @@ impl JobExecutor for ProcessJobExecutor {
         .await;
         match r {
             Ok(sha) => {
+                let secret_lines: Vec<String> = run
+                    .secret_values
+                    .iter()
+                    .filter(|(k, v)| {
+                        crate::deploy_validate::secret_env_name_ok(k)
+                            && crate::deploy_validate::env_value_allowed(v)
+                    })
+                    .map(|(k, v)| format!("{}{k}={v}", crate::deploy_validate::SECRET_ENV_PREFIX))
+                    .collect();
                 if let Value::Object(m) = &run.env_vars {
                     // Re-checked here although the API refuses them: a value with a newline would
                     // become a second variable in this file, and a name like PATH or LD_PRELOAD
@@ -246,6 +255,7 @@ impl JobExecutor for ProcessJobExecutor {
                                 && crate::deploy_validate::env_value_allowed(v))
                             .then(|| format!("{k}={v}"))
                         })
+                        .chain(secret_lines)
                         .collect();
                     let _ = tokio::fs::write(dir.join(".env"), env.join("\n")).await;
                 }

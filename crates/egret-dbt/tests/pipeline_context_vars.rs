@@ -1,0 +1,481 @@
+//! R1.5 G16: run context variables in step params, `partition_var`, and an environment's
+//! `secret_env` (injected into the run, never read back).
+
+mod common;
+use axum::http::StatusCode;
+use common::{engine, set_pipelines, Fixture, User};
+use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const SECRET: &str = "s3cr3t-warehouse-pw-91";
+
+/// Records what the runner hands a pod: the commands, and the secrets of the plan. A step
+/// prints the first secret, as a careless dbt macro would.
+#[derive(Default)]
+struct Exec {
+    commands: Mutex<Vec<String>>,
+    seen: Mutex<Vec<(String, String)>>,
+    echo: Mutex<Option<String>>,
+}
+
+#[async_trait::async_trait]
+impl JobExecutor for Exec {
+    async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
+        *self.seen.lock().unwrap() = run
+            .secret_values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        *self.echo.lock().unwrap() = run.secret_values.values().next().cloned();
+        Ok(Started {
+            pod_ref: format!("pod-{}", run.id),
+            git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        })
+    }
+    async fn run_step(
+        &self,
+        _pod: &str,
+        _i: usize,
+        command: &str,
+        _engine: &Value,
+        _timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.commands.lock().unwrap().push(command.to_string());
+        if let Some(s) = self.echo.lock().unwrap().clone() {
+            let _ = logs.send(("info".into(), format!("connecting with password {s}")));
+        }
+        StepEnd::Success
+    }
+    async fn artifact(&self, _pod: &str, _name: &str) -> Option<Vec<u8>> {
+        None
+    }
+    async fn abandon(&self, _run: &RunPlanRow) {}
+    async fn cancel(&self, _pod: &str) {}
+    async fn stop(&self, _pod: &str) {}
+    async fn pods(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+const CTX: &str = "name: ctx\ninputs:\n  - name: region\n    type: string\n    default: eu\npartition:\n  kind: daily\n  timezone: Asia/Ho_Chi_Minh\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ params.region }}\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ADMIN_EMAIL\n      message: day {{ ds }} from {{ data_interval_start }} to {{ data_interval_end }}\n";
+const CTX2: &str = "name: ctx2\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:daily\n  - id: n\n    type: wait_asset\n    after: [a]\n    params:\n      asset: raw.{{ partition }}\n      timeout_s: 60\n";
+const PLAIN: &str = "name: plain\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const RENAMED: &str = "name: renamed\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\n  partition_var: run_day\nsteps:\n  - id: a\n    type: dbt.build\n";
+const NOPART: &str = "name: nopart\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ ds }}\n";
+const UNKNOWN: &str = "name: unknown\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ nope }}\n";
+const SYNTAX: &str = "name: syntax\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ nope\n";
+const BAD_PARAM: &str = "name: badparam\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ params.zone }}\n";
+const BAD_PVAR: &str = "name: badpvar\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\n  partition_var: Bad-Name\nsteps:\n  - id: a\n    type: dbt.build\n";
+const NOVAL: &str = "name: noval\ninputs:\n  - name: region\n    type: string\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:{{ params.region }}\n";
+const OUTPUTS: &str = "name: outputs\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:{{ outputs.a.tag }}\n";
+
+struct W {
+    fx: Fixture,
+    admin: User,
+    exec: Arc<Exec>,
+    project: Uuid,
+    env: Uuid,
+}
+
+async fn world() -> W {
+    let exec = Arc::new(Exec::default());
+    let fx = Fixture::with_executor(exec.clone()).await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = fx
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&admin),
+            true,
+            &json!({"name": "Shop", "repo_url": "https://git.example.test:1/acme/shop.git",
+                    "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let sha = "a".repeat(40);
+    let ctx_yaml = CTX.replace("ADMIN_EMAIL", &admin.email);
+    set_pipelines(
+        &sha,
+        &[
+            ("ctx.yml", &ctx_yaml),
+            ("ctx2.yml", CTX2),
+            ("plain.yml", PLAIN),
+            ("renamed.yml", RENAMED),
+            ("nopart.yml", NOPART),
+            ("noval.yml", NOVAL),
+            ("outputs.yml", OUTPUTS),
+        ],
+    );
+    let (s, r) = fx
+        .send_json(
+            "POST",
+            &format!("/projects/{project}/releases"),
+            Some(&admin),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let w = W {
+        fx,
+        admin,
+        exec,
+        project,
+        env: Uuid::nil(),
+    };
+    let _ = ();
+    let env = w.env_with("staging", json!({})).await;
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(release)
+        .bind(env)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    W { env, ..w }
+}
+
+impl W {
+    async fn env_with(&self, name: &str, extra: Value) -> Uuid {
+        let mut body = json!({"name": name, "deployment_type": "staging",
+                              "target_catalog": "analytics", "target_schema": name});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (s, e) = self
+            .fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/environments", self.project),
+                Some(&self.admin),
+                true,
+                &body.to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        e["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn run(&self, name: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!(
+                    "/projects/{}/environments/{}/pipelines/{name}/runs",
+                    self.project, self.env
+                ),
+                Some(&self.admin),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+
+    async fn until_done(&self, run: &str) -> String {
+        for _ in 0..100 {
+            let s: String = sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+                .bind(run.parse::<Uuid>().unwrap())
+                .fetch_one(&self.fx.db.pool)
+                .await
+                .unwrap();
+            if !matches!(s.as_str(), "queued" | "running") {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("run {run} never ended");
+    }
+
+    async fn secret(&self, name: &str, value: &str) {
+        self.fx
+            .secrets
+            .create(Some(self.fx.ws.0), name, None, value)
+            .await
+            .unwrap();
+    }
+}
+
+fn last_command(w: &W) -> String {
+    w.exec
+        .commands
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn params_and_partition_variables_are_rendered_when_the_run_is_planned() {
+    let w = world().await;
+    let (s, b) = w.run("ctx", json!({"partition": "2026-03-05"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(w.until_done(b["id"].as_str().unwrap()).await, "success");
+    let c = last_command(&w);
+    assert!(c.contains("--select tag:eu"), "{c}");
+    let (msg,): (Option<Value>,) =
+        sqlx::query_as("SELECT params FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'n'")
+            .bind(b["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        msg.unwrap()["message"],
+        "day 2026-03-05 from 2026-03-05T00:00:00+07:00 to 2026-03-06T00:00:00+07:00"
+    );
+
+    let (s, b) = w
+        .run(
+            "ctx",
+            json!({"partition": "2026-03-06", "vars": {"region": "us"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    w.until_done(b["id"].as_str().unwrap()).await;
+    assert!(
+        last_command(&w).contains("--select tag:us"),
+        "{}",
+        last_command(&w)
+    );
+}
+
+#[tokio::test]
+async fn wait_asset_params_render_too() {
+    let w = world().await;
+    let (s, b) = w.run("ctx2", json!({"partition": "2026-03-05"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let (asset,): (Option<String>,) =
+        sqlx::query_as("SELECT command FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'n'")
+            .bind(b["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(asset.as_deref(), Some("wait_asset raw.2026-03-05"));
+}
+
+#[tokio::test]
+async fn partition_var_defaults_to_egret_partition_and_can_be_renamed() {
+    let w = world().await;
+    let (s, b) = w.run("plain", json!({"partition": "2026-03-05"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    w.until_done(b["id"].as_str().unwrap()).await;
+    assert!(
+        last_command(&w).contains("egret_partition"),
+        "{}",
+        last_command(&w)
+    );
+    assert!(last_command(&w).contains("2026-03-05"));
+
+    let (s, b) = w.run("renamed", json!({"partition": "2026-03-05"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    w.until_done(b["id"].as_str().unwrap()).await;
+    let c = last_command(&w);
+    assert!(
+        c.contains("run_day") && !c.contains("egret_partition"),
+        "{c}"
+    );
+}
+
+#[tokio::test]
+async fn a_bad_template_is_param_invalid_with_its_path_at_validate() {
+    let w = world().await;
+    let base = format!("/projects/{}/pipelines/validate", w.project);
+    for (yaml, path) in [
+        (UNKNOWN, "steps[0].params.select"),
+        (SYNTAX, "steps[0].params.select"),
+        (NOPART, "steps[0].params.select"),
+        (BAD_PARAM, "steps[0].params.select"),
+        (BAD_PVAR, "partition.partition_var"),
+    ] {
+        let (s, v) =
+            w.fx.send_json(
+                "POST",
+                &base,
+                Some(&w.admin),
+                true,
+                &json!({"yaml": yaml}).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["valid"], false, "{v}");
+        let e = &v["errors"][0];
+        assert_eq!(
+            (e["code"].as_str(), e["path"].as_str()),
+            (Some("param_invalid"), Some(path)),
+            "{v}"
+        );
+    }
+    for ok in [
+        &CTX.replace("ADMIN_EMAIL", &w.admin.email),
+        CTX2,
+        PLAIN,
+        RENAMED,
+        OUTPUTS,
+    ] {
+        let (_, v) =
+            w.fx.send_json(
+                "POST",
+                &base,
+                Some(&w.admin),
+                true,
+                &json!({"yaml": ok}).to_string(),
+            )
+            .await;
+        assert_eq!(v["valid"], true, "{v}");
+    }
+}
+
+#[tokio::test]
+async fn a_param_without_a_value_is_param_invalid_when_the_run_is_planned() {
+    let w = world().await;
+    let (s, b) = w.run("noval", json!({})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "param_invalid", "{b}");
+    assert!(b.to_string().contains("params.select"), "{b}");
+}
+
+#[tokio::test]
+async fn outputs_are_a_seam_validated_but_not_available_to_a_run() {
+    let w = world().await;
+    let (s, b) = w.run("outputs", json!({})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "param_invalid", "{b}");
+}
+
+#[tokio::test]
+async fn secret_env_reaches_the_run_and_never_the_api_logs_or_audit() {
+    let w = world().await;
+    w.secret("wh-pw", SECRET).await;
+    let _ = w.fx.drain_audit().await;
+    let env = w
+        .env_with("secure", json!({"secret_env": {"WAREHOUSE_PW": "wh-pw"}}))
+        .await;
+    // Every way to read the environment back names the secret, never its value.
+    let (s, got) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/environments/{env}", w.project),
+            Some(&w.admin),
+            true,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    assert_eq!(got["secret_env"], json!({"WAREHOUSE_PW": "wh-pw"}));
+    let (_, list) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/environments", w.project),
+            Some(&w.admin),
+            true,
+            "",
+        )
+        .await;
+    assert!(!list.to_string().contains(SECRET));
+    let audit = format!("{:?}", w.fx.drain_audit().await);
+    assert!(
+        audit.contains("WAREHOUSE_PW") && !audit.contains(SECRET),
+        "{audit}"
+    );
+
+    // A run of that environment gets the value, and its log does not show it.
+    sqlx::query("UPDATE dbt.environments SET release_id = (SELECT release_id FROM dbt.environments WHERE id = $1) WHERE id = $2")
+        .bind(w.env)
+        .bind(env)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let w2 = W { env, ..w };
+    let (s, b) = w2.run("plain", json!({"partition": "2026-03-05"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run: Uuid = b["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(w2.until_done(&run.to_string()).await, "success");
+    assert_eq!(
+        *w2.exec.seen.lock().unwrap(),
+        vec![("WAREHOUSE_PW".to_string(), SECRET.to_string())]
+    );
+    let logs: Vec<String> =
+        sqlx::query_scalar("SELECT message FROM dbt.job_run_step_logs WHERE run_id = $1")
+            .bind(run)
+            .fetch_all(&w2.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(logs.iter().any(|l| l.contains("password ***")), "{logs:?}");
+    assert!(logs.iter().all(|l| !l.contains(SECRET)), "{logs:?}");
+    for rest in [
+        format!("/projects/{}/runs/{run}", w2.project),
+        format!("/projects/{}/runs/{run}/logs", w2.project),
+    ] {
+        let (_, body) = w2
+            .fx
+            .send_json("GET", &rest, Some(&w2.admin), true, "")
+            .await;
+        assert!(!body.to_string().contains(SECRET), "{rest}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn secret_env_is_checked_when_it_is_written() {
+    let w = world().await;
+    let post = |body: Value| {
+        let w = &w;
+        async move {
+            let mut b = json!({"name": "x1", "deployment_type": "staging",
+                               "target_catalog": "a", "target_schema": "x"});
+            b.as_object_mut()
+                .unwrap()
+                .extend(body.as_object().unwrap().clone());
+            w.fx.send_json(
+                "POST",
+                &format!("/projects/{}/environments", w.project),
+                Some(&w.admin),
+                true,
+                &b.to_string(),
+            )
+            .await
+        }
+    };
+    let (s, b) = post(json!({"secret_env": {"PW": "does-not-exist"}})).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("secret_not_found")),
+        "{b}"
+    );
+    for bad in [
+        json!({"lower": "x"}),
+        json!({"DBT_ENV_SECRET_PW": "x"}),
+        json!({"PW": ""}),
+    ] {
+        let (s, b) = post(json!({"secret_env": bad})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    }
+    // A secret of another workspace is not found by name.
+    let weak = w.fx.member("dbt_env_manager_and_run_as").await;
+    w.secret("wh-pw", SECRET).await;
+    let (s, b) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/environments", w.project),
+            Some(&weak),
+            true,
+            &json!({"name": "x2", "deployment_type": "staging", "target_catalog": "a",
+                    "target_schema": "x", "secret_env": {"PW": "wh-pw"}})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("secret_bind_forbidden")),
+        "{b}"
+    );
+    assert!(!b.to_string().contains(SECRET));
+}
