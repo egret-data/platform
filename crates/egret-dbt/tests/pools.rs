@@ -433,6 +433,13 @@ async fn slots_are_granted_queued_in_order_and_handed_back() {
     assert_eq!(second["status"], "waiting");
     assert_eq!(second["waiting"]["kind"], "pool");
     assert_eq!(second["waiting"]["position"], 2);
+    // `since` is when it began to wait: an RFC 3339 time on the waiting object and on the queue item.
+    for since in [&second["waiting"]["since"], &queue[1]["since"]] {
+        let t = since
+            .as_str()
+            .unwrap_or_else(|| panic!("since missing: {l}"));
+        chrono::DateTime::parse_from_rfc3339(t).expect("since is RFC 3339");
+    }
 
     // Not the second in line: asking again does not jump the queue, and is idempotent.
     assert_eq!(w.repo().acquire(c).await.unwrap(), Admission::Wait);
