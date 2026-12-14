@@ -4724,6 +4724,9 @@ async fn five_engine_runs_for_two_slots_never_have_more_than_two_holders() {
 struct FakeSql {
     calls: Mutex<Vec<(egret_dbt::WapTarget, String)>>,
     fail: Mutex<Option<String>>,
+    /// What `query` answers: the first cell of the one row, or no row.
+    cell: Mutex<Option<Value>>,
+    queries: Mutex<u32>,
 }
 
 #[async_trait::async_trait]
@@ -4733,6 +4736,27 @@ impl egret_dbt::WapSql for FakeSql {
         match self.fail.lock().unwrap().clone() {
             Some(e) => Err(e),
             None => Ok(()),
+        }
+    }
+    async fn query(
+        &self,
+        t: &egret_dbt::WapTarget,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        self.calls.lock().unwrap().push((t.clone(), sql.into()));
+        *self.queries.lock().unwrap() += 1;
+        assert_eq!(max_rows, 1);
+        match (
+            self.fail.lock().unwrap().clone(),
+            self.cell.lock().unwrap().clone(),
+        ) {
+            (Some(e), _) => Err(e),
+            (None, Some(c)) => Ok(egret_dbt::Selected {
+                rows: vec![vec![c]],
+                ..Default::default()
+            }),
+            (None, None) => Ok(egret_dbt::Selected::default()),
         }
     }
     async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
@@ -5122,4 +5146,73 @@ async fn a_connection_name_of_another_workspace_is_unknown_and_leaks_nothing() {
     assert_eq!(status, "error");
     assert_eq!(err.as_deref(), Some("the connection no longer exists"));
     assert!(sql.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_wait_sql_step_is_done_on_a_truthy_row_and_keeps_neither_rows_nor_sql() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, db) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', \
+         params = params || '{\"interval_s\": 30, \"timeout_s\": 3600}'::jsonb \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    *sql.cell.lock().unwrap() = Some(json!(true));
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let jobs = w.fx.state.jobs.clone().with_step_registry(reg);
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["polls"], 1);
+    assert!(!got.outputs.to_string().contains("topsecret"));
+    assert_eq!(*sql.queries.lock().unwrap(), 1);
+    let calls = sql.calls.lock().unwrap();
+    assert_eq!(calls[0].0.database, db);
+    assert!(calls[0].0.run_as.starts_with("svc_dbt_"));
+}
+
+#[tokio::test]
+async fn a_wait_sql_step_ends_at_its_timeout_when_no_row_comes() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', \
+         params = params || '{\"interval_s\": 30, \"timeout_s\": 1}'::jsonb \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let got =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_step_registry(reg)
+            .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+            .await
+            .unwrap();
+    assert_eq!(got.status, "timed_out", "{got:?}");
+    assert_eq!(*sql.queries.lock().unwrap(), 1);
 }

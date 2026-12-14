@@ -461,6 +461,21 @@ impl WapSql for StarRocksEngineSql {
         .map(|_| ())
     }
 
+    async fn query(&self, t: &WapTarget, sql: &str, max_rows: usize) -> Result<Selected, String> {
+        if !plain(&t.catalog) || sql.trim_end().trim_end_matches(';').contains(';') {
+            return Err("refusing a statement egret did not build".into());
+        }
+        self.run(
+            (t.workspace, t.database),
+            &t.catalog,
+            &t.run_as,
+            vec![sql.to_string()],
+            max_rows,
+            self.limit,
+        )
+        .await
+    }
+
     async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
         if !plain(&t.catalog) || !plain(schema) {
             return Err("refusing to read a schema egret did not name".into());
@@ -604,6 +619,13 @@ impl WapSql for AdaptiveEngineSql {
         match self.adapter(t.workspace, t.database).await? {
             Adapter::StarRocks => self.starrocks.execute(t, sql).await,
             Adapter::Trino => self.trino.execute(t, sql).await,
+        }
+    }
+
+    async fn query(&self, t: &WapTarget, sql: &str, max_rows: usize) -> Result<Selected, String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.query(t, sql, max_rows).await,
+            Adapter::Trino => self.trino.query(t, sql, max_rows).await,
         }
     }
 

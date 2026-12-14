@@ -51,6 +51,7 @@ pub mod pipeline_sql;
 pub mod pipeline_state;
 pub mod pipeline_store;
 pub mod pipeline_template;
+pub mod pipeline_wait;
 mod policy;
 mod review_api;
 mod review_store;

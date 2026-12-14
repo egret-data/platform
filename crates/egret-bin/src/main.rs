@@ -4312,15 +4312,21 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     db: db.clone(),
                 }),
             );
+            let engine_sql: std::sync::Arc<dyn egret_dbt::WapSql> =
+                std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
+                    egret_dbt::EngineDirectory::new(db.clone()),
+                    dbt_tokens_ci.clone(),
+                ));
             reg.register(std::sync::Arc::new(
                 egret_dbt::pipeline_sql::SqlQueryExecutor {
                     db: db.clone(),
-                    sql: std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
-                        egret_dbt::EngineDirectory::new(db.clone()),
-                        dbt_tokens_ci.clone(),
-                    )),
+                    sql: engine_sql.clone(),
                 },
             ));
+            reg.register(std::sync::Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+                db: db.clone(),
+                sql: engine_sql,
+            }));
             reg
         })
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {

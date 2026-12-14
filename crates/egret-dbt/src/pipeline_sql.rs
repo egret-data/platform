@@ -38,6 +38,19 @@ fn statement(sql: &str) -> &str {
     sql.trim().trim_end_matches(';').trim_end()
 }
 
+/// The statement to send, or why it is not one: the executors check again what `check_params`
+/// checked, since a run holds what was stored.
+pub(crate) fn one_statement<'a>(catalog: &str, text: &'a str) -> Result<&'a str, &'static str> {
+    if !plain(catalog) || text.contains("{{") || text.contains("{%") {
+        return Err("the step's parameters are not valid");
+    }
+    let stmt = statement(text);
+    if stmt.is_empty() || stmt.contains(';') || stmt.len() > MAX_SQL {
+        return Err("`sql` is not one statement");
+    }
+    Ok(stmt)
+}
+
 /// Pure checks of `params` (the connection's existence is `connection_issues`).
 pub fn check_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
     let bad = |errors: &mut Vec<DbtPipelineIssue>, key: &str, msg: &str| {
@@ -101,7 +114,7 @@ pub async fn connection_issues(
 ) -> Vec<DbtPipelineIssue> {
     let mut out = Vec::new();
     for (i, s) in spec.steps.iter().enumerate() {
-        if s.step_type != DbtStepType::SqlQuery {
+        if !matches!(s.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql) {
             continue;
         }
         let Some(name) = s.params.get("connection").and_then(Value::as_str) else {
@@ -132,7 +145,7 @@ pub async fn connection_issues(
     out
 }
 
-async fn connection_id(db: &Db, workspace: Uuid, name: &str) -> Option<Uuid> {
+pub(crate) async fn connection_id(db: &Db, workspace: Uuid, name: &str) -> Option<Uuid> {
     sqlx::query_scalar("SELECT id FROM query.databases WHERE workspace_id = $1 AND name = $2")
         .bind(workspace)
         .bind(name)
@@ -162,13 +175,10 @@ impl StepExecutor for SqlQueryExecutor {
         else {
             return StepOutput::Failed("the step has no connection, catalog or sql".into());
         };
-        if !plain(catalog) || text.contains("{{") || text.contains("{%") {
-            return StepOutput::Failed("the step's parameters are not valid".into());
-        }
-        let stmt = statement(text);
-        if stmt.is_empty() || stmt.contains(';') || stmt.len() > MAX_SQL {
-            return StepOutput::Failed("`sql` is not one statement".into());
-        }
+        let stmt = match one_statement(catalog, text) {
+            Ok(s) => s,
+            Err(w) => return StepOutput::Failed(w.into()),
+        };
         let Some(database) = connection_id(&self.db, ctx.workspace, conn).await else {
             return StepOutput::Failed("the connection no longer exists".into());
         };

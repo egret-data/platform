@@ -24,7 +24,10 @@ pub async fn kind_issues(
     let mut out = Vec::new();
     let mut may_use_secrets: Option<bool> = None;
     for (i, s) in spec.steps.iter().enumerate() {
-        if s.step_type != DbtStepType::HttpRequest {
+        if !matches!(
+            s.step_type,
+            DbtStepType::HttpRequest | DbtStepType::WaitHttp
+        ) {
             continue;
         }
         // A url with a template is vetted by its origin, which the file writes (a template there

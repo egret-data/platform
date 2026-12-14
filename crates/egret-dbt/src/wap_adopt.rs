@@ -31,6 +31,16 @@ pub trait WapSql: Send + Sync {
         Ok(crate::data_diff::Dialect::Trino)
     }
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String>;
+    /// One read-only statement as the run-as account: at most `max_rows` rows. For the
+    /// `wait.sql` step; an engine that cannot say so refuses.
+    async fn query(
+        &self,
+        _t: &WapTarget,
+        _sql: &str,
+        _max_rows: usize,
+    ) -> Result<crate::engine_sql::Selected, String> {
+        Err("this engine cannot answer a query".into())
+    }
     /// Names of the tables in `schema` (lowercase).
     async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String>;
     /// `DROP SCHEMA IF EXISTS … CASCADE`, only for a `<schema>__r<n>` name.

@@ -27,7 +27,11 @@ pub fn available(t: DbtStepType) -> bool {
     !t.is_engine_kind()
         || matches!(
             t,
-            DbtStepType::HttpRequest | DbtStepType::WaitTime | DbtStepType::SqlQuery
+            DbtStepType::HttpRequest
+                | DbtStepType::WaitTime
+                | DbtStepType::SqlQuery
+                | DbtStepType::WaitSql
+                | DbtStepType::WaitHttp
         )
 }
 
@@ -234,7 +238,7 @@ impl StepRegistry {
 }
 
 impl StepRegistry {
-    /// The executors this build ships: `wait.time` and `http.request`.
+    /// The executors this build ships: `wait.time`, `http.request` and `wait.http`.
     pub fn standard(
         policy: egret_egress::SsrfPolicy,
         resolver: Arc<dyn egret_egress::Resolver>,
@@ -243,6 +247,11 @@ impl StepRegistry {
     ) -> Self {
         let mut r = Self::default();
         r.register(Arc::new(crate::step_wait::WaitTimeStep));
+        r.register(Arc::new(crate::pipeline_wait::WaitHttpStep {
+            policy: policy.clone(),
+            resolver: resolver.clone(),
+            secrets: secrets.clone(),
+        }));
         r.register(Arc::new(crate::step_http::HttpRequestStep {
             policy,
             resolver,
@@ -303,7 +312,11 @@ mod tests {
         for t in DbtStepType::ALL {
             let runs = matches!(
                 t,
-                DbtStepType::HttpRequest | DbtStepType::WaitTime | DbtStepType::SqlQuery
+                DbtStepType::HttpRequest
+                    | DbtStepType::WaitTime
+                    | DbtStepType::SqlQuery
+                    | DbtStepType::WaitSql
+                    | DbtStepType::WaitHttp
             );
             assert_eq!(available(t), !t.is_engine_kind() || runs, "{t:?}");
             assert_eq!(
