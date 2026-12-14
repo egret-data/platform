@@ -551,7 +551,9 @@ fn mask_value(v: &str, mode: Mode) -> (String, Option<Skip>) {
 ///   like a credential.
 /// - any other word that is `keylike`.
 ///
-/// Known limit: labels and schemes are matched as ASCII, so a look-alike spelling (`pаssword` with
+/// Known limits: a weak label (`pw`, `pass`, `session_id`) hides one token, so `pw=12 34 56` shows
+/// `34 56`; a name that merely ends in a weak label (`mypw : hunter2`) is not a label.
+/// Labels and schemes are matched as ASCII, so a look-alike spelling (`pаssword` with
 /// a Cyrillic `а`) is not recognised; a value that is keylike is still hidden.
 fn run_error_short(error: &str) -> Option<String> {
     let line = crate::run_results::short_error(error)?;
@@ -635,7 +637,10 @@ fn run_error_short(error: &str) -> Option<String> {
             && !(wv.len() <= 6 && wv.chars().all(|c| c.is_ascii_digit()))
         {
             if !message_word(wv) {
-                words.push((format!("{lead}{}", mask_value(wv, Mode::Word).0), glued));
+                // A quoted value runs to its closing quote, spaces included.
+                let (masked, sk) = mask_value(wv, Mode::Word);
+                skip = sk;
+                words.push((format!("{lead}{masked}"), glued));
             } else {
                 words.push((w.to_string(), glued));
             }
@@ -2282,6 +2287,21 @@ mod tests {
             // Not labels: no delimiter follows.
             ("did not pass validation", "did not pass validation"),
             ("pass the test = 4", "pass the test = 4"),
+        ]);
+    }
+
+    #[test]
+    fn run_error_short_hides_a_quoted_value_after_a_weak_label_in_full() {
+        check(&[
+            (r#"pw: "a b" x"#, "pw: *** x"),
+            ("pw : 'a b' x", "pw : *** x"),
+            (r#"Pass : "x y z""#, "Pass : ***"),
+            (r#"pass = "a b" ok"#, "pass = *** ok"),
+            // Regression: a number after a weak label is still not hidden.
+            ("pw: 3 x", "pw: 3 x"),
+            ("pass : 12 tests", "pass : 12 tests"),
+            ("pw : 12345678", "pw : ***"),
+            ("mypw : hunter2", "mypw : hunter2"),
         ]);
     }
 
