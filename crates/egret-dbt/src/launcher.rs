@@ -145,6 +145,7 @@ impl SubprocessDbtLauncher {
             let _ = c.kill().await;
             let _ = c.wait().await;
         }
+        cleanup_git_files(key);
     }
 
     fn is_our_group_leader(&self, pid: u32) -> bool {
@@ -206,6 +207,19 @@ fn safe_key(k: &str) -> bool {
     !k.is_empty()
         && k.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Remove the git sidecar's per-session socket and mirror root from the temp directory.
+/// Missing paths (already gone, or a stop repeated after an egret restart) are fine.
+fn cleanup_git_files(key: &str) {
+    let Ok(id) = Uuid::parse_str(key) else {
+        return;
+    };
+    let tmp = std::env::temp_dir();
+    let sock = tmp.join(format!("egret-gitd-{}.sock", id.simple()));
+    let mirror = tmp.join(format!("egret-gitd-{}.mirror", id.simple()));
+    let _ = std::fs::remove_file(sock);
+    let _ = std::fs::remove_dir_all(mirror);
 }
 
 /// Dev only: the files a local session server reads its certificate from. The directory is
@@ -389,6 +403,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             };
             if let Some(status) = exited {
                 self.children.lock().unwrap().remove(&key);
+                let _ = self.stop(&pod_ref).await;
                 return Err(format!(
                     "session server exited at start ({status}){}",
                     stderr_tail(&err_file, &[&spec.bearer, &spec.git_bearer])
@@ -606,6 +621,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Stopping a session removes the git sidecar's socket and mirror root from temp_dir, and
+    /// a repeated stop (or a stop after an egret restart) tolerates them already being gone.
+    #[tokio::test]
+    async fn stop_removes_the_git_sidecar_socket_and_mirror() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 missing; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("egret-dbt-l-{}", Uuid::new_v4().simple()));
+        let script = "import os,socket,time\n\
+            if os.environ.get('EGRET_DBT_ROLE')=='gitd':\n\
+            \x20os.makedirs(os.environ['EGRET_GITD_MIRROR'], exist_ok=True)\n\
+            \x20open(os.environ['EGRET_GITD_MIRROR']+'/marker','w').write('x')\n\
+            \x20open(os.environ['EGRET_GITD_SOCKET'],'w').write('sock')\n\
+            \x20s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
+            \x20open(os.environ['EGRET_GITD_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
+            \x20time.sleep(300)\n\
+            s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
+            open(os.environ['EGRET_DBT_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
+            time.sleep(300)";
+        let l = SubprocessDbtLauncher::new(
+            vec!["python3".into(), "-c".into(), script.into()],
+            dir.clone(),
+            Duration::from_secs(20),
+        );
+        let session_id = Uuid::new_v4();
+        let sock = std::env::temp_dir().join(format!("egret-gitd-{}.sock", session_id.simple()));
+        let mirror =
+            std::env::temp_dir().join(format!("egret-gitd-{}.mirror", session_id.simple()));
+        let spec = LaunchSpec {
+            session_id,
+            volume_key: "k".into(),
+            bearer: "t".into(),
+            git_bearer: "g".into(),
+            tls: None,
+        };
+        let got = l.launch(&spec).await.expect("launch");
+        assert!(sock.is_file(), "the sidecar socket exists while running");
+        assert!(mirror.join("marker").is_file(), "the mirror root exists");
+        l.stop(&got.pod_ref).await.unwrap();
+        assert!(
+            !sock.exists(),
+            "stop removed the socket: {}",
+            sock.display()
+        );
+        assert!(
+            !mirror.exists(),
+            "stop removed the mirror: {}",
+            mirror.display()
+        );
+        l.stop(&got.pod_ref).await.unwrap(); // missing paths are ignored
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// L3: when the server dies at start, the redacted tail of its stderr is in the error, not
     /// only "exit status: 1".
     #[tokio::test]
@@ -721,9 +794,18 @@ mod tests {
         let got = first.launch(&spec).await.expect("launch");
         let pid: i32 = got.pod_ref.split('|').nth(1).unwrap().parse().unwrap();
         assert!(alive(pid));
+        let sock =
+            std::env::temp_dir().join(format!("egret-gitd-{}.sock", spec.session_id.simple()));
+        let mirror =
+            std::env::temp_dir().join(format!("egret-gitd-{}.mirror", spec.session_id.simple()));
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join("marker"), "x").unwrap();
+        std::fs::write(&sock, "sock").unwrap();
         // A new launcher: same command, empty children map (the restarted process).
         let second = SubprocessDbtLauncher::new(cmd, dir.clone(), Duration::from_secs(20));
         second.stop(&got.pod_ref).await.unwrap();
+        assert!(!sock.exists(), "a stop after restart removes the socket");
+        assert!(!mirror.exists(), "a stop after restart removes the mirror");
         for _ in 0..40 {
             if !alive_not_zombie(pid) {
                 break;
