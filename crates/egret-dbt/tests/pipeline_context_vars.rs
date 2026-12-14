@@ -76,6 +76,9 @@ const SEL: &str = "name: sel\ninputs:\n  - name: sel\n    type: string\n    defa
 const HTTP_SECRET: &str = "name: httpsecret\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: https://hooks.example.test/x\n      headers:\n        Authorization: \"Bearer {{ secret('api_token') }}\"\n      body: \"{{ secret('api_token') }}\"\n      timeout_s: 30\n";
 const MSG: &str = "name: msg\ninputs:\n  - name: msg\n    type: string\n    default: hi\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ADMIN_EMAIL\n      message: \"{{ params.msg }}\"\n";
 const MSG2: &str = "name: msg2\ninputs:\n  - name: a\n    type: string\n    default: x\n  - name: b\n    type: string\n    default: y\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ADMIN_EMAIL\n      message: \"x={{ params.a }}{{ params.b }}\"\n";
+const URL_HOST: &str = "name: urlhost\ninputs:\n  - name: h\n    type: string\n    default: hooks.example.test\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://{{ params.h }}/x\"\n      timeout_s: 30\n";
+const URL_PATH: &str = "name: urlpath\ninputs:\n  - name: p\n    type: string\n    default: a1\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://other.example.test/v/{{ params.p }}?q={{ params.p }}\"\n      timeout_s: 30\n";
+const URL_SECRET: &str = "name: urlsecret\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://hooks.example.test/{{ secret('api_token') }}\"\n      timeout_s: 30\n";
 const OUTPUTS: &str = "name: outputs\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:{{ outputs.a.tag }}\n";
 
 struct W {
@@ -124,6 +127,9 @@ async fn world() -> W {
             ("noval.yml", NOVAL),
             ("outputs.yml", OUTPUTS),
             ("sel.yml", SEL),
+            ("urlhost.yml", URL_HOST),
+            ("urlpath.yml", URL_PATH),
+            ("urlsecret.yml", URL_SECRET),
             ("msg.yml", &MSG.replace("ADMIN_EMAIL", &admin.email)),
             ("msg2.yml", &MSG2.replace("ADMIN_EMAIL", &admin.email)),
         ],
@@ -606,4 +612,49 @@ async fn a_secret_call_in_a_file_validates_and_an_input_never_opens_into_one() {
     assert_eq!(b["code"], "param_invalid", "{b}");
     let (s, b) = w.run("msg2", json!({"vars": {"a": "p", "b": "q"}})).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+}
+
+/// The scheme, host and port of an `http.request` url are written in the file; a template is for
+/// the path and the query.
+#[tokio::test]
+async fn an_http_url_origin_is_written_and_only_the_path_and_query_are_templates() {
+    let w = world().await;
+    let base = format!("/projects/{}/pipelines/validate", w.project);
+    let check = |yaml: &'static str| {
+        let (w, base) = (&w, &base);
+        async move {
+            let (s, v) =
+                w.fx.send_json(
+                    "POST",
+                    base,
+                    Some(&w.admin),
+                    true,
+                    &json!({"yaml": yaml}).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v
+        }
+    };
+    // A host from a param is refused at validate, with its own code and the path of the url.
+    let v = check(URL_HOST).await;
+    assert_eq!(v["valid"], false, "{v}");
+    let e = &v["errors"][0];
+    assert_eq!(
+        (e["code"].as_str(), e["path"].as_str()),
+        (
+            Some("http_url_origin_templated"),
+            Some("steps[0].params.url")
+        ),
+        "{v}"
+    );
+    // A secret in the url is refused, a template in the path and the query is not.
+    let v = check(URL_SECRET).await;
+    assert_eq!(v["valid"], false, "{v}");
+    let v = check(URL_PATH).await;
+    assert!(
+        !v.to_string().contains("http_url_origin_templated")
+            && !v.to_string().contains("param_invalid"),
+        "{v}"
+    );
 }

@@ -195,6 +195,67 @@ fn same_secret_calls(out: &str, written: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The scheme, host and port of an `http(s)` url as the file wrote it: the text before the first
+/// `/`, `?`, `#` or `\` after `://`. `None` when it is neither `http://` nor `https://`.
+pub fn url_origin(u: &str) -> Option<&str> {
+    let n = if u.starts_with("https://") {
+        8
+    } else if u.starts_with("http://") {
+        7
+    } else {
+        return None;
+    };
+    let end = u[n..]
+        .find(['/', '?', '#', '\\'])
+        .map_or(u.len(), |i| n + i);
+    Some(&u[..end])
+}
+
+/// Whether the text calls `secret()` anywhere.
+pub fn holds_secret_call(s: &str) -> bool {
+    parse(s).is_ok_and(|v| v.iter().any(|g| matches!(g, Seg::Secret(_))))
+}
+
+/// `http_url_origin_templated`: the scheme, host and port of an `http.request` url are written in
+/// the file, never rendered. `raw` is the url as the file wrote it, `rendered` what the run would
+/// call. A template is for the path and the query only.
+pub fn check_url_origin(raw: &str, rendered: Option<&str>) -> Result<(), String> {
+    let Some(origin) = url_origin(raw) else {
+        return Ok(());
+    };
+    if origin.contains("{{") {
+        return Err(
+            "the scheme, host and port of the url are written in the file: a template is for the path and the query only"
+                .into(),
+        );
+    }
+    let Some(rendered) = rendered else {
+        return Ok(());
+    };
+    let same = || -> Option<bool> {
+        let (a, b) = (
+            url::Url::parse(origin).ok()?,
+            url::Url::parse(rendered).ok()?,
+        );
+        Some(
+            url_origin(rendered) == Some(origin)
+                && a.scheme() == b.scheme()
+                && a.host_str() == b.host_str()
+                && a.port_or_known_default() == b.port_or_known_default()
+                && a.username() == b.username()
+                && a.password() == b.password(),
+        )
+    };
+    if same() == Some(true) {
+        Ok(())
+    } else {
+        Err(
+            "the rendered url would call a different scheme, host or port than the file wrote"
+                .into(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +374,60 @@ mod tests {
         // A text that no longer parses never passes.
         assert!(same_secret_calls("{{ never closed", 0).is_err());
         assert!(same_secret_calls("{{ a b }}", 0).is_err());
+    }
+
+    #[test]
+    fn a_url_origin_is_literal_and_a_value_cannot_move_it() {
+        assert_eq!(url_origin("https://a.com/p?q=1"), Some("https://a.com"));
+        assert_eq!(url_origin("http://a.com:8080?q"), Some("http://a.com:8080"));
+        assert_eq!(url_origin("https://a.com#f"), Some("https://a.com"));
+        assert_eq!(url_origin("https://a.com\\x"), Some("https://a.com"));
+        assert_eq!(url_origin("ftp://a.com"), None);
+        // The origin is written, never rendered.
+        for raw in [
+            "https://{{ params.h }}/p",
+            "https://a.com{{ params.p }}",
+            "https://a.{{ params.h }}",
+            "{{ params.h }}/p",
+        ] {
+            let r = check_url_origin(raw, None);
+            assert!(raw.starts_with("{{") || r.is_err(), "{raw}");
+        }
+        // A value in the path or the query, whatever it holds, keeps the origin.
+        let raw = "https://a.com/v/{{ params.x }}?q={{ params.x }}";
+        for v in [
+            "@evil.com",
+            "//evil.com",
+            "\\\\evil.com",
+            "#@evil.com",
+            "x@y",
+            "../..",
+            "a b",
+        ] {
+            let p = json!({"x": v}).as_object().unwrap().clone();
+            let c = RenderCtx {
+                partition: None,
+                params: &p,
+            };
+            let out = render(raw, &c).unwrap();
+            assert!(check_url_origin(raw, Some(&out)).is_ok(), "{v}: {out}");
+            let u = url::Url::parse(&out).unwrap();
+            assert_eq!(
+                (u.scheme(), u.host_str()),
+                ("https", Some("a.com")),
+                "{v}: {out}"
+            );
+        }
+        // A rendered url that calls another host is refused.
+        for out in [
+            "https://evil.com/v/1",
+            "http://a.com/v/1",
+            "https://a.com:8443/v/1",
+            "https://a.com@evil.com/v/1",
+        ] {
+            assert!(check_url_origin(raw, Some(out)).is_err(), "{out}");
+        }
+        assert!(holds_secret_call("https://a.com/{{ secret('k') }}"));
+        assert!(!holds_secret_call("https://a.com/{{ params.x }}"));
     }
 }

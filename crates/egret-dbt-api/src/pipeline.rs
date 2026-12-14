@@ -63,6 +63,10 @@ pub mod issue_codes {
     /// that does not run before this one; also a parameter of a non-dbt step that is missing or not
     /// valid (the message names it). `path` points at the param.
     pub const PARAM_INVALID: &str = "param_invalid";
+    /// R1.5 (G16): the scheme, host or port of an `http.request` url holds a template, or the
+    /// rendered url would call another origin than the file wrote. A template is for the path and
+    /// the query only.
+    pub const HTTP_URL_ORIGIN_TEMPLATED: &str = "http_url_origin_templated";
     /// R1.5: the step calls `secret()` and the author of the file lacks `workflow:use_secrets`.
     pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
 }

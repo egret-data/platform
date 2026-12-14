@@ -42,6 +42,15 @@ fn param_invalid(step: &str, key: &str, msg: String) -> DbtHttpError {
     )
 }
 
+fn origin_templated(step: &str, msg: String) -> DbtHttpError {
+    DbtHttpError::design(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "http_url_origin_templated",
+        "the origin of an http.request url is not a template",
+        serde_json::json!({"step_id": step, "path": "params.url", "message": msg}),
+    )
+}
+
 fn type_ok(t: DbtInputType, v: &Value) -> bool {
     match t {
         DbtInputType::String => v.is_string(),
@@ -231,7 +240,17 @@ pub fn plan_with(
                     continue;
                 };
                 match crate::pipeline_template::render(t, &render_ctx) {
-                    Ok(r) => *v = Value::String(r),
+                    Ok(r) => {
+                        // Where an `http.request` goes is written in the file: the rendered url
+                        // keeps the origin of the text it came from, whatever a value held.
+                        if step.step_type == DbtStepType::HttpRequest && k == "url" {
+                            if let Err(m) = crate::pipeline_template::check_url_origin(t, Some(&r))
+                            {
+                                return Err(ApiError::Domain(origin_templated(&step.id, m)));
+                            }
+                        }
+                        *v = Value::String(r)
+                    }
                     Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
                 }
             }
@@ -884,5 +903,37 @@ mod tests {
             code(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())),
             "KindNotSupported"
         );
+    }
+
+    #[test]
+    fn an_http_url_keeps_its_origin_whatever_a_value_holds() {
+        let s = spec("name: n\ninputs:\n  - name: p\n    type: string\n    default: a\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://example.com/v/{{ params.p }}?q={{ params.p }}\"\n      timeout_s: 30\n");
+        for v in [
+            "@evil.test",
+            "//evil.test",
+            "\\\\evil.test",
+            "#@evil.test",
+            "x@y",
+            "ok",
+        ] {
+            let r = req(|r| r.vars = Some(serde_json::json!({"p": v})));
+            let p = plan(&s, &r, DbtDeploymentType::Staging, now()).unwrap();
+            let url = p.steps[0].params.as_ref().unwrap()["url"].as_str().unwrap();
+            let u = url::Url::parse(url).unwrap();
+            assert_eq!(
+                (u.host_str(), u.scheme()),
+                (Some("example.com"), "https"),
+                "{v}: {url}"
+            );
+        }
+        // A file that writes its host as a template is refused with its own code, even if it
+        // got past validation.
+        let s = spec("name: n\ninputs:\n  - name: h\n    type: string\n    default: example.com\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://{{ params.h }}/x\"\n      timeout_s: 30\n");
+        match plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()) {
+            Err(ApiError::Domain(DbtHttpError::Design { code, .. })) => {
+                assert_eq!(code, "http_url_origin_templated")
+            }
+            other => panic!("expected a refusal, got {:?}", other.is_ok()),
+        }
     }
 }

@@ -239,6 +239,8 @@ fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
 /// The pure checks of the params of a type that runs: what the editor's schema says, and what
 /// is cheap to refuse before a run. The host is vetted separately, where DNS is allowed.
 fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    // Said after the params above, with its own code (`bad` holds `errors` until its last use).
+    let mut origin_templated: Option<String> = None;
     let mut bad = |path: &str, why: &str| {
         errors.push(step_issue(
             i,
@@ -278,13 +280,16 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             }
             match s.params.get("url").and_then(Value::as_str) {
                 None => bad("url", "url is required"),
-                Some(u) if u.contains("{{") => {
-                    bad("url", "the url cannot hold a template or a secret")
+                Some(u) if crate::pipeline_template::holds_secret_call(u) => {
+                    bad("url", "the url cannot hold a secret")
                 }
                 Some(u) if !(u.starts_with("http://") || u.starts_with("https://")) => {
                     bad("url", "the url must be http or https")
                 }
-                Some(_) => {}
+                // A template is for the path and the query: where the request goes is written.
+                Some(u) => {
+                    origin_templated = crate::pipeline_template::check_url_origin(u, None).err();
+                }
             }
             match s.params.get("expect") {
                 None | Some(Value::Null) => {}
@@ -333,6 +338,15 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             }
         }
         _ => {}
+    }
+    if let Some(m) = origin_templated {
+        errors.push(step_issue(
+            i,
+            s,
+            "params.url",
+            code::HTTP_URL_ORIGIN_TEMPLATED,
+            m,
+        ));
     }
 }
 
