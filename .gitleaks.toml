@@ -8,6 +8,8 @@ description = "Test fixtures, vendored upstream test keys and documented dev-onl
 # Fake PAT used by the dbt git-probe tests (crates/egret-dbt). Matched by value, not by commit.
 regexes = [
   '''S3cretPAT-1234''',
+  # Fake API key in the dbt run-error masking tests (crates/egret-dbt/src/observability.rs).
+  '''AbCdEf0123456789AbCdEf0123456789''',
   # Fake StarRocks JWT used by the dbt process_exec tests
   '''SR-JWT-SECRET-0123456789''',
 ]
