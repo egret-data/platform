@@ -36004,7 +36004,7 @@
           "dbt"
         ],
         "summary": "List pools",
-        "description": "Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`. P4.4 contract: 501 until its PR lands.",
+        "description": "Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`.",
         "operationId": "list_pools",
         "parameters": [
           {
@@ -36065,16 +36065,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -36091,7 +36081,7 @@
           "dbt"
         ],
         "summary": "Create a pool",
-        "description": "Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`). P4.4 contract: 501 until its PR lands.",
+        "description": "Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`).",
         "operationId": "create_pool",
         "parameters": [
           {
@@ -36182,16 +36172,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -36212,7 +36192,7 @@
           "dbt"
         ],
         "summary": "Get a pool",
-        "description": "The pool with the runs that hold its slots and the runs queued for it, in queue order. P4.4 contract: 501 until its PR lands.",
+        "description": "The pool with the runs that hold its slots and the runs queued for it, in queue order.",
         "operationId": "get_pool",
         "parameters": [
           {
@@ -36292,16 +36272,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -36318,7 +36288,7 @@
           "dbt"
         ],
         "summary": "Delete a pool",
-        "description": "Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`). P4.4 contract: 501 until its PR lands.",
+        "description": "Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`).",
         "operationId": "delete_pool",
         "parameters": [
           {
@@ -36401,16 +36371,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -36429,7 +36389,7 @@
           "dbt"
         ],
         "summary": "Change a pool",
-        "description": "Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`. P4.4 contract: 501 until its PR lands.",
+        "description": "Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`.",
         "operationId": "update_pool",
         "parameters": [
           {
@@ -36522,16 +36482,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -55880,7 +55830,7 @@
           "dbt"
         ],
         "summary": "List runs of every project in the workspace",
-        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` (kind `pool` or `asset`, the pool or asset key, `since`, and for a pool the 1-based `position`) is set on a run whose status is `waiting`. Contract of the pool queue (#1139): until it lands `waiting` stays `null` and `status=waiting` is refused (400). The environment access list is not applied to this read.",
+        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. A run with a stored reason it is not going on is `waiting` (a full pool, or an upstream asset): its `waiting` object has the kind, the pool or asset key, `since` and, for a pool, the 1-based `position` in its queue. The environment access list is not applied to this read.",
         "operationId": "list_workspace_runs",
         "parameters": [
           {
@@ -56048,7 +55998,7 @@
             }
           },
           "400": {
-            "description": "`invalid_cursor`, or a filter that cannot be read (`status=waiting`, an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)",
+            "description": "`invalid_cursor`, or a filter that cannot be read (an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -91980,7 +91930,7 @@
       },
       "DbtPoolQueueItem": {
         "type": "object",
-        "description": "One run waiting for a slot of the pool, oldest first.",
+        "description": "One run of a pool. In `queue` it waits for a slot and `position` is its 1-based place in line;\nin `holders` it holds a slot and `position` is the 1-based order in which the slots were taken.",
         "required": [
           "run_id",
           "project_id",
@@ -92009,7 +91959,7 @@
           "position": {
             "type": "integer",
             "format": "int32",
-            "description": "1-based place in the queue of this pool and environment type (same as `waiting.position` on the run)."
+            "description": "Queue: 1-based place in line (same as `waiting.position` on the run). Holders: 1-based order the slots were taken."
           },
           "since": {
             "type": "string",

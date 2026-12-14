@@ -107,7 +107,7 @@ async fn permissions_split_read_develop_manage() {
 
 /// P4.4 stubs: `pipeline:manage`, `pipeline:backfill` and pool writes (`dbt:manage`) belong to
 /// `ws_admin` only. The editor is refused (403) before the body is read; the admin passes
-/// authorisation and meets the stub's 501. Rerun is a real route and is checked separately in
+/// authorisation and meets the stub's 501 (pools are real: a missing pool is 404). Rerun is a real route and is checked separately in
 /// `rerun_is_admin_only_and_answers_503_or_404_without_an_executor`.
 #[tokio::test]
 async fn p44_write_routes_are_admin_only_and_answer_501() {
@@ -145,7 +145,7 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
             s == StatusCode::NOT_IMPLEMENTED
                 || s == StatusCode::BAD_REQUEST
                 // pause and resume are real: an unknown project is a 404.
-                || (rest.contains("/pause") || rest.contains("/resume"))
+                || (rest.contains("/pause") || rest.contains("/resume") || rest.contains("/pools/"))
                     && s == StatusCode::NOT_FOUND,
             "admin {m} {rest}: {s} {b}"
         );
@@ -423,7 +423,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 166,
-        "the contract declares 166 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs)"
+        checked, 167,
+        "the contract declares 167 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs)"
     );
 }

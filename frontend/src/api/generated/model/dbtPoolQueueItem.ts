@@ -8,7 +8,8 @@
 import type { DbtDeploymentType } from './dbtDeploymentType';
 
 /**
- * One run waiting for a slot of the pool, oldest first.
+ * One run of a pool. In `queue` it waits for a slot and `position` is its 1-based place in line;
+ * in `holders` it holds a slot and `position` is the 1-based order in which the slots were taken.
  */
 export interface DbtPoolQueueItem {
   run_id: string;
@@ -17,7 +18,7 @@ export interface DbtPoolQueueItem {
   pipeline: string;
   /** The environment type whose slots it waits for. */
   deployment_type: DbtDeploymentType;
-  /** 1-based place in the queue of this pool and environment type (same as `waiting.position` on the run). */
+  /** Queue: 1-based place in line (same as `waiting.position` on the run). Holders: 1-based order the slots were taken. */
   position: number;
   since: string;
 }

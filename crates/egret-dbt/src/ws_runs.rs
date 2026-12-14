@@ -5,8 +5,8 @@
 //! there. CI rows need `dbt:cr:read` and are *left out* without it (`sources[ci] = forbidden`).
 //! The environment access list narrows writes only and is not applied to this read.
 //!
-//! `waiting` is always `null` and `status=waiting` is refused until the pool queue stores why a run
-//! is queued (#1139; contract in `docs` design: `dbt.run_waits`).
+//! A run that has a `dbt.run_waits` row (a full pool, or an upstream asset) is `waiting`: the
+//! status, the `status=waiting` filter and the `waiting` object (#1139).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::Error;
@@ -78,14 +78,7 @@ impl Query {
                 "kind" => q.kinds.push(enum_of(&v, "kind")?),
                 "pipeline" => q.pipeline = Some(v).filter(|s| !s.is_empty()),
                 "model" => q.model = Some(v).filter(|s| !s.is_empty()),
-                "status" => {
-                    let st: DbtRunStatus = enum_of(&v, "status")?;
-                    // The reason a run is queued is stored by the pool queue (#1139), not yet.
-                    if st == DbtRunStatus::Waiting {
-                        return Err(bad("invalid status"));
-                    }
-                    q.statuses.push(st)
-                }
+                "status" => q.statuses.push(enum_of(&v, "status")?),
                 "triggered_by" => q.triggered_by = Some(enum_of(&v, "triggered_by")?),
                 "partition" => {
                     NaiveDate::parse_from_str(&v, "%Y-%m-%d")
@@ -113,6 +106,15 @@ impl Query {
             ];
         }
         Ok(q)
+    }
+}
+
+/// What `u.status` holds for a status filter: `waiting` is a queued (or engine-driven running)
+/// run that has a stored reason it waits, and the SQL names it so.
+fn filter_status(s: DbtRunStatus) -> &'static str {
+    match s {
+        DbtRunStatus::Waiting => "waiting",
+        other => status_str(other),
     }
 }
 
@@ -153,7 +155,9 @@ const UNION: &str = "\
 SELECT CASE WHEN r.pipeline_name IS NOT NULL THEN 'pipeline' ELSE 'job' END AS kind, r.id, \
   r.project_id, p.name AS project_name, COALESCE(r.pipeline_name, j.name, '') AS name, \
   e.id AS env_id, e.name AS env_name, e.deployment_type, e.target_schema AS schema_name, \
-  r.status, NULL::text AS raw_status, r.models_done, r.models_total, \
+  CASE WHEN r.status IN ('queued','running') \
+    AND EXISTS (SELECT 1 FROM dbt.run_waits w WHERE w.run_id = r.id) \
+    THEN 'waiting' ELSE r.status END AS status, NULL::text AS raw_status, r.models_done, r.models_total, \
   r.partition_key AS partition, NULL::date AS from_day, NULL::date AS to_day, \
   r.release_id, rel.number AS release_number, r.triggered_kind AS trig, r.triggered_user, \
   COALESCE(NULLIF(u.name, ''), u.email::text) AS user_name, r.triggered_asset AS asset, \
@@ -279,7 +283,7 @@ macro_rules! bind_all {
         let statuses: Vec<String> = f
             .statuses
             .iter()
-            .map(|s| status_str(*s).to_string())
+            .map(|s| filter_status(*s).to_string())
             .collect();
         $q.bind($ws)
             .bind(f.projects.clone())
@@ -341,11 +345,28 @@ pub async fn list(
     .await
     .map_err(internal)?;
     let more = rows.len() as i64 > q.limit;
-    let items: Vec<DbtRunRowDto> = rows
+    let mut items: Vec<DbtRunRowDto> = rows
         .into_iter()
         .take(q.limit as usize)
         .map(to_dto)
         .collect();
+    // Why a waiting run waits, and its place in the queue of the pool (#1139).
+    let waiting_ids: Vec<Uuid> = items
+        .iter()
+        .filter(|i| i.status == DbtRunStatus::Waiting)
+        .map(|i| i.id)
+        .collect();
+    if !waiting_ids.is_empty() {
+        let mut why = crate::pool_store::PoolRepo::new(st.projects.db())
+            .waits(&waiting_ids)
+            .await?;
+        for i in items
+            .iter_mut()
+            .filter(|i| i.status == DbtRunStatus::Waiting)
+        {
+            i.waiting = why.remove(&i.id);
+        }
+    }
     let next_cursor = if more {
         items.last().map(|d| encode_cursor(d.queued_at, d.id))
     } else {

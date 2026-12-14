@@ -1,7 +1,6 @@
 //! dbt Studio P4.4: unified Pipelines, partitions, backfills, pools and the workspace Runs list.
 //!
-//! Implemented, except `GET /dbt/runs` and the pools routes, which answer 501 `not_implemented`
-//! after their permission check. A pipeline
+//! All routes are implemented. A pipeline
 //! is `pipelines/<name>.yml` in the dbt repository; the copy that runs is the one stamped into
 //! the release an environment pins. See `drafts/p4.4-api-contract.md`.
 
@@ -1351,7 +1350,8 @@ pub struct DbtPoolDto {
     pub updated_at: DateTime<Utc>,
 }
 
-/// One run waiting for a slot of the pool, oldest first.
+/// One run of a pool. In `queue` it waits for a slot and `position` is its 1-based place in line;
+/// in `holders` it holds a slot and `position` is the 1-based order in which the slots were taken.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtPoolQueueItem {
     pub run_id: Uuid,
@@ -1360,7 +1360,7 @@ pub struct DbtPoolQueueItem {
     pub pipeline: String,
     /// The environment type whose slots it waits for.
     pub deployment_type: DbtDeploymentType,
-    /// 1-based place in the queue of this pool and environment type (same as `waiting.position` on the run).
+    /// Queue: 1-based place in line (same as `waiting.position` on the run). Holders: 1-based order the slots were taken.
     pub position: i32,
     pub since: DateTime<Utc>,
 }

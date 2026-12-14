@@ -76,6 +76,7 @@ pub fn status_str(s: DbtRunStatus) -> &'static str {
 pub(crate) fn parse_status(s: &str) -> DbtRunStatus {
     match s {
         "running" => DbtRunStatus::Running,
+        "waiting" => DbtRunStatus::Waiting,
         "success" => DbtRunStatus::Success,
         "error" => DbtRunStatus::Error,
         "cancelled" => DbtRunStatus::Cancelled,
@@ -404,6 +405,22 @@ impl RunRepo {
     }
 
     async fn dto(&self, r: RunRow) -> Result<DbtRunDto> {
+        let mut d = self.dto_inner(r).await?;
+        // A queued (or engine-driven running) run with a stored reason is `waiting` (#1139).
+        if matches!(d.status, DbtRunStatus::Queued | DbtRunStatus::Running) {
+            let why = crate::pool_store::PoolRepo::new(self.db.clone())
+                .waits(&[d.id])
+                .await?
+                .remove(&d.id);
+            if why.is_some() {
+                d.status = DbtRunStatus::Waiting;
+                d.waiting = why;
+            }
+        }
+        Ok(d)
+    }
+
+    async fn dto_inner(&self, r: RunRow) -> Result<DbtRunDto> {
         type StepRow = (
             i32,
             String,
@@ -603,7 +620,14 @@ impl RunRepo {
                       row_number() OVER (PARTITION BY p.workspace_id ORDER BY r.queued_at, r.id) AS rn \
                  FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
                 WHERE r.status = 'queued' AND r.executor = 'jobrunner' \
-                    AND ($2::uuid IS NULL OR p.workspace_id = $2)) q \
+                    AND ($2::uuid IS NULL OR p.workspace_id = $2) \
+                    AND NOT EXISTS (SELECT 1 FROM dbt.run_waits w JOIN dbt.pools pl ON pl.id = w.pool_id \
+                         WHERE w.run_id = r.id AND (SELECT count(*) FROM dbt.job_runs h \
+                              JOIN dbt.environments he ON he.id = h.environment_id \
+                             WHERE h.pool_id = pl.id AND h.status = 'running' \
+                               AND he.deployment_type = w.deployment_type) \
+                            >= CASE w.deployment_type WHEN 'production' THEN pl.slots_production \
+                                    ELSE pl.slots_staging END)) q \
              WHERE q.rn <= $3 - (SELECT count(*) FROM dbt.job_runs rr \
                                    JOIN dbt.projects pp ON pp.id = rr.project_id \
                                   WHERE rr.status = 'running' AND pp.workspace_id = q.workspace_id) \
@@ -802,6 +826,12 @@ impl RunRepo {
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+        // The pool of the pipeline gives the slot or the run keeps waiting (its wait is kept).
+        if crate::pool_store::acquire_in(&mut tx, run).await? == crate::pool_store::Admission::Wait
+        {
+            tx.commit().await.map_err(internal)?;
+            return Ok(false);
+        }
         let res = sqlx::query(
             "UPDATE dbt.job_runs SET status='running', started_at=now(), claimed_by=$2, \
              heartbeat_at=now() WHERE id=$1 AND status='queued' AND executor='jobrunner' \
@@ -815,9 +845,11 @@ impl RunRepo {
         .execute(&mut *tx)
         .await;
         match res {
-            Ok(r) => {
+            // A claim that did not happen (cap reached, taken): the slot is not kept.
+            Ok(r) if r.rows_affected() == 0 => Ok(false),
+            Ok(_) => {
                 tx.commit().await.map_err(internal)?;
-                Ok(r.rows_affected() == 1)
+                Ok(true)
             }
             Err(sqlx::Error::Database(d)) if d.is_unique_violation() => Ok(false),
             Err(e) => Err(internal(e)),
@@ -960,6 +992,30 @@ impl RunRepo {
         .execute(&self.db.pool)
         .await
         .map_err(internal)?;
+        // The reason a run waits is stored too, for the Runs list (`waiting`, #1139).
+        match asset {
+            Some(key) => {
+                sqlx::query(
+                    "INSERT INTO dbt.run_waits (run_id, kind, asset_key, asset_partition) \
+                     SELECT r.id, 'asset', $2, r.partition_key FROM dbt.job_runs r WHERE r.id = $1 \
+                     ON CONFLICT (run_id) DO UPDATE SET asset_key = EXCLUDED.asset_key, \
+                       asset_partition = EXCLUDED.asset_partition \
+                     WHERE dbt.run_waits.kind = 'asset'",
+                )
+                .bind(run)
+                .bind(key)
+                .execute(&self.db.pool)
+                .await
+                .map_err(internal)?;
+            }
+            None => {
+                sqlx::query("DELETE FROM dbt.run_waits WHERE run_id = $1 AND kind = 'asset'")
+                    .bind(run)
+                    .execute(&self.db.pool)
+                    .await
+                    .map_err(internal)?;
+            }
+        }
         Ok(())
     }
 
@@ -1017,6 +1073,12 @@ impl RunRepo {
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
+            // A run that ended waits for nothing; its slot (`pool_id` while running) is free now.
+            sqlx::query("DELETE FROM dbt.run_waits WHERE run_id = $1")
+                .bind(run)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
         }
         tx.commit().await.map_err(internal)?;
         Ok(n == 1)

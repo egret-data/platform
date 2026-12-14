@@ -373,8 +373,10 @@ async fn bad_input_and_missing_permission_are_refused_and_pages_chain() {
     for _ in 0..3 {
         e.run(&job, "build").await;
     }
+    // `waiting` is a status like the others now (nothing waits here).
     let (s, b) = e.runs(&e.admin, "status=waiting").await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(Env::ids(&b).is_empty(), "{b}");
     let (s, b) = e.runs(&e.admin, "cursor=zzz").await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
     assert_eq!(b["code"], "invalid_cursor");

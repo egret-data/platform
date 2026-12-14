@@ -23,6 +23,9 @@ use super::{
 };
 use crate::run_store::Deferral;
 
+/// How often a run that waits for a pool slot looks again.
+const POOL_POLL: Duration = Duration::from_secs(2);
+
 fn result(status: &str, error: Option<String>, outputs: serde_json::Value) -> Result<StepResult> {
     Ok(StepResult {
         status: status.into(),
@@ -31,7 +34,35 @@ fn result(status: &str, error: Option<String>, outputs: serde_json::Value) -> Re
     })
 }
 
+/// How a wait for a pool slot ended.
+enum PoolWait {
+    Held,
+    Cancelled,
+    TimedOut,
+}
+
 impl JobRunner {
+    /// Take the slot of the run's pool, polling while it is full: the run is `waiting` (a
+    /// `run_waits` row) for as long, and gives up when it is stopped or `budget` is spent.
+    async fn engine_pool_slot(&self, run: Uuid, ws: Uuid, budget: Duration) -> Result<PoolWait> {
+        let pools = crate::pool_store::PoolRepo::new(self.repo.db());
+        let until = Instant::now() + budget;
+        loop {
+            if pools.acquire(run).await? == crate::pool_store::Admission::Granted {
+                return Ok(PoolWait::Held);
+            }
+            if self.stopped(ws, run).await {
+                let _ = pools.forget(run).await;
+                return Ok(PoolWait::Cancelled);
+            }
+            if Instant::now() >= until {
+                let _ = pools.forget(run).await;
+                return Ok(PoolWait::TimedOut);
+            }
+            tokio::time::sleep(POOL_POLL).await;
+        }
+    }
+
     /// Let runs made beforehand (manual, rerun, backfill, asset) start on the engine in the
     /// environments that switched `engine_runtime` on. Once; later calls are ignored.
     pub fn set_pipeline_flows(&self, flows: Arc<dyn PipelineFlowPort>) {
@@ -142,6 +173,34 @@ impl JobRunner {
             .repo
             .step_attempt_start(req.run, idx, req.attempt)
             .await;
+        // The slot of the pipeline's pool, taken once for the run (a later step finds it held).
+        // Until it is free the run shows `waiting` with its place in the queue (#1139).
+        match self.engine_pool_slot(req.run, req.workspace, budget).await {
+            Ok(PoolWait::Held) => {}
+            Ok(PoolWait::Cancelled) => {
+                let _ = self
+                    .repo
+                    .step_attempt_end(req.run, idx, DbtRunStatus::Cancelled, None, None)
+                    .await;
+                return result("cancelled", None, json!({}));
+            }
+            Ok(PoolWait::TimedOut) => {
+                let why =
+                    "pool_wait_timeout: no slot of the pool came free within the run's timeout"
+                        .to_string();
+                let _ = self
+                    .repo
+                    .step_attempt_end(req.run, idx, DbtRunStatus::TimedOut, None, Some(&why))
+                    .await;
+                return result("timed_out", Some(why), json!({}));
+            }
+            Err(e) => {
+                tracing::warn!(run = %req.run, error = %e, "dbt pool: taking a slot failed");
+                return self
+                    .engine_step_failed(req, idx, "egret could not take a slot of the pool".into())
+                    .await;
+            }
+        }
         if step_type.as_deref() == Some("wait_asset") {
             let end = match &params {
                 Some(p) => {

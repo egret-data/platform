@@ -83,6 +83,7 @@ mod release_api;
 mod release_store;
 mod webhook;
 pub use release_store::{AuditNote, ReleaseRepo};
+pub mod pool_store;
 mod replica;
 mod routes;
 mod run_progress;
@@ -120,6 +121,7 @@ pub use engine_sql::{
     TrinoEngineSql,
 };
 pub use engine_sql_starrocks::{AdaptiveEngineSql, StarRocksEngineSql};
+pub use pool_store::PoolRepo;
 pub use wap_adopt::{
     adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
 };

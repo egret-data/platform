@@ -1739,15 +1739,10 @@ export type dbtListPoolsResponse500 = {
   status: 500
 }
 
-export type dbtListPoolsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListPoolsResponseSuccess = (dbtListPoolsResponse200) & {
   headers: Headers;
 };
-export type dbtListPoolsResponseError = (dbtListPoolsResponse401 | dbtListPoolsResponse403 | dbtListPoolsResponse500 | dbtListPoolsResponse501) & {
+export type dbtListPoolsResponseError = (dbtListPoolsResponse401 | dbtListPoolsResponse403 | dbtListPoolsResponse500) & {
   headers: Headers;
 };
 
@@ -1762,7 +1757,7 @@ export const getDbtListPoolsUrl = (workspace: string,) => {
 }
 
 /**
- * Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`. P4.4 contract: 501 until its PR lands.
+ * Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`.
  * @summary List pools
  */
 export const dbtListPools = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtListPoolsResponse> => {
@@ -1884,15 +1879,10 @@ export type dbtCreatePoolResponse500 = {
   status: 500
 }
 
-export type dbtCreatePoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCreatePoolResponseSuccess = (dbtCreatePoolResponse201) & {
   headers: Headers;
 };
-export type dbtCreatePoolResponseError = (dbtCreatePoolResponse401 | dbtCreatePoolResponse403 | dbtCreatePoolResponse409 | dbtCreatePoolResponse422 | dbtCreatePoolResponse500 | dbtCreatePoolResponse501) & {
+export type dbtCreatePoolResponseError = (dbtCreatePoolResponse401 | dbtCreatePoolResponse403 | dbtCreatePoolResponse409 | dbtCreatePoolResponse422 | dbtCreatePoolResponse500) & {
   headers: Headers;
 };
 
@@ -1907,7 +1897,7 @@ export const getDbtCreatePoolUrl = (workspace: string,) => {
 }
 
 /**
- * Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`). P4.4 contract: 501 until its PR lands.
+ * Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`).
  * @summary Create a pool
  */
 export const dbtCreatePool = async (workspace: string,
@@ -1995,15 +1985,10 @@ export type dbtGetPoolResponse500 = {
   status: 500
 }
 
-export type dbtGetPoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetPoolResponseSuccess = (dbtGetPoolResponse200) & {
   headers: Headers;
 };
-export type dbtGetPoolResponseError = (dbtGetPoolResponse401 | dbtGetPoolResponse403 | dbtGetPoolResponse404 | dbtGetPoolResponse500 | dbtGetPoolResponse501) & {
+export type dbtGetPoolResponseError = (dbtGetPoolResponse401 | dbtGetPoolResponse403 | dbtGetPoolResponse404 | dbtGetPoolResponse500) & {
   headers: Headers;
 };
 
@@ -2019,7 +2004,7 @@ export const getDbtGetPoolUrl = (workspace: string,
 }
 
 /**
- * The pool with the runs that hold its slots and the runs queued for it, in queue order. P4.4 contract: 501 until its PR lands.
+ * The pool with the runs that hold its slots and the runs queued for it, in queue order.
  * @summary Get a pool
  */
 export const dbtGetPool = async (workspace: string,
@@ -2148,15 +2133,10 @@ export type dbtDeletePoolResponse500 = {
   status: 500
 }
 
-export type dbtDeletePoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtDeletePoolResponseSuccess = (dbtDeletePoolResponse204) & {
   headers: Headers;
 };
-export type dbtDeletePoolResponseError = (dbtDeletePoolResponse401 | dbtDeletePoolResponse403 | dbtDeletePoolResponse404 | dbtDeletePoolResponse409 | dbtDeletePoolResponse500 | dbtDeletePoolResponse501) & {
+export type dbtDeletePoolResponseError = (dbtDeletePoolResponse401 | dbtDeletePoolResponse403 | dbtDeletePoolResponse404 | dbtDeletePoolResponse409 | dbtDeletePoolResponse500) & {
   headers: Headers;
 };
 
@@ -2172,7 +2152,7 @@ export const getDbtDeletePoolUrl = (workspace: string,
 }
 
 /**
- * Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`). P4.4 contract: 501 until its PR lands.
+ * Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`).
  * @summary Delete a pool
  */
 export const dbtDeletePool = async (workspace: string,
@@ -2265,15 +2245,10 @@ export type dbtUpdatePoolResponse500 = {
   status: 500
 }
 
-export type dbtUpdatePoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtUpdatePoolResponseSuccess = (dbtUpdatePoolResponse200) & {
   headers: Headers;
 };
-export type dbtUpdatePoolResponseError = (dbtUpdatePoolResponse401 | dbtUpdatePoolResponse403 | dbtUpdatePoolResponse404 | dbtUpdatePoolResponse422 | dbtUpdatePoolResponse500 | dbtUpdatePoolResponse501) & {
+export type dbtUpdatePoolResponseError = (dbtUpdatePoolResponse401 | dbtUpdatePoolResponse403 | dbtUpdatePoolResponse404 | dbtUpdatePoolResponse422 | dbtUpdatePoolResponse500) & {
   headers: Headers;
 };
 
@@ -2289,7 +2264,7 @@ export const getDbtUpdatePoolUrl = (workspace: string,
 }
 
 /**
- * Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`. P4.4 contract: 501 until its PR lands.
+ * Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`.
  * @summary Change a pool
  */
 export const dbtUpdatePool = async (workspace: string,
@@ -22840,7 +22815,7 @@ export const getDbtListWorkspaceRunsUrl = (workspace: string,
 }
 
 /**
- * Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` (kind `pool` or `asset`, the pool or asset key, `since`, and for a pool the 1-based `position`) is set on a run whose status is `waiting`. Contract of the pool queue (#1139): until it lands `waiting` stays `null` and `status=waiting` is refused (400). The environment access list is not applied to this read.
+ * Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. A run with a stored reason it is not going on is `waiting` (a full pool, or an upstream asset): its `waiting` object has the kind, the pool or asset key, `since` and, for a pool, the 1-based `position` in its queue. The environment access list is not applied to this read.
  * @summary List runs of every project in the workspace
  */
 export const dbtListWorkspaceRuns = async (workspace: string,
