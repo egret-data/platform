@@ -549,6 +549,23 @@ async fn finished(w: &W, run: Uuid) -> String {
     panic!("run {run} did not finish")
 }
 
+/// `finished` returns as soon as the run row says so, but the engine writes that row first and
+/// only then settles the `notify` steps, sends the mail and records the published assets. Waits
+/// (polling, bounded) until `cond` holds, so a test asserts on the settled state, not a race.
+async fn wait_until<F, Fut>(what: &str, mut cond: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..200 {
+        if cond().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out after 10s waiting for {what}");
+}
+
 async fn asset_runs(
     w: &W,
     env: Uuid,
@@ -709,6 +726,14 @@ async fn a_notify_step_emails_when_the_run_ends() {
     let (w, _rec) = world().await;
     let run = run_now(&w, w.staging, "pingok", "").await;
     assert_eq!(finished(&w, run).await, "success");
+    wait_until("the notify step to send its mail and settle", || async {
+        !mail_for(w.fx.ws.0, "pingok").is_empty()
+            && steps_of(&w, run)
+                .await
+                .iter()
+                .any(|s| s.0 == "n" && s.1 == "success")
+    })
+    .await;
     assert_eq!(
         mail_for(w.fx.ws.0, "pingok"),
         [(
@@ -997,6 +1022,7 @@ async fn a_partition_counts_as_published_only_while_its_run_is_a_success() {
             .await
             .unwrap()
     };
+    wait_until("the run's partition to be recorded as published", published).await;
     assert!(published().await);
     // The run is no longer a success (cancelled, or superseded by a rerun that failed).
     sqlx::query("UPDATE dbt.job_runs SET status = 'cancelled' WHERE id = $1")

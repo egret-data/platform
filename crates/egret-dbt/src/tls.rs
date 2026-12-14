@@ -488,10 +488,15 @@ mod tests {
         let e = get(&c, &host, port).await.unwrap_err();
         assert!(is_tls_failure(&e), "{e:?}");
 
-        // Nothing listens: a network failure, not a TLS one.
+        // The peer hangs up at once: a network failure, not a TLS one. The listener stays alive
+        // so no other test can bind the port in between.
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        tokio::spawn(async move {
+            while let Ok((s, _)) = closed.accept().await {
+                drop(s);
+            }
+        });
         let c = mine.client_for(&route(&host), port).unwrap();
         let e = get(&c, &host, port).await.unwrap_err();
         assert!(e.is_connect() && !is_tls_failure(&e), "{e:?}");

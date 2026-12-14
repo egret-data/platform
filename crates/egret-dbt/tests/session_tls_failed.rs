@@ -167,14 +167,26 @@ async fn a_first_user_call_into_a_pod_signed_by_another_ca_is_a_503_session_tls_
 #[tokio::test]
 async fn a_plain_network_failure_is_not_session_tls_failed() {
     let mine = Arc::new(DbtCa::generate(chrono::Duration::hours(72)).unwrap());
-    // A TLS route to a port nothing listens on.
+    // A TLS route to a port whose peer hangs up at once: a network failure, not a TLS one. The
+    // listener stays alive for the whole test, so no other test can bind the port meanwhile.
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let _hangs_up = tokio::spawn(async move {
+        while let Ok((s, _)) = closed.accept().await {
+            drop(s);
+        }
+    });
     let r = rig_with(tls_launcher(port), false, "ranger").await;
     r.fx.studio.as_ref().unwrap().set_ca(mine);
     r.start(&r.dev).await;
-    assert_eq!(r.settle(&r.dev).await["state"], "ready");
+    // The clone at ready (#1172) is the first call into the pod and fails on its own, so the
+    // session may already be `failed` by the time it settles: either state is fine here, what
+    // matters is that the failure is not blamed on TLS.
+    let sess = r.settle(&r.dev).await;
+    assert!(
+        matches!(sess["state"].as_str(), Some("ready" | "failed")),
+        "{sess}"
+    );
     let path = format!("/projects/{}/session/files", r.project);
     let (s, b) = r.fx.send_json("GET", &path, Some(&r.dev), false, "").await;
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
