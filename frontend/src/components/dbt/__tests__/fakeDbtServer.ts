@@ -129,6 +129,8 @@ export class FakeDbtServer {
   pools = new FakePools();
   /** Makes `rerun from failed` answer 409 `retry_unavailable`. */
   retryUnavailable = false;
+  /** Makes a rerun answer 409 `engine_runtime_required`. */
+  engineRuntimeOff = false;
   /** P4.4: puts pipeline runs (ids of `wsRuns.seed()`) behind `GET .../runs/{run}`. */
   seedPipelineRuns() {
     this.runs.unshift(...pipelineRunDtos());
@@ -994,6 +996,7 @@ export class FakeDbtServer {
       const r = this.runs.find((x) => x.id === rr[1]);
       if (!r) return err(404, "not_found", "run not found");
       const from = b?.from;
+      if (this.engineRuntimeOff) return err(409, "engine_runtime_required", "the Workflows engine is off for this environment");
       if (from === "failed" && this.retryUnavailable) return err(409, "retry_unavailable", "The run cannot continue from the failed model.");
       const created = { ...r, id: `${r.id}-again`, status: "queued", started_at: null, finished_at: null, failed: null, error: null, rerun: null, failing_since: null, models: null, retry_of: r.id, queued_at: now, steps: r.steps.map((st: Record<string, unknown>) => ({ ...st, status: "queued" })) };
       this.runs.unshift(created);

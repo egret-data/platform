@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -50,9 +50,16 @@ import {
   MIN_WAIT_MIN,
   MAX_WAIT_MIN,
 } from "./editorModel";
+import { KindBadge, SchemaFields, TypeOptions } from "./StepKindParts";
+import { defaultParams, kindOfType, type TypeItem } from "./stepKinds";
 
 const DEBOUNCE_MS = 400;
-const FALLBACK_TYPES = Object.keys(STEP_LABEL) as DbtStepType[];
+const FALLBACK_TYPES: TypeItem[] = (["dbt.build", "dbt.run", "dbt.test", "dbt.seed", "dbt.snapshot", "dbt.source_freshness", "wait_asset", "notify"] as DbtStepType[]).map((type) => ({
+  type,
+  label: STEP_LABEL[type],
+  kind: kindOfType(type)!,
+  enabled: true,
+}));
 
 function useDebounced<T>(value: T, ms = DEBOUNCE_MS): T {
   const [v, setV] = useState(value);
@@ -233,8 +240,8 @@ export default function PipelineEditorPage() {
     );
   }
 
-  const typeList: { type: DbtStepType; label: string }[] =
-    types.data?.status === 200 ? types.data.data.items.filter((t) => t.enabled !== false).map((t) => ({ type: t.type, label: t.label })) : FALLBACK_TYPES.map((t) => ({ type: t, label: STEP_LABEL[t] }));
+  // Every type the server lists, switched-off ones too: the picker shows them with their reason.
+  const typeList: TypeItem[] = types.data?.status === 200 ? types.data.data.items : FALLBACK_TYPES;
   /** A change from the form; `at` is the step to stay on (a rename moves the step's name in the URL). */
   const update = (next: DbtPipelineSpec, at = selected) => {
     setSpec(next);
@@ -317,7 +324,10 @@ export default function PipelineEditorPage() {
                             onClick={() => setView({ step: s.id })}
                             className={`w-64 rounded-md border bg-background p-3 text-left text-sm hover:bg-accent ${selected === i ? "ring-2 ring-primary" : ""} ${bad ? "border-destructive" : ""}`}
                           >
-                            <span className="block text-xs text-muted-foreground">{STEP_LABEL[s.type] ?? s.type}</span>
+                            <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                              <span className="truncate">{typeList.find((t) => t.type === s.type)?.label ?? STEP_LABEL[s.type] ?? s.type}</span>
+                              {kindOfType(s.type) ? <KindBadge kind={kindOfType(s.type)!} /> : null}
+                            </span>
                             <span className="block truncate font-mono font-semibold">{s.id}</span>
                             <span className="block truncate text-xs text-muted-foreground">{stepSummary(s)}</span>
                           </button>
@@ -332,16 +342,14 @@ export default function PipelineEditorPage() {
                     <Select
                       value=""
                       disabled={locked || atMax}
-                      onValueChange={(t) => update({ ...spec, steps: [...spec.steps, newStep(t as DbtStepType, spec.steps)] }, spec.steps.length)}
+                      onValueChange={(t) => update({ ...spec, steps: [...spec.steps, newStep(t as DbtStepType, spec.steps, typeList.find((x) => x.type === t)?.params_schema)] }, spec.steps.length)}
                     >
                       <SelectTrigger className="w-48" aria-label="Add step">
                         <Plus className="mr-1 h-4 w-4" />
                         <SelectValue placeholder="Add step" />
                       </SelectTrigger>
                       <SelectContent>
-                        {typeList.map((t) => (
-                          <SelectItem key={t.type} value={t.type}>{t.label}</SelectItem>
-                        ))}
+                        <TypeOptions items={typeList} />
                       </SelectContent>
                     </Select>
                     </span>
@@ -434,7 +442,7 @@ function StepForm({
   spec: DbtPipelineSpec;
   index: number;
   locked: boolean;
-  typeList: { type: DbtStepType; label: string }[];
+  typeList: TypeItem[];
   issues: DbtPipelineIssue[];
   matches: { data?: { count: number; models: { name: string }[]; truncated: boolean }; isError: boolean; isFetching: boolean; error?: unknown };
   onChange: (s: DbtPipelineSpec) => void;
@@ -459,8 +467,11 @@ function StepForm({
     const kept = keptParams(s.type, t, p);
     const lost = Object.keys(p).filter((k) => !(k in kept));
     if (lost.length > 0) setSwitchTo(t);
-    else onChange(setStep(spec, index, { type: t, params: kept }));
+    else onChange(setStep(spec, index, { type: t, params: { ...defaultParams(schemaOf(t)), ...kept } }));
   }
+  const schemaOf = (t: string) => typeList.find((x) => x.type === t)?.params_schema;
+  const typeIssue = issues.find((i) => i.path === "type" || i.path.endsWith(".type"));
+  const generated = /^(sql|http|wait|script)\./.test(s.type);
   const others = spec.steps.filter((_, i) => i !== index);
   const idIssue = issues.find((i) => i.path.endsWith(".id"));
   const afterIssue = issues.find((i) => i.path.endsWith(".after"));
@@ -473,7 +484,7 @@ function StepForm({
     <div className="space-y-4 p-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="truncate font-mono text-sm font-semibold">{s.id}</h2>
-        <span className="text-xs text-muted-foreground">{STEP_LABEL[s.type] ?? s.type}</span>
+        {kindOfType(s.type) ? <KindBadge kind={kindOfType(s.type)!} /> : <span className="text-xs text-muted-foreground">{STEP_LABEL[s.type] ?? s.type}</span>}
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="f-id">Name</Label>
@@ -484,11 +495,12 @@ function StepForm({
       <div className="space-y-1.5">
         <Label htmlFor="f-type">Command</Label>
         <Select value={s.type} disabled={locked} onValueChange={(t) => pickType(t as DbtStepType)}>
-          <SelectTrigger id="f-type"><SelectValue /></SelectTrigger>
+          <SelectTrigger id="f-type" aria-invalid={!!typeIssue} aria-describedby={typeIssue ? "f-type-msg" : undefined}><SelectValue /></SelectTrigger>
           <SelectContent>
-            {typeList.map((t) => (<SelectItem key={t.type} value={t.type}>{t.label}</SelectItem>))}
+            <TypeOptions items={typeList} />
           </SelectContent>
         </Select>
+        {typeIssue ? <p id="f-type-msg" className="text-xs text-destructive" data-testid="type-error">{issueText(typeIssue)}</p> : null}
         {switchTo ? (
           <div className="space-y-2 rounded-md border border-destructive/50 p-2 text-xs" role="alert" data-testid="switch-type">
             <p>Changing to {STEP_LABEL[switchTo] ?? switchTo} clears what you filled in here ({Object.keys(p).filter((k) => !(k in keptParams(s.type, switchTo, p))).join(", ")}).</p>
@@ -521,6 +533,7 @@ function StepForm({
           <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
         </>
       ) : null}
+      {generated ? <SchemaFields key={s.type} schema={schemaOf(s.type)} params={p} locked={locked} issues={issues} onParam={(k, v) => onChange(setParam(spec, index, k, v))} /> : null}
       {s.type === "notify" ? (
         <>
           {text("channel", "Channel", undefined, "e.g. #data-alerts")}

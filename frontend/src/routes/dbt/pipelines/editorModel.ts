@@ -1,5 +1,6 @@
 import { ApiError } from "@/api/client";
 import type { DbtPipelineIssue, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
+import { defaultParams, engineIssueText, engineSummary } from "./stepKinds";
 
 /** Pure helpers of the pipeline editor: no React, no network. */
 
@@ -12,6 +13,12 @@ export const STEP_LABEL: Record<string, string> = {
   "dbt.source_freshness": "Source freshness",
   wait_asset: "Wait for asset",
   notify: "Notify",
+  "sql.query": "SQL query",
+  "http.request": "HTTP request",
+  "wait.time": "Wait for a time",
+  "wait.sql": "Wait for SQL",
+  "wait.http": "Wait for HTTP",
+  "script.container": "Container script",
 };
 
 export const isDbtStep = (t: string) => t.startsWith("dbt.");
@@ -26,6 +33,7 @@ export function stepSummary(step: DbtPipelineStepDto): string {
     return `${str(p.asset) || "no asset yet"}${h}`;
   }
   if (step.type === "notify") return str(p.channel) ? `Channel ${str(p.channel)}` : "No channel yet";
+  if (/^(sql|http|wait|script)\./.test(step.type)) return engineSummary(step.type, p);
   const sel = str(p.select);
   const ex = str(p.exclude);
   return `${sel ? `select ${sel}` : "all models"}${ex ? `, exclude ${ex}` : ""}`;
@@ -33,16 +41,17 @@ export function stepSummary(step: DbtPipelineStepDto): string {
 
 /** A free step id like `build_2`, so a new step never collides with a name in use. */
 export function uniqueStepId(type: DbtStepType | string, steps: DbtPipelineStepDto[]): string {
-  const base = type.startsWith("dbt.") ? type.slice(4).replace("source_freshness", "freshness") : type.replace("_asset", "");
+  const base = type.startsWith("dbt.") ? type.slice(4).replace("source_freshness", "freshness") : type.replace("_asset", "").replace(".", "_");
   const used = new Set(steps.map((s) => s.id));
   if (!used.has(base)) return base;
   for (let n = 2; ; n++) if (!used.has(`${base}_${n}`)) return `${base}_${n}`;
 }
 
 /** A new step that runs after the last one, with the params its type needs to be valid. */
-export function newStep(type: DbtStepType, steps: DbtPipelineStepDto[]): DbtPipelineStepDto {
+export function newStep(type: DbtStepType, steps: DbtPipelineStepDto[], schema?: unknown): DbtPipelineStepDto {
   const last = steps[steps.length - 1];
-  const params = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "" } : {};
+  // A type of R1.5 starts with the defaults of its `params_schema` (the time limit), so it is valid on that field.
+  const params: Record<string, unknown> = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "" } : defaultParams(schema);
   return { id: uniqueStepId(type, steps), type, params, ...(last ? { after: [last.id] } : {}) };
 }
 
@@ -106,6 +115,8 @@ function readable(message: string | null | undefined): message is string {
  */
 export function issueText(issue: DbtPipelineIssue): string {
   if (issue.code === "yaml_syntax") return YAML_TEXT;
+  const own = engineIssueText(issue);
+  if (own) return own;
   return readable(issue.message) ? issue.message : ISSUE_FALLBACK;
 }
 

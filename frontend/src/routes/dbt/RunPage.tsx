@@ -21,6 +21,8 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { runsListKey, RUNS_POLL_MS } from "@/routes/dbt/deploy/RunsTab";
+import { KindBadge } from "@/routes/dbt/pipelines/StepKindParts";
+import { kindOfType } from "@/routes/dbt/pipelines/stepKinds";
 import { FailedBanner, InputsList, ModelsTable, WaitingNote } from "@/routes/dbt/runs/PipelineRunParts";
 import { isPipelineRun, stepTitle } from "@/routes/dbt/runs/runDetailModel";
 import { dayLabel, triggeredByText } from "@/routes/dbt/runs/runsModel";
@@ -206,6 +208,8 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
                 {isOpen ? <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" /> : <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0" />}
                 <span className="text-muted-foreground">{s.index + 1}.</span>
                 <code className="min-w-0 flex-1 break-all font-mono text-xs">{stepTitle(s)}</code>
+                {s.kind ?? kindOfType(s.step_type) ? <KindBadge kind={(s.kind ?? kindOfType(s.step_type))!} /> : null}
+                {(s.attempts ?? 1) > 1 ? <span className="shrink-0 text-xs text-muted-foreground" data-testid="step-attempts">Attempt {s.attempts}</span> : null}
                 <StatusBadge tone={RUN_STATUS_TONE[s.status]}>{RUN_STATUS_LABEL[s.status]}</StatusBadge>
               </button>
               {isOpen ? (

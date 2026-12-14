@@ -47,3 +47,15 @@ export function pipelineRunDtos(): Record<string, unknown>[] {
     }),
   ];
 }
+
+/** A failed run with steps of the R1.5 kinds: the second step needed three attempts. */
+export function engineRunDto(): Record<string, unknown> {
+  return base("r-engine", "error", {
+    pipeline: "daily_sales", finished_at: ago(30), rerun: { can: true, reason: null }, error: "http.request: 503",
+    steps: [
+      { index: 0, command: "sql.query", status: "success", step_id: "count_rows", step_type: "sql.query", label: "Count rows", kind: "sql", attempts: 1 },
+      { index: 1, command: "http.request", status: "error", step_id: "ping_api", step_type: "http.request", label: "Ping the API", kind: "http", attempts: 3 },
+      { index: 2, command: "wait.time", status: "queued", step_id: "pause", step_type: "wait.time", label: "Pause", kind: "wait", attempts: 0 },
+    ],
+  });
+}

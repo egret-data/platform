@@ -176,6 +176,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
 
 /** One sentence for a rerun the run kind does not allow, shared by the run pages and the pipeline pages. */
 export const KIND_NOT_SUPPORTED_TEXT = "This kind of run cannot be rerun from here.";
+/** 409 `engine_runtime_required`: Run now or a rerun of a pipeline with steps that only the Workflows engine runs, in an environment where it is off. */
+export const ENGINE_RUNTIME_REQUIRED_TEXT = "This pipeline has steps that run only on the Workflows engine, and this environment does not use it yet. Switch the Workflows engine on in the environment's settings, then run again.";
 export const DBT_NOT_CONFIGURED_MESSAGE = "dbt Studio is not switched on for this server. An administrator needs to configure the part that runs dbt sessions.";
 export const SESSION_TLS_FAILED_MESSAGE = "Could not make a secure connection to the dbt session. Reopen the session; if it still fails, ask an administrator to check the secure connection between Egret and the dbt session.";
 
@@ -217,6 +219,7 @@ function forbiddenText(error: unknown): string {
 /** What to tell the user, in words that say what to do (FE-COPY-2). */
 export function dbtErrorMessage(error: unknown, fallback: string): string {
   if (isNetworkError(error)) return NETWORK_ERROR_TEXT;
+  if (error instanceof ApiError && error.code === "engine_runtime_required") return ENGINE_RUNTIME_REQUIRED_TEXT;
   switch (dbtErrorKind(error)) {
     case "session_not_ready":
       return "The session is still starting. It will be ready in a moment; then try again.";
