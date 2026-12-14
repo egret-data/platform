@@ -495,7 +495,7 @@ impl CedarPdp {
         action: &str,
         resource: &Resource,
     ) -> Result<Decision> {
-        let policies = entities::link_grants(templates.clone(), subject, grants, role_names);
+        let policies = entities::link_grants(templates.clone(), subject, grants, role_names)?;
         // The object's classification tag keys, so a classification `forbid` can
         // gate on `resource.tags.contains("<key>")`. ONE extra query, and only for
         // an Object resource; platform/workspace decisions carry no tags.
@@ -754,5 +754,121 @@ mod eo3_diff_tests {
         assert!(is_legacy(&out), "compiled+Err must fail safe to legacy");
         let out = CedarPdp::select_served(PolicySource::Shadow, legacy(), err());
         assert!(is_legacy(&out), "shadow+Err must serve legacy");
+    }
+}
+
+#[cfg(test)]
+mod fail_closed_tests {
+    use super::*;
+    use crate::pdp::templates::template_for_role;
+    use cedar_policy::Template;
+    use egret_core::ids::{UserId, WorkspaceId};
+
+    fn pdp() -> CedarPdp {
+        let db =
+            Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test").expect("lazy db");
+        CedarPdp {
+            grants: AccessGrantStore::new(db.clone()),
+            db,
+            inner: Arc::new(ArcSwap::from_pointee(PdpInner {
+                templates: PolicySet::new(),
+                role_names: HashMap::new(),
+                grant_source: GrantSource::Legacy,
+            })),
+        }
+    }
+
+    fn templates_for(role_id: uuid::Uuid) -> (PolicySet, HashMap<uuid::Uuid, String>) {
+        let mut ps = PolicySet::new();
+        let tmpl = Template::parse(
+            Some(format!("role:{role_id}").parse().unwrap()),
+            template_for_role("ws_editor", "workspace", &["dashboard:read".into()]),
+        )
+        .unwrap();
+        ps.add_template(tmpl).unwrap();
+        (ps, HashMap::from([(role_id, "ws_editor".to_string())]))
+    }
+
+    fn subject() -> Subject {
+        Subject {
+            impersonator: None,
+            user_id: UserId::new(),
+            group_ids: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_allow_grant_scope_is_err_not_allow() {
+        let pdp = pdp();
+        let subject = subject();
+        let role_id = uuid::Uuid::new_v4();
+        let (templates, names) = templates_for(role_id);
+        let ws = WorkspaceId::new();
+        let grants = vec![Grant {
+            role_id,
+            scope_type: "workspace".into(),
+            scope_id: None,
+            object_type: None,
+            effect: "allow".into(),
+        }];
+
+        let result = pdp
+            .decide_with(
+                &templates,
+                &names,
+                &grants,
+                &subject,
+                "dashboard:read",
+                &Resource::Workspace(ws),
+            )
+            .await;
+        let err = result.expect_err("an invalid allow grant must fail closed");
+        assert!(
+            err.to_string()
+                .contains("workspace grant scope is missing an id"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_deny_grant_scope_is_err_not_skipped() {
+        let pdp = pdp();
+        let subject = subject();
+        let role_id = uuid::Uuid::new_v4();
+        let (templates, names) = templates_for(role_id);
+        let ws = WorkspaceId::new();
+        let grants = vec![
+            Grant {
+                role_id,
+                scope_type: "workspace".into(),
+                scope_id: Some(ws.0),
+                object_type: None,
+                effect: "allow".into(),
+            },
+            Grant {
+                role_id,
+                scope_type: "workspace".into(),
+                scope_id: None,
+                object_type: None,
+                effect: "deny".into(),
+            },
+        ];
+
+        let result = pdp
+            .decide_with(
+                &templates,
+                &names,
+                &grants,
+                &subject,
+                "dashboard:read",
+                &Resource::Workspace(ws),
+            )
+            .await;
+        let err = result.expect_err("an invalid deny grant must not be skipped or fail open");
+        assert!(
+            err.to_string()
+                .contains("workspace grant scope is missing an id"),
+            "unexpected error: {err}"
+        );
     }
 }
