@@ -287,7 +287,7 @@ describe("DatabasesPage", () => {
     });
   });
 
-  it("does not submit a secret id that disappeared from the loaded list", async () => {
+  it("blocks saving when the chosen secret disappears from the loaded list (create)", async () => {
     secretsMock.mockReturnValue({
       data: [
         { id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" },
@@ -319,11 +319,61 @@ describe("DatabasesPage", () => {
     });
     expect(screen.getByLabelText("Secret")).toHaveTextContent("Select a secret");
 
-    fireEvent.click(screen.getByRole("button", { name: /add connection/i, hidden: false }));
+    const save = screen.getByRole("button", { name: /add connection/i, hidden: false });
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    const form = screen.getByLabelText("Secret").closest("form");
+    if (!form) throw new Error("form not found");
+    fireEvent.submit(form);
+    expect(createMutateAsync).not.toHaveBeenCalled();
+
+    selectSecretOption("sec-1");
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
     await waitFor(() => expect(createMutateAsync).toHaveBeenCalled());
-    const submitted = createMutateAsync.mock.calls[0][0];
-    expect(submitted.secret_id).toBeUndefined();
-    expect(submitted.new_secret).toBeUndefined();
+    expect(createMutateAsync.mock.calls[0][0].secret_id).toBe("sec-1");
+  });
+
+  it("blocks saving when the chosen secret disappears from the loaded list (edit)", async () => {
+    secretsMock.mockReturnValue({
+      data: [
+        { id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" },
+        { id: "sec-2", name: "deleted-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    renderAt();
+    fireEvent.click(screen.getAllByRole("button", { name: /^edit/i })[0]);
+    await waitFor(() => screen.getByText("Edit connection"));
+    selectSecretOption("sec-2");
+    secretsMock.mockReturnValue({
+      data: [{ id: "sec-1", name: "existing-secret", used_by: 0, created_at: "2025-01-01T00:00:00Z" }],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    fireEvent.change(screen.getByDisplayValue("trino.corp.local"), { target: { value: "new-host" } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/no longer exists/i)).toBeInTheDocument();
+    });
+    const save = screen.getByRole("button", { name: /save changes/i });
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    const form = screen.getByLabelText("Secret").closest("form");
+    if (!form) throw new Error("form not found");
+    fireEvent.submit(form);
+    expect(updateMutateAsync).not.toHaveBeenCalled();
+
+    selectSecretOption("sec-1");
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalled());
+    const call = updateMutateAsync.mock.calls[0][0];
+    expect(call.id).toBe("db-1");
+    expect(call.input.secret_id).toBe("sec-1");
   });
 
   it("tests a new connection right after it is saved (KI-011)", async () => {

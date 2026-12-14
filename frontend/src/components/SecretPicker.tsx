@@ -27,6 +27,8 @@ interface SecretPickerProps {
   /** True when the connection being edited already has a secret on the server. */
   hasExisting?: boolean;
   onChange: (v: SecretSelection) => void;
+  /** Reports whether the picker is showing a stale-secret error that must block saving. */
+  onInvalidChange?: (invalid: boolean) => void;
 }
 
 // Sentinel select values — must not collide with a real secret id.
@@ -43,7 +45,13 @@ const NEW = "__new__";
  *   - pick existing → `{ secret_id }`
  *   - new secret    → `{ new_secret: { name, value } }`
  */
-export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerProps) {
+export function SecretPicker({
+  ws,
+  value,
+  hasExisting,
+  onChange,
+  onInvalidChange,
+}: SecretPickerProps) {
   const { data: secretsData, isLoading, isError, error, refetch } = useSecrets(ws);
   const items = pickableSecrets(secretsData ?? []);
   const selectedSecret = value.secret_id
@@ -54,7 +62,8 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
   const missingSecretId =
     value.secret_id && !items.some((s) => s.id === value.secret_id) ? value.secret_id : null;
   const fallbackSecretId = (isLoading || isError) ? missingSecretId : null;
-  const staleSecretId = !isLoading && !isError ? missingSecretId : null;
+  const staleSecretId =
+    secretsData !== undefined && !isLoading && !isError ? missingSecretId : null;
 
   const [removedSecretId, setRemovedSecretId] = useState<string | null>(null);
   const clearedStaleRef = useRef<string | null>(null);
@@ -88,6 +97,10 @@ export function SecretPicker({ ws, value, hasExisting, onChange }: SecretPickerP
   const [newValue, setNewValue] = useState(value.new_secret?.value ?? "");
 
   const showStaleError = Boolean(staleSecretId || removedSecretId);
+
+  useEffect(() => {
+    onInvalidChange?.(showStaleError);
+  }, [showStaleError, onInvalidChange]);
 
   // Derive the current Select value from the controlled selection.
   let selectValue: string;
