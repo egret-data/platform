@@ -484,6 +484,18 @@ function ExploreRoutes() {
               }
             />
           </Route>
+          {/* The base before R1.5 moved the legacy workflow pages to Pipelines → Legacy workflows.
+              Old saved links keep their rest of the path, query and hash. */}
+          <Route
+            path="settings/advanced/workflow-engine/*"
+            element={
+              <RequireFeature feature="workflows">
+                <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
+                  <LegacyWorkflowsRedirect />
+                </LazyRouteArea>
+              </RequireFeature>
+            }
+          />
           <Route path="*" element={<Navigate to={redirectTo} replace />} />
         </Routes>
     </WorkspaceAreaShell>
