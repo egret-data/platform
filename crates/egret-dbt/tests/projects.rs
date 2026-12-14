@@ -364,6 +364,76 @@ async fn test_connection_reports_both_probes_and_never_leaks_the_credential() {
 }
 
 #[tokio::test]
+async fn project_reports_engine_kind_and_test_connection_capabilities() {
+    let (fx, admin, _) = setup().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port() as i32;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), port).await;
+
+    let (s, p) = create(&fx, &admin, &body(eng, "Caps")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["engine_kind"], "trino");
+    let id = p["id"].as_str().unwrap().to_string();
+
+    let url = format!("/projects/{id}");
+    let test_url = format!("/projects/{id}/test-connection");
+    let (s, r) = fx.send("POST", &test_url, Some(&admin), true).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["engine_kind"], "trino");
+    assert_eq!(r["adapter_ready"], true);
+    assert_eq!(r["personal_schema_supported"], true);
+    assert_eq!(
+        r["capabilities"],
+        json!({
+            "personal_schema": true,
+            "write_audit_publish": true,
+            "data_diff": true,
+            "preview": true
+        })
+    );
+
+    // An existing project can point at a StarRocks connection before binding is switched on.
+    sqlx::query("UPDATE query.databases SET engine = 'starrocks' WHERE id = $1")
+        .bind(eng)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    let (s, got) = fx.send("GET", &url, Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    assert_eq!(got["engine_kind"], "starrocks");
+    let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list[0]["engine_kind"], "starrocks");
+    let (s, up) = fx
+        .send_json(
+            "PATCH",
+            &url,
+            Some(&admin),
+            true,
+            &json!({"name": "Caps SR"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{up}");
+    assert_eq!(up["engine_kind"], "starrocks");
+
+    let (s, r) = fx.send("POST", &test_url, Some(&admin), true).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["engine_kind"], "starrocks");
+    assert_eq!(r["adapter_ready"], false);
+    assert_eq!(r["personal_schema_supported"], false);
+    assert_eq!(
+        r["capabilities"],
+        json!({
+            "personal_schema": false,
+            "write_audit_publish": false,
+            "data_diff": true,
+            "preview": true
+        })
+    );
+}
+
+#[tokio::test]
 async fn read_only_roles_cannot_write_and_viewers_see_nothing() {
     let (fx, admin, eng) = setup().await;
     let (_, p) = create(&fx, &admin, &body(eng, "RO")).await;

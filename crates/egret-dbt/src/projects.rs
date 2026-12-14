@@ -154,6 +154,30 @@ async fn check_secret(st: &DbtState, ws: Uuid, id: Uuid) -> Result<(), Error> {
     }
 }
 
+/// Whether the dbt adapter for `kind` can be bound to a project yet. Mirrors `check_engine`:
+/// Trino is ready; StarRocks stays false until its project/session path is enabled there.
+fn adapter_ready(kind: DbtEngineKind) -> bool {
+    matches!(kind, DbtEngineKind::Trino)
+}
+
+/// What the dbt adapter supports for `kind` and this connection profile. Each flag names the
+/// code path that decides it; see the capability table in the PR description.
+fn adapter_capabilities(
+    kind: DbtEngineKind,
+    personal_schema_supported: bool,
+) -> DbtAdapterCapabilities {
+    let (write_audit_publish, data_diff, preview) = match kind {
+        DbtEngineKind::Trino => (true, true, true),
+        DbtEngineKind::StarRocks => (false, true, true),
+    };
+    DbtAdapterCapabilities {
+        personal_schema: personal_schema_supported,
+        write_audit_publish,
+        data_diff,
+        preview,
+    }
+}
+
 /// The engine must exist here, be Trino, and be able to enforce a personal schema.
 ///
 /// This is the one gate that keeps StarRocks off: the adapter, the job pod profile and the CI,
@@ -523,18 +547,27 @@ pub async fn test_connection(
     let personal_schema_supported = info
         .as_ref()
         .is_some_and(EngineInfo::personal_schema_supported);
+    let engine_kind = p.engine_kind;
+    let capabilities = adapter_capabilities(engine_kind, personal_schema_supported);
 
     audit(
         st,
         ctx,
         "dbt_project:test_connection",
         id,
-        serde_json::json!({ "git_ok": git.ok, "engine_ok": engine.ok }),
+        serde_json::json!({
+            "git_ok": git.ok,
+            "engine_ok": engine.ok,
+            "engine_kind": engine_kind,
+        }),
     );
     Ok(DbtTestConnectionResponse {
         git,
         remote_default_branch,
         engine,
+        engine_kind,
+        adapter_ready: adapter_ready(engine_kind),
+        capabilities,
         personal_schema_supported,
     })
 }

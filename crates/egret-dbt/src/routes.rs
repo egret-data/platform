@@ -1645,6 +1645,8 @@ async fn format(
     ),
     components(schemas(
         DbtProjectDto,
+        DbtEngineKind,
+        DbtAdapterCapabilities,
         DbtGitSecretDto,
         DbtCreateGitSecretRequest,
         DbtCreateProjectRequest,

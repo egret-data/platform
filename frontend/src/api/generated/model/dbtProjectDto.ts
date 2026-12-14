@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtEngineKind } from './dbtEngineKind';
 
 /**
  * A dbt project bound to a git repository.
@@ -23,8 +24,10 @@ export interface DbtProjectDto {
      * @nullable
      */
   git_secret_id?: string | null;
-  /** Registered engine connection (Trino) the project runs against. */
+  /** Registered engine connection the project runs against. */
   engine_database_id: string;
+  /** Engine family of `engine_database_id` (`trino` or `starrocks`). */
+  engine_kind: DbtEngineKind;
   /** Catalog that holds each user's personal schema `dbt_<username>`. */
   dev_catalog: string;
   /** dbt-core minor the session image runs, e.g. `1.10`. */

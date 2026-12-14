@@ -5,6 +5,8 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtAdapterCapabilities } from './dbtAdapterCapabilities';
+import type { DbtEngineKind } from './dbtEngineKind';
 import type { DbtProbeResult } from './dbtProbeResult';
 
 export interface DbtTestConnectionResponse {
@@ -17,10 +19,19 @@ export interface DbtTestConnectionResponse {
   remote_default_branch?: string | null;
   /** Engine reachable with the caller's own engine identity. */
   engine: DbtProbeResult;
+  /** Engine family of the project's connection. */
+  engine_kind: DbtEngineKind;
+  /**
+     * The dbt adapter for this engine can be bound to projects yet. True for Trino; false for
+     * StarRocks until StarRocks project binding is switched on in `check_engine`.
+     */
+  adapter_ready: boolean;
+  /** What the dbt adapter supports for this project's engine and connection profile. */
+  capabilities: DbtAdapterCapabilities;
   /**
      * The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,
-     * embedded-catalog and iceberg-rest profiles, where a session start answers 422
-     * `personal_schema_unsupported`.
+     * embedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start
+     * answers 422 `personal_schema_unsupported`.
      */
   personal_schema_supported: boolean;
 }

@@ -82517,6 +82517,34 @@
           "group"
         ]
       },
+      "DbtAdapterCapabilities": {
+        "type": "object",
+        "description": "What the dbt adapter supports for the project's engine (and connection profile).",
+        "required": [
+          "personal_schema",
+          "write_audit_publish",
+          "data_diff",
+          "preview"
+        ],
+        "properties": {
+          "personal_schema": {
+            "type": "boolean",
+            "description": "The engine profile can enforce a personal schema (`write, create, manage`): a session can\nstart. True for a Trino connection with a Ranger profile; false for StarRocks and for\nnon-Ranger profiles, where a session start answers 422 `personal_schema_unsupported`."
+          },
+          "write_audit_publish": {
+            "type": "boolean",
+            "description": "Write-audit-publish deployment and adoption are available (adoption moves tables into\nthe release schema with `ALTER TABLE … RENAME`). True on Trino; false on StarRocks,\nwhere they are refused with 422 `wap_unsupported_engine`."
+          },
+          "data_diff": {
+            "type": "boolean",
+            "description": "CI data diff builds and runs its SQL in the engine's dialect. True on Trino and StarRocks."
+          },
+          "preview": {
+            "type": "boolean",
+            "description": "Model preview builds and runs its SQL in the engine's dialect. True on Trino and\nStarRocks."
+          }
+        }
+      },
       "DbtAlertCondition": {
         "type": "object",
         "description": "The condition of a `dbt_alert` (P4.5). Required when `type` is `dbt_alert`, refused\notherwise.",
@@ -86906,6 +86934,14 @@
             "type": "string"
           }
         }
+      },
+      "DbtEngineKind": {
+        "type": "string",
+        "description": "Engine family a dbt project runs on (`query.databases.engine`).",
+        "enum": [
+          "trino",
+          "starrocks"
+        ]
       },
       "DbtEnvAccess": {
         "type": "object",
@@ -91846,6 +91882,7 @@
           "default_branch",
           "subdirectory",
           "engine_database_id",
+          "engine_kind",
           "dev_catalog",
           "dbt_version",
           "created_at",
@@ -91882,7 +91919,11 @@
           "engine_database_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Registered engine connection (Trino) the project runs against."
+            "description": "Registered engine connection the project runs against."
+          },
+          "engine_kind": {
+            "$ref": "#/components/schemas/DbtEngineKind",
+            "description": "Engine family of `engine_database_id` (`trino` or `starrocks`)."
           },
           "dev_catalog": {
             "type": "string",
@@ -94052,6 +94093,9 @@
         "required": [
           "git",
           "engine",
+          "engine_kind",
+          "adapter_ready",
+          "capabilities",
           "personal_schema_supported"
         ],
         "properties": {
@@ -94070,9 +94114,21 @@
             "$ref": "#/components/schemas/DbtProbeResult",
             "description": "Engine reachable with the caller's own engine identity."
           },
+          "engine_kind": {
+            "$ref": "#/components/schemas/DbtEngineKind",
+            "description": "Engine family of the project's connection."
+          },
+          "adapter_ready": {
+            "type": "boolean",
+            "description": "The dbt adapter for this engine can be bound to projects yet. True for Trino; false for\nStarRocks until StarRocks project binding is switched on in `check_engine`."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/DbtAdapterCapabilities",
+            "description": "What the dbt adapter supports for this project's engine and connection profile."
+          },
           "personal_schema_supported": {
             "type": "boolean",
-            "description": "The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,\nembedded-catalog and iceberg-rest profiles, where a session start answers 422\n`personal_schema_unsupported`."
+            "description": "The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,\nembedded-catalog and iceberg-rest profiles, and on StarRocks, where a session start\nanswers 422 `personal_schema_unsupported`."
           }
         }
       },
