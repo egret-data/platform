@@ -145,6 +145,17 @@ describe("Type picker", () => {
     expect(screen.getByLabelText(/Minimum size/)).toBeTruthy();
   });
 
+  it("keeps minimum size editable and clearable when the key ends with /", async () => {
+    const YAML = "name: daily_sales\nsteps:\n  - id: ready\n    type: wait.object\n    params:\n      location: raw-landing\n      key: landing/ready/\n      min_size_bytes: 1024\n      interval_s: 60\n      timeout_s: 3600\n";
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = ["raw-landing"]; s.pipelines.setYaml(YAML); });
+    const size = (await screen.findByLabelText(/Minimum size/, undefined, LONG)) as HTMLInputElement;
+    expect(size.value).toBe("1024");
+    expect(size.disabled).toBe(false);
+    fireEvent.change(size, { target: { value: "" } });
+    await waitFor(() => expect(lastSpec().steps[0].params).not.toHaveProperty("min_size_bytes"), LONG);
+    expect(screen.queryByLabelText(/Minimum size/)).toBeNull();
+  });
+
   it("falls back to free text when the storage list is refused", async () => {
     setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = null; });
     await openPicker();

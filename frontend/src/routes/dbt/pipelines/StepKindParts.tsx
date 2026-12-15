@@ -83,7 +83,7 @@ export function SchemaFields({ schema, params, locked, issues, onParam }: Fields
             key={f.key}
             f={f}
             value={params[f.key]}
-            locked={locked || sizeOnPrefix}
+            locked={locked}
             issue={issue}
             hintOverride={sizeOnPrefix ? "A key ending in / is a prefix and has no size. Remove min_size_bytes." : undefined}
             onParam={onParam}
