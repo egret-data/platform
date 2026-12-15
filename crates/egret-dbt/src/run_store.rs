@@ -85,6 +85,11 @@ pub(crate) fn parse_status(s: &str) -> DbtRunStatus {
     }
 }
 
+/// A step's stored status. An unknown value reads as `queued`, like a run's.
+pub(crate) fn parse_step_status(s: &str) -> egret_dbt_api::DbtRunStepStatus {
+    egret_dbt_api::DbtRunStepStatus::from_name(s).unwrap_or(egret_dbt_api::DbtRunStepStatus::Queued)
+}
+
 pub fn is_final(s: DbtRunStatus) -> bool {
     !matches!(
         s,
@@ -497,7 +502,7 @@ impl RunRepo {
                     |(index, command, status, step_id, step_type, label, attempts)| DbtRunStepDto {
                         index,
                         command,
-                        status: parse_status(&status),
+                        status: parse_step_status(&status),
                         invocation_id: None,
                         step_id,
                         kind: step_type

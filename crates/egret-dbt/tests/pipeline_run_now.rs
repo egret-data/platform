@@ -1190,3 +1190,66 @@ async fn create_backfill_without_a_job_executor_is_503_dbt_not_configured() {
     );
     assert!(r.get("501").is_none(), "create_backfill still declares 501");
 }
+
+/// G3: a step can end `skipped` (stored and read back as such) while the run stays `success`;
+/// the run's own status and the runs filter never take `skipped`.
+#[tokio::test]
+async fn a_step_can_be_stored_and_read_as_skipped_and_a_run_cannot() {
+    let w = world().await;
+    let (s, b) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let id = b["id"].as_str().unwrap();
+    until(&w, id, "success").await;
+    let run: Uuid = id.parse().unwrap();
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET status = 'skipped', error = 'wait_timed_out' \
+         WHERE run_id = $1 AND idx = 1",
+    )
+    .bind(run)
+    .execute(&w.fx.db.pool)
+    .await
+    .expect("job_run_steps.status accepts skipped");
+    let (s, d) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/runs/{id}", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["status"], "success", "{d}");
+    let st: Vec<&str> = d["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(st, ["success", "skipped"], "{d}");
+    // a run is never `skipped`: the column list of job_runs is unchanged
+    let bad = sqlx::query("UPDATE dbt.job_runs SET status = 'skipped' WHERE id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await;
+    assert!(bad.is_err(), "job_runs.status must refuse skipped");
+    // and the steps column still refuses anything else
+    let bad = sqlx::query("UPDATE dbt.job_run_steps SET status = 'bogus' WHERE run_id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await;
+    assert!(
+        bad.is_err(),
+        "job_run_steps.status must refuse other values"
+    );
+    let (s, e) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/runs?status=skipped", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+}

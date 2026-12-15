@@ -677,6 +677,7 @@ export * from './dbtRunSourceStatus';
 export * from './dbtRunStatus';
 export * from './dbtRunStepDto';
 export * from './dbtRunStepLogsParams';
+export * from './dbtRunStepStatus';
 export * from './dbtRunTrigger';
 export * from './dbtRunWaiting';
 export * from './dbtSaveFileParams';

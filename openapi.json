@@ -94153,7 +94153,7 @@
             "description": "The command as written in the job, e.g. `build --select tag:daily`."
           },
           "status": {
-            "$ref": "#/components/schemas/DbtRunStatus"
+            "$ref": "#/components/schemas/DbtRunStepStatus"
           },
           "invocation_id": {
             "type": [
@@ -94201,6 +94201,19 @@
             "description": "R1.5: how many times the engine ran the step (1 without a retry)."
           }
         }
+      },
+      "DbtRunStepStatus": {
+        "type": "string",
+        "description": "The status of one step of a run. A step can end `skipped` (a `wait.*` step with `soft_fail`\nthat timed out, and the steps that depend on it); the run itself stays `success`. Not the run\nenum: a run is never `skipped`, and a step is never `waiting` (that is a run-only read value).",
+        "enum": [
+          "queued",
+          "running",
+          "success",
+          "error",
+          "cancelled",
+          "timed_out",
+          "skipped"
+        ]
       },
       "DbtRunTrigger": {
         "type": "object",

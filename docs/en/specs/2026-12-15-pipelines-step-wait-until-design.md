@@ -203,7 +203,12 @@ No new route, no migration, no new table. `DbtStepType` gains one variant; the d
 1. `DbtStepType` (`crates/egret-dbt-api/src/pipeline.rs` ~:297-320): add `WaitObject`, serialised as `wait.object` (`as_str` ~:357-363, the `ALL` list ~:379-385, `kind()` → `DbtStepKind::Wait`, `timeout_bounds()` like `WaitSql`, `is_engine_kind()` true). **Check the existing serde rename pattern for `WaitSql` and copy it.**
 2. `DbtPipelineStepDto` doc comment (~:441-444): add ``wait.object` `{location, key, min_size_bytes?, interval_s, timeout_s, soft_fail?}`` and `soft_fail?` to the `wait.sql`, `wait.http` and `wait_asset` entries.
 3. `issue_codes`: `LOCATION_UNKNOWN`, `LOCATION_NOT_PERMITTED`, `KEY_INVALID` (consts, not in openapi).
-4. Run step statuses: `skipped` already exists for steps; the openapi enum for a step's status is **not** changed. Confirm in Task 1 by reading the generated type; if `skipped` is missing from a step-status enum, that is a contract change and goes to Lead before Task 3.
+4. **Step status `skipped` (found in Task 1, decided by Lead 2026-12-15).** The earlier claim that `skipped` exists for steps was wrong: a step's `status` used the run enum `DbtRunStatus` (`queued, waiting, running, success, error, cancelled, timed_out`), and the CHECK on `dbt.job_run_steps.status` (migration 0259) refuses `skipped`. Also `run_store::parse_status` read any unknown string as `queued`, so a stored `skipped` would have shown as queued.
+   - `skipped` is a **step** status only. A run stays `success` when a `soft_fail` wait times out.
+   - **Separate enum, not a new run value.** New `DbtRunStepStatus` (`queued, running, success, error, cancelled, timed_out, skipped`) is the type of `DbtRunStepDto.status`. `DbtRunStatus` is unchanged, so the runs list, its `status` filter, job `last_run` and the run's own status never offer or return `skipped`. A step never reads `waiting` (that is a run-only read value), so the step enum has no `waiting`.
+   - Effect on Frontend: only the generated type of `DbtRunStepDto.status` changes (new schema `DbtRunStepStatus`; the run's `status` and the filters keep `DbtRunStatus`). `RunPage.tsx` indexes `RUN_STATUS_TONE`/`RUN_STATUS_LABEL` by a step status: it needs a step map with `skipped` (label "Skipped", neutral tone). The runs list needs no change.
+   - Migration `0298_dbt_job_run_steps_skipped.sql` replaces the CHECK on `dbt.job_run_steps.status` with the same list plus `skipped`. No data change; `dbt.job_runs.status` keeps its CHECK. (0296 is R1.5, 0297 is G8.)
+   - Task 3 writes `skipped`; this contract commit only makes it storable and readable.
 
 Regenerate `openapi.json` and `frontend/src/api/generated/**` once, in Task 1, so Frontend starts from one commit.
 
