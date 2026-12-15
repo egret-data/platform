@@ -335,9 +335,9 @@ pub fn plan_with(
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: type_name(step.step_type),
+                // The rendered params: a url's path carries its value.
                 params: Some(Value::Object(
-                    step.params
-                        .as_object()
+                    sp.as_object()
                         .cloned()
                         .unwrap_or_default()
                         .into_iter()
@@ -731,6 +731,17 @@ mod tests {
             r#"{method: GET, url: "https://a.test/{{ params.x }}", timeout_s: 30}"#,
         );
         assert_eq!(sp["url"], "https://a.test/'; drop table t; --");
+    }
+
+    #[test]
+    fn a_planned_http_url_holds_the_rendered_value() {
+        let s = spec("name: n\ninputs:\n  - name: p\n    type: string\n    default: a\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://example.com/v/{{ params.p }}\"\n      timeout_s: 30\n");
+        let r = req(|r| r.vars = Some(serde_json::json!({"p": "z9"})));
+        let p = plan(&s, &r, DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["url"],
+            "https://example.com/v/z9"
+        );
     }
 
     const PLAIN: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:x\n  - id: b\n    type: dbt.test\n    after: [a]\n";
