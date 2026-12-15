@@ -608,6 +608,34 @@ async fn run_now_refuses_a_macro_egret_yml_does_not_list_and_starts_nothing() {
     assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
 }
 
+/// QA A10: a stored policy document that cannot be read as a policy allows no macro, however
+/// it spells the list (fail closed), and the pod is never reached.
+#[tokio::test]
+async fn a_policy_document_that_cannot_be_read_allows_no_macro() {
+    let w = world().await;
+    for doc in [
+        json!({"run_operations": "iceberg_maintenance"}),
+        json!({"run_operations": [1, "iceberg_maintenance"]}),
+        json!({"run_operations": {"iceberg_maintenance": true}}),
+        json!("iceberg_maintenance"),
+        json!(["iceberg_maintenance"]),
+    ] {
+        sqlx::query(
+            "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+             ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+        )
+        .bind(w.project)
+        .bind(&doc)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+        let (s, b) = w.run(&w.admin, w.staging, "runop", json!({})).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{doc} {b}");
+        assert_eq!(b["code"], "macro_not_allowed", "{doc} {b}");
+    }
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+}
+
 /// A macro removed from `egret.yml` after a run: repeating that run is refused the same way.
 #[tokio::test]
 async fn a_rerun_of_a_run_operation_is_planned_again_against_the_list() {

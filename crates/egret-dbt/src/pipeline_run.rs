@@ -859,6 +859,50 @@ mod tests {
         )
     }
 
+    /// QA A11: a macro is allowed by its exact name only: `purge` does not allow `purge_all`
+    /// (or the other way round), and an empty list allows nothing.
+    #[test]
+    fn unlisted_macro_matches_the_exact_name_only() {
+        let plan_of = |m: &str| Plan {
+            partition: None,
+            full_refresh: false,
+            vars: None,
+            steps: vec![
+                PlannedStep {
+                    step_id: "b".into(),
+                    step_type: "dbt.build".into(),
+                    label: None,
+                    command: "build".into(),
+                    params: None,
+                    continue_on_failure: false,
+                },
+                PlannedStep {
+                    step_id: "m".into(),
+                    step_type: "dbt.run_operation".into(),
+                    label: None,
+                    command: format!("run-operation {m}"),
+                    params: None,
+                    continue_on_failure: false,
+                },
+            ],
+        };
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let id = |p: &Plan, l: &[&str]| unlisted_macro(p, &list(l)).map(|s| s.step_id.clone());
+        assert_eq!(id(&plan_of("purge"), &["purge"]), None);
+        assert_eq!(id(&plan_of("purge"), &["purge_all"]), Some("m".into()));
+        assert_eq!(id(&plan_of("purge_all"), &["purge"]), Some("m".into()));
+        assert_eq!(
+            id(&plan_of("purge"), &["pur", "purge_old", "urge"]),
+            Some("m".into())
+        );
+        assert_eq!(id(&plan_of("purge"), &[]), Some("m".into()), "empty list");
+        assert_eq!(id(&plan_of("purge"), &["other", "purge"]), None);
+        // A plan with no macro step is never refused, whatever the list.
+        let mut none = plan_of("purge");
+        none.steps.pop();
+        assert_eq!(id(&none, &[]), None);
+    }
+
     #[test]
     fn a_run_operation_is_planned_as_one_command_with_rendered_args() {
         let p = plan_runop(RUNOP, "cust").ok().unwrap();

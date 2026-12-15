@@ -90,6 +90,10 @@ const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \
 const POOLED: &str = "name: pooled\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const POOLBAD: &str = "name: poolbad\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n";
 const CLEANUP: &str = "name: cleanup\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n";
+/// A daily pipeline whose only step runs a macro: backfills and asset triggers plan it.
+const CLEANUPD: &str = "name: cleanupd\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n";
+/// Starts after `raw.orders` is published and runs a macro.
+const CLEANUPA: &str = "name: cleanupa\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
 /// again (a fast run could finish in between and make the second start legal).
@@ -342,6 +346,8 @@ async fn world() -> (W, Arc<Rec>) {
             ("pooled.yml", POOLED),
             ("poolbad.yml", POOLBAD),
             ("cleanup.yml", CLEANUP),
+            ("cleanupd.yml", CLEANUPD),
+            ("cleanupa.yml", CLEANUPA),
             ("partial.yml", PARTIAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
@@ -3090,6 +3096,108 @@ async fn a_release_flags_a_run_operation_step_whose_author_lacks_the_permission(
     let denied = release_with_cleanup(&w, &editor, fresh()).await;
     assert_eq!(error_codes_of(&denied), ["permission_denied"], "{denied}");
     assert_eq!(denied[0]["path"], "steps[0].type", "{denied}");
+}
+
+/// A backfill of `cleanupd` over two days; the id.
+async fn backfill_cleanupd(w: &W) -> String {
+    let body = json!({"env": w.staging, "from": "2026-03-01", "to": "2026-03-02"});
+    let (s, p) = api(
+        w,
+        &w.admin,
+        "POST",
+        "/pipelines/cleanupd/backfills/plan",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut body = body;
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) = api(w, &w.admin, "POST", "/pipelines/cleanupd/backfills", body).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["id"].as_str().unwrap().to_string()
+}
+
+/// Ticks the runner until the backfill has left `queued`/`running` (one day starts per tick at
+/// `max_parallel` 1, and nothing else ticks while a day is cancelled).
+async fn ticked_until_settled(w: &W, id: &str) -> Value {
+    for _ in 0..100 {
+        let _ = w.fx.state.jobs.tick().await;
+        let b = backfill(w, &w.admin, id).await;
+        if !matches!(b["status"].as_str(), Some("queued" | "running")) {
+            return b;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("backfill {id} did not settle");
+}
+
+/// QA A6: the backfill advance reads the allowlist for each day: a macro that is not listed
+/// cancels the days and no pod step runs; once listed, the same request runs both days.
+#[tokio::test]
+async fn a_backfill_runs_a_macro_only_while_egret_yml_lists_it() {
+    let (w, _rec) = world().await;
+    set_allowed(&w, json!([])).await;
+    let id = backfill_cleanupd(&w).await;
+    let b = ticked_until_settled(&w, &id).await;
+    assert!(runs_of(&b).is_empty(), "a run was made: {b}");
+    let days: Vec<&str> = b["partitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(days, ["cancelled", "cancelled"], "{b}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran a macro"
+    );
+
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let id = backfill_cleanupd(&w).await;
+    let b = ticked_until_settled(&w, &id).await;
+    assert_eq!(b["status"], "succeeded", "{b}");
+    assert_eq!(runs_of(&b).len(), 2, "{b}");
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 2);
+}
+
+/// QA A7: an asset trigger plans the macro against the list read now: unlisted, the published
+/// asset starts no run; listed, it starts one.
+#[tokio::test]
+async fn an_asset_trigger_starts_a_macro_only_while_egret_yml_lists_it() {
+    let (w, _rec) = world().await;
+    set_allowed(&w, json!([])).await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    // `mart` (no macro) shows the trigger fired; the macro pipeline made no run beside it.
+    for _ in 0..100 {
+        if !asset_runs(&w, w.staging, "mart").await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(asset_runs(&w, w.staging, "mart").await.len(), 1);
+    assert!(asset_runs(&w, w.staging, "cleanupa").await.is_empty());
+    assert!(!w
+        .exec
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.starts_with("run-operation")));
+
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        got = asset_runs(&w, w.staging, "cleanupa").await;
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].1, "asset");
 }
 
 #[tokio::test]
