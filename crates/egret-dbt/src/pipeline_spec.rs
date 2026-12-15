@@ -381,6 +381,190 @@ fn check_run_operation(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipe
     }
 }
 
+fn check_unknown_params(
+    errors: &mut Vec<DbtPipelineIssue>,
+    i: usize,
+    s: &DbtPipelineStepDto,
+    known: &[&str],
+) {
+    let mut extra: Vec<&String> = s
+        .params
+        .as_object()
+        .into_iter()
+        .flat_map(|p| p.keys())
+        .filter(|k| !known.contains(&k.as_str()))
+        .collect();
+    extra.sort();
+    for k in extra {
+        errors.push(step_issue(
+            i,
+            s,
+            &format!("params.{k}"),
+            code::PARAM_INVALID,
+            format!("`{k}` is not a parameter of `{}`", s.step_type.as_str()),
+        ));
+    }
+}
+
+pub(crate) fn plain_object_key(raw: &str) -> bool {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        if let Some(j) = after.find("}}") {
+            out.push('x');
+            rest = &after[j + 2..];
+        } else {
+            out.push_str(&rest[i..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    let mut forms = vec![out];
+    for _ in 0..4 {
+        let last = forms.last().expect("non-empty");
+        let next = percent_decode_key(last);
+        if &next == last {
+            break;
+        }
+        forms.push(next);
+    }
+    forms.iter().all(|key| {
+        if key.is_empty()
+            || key.starts_with('/')
+            || key.chars().any(char::is_control)
+            || key.contains('\\')
+        {
+            return false;
+        }
+        let body = key.strip_suffix('/').unwrap_or(key);
+        if body.is_empty() {
+            return false;
+        }
+        body.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    })
+}
+
+fn percent_decode_key(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn check_soft_fail(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    if s.params.get("soft_fail").is_some_and(|v| !v.is_boolean()) {
+        errors.push(step_issue(
+            i,
+            s,
+            "params.soft_fail",
+            code::PARAM_INVALID,
+            "soft_fail is true or false".into(),
+        ));
+    }
+}
+
+/// Pure checks of `wait.object`'s params, in the spec's table order.
+fn check_wait_object(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    let bad = |errors: &mut Vec<DbtPipelineIssue>, key: &str, c: &str, m: &str| {
+        errors.push(step_issue(i, s, &format!("params.{key}"), c, m.to_string()))
+    };
+    match s.params.get("location").and_then(Value::as_str) {
+        Some(l) if !l.trim().is_empty() && l.chars().count() <= 128 && !l.contains("{{") => {}
+        Some(l) if !l.trim().is_empty() && l.chars().count() <= 128 => bad(
+            errors,
+            "location",
+            code::PARAM_INVALID,
+            "location is written as it is: no variable or secret here",
+        ),
+        _ => bad(
+            errors,
+            "location",
+            code::PARAM_INVALID,
+            "location is the name of a storage connection",
+        ),
+    }
+    let key = s.params.get("key").and_then(Value::as_str);
+    match key {
+        Some(k) if !k.trim().is_empty() => {
+            if k.chars().count() > 1024 {
+                bad(
+                    errors,
+                    "key",
+                    code::LIMIT_EXCEEDED,
+                    "key is at most 1024 characters",
+                );
+            } else if k.contains("secret(") {
+                bad(
+                    errors,
+                    "key",
+                    code::PARAM_INVALID,
+                    "a key cannot hold a secret",
+                );
+            } else if !plain_object_key(k) {
+                bad(
+                    errors,
+                    "key",
+                    code::KEY_INVALID,
+                    "key is a plain object key: no .. or empty segment, no backslash",
+                );
+            }
+        }
+        _ => bad(errors, "key", code::PARAM_INVALID, "key is required"),
+    }
+    if let Some(v) = s.params.get("min_size_bytes") {
+        let ok = v
+            .as_i64()
+            .is_some_and(|n| (1..=1_099_511_627_776).contains(&n));
+        if !ok {
+            bad(
+                errors,
+                "min_size_bytes",
+                code::PARAM_INVALID,
+                "min_size_bytes is 1 to 1099511627776",
+            );
+        }
+        if key.is_some_and(|k| k.ends_with('/')) {
+            bad(
+                errors,
+                "min_size_bytes",
+                code::PARAM_INVALID,
+                "min_size_bytes needs an object key, not a prefix",
+            );
+        }
+    }
+    crate::pipeline_wait::check_interval(errors, i, s);
+    check_soft_fail(errors, i, s);
+    check_unknown_params(
+        errors,
+        i,
+        s,
+        &[
+            "location",
+            "key",
+            "min_size_bytes",
+            "interval_s",
+            "timeout_s",
+            "soft_fail",
+        ],
+    );
+}
+
 /// The findings of a step of one of the R1.5 kinds, in this order: `timeout_s` missing
 /// (`timeout_required`) or outside the type's bounds (`limit_exceeded`); then, for a type with an
 /// executor in this build, its parameters (`param_invalid`), or, for one without,
@@ -441,23 +625,26 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
         ))
     };
     // The schema says `additionalProperties: false`: a key it does not list is refused too.
-    if let Some(known) = engine_kind_schema(s.step_type)
-        .get("properties")
-        .and_then(Value::as_object)
-    {
-        let mut extra: Vec<&String> = s
-            .params
-            .as_object()
-            .into_iter()
-            .flat_map(|p| p.keys())
-            .filter(|k| !known.contains_key(*k))
-            .collect();
-        extra.sort();
-        for k in extra {
-            bad(
-                k,
-                &format!("`{k}` is not a parameter of `{}`", s.step_type.as_str()),
-            );
+    // `wait.object` reports its unknowns last, after its own table of checks.
+    if s.step_type != DbtStepType::WaitObject {
+        if let Some(known) = engine_kind_schema(s.step_type)
+            .get("properties")
+            .and_then(Value::as_object)
+        {
+            let mut extra: Vec<&String> = s
+                .params
+                .as_object()
+                .into_iter()
+                .flat_map(|p| p.keys())
+                .filter(|k| !known.contains_key(*k))
+                .collect();
+            extra.sort();
+            for k in extra {
+                bad(
+                    k,
+                    &format!("`{k}` is not a parameter of `{}`", s.step_type.as_str()),
+                );
+            }
         }
     }
     match s.step_type {
@@ -531,11 +718,14 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
         DbtStepType::WaitSql => {
             crate::pipeline_sql::check_params(errors, i, s);
             crate::pipeline_wait::check_interval(errors, i, s);
+            check_soft_fail(errors, i, s);
         }
         DbtStepType::WaitHttp => {
             crate::pipeline_wait::check_http_params(errors, i, s);
             crate::pipeline_wait::check_interval(errors, i, s);
+            check_soft_fail(errors, i, s);
         }
+        DbtStepType::WaitObject => check_wait_object(errors, i, s),
         _ => {}
     }
     if let Some(m) = origin_templated {
@@ -869,6 +1059,18 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
             check_retry(r, &format!("steps[{i}].retry"), &mut errors);
         }
         if is_dbt(s.step_type) {
+            check_unknown_params(
+                &mut errors,
+                i,
+                s,
+                &[
+                    "select",
+                    "exclude",
+                    "vars",
+                    "full_refresh",
+                    "pass_partition",
+                ],
+            );
             if s.params.get("full_refresh").and_then(Value::as_bool) == Some(true) {
                 errors.push(step_issue(
                     i,
@@ -909,6 +1111,13 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                     "timeout_s is 60 to 172800".into(),
                 ));
             }
+            check_soft_fail(&mut errors, i, s);
+            check_unknown_params(
+                &mut errors,
+                i,
+                s,
+                &["asset", "partition", "timeout_s", "soft_fail"],
+            );
         } else {
             if s.params
                 .get("message")
@@ -1251,6 +1460,11 @@ fn timeout_property(t: DbtStepType) -> Value {
     json!({"type": "integer", "minimum": 1, "maximum": max, "default": default})
 }
 
+fn soft_fail_property() -> Value {
+    json!({"type": "boolean", "default": false,
+        "description": "when the wait times out, skip this step and the steps after it instead of failing the run"})
+}
+
 /// `params` of an R1.5 type. The properties are the contract the editor builds its form from;
 /// an executor may refuse more than the schema says (a host, a connection, an image).
 fn engine_kind_schema(t: DbtStepType) -> Value {
@@ -1308,7 +1522,8 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
                     "description": "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept."},
                 "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
                     "description": "seconds between two probes; at most timeout_s"},
-                "timeout_s": timeout
+                "timeout_s": timeout,
+                "soft_fail": soft_fail_property()
             },
             "additionalProperties": false
         }),
@@ -1327,7 +1542,25 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
                 "json_equals": {"description": "the value json_path must hold; without it json_path must be there and not null, false, 0 or empty"},
                 "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
                     "description": "seconds between two probes; at most timeout_s"},
-                "timeout_s": timeout
+                "timeout_s": timeout,
+                "soft_fail": soft_fail_property()
+            },
+            "additionalProperties": false
+        }),
+        DbtStepType::WaitObject => json!({
+            "type": "object",
+            "required": ["location", "key", "interval_s", "timeout_s"],
+            "properties": {
+                "location": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "description": "name of a storage connection of the workspace"},
+                "key": {"type": "string", "minLength": 1, "maxLength": 1024,
+                    "description": "an object key under the connection's prefix; a key ending in / is a prefix and is done when anything lies under it. May use run variables such as {{ ds }}"},
+                "min_size_bytes": {"type": "integer", "minimum": 1, "maximum": 1099511627776i64,
+                    "description": "objects only: done when the object is at least this large"},
+                "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
+                    "description": "seconds between two probes; at most timeout_s"},
+                "timeout_s": timeout,
+                "soft_fail": soft_fail_property()
             },
             "additionalProperties": false
         }),
@@ -1392,7 +1625,8 @@ pub fn step_types() -> DbtStepTypeList {
                 "properties": {
                     "asset": {"type": "string", "minLength": 1},
                     "partition": {"enum": ["same", "previous"], "default": "same"},
-                    "timeout_s": {"type": "integer", "minimum": 60, "maximum": 172800}
+                    "timeout_s": {"type": "integer", "minimum": 60, "maximum": 172800},
+                    "soft_fail": soft_fail_property()
                 },
                 "additionalProperties": false
             }),
@@ -1424,6 +1658,7 @@ pub fn step_types() -> DbtStepTypeList {
         (DbtStepType::WaitTime, "Wait for a time"),
         (DbtStepType::WaitSql, "Wait for a query"),
         (DbtStepType::WaitHttp, "Wait for a URL"),
+        (DbtStepType::WaitObject, "Wait for a file"),
         (DbtStepType::ScriptContainer, "Script in a container"),
     ] {
         items.push(entry(t, l, engine_kind_schema(t)));
@@ -1717,7 +1952,7 @@ steps:
     #[test]
     fn step_types_cover_every_type_once() {
         let l = step_types();
-        assert_eq!(l.items.len(), 15);
+        assert_eq!(l.items.len(), 16);
         let all: BTreeSet<String> = l
             .items
             .iter()
@@ -1729,9 +1964,10 @@ steps:
                     .to_string()
             })
             .collect();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         assert!(all.contains("dbt.run_operation"));
         assert!(all.contains("wait_asset") && all.contains("dbt.source_freshness"));
+        assert!(all.contains("wait.object"));
     }
 
     fn notify_step(id: &str, to: &str, message: Option<&str>) -> DbtPipelineStepDto {
@@ -2992,5 +3228,556 @@ steps:
         );
         let out = to_yaml(&spec);
         assert!(out.contains("attempts: 300"), "{out}");
+    }
+    // ── G3: wait.object and soft_fail (Task 1) ─────────────────────────────
+
+    fn wait_object(params: Value) -> DbtPipelineStepDto {
+        engine_step(DbtStepType::WaitObject, params)
+    }
+
+    fn object_base() -> Value {
+        json!({
+            "location": "raw-landing",
+            "key": "orders/{{ ds }}/_SUCCESS",
+            "interval_s": 60,
+            "timeout_s": 14400
+        })
+    }
+
+    fn check_one(ty: DbtStepType, params: Value) -> Vec<(String, String, String)> {
+        let mut s = good();
+        s.steps = vec![engine_step(ty, params)];
+        check(&s, None)
+            .errors
+            .into_iter()
+            .map(|e| (e.code, e.path, e.message))
+            .collect()
+    }
+
+    #[test]
+    fn wait_object_location_key_and_other_parameters_are_checked_in_order() {
+        // location: missing, blank, not a string, too long, and with a template.
+        for (v, msg) in [
+            (None, "location is the name of a storage connection"),
+            (
+                Some(json!("   ")),
+                "location is the name of a storage connection",
+            ),
+            (
+                Some(json!(5)),
+                "location is the name of a storage connection",
+            ),
+            (
+                Some(json!("a".repeat(129))),
+                "location is the name of a storage connection",
+            ),
+            (
+                Some(json!("raw-{{ ds }}")),
+                "location is written as it is: no variable or secret here",
+            ),
+        ] {
+            let mut p = object_base();
+            if let Some(v) = v {
+                p["location"] = v;
+            } else {
+                p.as_object_mut().unwrap().remove("location");
+            }
+            let c = check_one(DbtStepType::WaitObject, p);
+            assert_eq!(
+                c,
+                [(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.location".to_string(),
+                    msg.to_string()
+                )]
+            );
+        }
+
+        // key: missing/blank/not a string, too long, secret, and bad shapes.
+        for v in [None, Some(json!("   ")), Some(json!(5))] {
+            let mut p = object_base();
+            if let Some(v) = v {
+                p["key"] = v;
+            } else {
+                p.as_object_mut().unwrap().remove("key");
+            }
+            let c = check_one(DbtStepType::WaitObject, p);
+            assert_eq!(
+                c,
+                [(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.key".to_string(),
+                    "key is required".to_string()
+                )]
+            );
+        }
+        let mut p = object_base();
+        p["key"] = json!("a".repeat(1025));
+        assert_eq!(
+            check_one(DbtStepType::WaitObject, p),
+            [(
+                code::LIMIT_EXCEEDED.to_string(),
+                "steps[0].params.key".to_string(),
+                "key is at most 1024 characters".to_string()
+            )]
+        );
+        let mut p = object_base();
+        p["key"] = json!("a/{{ secret('x') }}");
+        assert_eq!(
+            check_one(DbtStepType::WaitObject, p),
+            [(
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.key".to_string(),
+                "a key cannot hold a secret".to_string()
+            )]
+        );
+        for key in [
+            "{{ ds }}/../x",
+            "a//b",
+            "a\\b",
+            "/leading",
+            "a\u{0001}b",
+            "a/./b",
+            "a/../b",
+            ".",
+            "..",
+            "%2e%2e/x",
+            "a/%2e%2e/b",
+            "/",
+        ] {
+            let mut p = object_base();
+            p["key"] = json!(key);
+            assert_eq!(
+                check_one(DbtStepType::WaitObject, p),
+                [(
+                    code::KEY_INVALID.to_string(),
+                    "steps[0].params.key".to_string(),
+                    "key is a plain object key: no .. or empty segment, no backslash".to_string()
+                )],
+                "{key:?}"
+            );
+        }
+        for key in [
+            "orders/{{ ds }}/_SUCCESS".to_string(),
+            "orders/{{ ds\t}}/_SUCCESS".to_string(),
+            "a".repeat(1024),
+            "dir/".to_string(),
+        ] {
+            let mut p = object_base();
+            p["key"] = json!(key);
+            assert!(check_one(DbtStepType::WaitObject, p).is_empty(), "{key}");
+        }
+
+        // min_size_bytes.
+        let min_size = |v: Value, key: &str| {
+            let mut p = object_base();
+            p["key"] = json!(key);
+            p["min_size_bytes"] = v;
+            check_one(DbtStepType::WaitObject, p)
+        };
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("10"),
+            json!(1099511627777i64),
+        ] {
+            let got = min_size(bad.clone(), "orders/x");
+            assert_eq!(
+                got,
+                [(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.min_size_bytes".to_string(),
+                    "min_size_bytes is 1 to 1099511627776".to_string()
+                )],
+                "{bad}"
+            );
+        }
+        for good in [1i64, 1099511627776i64] {
+            assert!(min_size(json!(good), "orders/x").is_empty(), "{good}");
+        }
+        assert_eq!(
+            min_size(json!(1), "orders/"),
+            [(
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.min_size_bytes".to_string(),
+                "min_size_bytes needs an object key, not a prefix".to_string()
+            )]
+        );
+
+        // interval_s and timeout_s bounds.
+        let with = |key: &str, value: Value| {
+            let mut p = object_base();
+            p[key] = value;
+            p
+        };
+        for bad in [json!(29), json!("30"), json!(86401)] {
+            assert_eq!(
+                check_one(DbtStepType::WaitObject, with("interval_s", bad.clone())),
+                [(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.interval_s".to_string(),
+                    "interval_s is 30 to 86400".to_string()
+                )],
+                "{bad}"
+            );
+        }
+        assert!(check_one(DbtStepType::WaitObject, with("timeout_s", json!(3599))).is_empty());
+        let mut p = object_base();
+        p["interval_s"] = json!(7200);
+        p["timeout_s"] = json!(3600);
+        assert_eq!(
+            check_one(DbtStepType::WaitObject, p),
+            [(
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.interval_s".to_string(),
+                "interval_s is longer than timeout_s".to_string()
+            )]
+        );
+        let mut p = object_base();
+        p["interval_s"] = json!(30);
+        p["timeout_s"] = json!(30);
+        assert!(check_one(DbtStepType::WaitObject, p).is_empty());
+        let mut p = object_base();
+        p["interval_s"] = json!(86400);
+        p["timeout_s"] = json!(86400);
+        assert!(check_one(DbtStepType::WaitObject, p).is_empty());
+        let got = check_one(DbtStepType::WaitObject, with("timeout_s", json!(0)));
+        assert_eq!(
+            got[0],
+            (
+                code::LIMIT_EXCEEDED.to_string(),
+                "steps[0].params.timeout_s".to_string(),
+                "timeout_s is 1 to 172800".to_string()
+            )
+        );
+        assert_eq!(
+            got[1],
+            (
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.interval_s".to_string(),
+                "interval_s is longer than timeout_s".to_string()
+            )
+        );
+        assert_eq!(
+            check_one(DbtStepType::WaitObject, with("timeout_s", json!(172801))),
+            [(
+                code::LIMIT_EXCEEDED.to_string(),
+                "steps[0].params.timeout_s".to_string(),
+                "timeout_s is 1 to 172800".to_string()
+            )]
+        );
+        // timeout_s 1 is within its own bounds; the interval is what no longer fits.
+        let mut p = object_base();
+        p["interval_s"] = json!(30);
+        p["timeout_s"] = json!(1);
+        assert_eq!(
+            check_one(DbtStepType::WaitObject, p),
+            [(
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.interval_s".to_string(),
+                "interval_s is longer than timeout_s".to_string()
+            )]
+        );
+        for good in [30, 172800] {
+            let mut p = object_base();
+            p["interval_s"] = json!(30);
+            p["timeout_s"] = json!(good);
+            assert!(check_one(DbtStepType::WaitObject, p).is_empty(), "{good}");
+        }
+
+        // soft_fail: true or false only; null is a value, not absence.
+        for bad in [json!("true"), json!(1), json!(null)] {
+            let mut p = object_base();
+            p["soft_fail"] = bad.clone();
+            assert_eq!(
+                check_one(DbtStepType::WaitObject, p),
+                [(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.soft_fail".to_string(),
+                    "soft_fail is true or false".to_string()
+                )],
+                "{bad}"
+            );
+        }
+        for good in [json!(true), json!(false)] {
+            let mut p = object_base();
+            p["soft_fail"] = good;
+            assert!(check_one(DbtStepType::WaitObject, p).is_empty());
+        }
+
+        // any other key is named, sorted, after the known parameters.
+        let mut p = object_base();
+        p["zeta"] = json!(1);
+        assert_eq!(
+            check_one(DbtStepType::WaitObject, p),
+            [(
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.zeta".to_string(),
+                "`zeta` is not a parameter of `wait.object`".to_string()
+            )]
+        );
+        // Two faults keep the table's order; an unknown key is last.
+        let mut p = object_base();
+        p["location"] = json!("raw-{{ ds }}");
+        p["key"] = json!("a".repeat(1025));
+        p["zeta"] = json!(1);
+        let mut s = good();
+        s.steps = vec![wait_object(p)];
+        let c = check(&s, None);
+        assert_eq!(
+            c.errors
+                .iter()
+                .map(|e| (e.code.as_str(), e.path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (code::PARAM_INVALID, "steps[0].params.location"),
+                (code::LIMIT_EXCEEDED, "steps[0].params.key"),
+                (code::PARAM_INVALID, "steps[0].params.zeta"),
+            ]
+        );
+        assert_eq!(
+            c.errors[0].message,
+            "location is written as it is: no variable or secret here"
+        );
+        assert_eq!(
+            c.errors[2].message,
+            "`zeta` is not a parameter of `wait.object`"
+        );
+    }
+
+    #[test]
+    fn soft_fail_is_checked_on_the_four_sensors_and_unknown_elsewhere() {
+        let sensors = [
+            (
+                DbtStepType::WaitObject,
+                json!({"location": "raw-landing", "key": "orders/x", "interval_s": 60, "timeout_s": 3600}),
+            ),
+            (
+                DbtStepType::WaitSql,
+                json!({"connection": "wh", "catalog": "hive", "sql": "select 1", "interval_s": 60, "timeout_s": 3600}),
+            ),
+            (
+                DbtStepType::WaitHttp,
+                json!({"url": "https://a.test", "interval_s": 60, "timeout_s": 3600}),
+            ),
+            (
+                DbtStepType::WaitAsset,
+                json!({"asset": "raw.orders", "timeout_s": 600}),
+            ),
+        ];
+        for (ty, mut p) in sensors {
+            for good in [json!(true), json!(false)] {
+                p["soft_fail"] = good;
+                assert!(check_one(ty, p.clone()).is_empty(), "{ty:?} {p}");
+            }
+            for bad in [json!("true"), json!(1), json!(null)] {
+                p["soft_fail"] = bad.clone();
+                assert_eq!(
+                    check_one(ty, p.clone()),
+                    [(
+                        code::PARAM_INVALID.to_string(),
+                        "steps[0].params.soft_fail".to_string(),
+                        "soft_fail is true or false".to_string()
+                    )],
+                    "{ty:?} {bad}"
+                );
+            }
+        }
+        // Not a sensor parameter on any other type: the existing unknown-parameter message.
+        for (ty, msg) in [
+            (
+                DbtStepType::DbtBuild,
+                "`soft_fail` is not a parameter of `dbt.build`",
+            ),
+            (
+                DbtStepType::WaitTime,
+                "`soft_fail` is not a parameter of `wait.time`",
+            ),
+        ] {
+            let p = match ty {
+                DbtStepType::WaitTime => {
+                    json!({"duration_s": 60, "timeout_s": 3600, "soft_fail": true})
+                }
+                _ => json!({"soft_fail": true}),
+            };
+            let c = check_one(ty, p);
+            assert!(
+                c.iter()
+                    .any(|(code, path, message)| code == code::PARAM_INVALID
+                        && path == "steps[0].params.soft_fail"
+                        && message == msg),
+                "{ty:?}: {c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wait_object_is_in_step_types_with_the_agreed_schema_and_requirements() {
+        let l = step_types();
+        let matches: Vec<_> = l
+            .items
+            .iter()
+            .filter(|t| t.step_type == DbtStepType::WaitObject)
+            .collect();
+        assert_eq!(matches.len(), 1);
+        let t = matches[0];
+        assert_eq!(t.step_type.as_str(), "wait.object");
+        assert_eq!(t.label, "Wait for a file");
+        assert_eq!(t.kind, DbtStepKind::Wait);
+        assert_eq!(t.requires, ["engine_runtime", "storage_access"]);
+        assert!(t.enabled && t.disabled_reason.is_none());
+        let timeout = timeout_property(DbtStepType::WaitObject);
+        assert_eq!(
+            timeout,
+            json!({"type": "integer", "minimum": 1, "maximum": 172800, "default": 3600})
+        );
+        let expected = json!({
+            "type": "object",
+            "required": ["location", "key", "interval_s", "timeout_s"],
+            "properties": {
+                "location": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "description": "name of a storage connection of the workspace"},
+                "key": {"type": "string", "minLength": 1, "maxLength": 1024,
+                    "description": "an object key under the connection's prefix; a key ending in / is a prefix and is done when anything lies under it. May use run variables such as {{ ds }}"},
+                "min_size_bytes": {"type": "integer", "minimum": 1, "maximum": 1099511627776i64,
+                    "description": "objects only: done when the object is at least this large"},
+                "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
+                    "description": "seconds between two probes; at most timeout_s"},
+                "timeout_s": timeout,
+                "soft_fail": {"type": "boolean", "default": false,
+                    "description": "when the wait times out, skip this step and the steps after it instead of failing the run"}
+            },
+            "additionalProperties": false
+        });
+        assert_eq!(t.params_schema, expected);
+
+        let by = |n: &str| l.items.iter().find(|t| t.step_type.as_str() == n).unwrap();
+        for n in ["wait.sql", "wait.http", "wait_asset"] {
+            let schema = &by(n).params_schema;
+            assert_eq!(
+                schema["properties"]["soft_fail"],
+                json!({"type": "boolean", "default": false,
+                    "description": "when the wait times out, skip this step and the steps after it instead of failing the run"}),
+                "{n}"
+            );
+            assert_eq!(schema["additionalProperties"], false, "{n}");
+        }
+        assert!(by("wait.time").params_schema["properties"]
+            .get("soft_fail")
+            .is_none());
+
+        // serde round-trip and the unknown string remains refused.
+        assert_eq!(
+            serde_json::to_value(DbtStepType::WaitObject).unwrap(),
+            json!("wait.object")
+        );
+        assert_eq!(
+            serde_json::from_value::<DbtStepType>(json!("wait.object")).unwrap(),
+            DbtStepType::WaitObject
+        );
+        assert_eq!(
+            DbtStepType::from_name("wait.object"),
+            Some(DbtStepType::WaitObject)
+        );
+        assert!(serde_json::from_value::<DbtStepType>(json!("wait.object.v2")).is_err());
+    }
+
+    #[test]
+    fn old_sensor_specs_without_soft_fail_keep_their_exact_issue_lists() {
+        let expected = |path: &str, code: &str, message: &str| {
+            json!({
+                "path": path,
+                "step_id": "q",
+                "line": null,
+                "column": null,
+                "suggestion": null,
+                "code": code,
+                "message": message
+            })
+        };
+        let mut s = good();
+        let mut snapshot = |ty, p: Value| {
+            s.steps = vec![engine_step(ty, p)];
+            serde_json::to_value(&check(&s, None).errors).unwrap()
+        };
+        // Valid old forms remain clean.
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitTime,
+                json!({"duration_s": 60, "timeout_s": 3600})
+            ),
+            json!([])
+        );
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitSql,
+                json!({"connection": "wh", "catalog": "hive", "sql": "select 1", "interval_s": 60, "timeout_s": 3600})
+            ),
+            json!([])
+        );
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitHttp,
+                json!({"url": "https://a.test", "interval_s": 60, "timeout_s": 3600})
+            ),
+            json!([])
+        );
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitAsset,
+                json!({"asset": "raw.orders", "timeout_s": 600})
+            ),
+            json!([])
+        );
+        // Exact error lists as before (no soft_fail finding).
+        assert_eq!(
+            snapshot(DbtStepType::WaitTime, json!({})),
+            json!([
+                expected(
+                    "steps[0].params.timeout_s",
+                    code::TIMEOUT_REQUIRED,
+                    "`wait.time` needs `timeout_s` (at most 172800)"
+                ),
+                expected(
+                    "steps[0].params.duration_s",
+                    code::PARAM_INVALID,
+                    "give exactly one of duration_s and until"
+                )
+            ])
+        );
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitSql,
+                json!({"connection": "wh", "catalog": "hive", "sql": "select 1", "interval_s": 29, "timeout_s": 3600})
+            ),
+            json!([expected(
+                "steps[0].params.interval_s",
+                code::PARAM_INVALID,
+                "interval_s is 30 to 86400"
+            )])
+        );
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitHttp,
+                json!({"url": "ftp://a.test", "interval_s": 60, "timeout_s": 3600})
+            ),
+            json!([expected(
+                "steps[0].params.url",
+                code::PARAM_INVALID,
+                "the url must be http or https"
+            )])
+        );
+        assert_eq!(
+            snapshot(
+                DbtStepType::WaitAsset,
+                json!({"asset": "raw.orders", "timeout_s": 30})
+            ),
+            json!([expected(
+                "steps[0].params.timeout_s",
+                code::LIMIT_EXCEEDED,
+                "timeout_s is 60 to 172800"
+            )])
+        );
     }
 }

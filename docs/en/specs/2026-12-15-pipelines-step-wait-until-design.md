@@ -22,7 +22,7 @@ So PR 10 is three things: **(A)** the `object` sensor, **(B)** `soft_fail` on ev
 
 ## Decision
 
-1. **No umbrella type.** There is no `wait_until` step type. The family stays `wait.time`, `wait.sql`, `wait.http`, `wait_asset`, and gains **`wait.object`**. An umbrella would give two spellings for the same sensor and would need a migration of files that PR 4 already made valid. "`wait_until`" stays the name of the feature (PR 10, G3, the docs page "Waiting for something"). See Open question 1.
+1. **No umbrella type.** There is no `wait_until` step type. The family stays `wait.time`, `wait.sql`, `wait.http`, `wait_asset`, and gains **`wait.object`**. An umbrella would give two spellings for the same sensor and would need a migration of files that PR 4 already made valid. "`wait_until`" stays the name of the feature (PR 10, G3, the docs page "Waiting for something"). See Decisions.
 2. **`wait.object`** checks one object, or a prefix, in a **storage connection of the workspace**, through the same key rules the Storage browser uses (`egret-controlplane/src/storage_scope.rs`).
 3. **`soft_fail`** (boolean, default `false`) on `wait.sql`, `wait.http`, `wait.object` and `wait_asset`. Only a **timeout** is softened. A probe that fails for another reason (bad connection, refused host, `permission`) stays an error.
 4. **Worker**: measure first (Task 4). Rework to a probe-per-iteration `LoopUntil` only if the measurement says a wait costs a slot that other runs need.
@@ -162,7 +162,7 @@ Rules, in this order, at **validate and release** (errors) and again at **run ti
 3. The key goes through `storage_scope::scope_key` for that connection (relative to its key prefix, no traversal, also after percent-decoding), then through `SystemPrefixes`: a key under a prefix egret owns in the platform's bucket is refused for a caller who is not a platform admin. The run-as principal of a pipeline is a service account, never a platform admin, so a pipeline can **never** wait on a system prefix.
 4. Only after 1 to 3 is a store opened and one `head` or `list` sent. The probe is read only (`head`, `list` with `max_keys 1`): never `get`, never a write.
 
-The workspace-to-connection relation is open (Open question 2): v1 follows what the Storage browser lets the caller see, and adds no new table.
+The workspace-to-connection relation is Decision 2: only a storage connection bound to a warehouse of the workspace being run is probeable, together with the caller's `storage:read` and minus the system prefixes; no new table.
 
 `egret-dbt` does not depend on `egret-controlplane`. It defines `trait ObjectProbe { async fn exists(&self, req: &ProbeRequest) -> Result<ProbeAnswer, ProbeError> }` and `egret-bin` implements it with the controlplane scope code and `S3Store` (same split as `WapSql`). `ProbeError` carries only a code (`LocationUnknown`, `NotPermitted`, `KeyInvalid`, `Unavailable`), never text from the store.
 
@@ -214,11 +214,14 @@ Regenerate `openapi.json` and `frontend/src/api/generated/**` once, in Task 1, s
 - The run view shows a `skipped` step with the reason `wait_timed_out` as "Timed out, skipped" and the run summary line "N steps skipped".
 - Issue texts for `location_unknown`, `location_not_permitted`, `key_invalid`.
 
+## Decisions
+
+1. **Name.** Keep the dotted family and add `wait.object`; there is no umbrella `wait_until` step type. (Lead, 2026-12-15.)
+2. **Which storage connections may a workspace probe?** The strict option: only a storage connection bound to a warehouse of the workspace being run, plus the caller's `storage:read`, minus the platform's system prefixes. The PO may loosen this later.
+3. **`soft_fail` semantics.** Airflow's meaning: only a timeout is softened → the step is `skipped`, dependent steps are `skipped`, and the run is `success`. `wait.time` has no `soft_fail`. (Lead, 2026-12-15.)
+
 ## Open questions
 
-1. **Name.** The roadmap says `wait_until {check: …}`; PR 4 already shipped `wait.sql` and `wait.http`. Proposal: keep the dotted family and add `wait.object`; no umbrella (this document). If Lead wants the umbrella for Airflow-migration symmetry, it is a thin alias that rewrites to the dotted type at parse time (+0.5 d BE, +0.25 d FE) and the spec table above stays the contract.
-2. **Which storage connections may a workspace probe?** The registry is global. Proposal: any connection the caller can already **browse** in the Storage browser (`storage:read`), minus the platform's system prefixes. Alternative: only connections bound to one of the workspace's warehouses (tighter, but then a plain landing bucket needs a warehouse). Needs the product owner; Task 2 is written for the proposal and keeps the check in one function, so switching is a small change.
-3. **`soft_fail` semantics.** Proposal: `skipped` plus skipping dependents, run not failed (Airflow's meaning). Alternative: the step ends `success` with `outputs.soft_failed = true` and dependents run (no new skip logic, but it is what `on_failure: continue` already gives and it loses Airflow's meaning). The proposal needs the runtime to be able to end a step `skipped` without failing the run in both runtimes (Task 3 starts with a read of how `stop` produces skips, and stops to report if it does not fit).
 4. **Object `modified_after` / `newer_than`.** Airflow's `S3KeySensor` can check the object's last-modified. Proposal: not in v1 (partitioned keys with `{{ ds }}` cover the migration cases); add later if a conformance project needs it. Last-modified is a store clock, not ours, which adds a time-zone and skew class of bugs.
 5. **Other stores.** The check supports what `egret-storage` supports (S3 compatible). GCS/Azure and SFTP are out of scope.
 6. **Per-workspace cap on waiting steps.** Proposal: none in v1, report from Task 4. If Task 4 shows a slot is held, add `max_waiting_steps` (config) before raising `timeout_s` bounds.

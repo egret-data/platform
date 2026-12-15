@@ -157,6 +157,7 @@ fn command_of(t: DbtStepType) -> Option<&'static str> {
         | DbtStepType::WaitTime
         | DbtStepType::WaitSql
         | DbtStepType::WaitHttp
+        | DbtStepType::WaitObject
         | DbtStepType::ScriptContainer => return None,
     })
 }

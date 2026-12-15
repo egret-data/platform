@@ -45,6 +45,12 @@ pub mod issue_codes {
     pub const ENGINE_RUNTIME_REQUIRED: &str = "engine_runtime_required";
     /// R1.5: a `sql.query` / `wait.sql` step names a connection the workspace does not have.
     pub const CONNECTION_UNKNOWN: &str = "connection_unknown";
+    /// R1.5 (G3): a `wait.object` step names a storage connection the workspace does not have.
+    pub const LOCATION_UNKNOWN: &str = "location_unknown";
+    /// R1.5 (G3): the caller may not read storage, or the key is under a system prefix.
+    pub const LOCATION_NOT_PERMITTED: &str = "location_not_permitted";
+    /// R1.5 (G3): an object key is not a plain key relative to the connection's prefix.
+    pub const KEY_INVALID: &str = "key_invalid";
     /// R1.5: the author of the file may not use the connection the step names.
     pub const CONNECTION_NOT_PERMITTED: &str = "connection_not_permitted";
     /// R1.5: the host of an `http.request` / `wait.http` step or a `notify` webhook is refused by
@@ -324,6 +330,9 @@ pub enum DbtStepType {
     /// R1.5: poll a URL until it answers as expected.
     #[serde(rename = "wait.http")]
     WaitHttp,
+    /// R1.5 (G3): wait until an object or prefix exists in a storage connection.
+    #[serde(rename = "wait.object")]
+    WaitObject,
     /// R1.5: run commands in a container image the workspace allows.
     #[serde(rename = "script.container")]
     ScriptContainer,
@@ -376,6 +385,7 @@ impl DbtStepType {
             Self::WaitTime => "wait.time",
             Self::WaitSql => "wait.sql",
             Self::WaitHttp => "wait.http",
+            Self::WaitObject => "wait.object",
             Self::ScriptContainer => "script.container",
             Self::DbtRunOperation => "dbt.run_operation",
         }
@@ -399,6 +409,7 @@ impl DbtStepType {
         Self::WaitTime,
         Self::WaitSql,
         Self::WaitHttp,
+        Self::WaitObject,
         Self::ScriptContainer,
         Self::DbtRunOperation,
     ];
@@ -416,7 +427,7 @@ impl DbtStepType {
             Self::Notify => DbtStepKind::Notify,
             Self::SqlQuery => DbtStepKind::Sql,
             Self::HttpRequest => DbtStepKind::Http,
-            Self::WaitTime | Self::WaitSql | Self::WaitHttp => DbtStepKind::Wait,
+            Self::WaitTime | Self::WaitSql | Self::WaitHttp | Self::WaitObject => DbtStepKind::Wait,
             Self::ScriptContainer => DbtStepKind::Script,
         }
     }
@@ -431,6 +442,7 @@ impl DbtStepType {
                 | Self::WaitTime
                 | Self::WaitSql
                 | Self::WaitHttp
+                | Self::WaitObject
                 | Self::ScriptContainer
         )
     }
@@ -441,7 +453,7 @@ impl DbtStepType {
         Some(match self {
             Self::SqlQuery => (300, 3_600),
             Self::HttpRequest => (60, 600),
-            Self::WaitTime | Self::WaitSql | Self::WaitHttp => (3_600, 172_800),
+            Self::WaitTime | Self::WaitSql | Self::WaitHttp | Self::WaitObject => (3_600, 172_800),
             Self::ScriptContainer => (600, 3_600),
             _ => return None,
         })
@@ -497,8 +509,10 @@ pub struct DbtPipelineRetry {
 /// One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,
 /// pass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt
 /// var `partition_date`), `wait_asset` `{asset, partition? "same"|"previous" (default "same"),
-/// timeout_s 60..172800}`, `notify` `{channel "email"|"slack"|"webhook", to? (email, slack),
-/// url? and secret? (webhook), message?, when? "failure"|"success"|"always"}`.
+/// timeout_s 60..172800, soft_fail?}`, `notify` `{channel "email"|"slack"|"webhook", to? (email, slack),
+/// url? and secret? (webhook), message?, when? "failure"|"success"|"always"}`;
+/// wait.sql `{..., soft_fail?}`, wait.http `{..., soft_fail?}`, and wait.object
+/// `{location, key, min_size_bytes?, interval_s, timeout_s, soft_fail?}`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtPipelineStepDto {
     /// `^[a-z][a-z0-9_]{0,40}$`, unique in the pipeline.
@@ -848,7 +862,7 @@ pub struct DbtStepTypeDto {
     /// What the step does, for grouping.
     pub kind: DbtStepKind,
     /// What must be on for the step to run, each one of `engine_runtime`, `connection_access`,
-    /// `workflow_containers`, `pipeline:script`.
+    /// `storage_access`, `workflow_containers`, `pipeline:script`.
     pub requires: Vec<String>,
     /// Whether this build runs the step type. A file with a disabled type is refused with
     /// `kind_not_supported`.

@@ -32,6 +32,7 @@ pub fn available(t: DbtStepType) -> bool {
                 | DbtStepType::SqlQuery
                 | DbtStepType::WaitSql
                 | DbtStepType::WaitHttp
+                | DbtStepType::WaitObject
                 | DbtStepType::ScriptContainer
         )
 }
@@ -40,6 +41,7 @@ pub fn available(t: DbtStepType) -> bool {
 pub fn requires(t: DbtStepType) -> Vec<String> {
     let r: &[&str] = match t {
         DbtStepType::SqlQuery | DbtStepType::WaitSql => &["engine_runtime", "connection_access"],
+        DbtStepType::WaitObject => &["engine_runtime", "storage_access"],
         DbtStepType::HttpRequest | DbtStepType::WaitHttp | DbtStepType::WaitTime => {
             &["engine_runtime"]
         }
@@ -333,6 +335,7 @@ mod tests {
                     | DbtStepType::SqlQuery
                     | DbtStepType::WaitSql
                     | DbtStepType::WaitHttp
+                    | DbtStepType::WaitObject
                     | DbtStepType::ScriptContainer
             );
             assert_eq!(available(t), !t.is_engine_kind() || runs, "{t:?}");
@@ -344,6 +347,10 @@ mod tests {
         }
         assert!(requires(DbtStepType::ScriptContainer).contains(&"pipeline:script".to_string()));
         assert!(requires(DbtStepType::SqlQuery).contains(&"connection_access".to_string()));
+        assert_eq!(
+            requires(DbtStepType::WaitObject),
+            ["engine_runtime", "storage_access"]
+        );
     }
 
     #[test]

@@ -4818,6 +4818,7 @@ async fn validate_warns_when_no_environment_has_the_engine_runtime() {
         }
     };
     let wait = "name: w\nsteps:\n  - id: a\n    type: wait.time\n    params:\n      duration_s: 60\n      timeout_s: 3600\n";
+    let wait_object = "name: wo\nsteps:\n  - id: a\n    type: wait.object\n    params:\n      location: raw-landing\n      key: orders/x\n      interval_s: 60\n      timeout_s: 3600\n";
     let warned = |r: &Value| -> Vec<String> {
         r["warnings"]
             .as_array()
@@ -4827,13 +4828,17 @@ async fn validate_warns_when_no_environment_has_the_engine_runtime() {
             .map(|e| e["path"].as_str().unwrap().to_string())
             .collect()
     };
-    let r = ask(wait).await;
-    assert_eq!(r["valid"], true, "a warning does not invalidate: {r}");
-    assert_eq!(warned(&r), ["steps[0]"], "{r}");
+    for yaml in [wait, wait_object] {
+        let r = ask(yaml).await;
+        assert_eq!(r["valid"], true, "a warning does not invalidate: {r}");
+        assert_eq!(warned(&r), ["steps[0]"], "{yaml}: {r}");
+    }
     let r = ask("name: d\nsteps:\n  - id: a\n    type: dbt.build\n").await;
     assert!(warned(&r).is_empty(), "{r}");
     switch(&w, w.production, true).await;
-    assert!(warned(&ask(wait).await).is_empty());
+    for yaml in [wait, wait_object] {
+        assert!(warned(&ask(yaml).await).is_empty(), "{yaml}");
+    }
 }
 
 async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
