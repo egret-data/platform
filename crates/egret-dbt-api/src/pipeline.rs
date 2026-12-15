@@ -465,7 +465,8 @@ fn default_retry_delay_s() -> u32 {
 #[serde(deny_unknown_fields)]
 pub struct DbtPipelineRetry {
     /// Retries after the first try: 0 to 5. 0 means no retry.
-    pub attempts: u8,
+    #[schema(value_type = u8, minimum = 0, maximum = 5)]
+    pub attempts: i64,
     /// Wait before the first retry in seconds: 1 to 3600. Default 60.
     #[serde(default = "default_retry_delay_s")]
     pub delay_s: u32,

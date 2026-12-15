@@ -18,6 +18,7 @@ export interface DbtPipelineRetry {
   /**
      * Retries after the first try: 0 to 5. 0 means no retry.
      * @minimum 0
+     * @maximum 5
      */
   attempts: number;
   /**

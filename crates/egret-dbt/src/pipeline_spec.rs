@@ -203,9 +203,50 @@ fn strip_at(v: &mut serde_norway::Value, at: DefaultLocation) {
     }
 }
 
+/// `serde_json`'s `arbitrary_precision` feature makes `serde_json::Number` serialize as a
+/// one-key map named `$serde_json::private::Number` for every serializer other than
+/// `serde_json` itself. `params` is a `serde_json::Value`, so without this pass every number
+/// in it would reach the YAML as that map instead of a plain number. The feature is on in the
+/// workspace build because `starlark` (through `egret-dataapi`) and `egret-workflow` enable it.
+const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+fn plain_yaml_numbers(v: &mut serde_norway::Value) {
+    use serde_norway::Value as Y;
+    match v {
+        Y::Mapping(m) => {
+            if m.len() == 1 {
+                let number = m
+                    .keys()
+                    .next()
+                    .filter(|k| k.as_str() == Some(SERDE_JSON_NUMBER_TOKEN))
+                    .and_then(|k| m.get(k))
+                    .and_then(Y::as_str)
+                    .and_then(|s| s.parse::<serde_norway::Number>().ok());
+                if let Some(n) = number {
+                    *v = Y::Number(n);
+                    return;
+                }
+            }
+            let keys: Vec<Y> = m.keys().cloned().collect();
+            for k in keys {
+                if let Some(child) = m.get_mut(&k) {
+                    plain_yaml_numbers(child);
+                }
+            }
+        }
+        Y::Sequence(s) => {
+            for child in s {
+                plain_yaml_numbers(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The canonical text of a spec: fixed key order, defaults left out, no comments.
 pub fn to_yaml(spec: &DbtPipelineSpec) -> String {
     let mut v = serde_norway::to_value(spec).unwrap_or(serde_norway::Value::Null);
+    plain_yaml_numbers(&mut v);
     strip_defaults(&mut v);
     serde_norway::to_string(&v).unwrap_or_default()
 }
@@ -472,7 +513,7 @@ fn check_selector(
 /// Checks one retry policy. `at` is `retry` (pipeline default) or `steps[i].retry`; paths are
 /// `{at}.{key}`. Reports one error per field in order attempts -> delay_s -> max_delay_s.
 fn check_retry(r: &DbtPipelineRetry, at: &str, errors: &mut Vec<DbtPipelineIssue>) {
-    if r.attempts > 5 {
+    if !(0..=5).contains(&r.attempts) {
         errors.push(issue(
             format!("{at}.attempts"),
             code::RETRY_INVALID,
@@ -1571,7 +1612,7 @@ steps:
             .contains(&"pipeline:script".to_string()));
     }
     fn retry(
-        attempts: u8,
+        attempts: i64,
         delay_s: u32,
         backoff: DbtRetryBackoff,
         max_delay_s: Option<u32>,
@@ -1779,5 +1820,115 @@ steps:
         // defaults the user did not write are not printed
         assert!(!out.contains("delay_s"), "{out}");
         assert!(!out.contains("backoff"), "{out}");
+    }
+    fn retry_yaml(placement: &str, attempts: &str) -> String {
+        match placement {
+            "step" => format!(
+                "name: attempts_check\nsteps:\n  - id: a\n    type: dbt.build\n    retry:\n      attempts: {attempts}\n"
+            ),
+            "root" => format!(
+                "name: attempts_check\nretry:\n  attempts: {attempts}\nsteps:\n  - id: a\n    type: dbt.build\n"
+            ),
+            other => panic!("unknown placement {other}"),
+        }
+    }
+
+    #[test]
+    fn retry_attempts_bounds_are_validated_at_both_locations() {
+        for (placement, path) in [
+            ("step", "steps[0].retry.attempts"),
+            ("root", "retry.attempts"),
+        ] {
+            for raw in ["0", "5"] {
+                let spec = parse_yaml(&retry_yaml(placement, raw)).ok().unwrap().spec;
+                let c = check(&spec, None);
+                assert!(
+                    c.errors.is_empty(),
+                    "{placement} attempts={raw}: {:?}",
+                    c.errors
+                        .iter()
+                        .map(|e| (&e.code, &e.path, &e.message))
+                        .collect::<Vec<_>>()
+                );
+            }
+            for raw in ["6", "-1", "300"] {
+                let spec = parse_yaml(&retry_yaml(placement, raw)).ok().unwrap().spec;
+                assert_retry_error(
+                    &check(&spec, None),
+                    path,
+                    "`attempts` is 0 to 5 (retries after the first try)",
+                );
+            }
+            let err = parse_yaml(&retry_yaml(placement, "\"3\""))
+                .err()
+                .expect("attempts as a string must be a parse error");
+            assert_eq!(err.code, code::YAML_SYNTAX, "{placement}: {}", err.message);
+            assert!(
+                err.message.contains("attempts") || err.message.contains("i64"),
+                "{placement}: {}",
+                err.message
+            );
+        }
+    }
+
+    fn to_yaml_with_params(params: Value) -> String {
+        let mut spec = good();
+        spec.steps[0].params = params;
+        to_yaml(&spec)
+    }
+
+    #[test]
+    fn params_integer_is_written_as_a_plain_yaml_number() {
+        let out = to_yaml_with_params(json!({"vars": {"attempts": 300}}));
+        assert!(out.contains("attempts: 300"), "{out}");
+        assert!(!out.contains(SERDE_JSON_NUMBER_TOKEN), "{out}");
+    }
+
+    #[test]
+    fn params_negative_number_is_written_as_a_plain_yaml_number() {
+        let out = to_yaml_with_params(json!({"vars": {"offset": -7}}));
+        assert!(out.contains("offset: -7"), "{out}");
+        assert!(!out.contains(SERDE_JSON_NUMBER_TOKEN), "{out}");
+    }
+
+    #[test]
+    fn params_decimal_is_written_as_a_plain_yaml_number() {
+        let out = to_yaml_with_params(json!({"vars": {"ratio": 1.5}}));
+        assert!(out.contains("ratio: 1.5"), "{out}");
+        assert!(!out.contains(SERDE_JSON_NUMBER_TOKEN), "{out}");
+    }
+
+    #[test]
+    fn params_number_in_nested_list_is_written_as_a_plain_yaml_number() {
+        let params = json!({"vars": {"matrix": [1, [2, -3, 4.25], {"answer": 42}]}});
+        let out = to_yaml_with_params(params.clone());
+        assert!(!out.contains(SERDE_JSON_NUMBER_TOKEN), "{out}");
+        let back = parse_yaml(&out).ok().unwrap().spec;
+        assert_eq!(back.steps[0].params, params, "{out}");
+    }
+
+    #[test]
+    fn attempts_inside_params_vars_is_not_validated() {
+        let y = "\
+name: params_attempts
+steps:
+  - id: a
+    type: dbt.build
+    params:
+      vars:
+        attempts: 300
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let c = check(&spec, None);
+        assert!(
+            c.errors.is_empty(),
+            "{:?}",
+            c.errors
+                .iter()
+                .map(|e| (&e.code, &e.path, &e.message))
+                .collect::<Vec<_>>()
+        );
+        let out = to_yaml(&spec);
+        assert!(out.contains("attempts: 300"), "{out}");
     }
 }
