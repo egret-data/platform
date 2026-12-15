@@ -610,6 +610,59 @@ async fn the_policy_comes_from_egret_yml_at_base_and_a_bad_file_keeps_the_old_on
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
 
+/// The macros a pipeline may run come from `egret.yml` at the base commit, as the rest of the
+/// policy does: a reload reads them, a bad file keeps the old list whole, and the list is
+/// shown in the effective policy.
+#[tokio::test]
+async fn the_run_operations_allowlist_comes_from_egret_yml_at_base_and_a_bad_file_keeps_the_old_one(
+) {
+    let c = setup().await;
+    let pa = c.fx.platform_admin().await;
+    let url = format!("/projects/{}/policy", c.pid);
+    let (s, p) = c.fx.send("GET", &url, Some(&c.admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(
+        p["effective"]["run_operations"],
+        json!([]),
+        "none by default"
+    );
+
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        "run_operations: [iceberg_maintenance, purge_old]\n",
+    );
+    let (s, p) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let want = json!(["iceberg_maintenance", "purge_old"]);
+    assert_eq!(p["effective"]["run_operations"], want);
+
+    // A name with a package prefix is a policy error and the old list stays.
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        "run_operations: [iceberg_maintenance, dbt_utils.drop_all]\n",
+    );
+    let (s, e) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["code"], "policy_invalid");
+    let (_, p) = c.fx.send("GET", &url, Some(&c.admin), false).await;
+    assert_eq!(p["effective"]["run_operations"], want, "the old list stays");
+    assert!(!p["errors"].as_array().unwrap().is_empty());
+
+    // A file that no longer names the key allows no macro.
+    common::forge_file(&c.repo, "egret.yml", "review:\n  required_approvals: 2\n");
+    let (s, p) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["effective"]["run_operations"], json!([]));
+}
+
 #[tokio::test]
 async fn the_floor_wins_over_the_project_and_cannot_be_set_below_the_minimum() {
     let c = setup().await;
