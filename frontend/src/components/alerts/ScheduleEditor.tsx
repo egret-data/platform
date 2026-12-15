@@ -219,6 +219,8 @@ export function ScheduleEditor({
   const [dbtScopeKind, setDbtScopeKind] = useState<DbtAlertScopeKind>("project");
   const [dbtScopeValue, setDbtScopeValue] = useState("");
   const [dbtThreshold, setDbtThreshold] = useState("50");
+  const [dbtFinishBy, setDbtFinishBy] = useState("");
+  const [dbtTimezone, setDbtTimezone] = useState(localTimezone);
   const [dbtSendResolved, setDbtSendResolved] = useState(true);
   /** Only for a dbt alert saved without a condition: the project and environment come from these pickers. */
   const [dbtProjectId, setDbtProjectId] = useState("");
@@ -312,6 +314,8 @@ export function ScheduleEditor({
       setDbtScopeKind(c.scope.kind);
       setDbtScopeValue(c.scope.value ?? "");
       setDbtThreshold(c.threshold_pct != null ? String(c.threshold_pct) : "50");
+      setDbtFinishBy(c.deadline?.finish_by ?? "");
+      setDbtTimezone(c.deadline?.timezone ?? localTimezone());
       setDbtSendResolved(c.send_resolved ?? true);
     }
     setDataapiMetric(existing.dataapi_metric ?? DataapiMetric.error_rate);
@@ -401,7 +405,8 @@ export function ScheduleEditor({
         ...dbtTarget,
         kind: dbtKind,
         scope: dbtScopeKind === "project" ? { kind: "project", value: null } : { kind: dbtScopeKind, value: dbtScopeValue.trim() },
-        threshold_pct: dbtKind === "build_time_above" ? Number(dbtThreshold) : null,
+        ...(dbtKind === "build_time_above" ? { threshold_pct: Number(dbtThreshold) } : dbtKind === "deadline_missed" ? {} : { threshold_pct: null }),
+        ...(dbtKind === "deadline_missed" ? { deadline: { finish_by: dbtFinishBy.trim(), timezone: dbtTimezone } } : {}),
         send_resolved: dbtSendResolved,
       }
     : null;
@@ -413,7 +418,7 @@ export function ScheduleEditor({
   // Editing any part of the condition withdraws the refusal that was about the old one.
   useEffect(() => {
     setConditionError(null);
-  }, [dbtKind, dbtScopeKind, dbtScopeValue, dbtThreshold, dbtProjectId, dbtEnvId]);
+  }, [dbtKind, dbtScopeKind, dbtScopeValue, dbtThreshold, dbtFinishBy, dbtTimezone, dbtProjectId, dbtEnvId]);
   /** A stored owner is a user id; a chip has to show the person. An id with no
    *  matching member is shown as itself rather than hidden — a former member
    *  still owns the schedule, and silently dropping them from the field would
@@ -869,7 +874,7 @@ export function ScheduleEditor({
                 </>
               ) : null}
               <ConfigTableRow label="When" htmlFor="sched-dbt-kind" details="What counts as an incident.">
-                <Select value={dbtKind} onValueChange={(v) => { const k = v as DbtAlertKind; setDbtKind(k); if (!SCOPES_ALLOWED[k].includes(dbtScopeKind)) { setDbtScopeKind("project"); setDbtScopeValue(""); } }}>
+                <Select value={dbtKind} onValueChange={(v) => { const k = v as DbtAlertKind; setDbtKind(k); if (!SCOPES_ALLOWED[k].includes(dbtScopeKind)) { setDbtScopeKind(SCOPES_ALLOWED[k][0] ?? "project"); setDbtScopeValue(""); } }}>
                   <SelectTrigger id="sched-dbt-kind" className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>{ALERT_KINDS.map((k) => <SelectItem key={k} value={k}>{ALERT_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
                 </Select>
@@ -885,6 +890,16 @@ export function ScheduleEditor({
                   ) : null}
                 </div>
               </ConfigTableRow>
+              {dbtKind === "deadline_missed" ? (
+                <>
+                  <ConfigTableRow label="Finish by" htmlFor="sched-dbt-finish-by" details="The local time this pipeline's run must finish by.">
+                    <Input id="sched-dbt-finish-by" type="time" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined} value={dbtFinishBy} onChange={(e) => setDbtFinishBy(e.target.value)} />
+                  </ConfigTableRow>
+                  <ConfigTableRow label="Time zone" htmlFor="sched-dbt-timezone" details="The time zone of Finish by.">
+                    <TimezoneSelect id="sched-dbt-timezone" value={dbtTimezone} onChange={setDbtTimezone} />
+                  </ConfigTableRow>
+                </>
+              ) : null}
               {dbtKind === "build_time_above" ? (
                 <ConfigTableRow label="Limit (%)" htmlFor="sched-dbt-pct" details="Fires when a build takes this much longer than the 14-day median, in percent.">
                   <Input id="sched-dbt-pct" inputMode="numeric" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined} value={dbtThreshold} onChange={(e) => setDbtThreshold(e.target.value)} />

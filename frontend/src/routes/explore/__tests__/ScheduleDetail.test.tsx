@@ -1477,6 +1477,129 @@ describe("dbt alert in the editor (P4.5)", () => {
     updateMutate.mockResolvedValue({ id: "s1" });
   });
 
+  it("prefills an existing deadline alert's Finish by and Time zone and keeps its condition on save", async () => {
+    const deadlineCondition = {
+      kind: "deadline_missed",
+      project_id: "p1",
+      environment_id: "e1",
+      scope: { kind: "pipeline", value: "daily_sales" },
+      deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" },
+      send_resolved: true,
+    };
+    scheduleMock.mockReturnValue({
+      data: { ...row({ type: "dbt_alert" }), dbt_condition: deadlineCondition, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+      isLoading: false,
+    });
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    expect(await screen.findByTestId("dbt-condition")).toHaveTextContent("daily_sales must finish by 06:00 (Asia/Bangkok)");
+    expect((screen.getByLabelText("Finish by") as HTMLInputElement).value).toBe("06:00");
+    expect((screen.getByLabelText("Time zone") as HTMLElement).textContent).toBe("Asia/Bangkok");
+    expect(screen.queryByLabelText("Limit (%)")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual(deadlineCondition);
+  });
+
+  it("edits a dbt alert into deadline_missed, offers only pipeline, types the time, and saves no threshold_pct", async () => {
+    saved();
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "A pipeline misses its deadline" }));
+    expect(screen.queryByLabelText("Model id")).toBeNull();
+    await user.click(screen.getByLabelText("Where"));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["A pipeline"]);
+    await user.keyboard("{Escape}");
+    await user.type(await screen.findByLabelText("Pipeline"), "daily_sales");
+    const finish = (await screen.findByLabelText("Finish by")) as HTMLInputElement;
+    expect(finish.type).toBe("time");
+    expect(finish.value).toBe("");
+    await user.type(finish, "06:00");
+    expect(finish.value).toBe("06:00");
+    const tz = screen.getByLabelText("Time zone");
+    expect(tz.textContent).toContain(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    await user.click(tz);
+    await user.click(await screen.findByRole("option", { name: "Asia/Bangkok" }));
+    expect(screen.queryByLabelText("Limit (%)")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    const body = updateMutate.mock.calls.at(-1)![0].body;
+    expect(body.grace_period_s).toBe(14400);
+    expect(body.dbt_condition).toEqual({
+      kind: "deadline_missed",
+      project_id: "p1",
+      environment_id: "e1",
+      scope: { kind: "pipeline", value: "daily_sales" },
+      deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" },
+      send_resolved: true,
+    });
+  });
+
+  it("sends no deadline key when switching a saved deadline alert back to pipeline_failed", async () => {
+    scheduleMock.mockReturnValue({
+      data: {
+        ...row({ type: "dbt_alert" }),
+        dbt_condition: {
+          kind: "deadline_missed",
+          project_id: "p1",
+          environment_id: "e1",
+          scope: { kind: "pipeline", value: "daily_sales" },
+          deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" },
+          send_resolved: true,
+        },
+        validator_type: "operator",
+        validator_config: { op: ">", threshold: 0 },
+        recipients: [],
+        targets: [],
+        owners: [],
+      },
+      isLoading: false,
+    });
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "A pipeline fails" }));
+    expect(screen.queryByLabelText("Finish by")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    const condition = updateMutate.mock.calls.at(-1)![0].body.dbt_condition;
+    expect(condition.kind).toBe("pipeline_failed");
+    expect("deadline" in condition).toBe(false);
+  });
+
+  it("ScheduleDetail shows a deadline alert's line and prefilled fields on its Condition tab", async () => {
+    scheduleMock.mockReturnValue({
+      data: {
+        ...row({ type: "dbt_alert" }),
+        dbt_condition: {
+          kind: "deadline_missed",
+          project_id: "p1",
+          environment_id: "e1",
+          scope: { kind: "pipeline", value: "daily_sales" },
+          deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" },
+          send_resolved: true,
+        },
+        validator_type: "operator",
+        validator_config: { op: ">", threshold: 0 },
+        recipients: [],
+        targets: [],
+        owners: [],
+      },
+      isLoading: false,
+    });
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1");
+    await user.click(await screen.findByRole("tab", { name: /condition/i }));
+    expect(await screen.findByTestId("dbt-condition")).toHaveTextContent("daily_sales must finish by 06:00 (Asia/Bangkok)");
+    expect((screen.getByLabelText("Finish by") as HTMLInputElement).value).toBe("06:00");
+    expect((screen.getByLabelText("Time zone") as HTMLElement).textContent).toBe("Asia/Bangkok");
+  });
+
   it("refuses a limit outside 10 to 1000 and says so", async () => {
     saved();
     updateMutate.mockClear();

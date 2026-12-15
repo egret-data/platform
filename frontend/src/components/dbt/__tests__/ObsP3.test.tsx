@@ -14,7 +14,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, WS } from "./fakeDbtServer";
 import { CAT_ORDERS } from "./fakeCatalog";
-import { buildDbtAlert, conditionLine, defaultDraft, draftProblem } from "@/components/dbt/alerts/dbtAlert";
+import { buildDbtAlert, conditionLine, conditionProblem, defaultDraft, draftProblem } from "@/components/dbt/alerts/dbtAlert";
 import { dataDiffPlanLine, dataDiffSummaryLine } from "@/routes/dbt/changes/dataDiff";
 
 const LONG = { timeout: 6000 };
@@ -192,6 +192,96 @@ describe("Alert me (dbt_alert)", () => {
   });
 });
 
+describe("Alert me (dbt_alert): deadline missed", () => {
+  async function openDialog(user: ReturnType<typeof userEvent.setup>) {
+    open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`);
+    await user.click(await screen.findByRole("button", { name: /Alert me about orders/ }, LONG));
+    return await screen.findByRole("dialog");
+  }
+
+  it("shows Finish by and Time zone, hides threshold, offers only the pipeline scope, and sends deadline without threshold_pct", async () => {
+    const user = userEvent.setup();
+    const dialog = await openDialog(user);
+
+    await user.click(within(dialog).getByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
+    expect(within(dialog).getByLabelText("Above this share of the 14-day median (%)")).toBeTruthy();
+
+    await user.click(within(dialog).getByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "A pipeline misses its deadline" }));
+    expect(within(dialog).queryByLabelText("Above this share of the 14-day median (%)")).toBeNull();
+    expect(within(dialog).getByLabelText("Finish by")).toBeTruthy();
+    expect(within(dialog).getByLabelText("Time zone")).toBeTruthy();
+
+    await user.click(within(dialog).getByLabelText("Watch"));
+    const scopes = await screen.findAllByRole("option");
+    expect(scopes.map((o) => o.textContent)).toEqual(["A pipeline"]);
+    await user.keyboard("{Escape}");
+
+    await user.type(within(dialog).getByLabelText("Pipeline"), "daily_sales");
+    const finish = within(dialog).getByLabelText("Finish by") as HTMLInputElement;
+    expect(finish.type).toBe("time");
+    await user.type(finish, "06:00");
+    expect(finish.value).toBe("06:00");
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect((within(dialog).getByLabelText("Time zone") as HTMLElement).textContent).toContain(browserZone);
+    await user.click(within(dialog).getByLabelText("Time zone"));
+    await user.click(await screen.findByRole("option", { name: "Asia/Bangkok" }));
+    await user.clear(within(dialog).getByLabelText("Send to"));
+    await user.type(within(dialog).getByLabelText("Send to"), "data@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Create alert" }));
+
+    expect(await screen.findByRole("button", { name: "View in Alerts & Reports" }, LONG)).toBeTruthy();
+    const body = server.calls.find((c) => c.method === "POST" && c.path.endsWith("/alerts"))?.body as Record<string, any>;
+    expect(body.grace_period_s).toBe(14400);
+    expect(body.dbt_condition).toMatchObject({
+      kind: "deadline_missed",
+      project_id: "p1",
+      scope: { kind: "pipeline", value: "daily_sales" },
+      deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" },
+    });
+    expect("threshold_pct" in body.dbt_condition).toBe(false);
+  });
+
+  it("sends no deadline key when switching back to pipeline_failed", async () => {
+    const user = userEvent.setup();
+    const dialog = await openDialog(user);
+    await user.click(within(dialog).getByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "A pipeline misses its deadline" }));
+    await user.type(within(dialog).getByLabelText("Pipeline"), "daily_sales");
+    await user.type(within(dialog).getByLabelText("Finish by"), "06:00");
+    await user.click(within(dialog).getByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "A pipeline fails" }));
+    expect(within(dialog).queryByLabelText("Finish by")).toBeNull();
+    await user.clear(within(dialog).getByLabelText("Send to"));
+    await user.type(within(dialog).getByLabelText("Send to"), "data@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Create alert" }));
+
+    expect(await screen.findByRole("button", { name: "View in Alerts & Reports" }, LONG)).toBeTruthy();
+    const body = server.calls.find((c) => c.method === "POST" && c.path.endsWith("/alerts"))?.body as Record<string, any>;
+    expect(body.dbt_condition.kind).toBe("pipeline_failed");
+    expect("deadline" in body.dbt_condition).toBe(false);
+  });
+
+  it("shows a server 422 dbt_condition_invalid in the dialog's error spot", async () => {
+    const user = userEvent.setup();
+    open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS, (s) => {
+      s.alertCreateCoded = { status: 422, code: "dbt_condition_invalid", message: "deadline.finish_by must be a time from 00:01 to 23:59 (HH:MM)" };
+    });
+    await user.click(await screen.findByRole("button", { name: /Alert me about orders/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "A pipeline misses its deadline" }));
+    await user.type(within(dialog).getByLabelText("Pipeline"), "daily_sales");
+    await user.type(within(dialog).getByLabelText("Finish by"), "06:00");
+    await user.clear(within(dialog).getByLabelText("Send to"));
+    await user.type(within(dialog).getByLabelText("Send to"), "data@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Create alert" }));
+    expect((await within(dialog).findByRole("alert", undefined, LONG)).textContent).toContain("The server did not accept this condition.");
+    expect(server.schedules).toHaveLength(0);
+  });
+});
+
 describe("dbt alert helpers", () => {
   it("builds the body: seconds, cron and a threshold only for build time", () => {
     const d = { ...defaultDraft("build_time_above", null, "a@b.co"), thresholdPct: "150", checkEvery: "1h", quiet: "24h" };
@@ -213,5 +303,47 @@ describe("dbt alert helpers", () => {
     expect(conditionLine({ kind: "build_time_above", project_id: "p", environment_id: "e", scope: { kind: "node", value: "model.shop.orders" }, threshold_pct: 200 })).toBe("Build time is above 200% of the 14-day median on orders");
     expect(dataDiffSummaryLine({ compared: 1, changed: 0, skipped: 0 })).toBe("1 model compared · 0 changed · 0 skipped");
     expect(dataDiffPlanLine({ changed: 1, models: [] } as never)).toBe("Data diff: 1 model changed");
+  });
+
+  it("builds a deadline alert with no threshold_pct, and omits deadline for other kinds", () => {
+    const d = defaultDraft("deadline_missed", null, "a@b.co");
+    expect(d.quiet).toBe("4h");
+    expect(d.timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const body = buildDbtAlert(
+      { ...d, scopeKind: "pipeline", scopeValue: "daily_sales", finishBy: "06:00", timezone: "Asia/Bangkok" },
+      { projectId: "p1", environmentId: "e1", nodeName: null, timezone: "UTC" },
+    );
+    expect(body.grace_period_s).toBe(14400);
+    expect(body.dbt_condition).toEqual({
+      kind: "deadline_missed",
+      project_id: "p1",
+      environment_id: "e1",
+      scope: { kind: "pipeline", value: "daily_sales" },
+      deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" },
+      send_resolved: true,
+    });
+    const other = buildDbtAlert(
+      { ...d, kind: "pipeline_failed", scopeKind: "pipeline", scopeValue: "daily_sales", finishBy: "06:00", timezone: "Asia/Bangkok" },
+      { projectId: "p1", environmentId: "e1", nodeName: null, timezone: "UTC" },
+    );
+    expect("deadline" in other.dbt_condition!).toBe(false);
+  });
+
+  it("refuses an empty/zero Finish by, a missing pipeline and a bad deadline shape", () => {
+    const base = { ...defaultDraft("deadline_missed", null, "a@b.co"), scopeKind: "pipeline" as const, scopeValue: "daily_sales", finishBy: "06:00", timezone: "Asia/Bangkok" };
+    expect(draftProblem({ ...base, scopeValue: " " })).toMatch(/pipeline/i);
+    expect(draftProblem({ ...base, finishBy: "" })).toMatch(/finish/i);
+    expect(draftProblem({ ...base, finishBy: "00:00" })).toMatch(/00:01/);
+    expect(draftProblem({ ...base, finishBy: "24:00" })).toMatch(/00:01/);
+    expect(draftProblem(base)).toBeNull();
+
+    const cond = { kind: "deadline_missed" as const, project_id: "p", environment_id: "e", scope: { kind: "pipeline" as const, value: "daily_sales" }, deadline: { finish_by: "06:00", timezone: "Asia/Bangkok" }, send_resolved: true };
+    expect(conditionProblem(cond)).toBeNull();
+    expect(conditionProblem({ ...cond, deadline: { finish_by: "00:00", timezone: "Asia/Bangkok" } })).toMatch(/00:01/);
+    expect(conditionProblem({ ...cond, deadline: { finish_by: "06:00", timezone: "Not/AZone" } })).toMatch(/time zone/i);
+    expect(conditionProblem({ ...cond, deadline: undefined })).toMatch(/deadline|finish/i);
+    expect(conditionProblem({ ...cond, kind: "pipeline_failed" } as never)).toMatch(/deadline/i);
+    expect(conditionProblem({ ...cond, threshold_pct: 200 })).toMatch(/limit|threshold/i);
+    expect(conditionLine(cond)).toBe("daily_sales must finish by 06:00 (Asia/Bangkok)");
   });
 });
