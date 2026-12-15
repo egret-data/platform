@@ -779,6 +779,102 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn text(v: &[u8], ty: ColumnType) -> Value {
+        cell(My::Bytes(v.to_vec()), ty)
+    }
+
+    #[test]
+    fn cells_keep_every_digit_of_every_column_type() {
+        use ColumnType::*;
+        // TINYINT and BOOLEAN are numbers.
+        assert_eq!(text(b"1", MYSQL_TYPE_TINY), json!(1));
+        assert_eq!(text(b"-128", MYSQL_TYPE_TINY), json!(-128));
+        // BIGINT to the last value, and the unsigned range above it (LARGEINT shows as one).
+        assert_eq!(
+            text(b"9223372036854775807", MYSQL_TYPE_LONGLONG),
+            json!(i64::MAX)
+        );
+        assert_eq!(
+            text(b"-9223372036854775808", MYSQL_TYPE_LONGLONG),
+            json!(i64::MIN)
+        );
+        assert_eq!(
+            text(b"18446744073709551615", MYSQL_TYPE_LONGLONG),
+            json!(u64::MAX)
+        );
+        // LARGEINT beyond u64: a string, never rounded through f64.
+        let big = "170141183460469231731687303715884105727";
+        assert_eq!(text(big.as_bytes(), MYSQL_TYPE_VARCHAR), json!(big));
+        assert_eq!(text(big.as_bytes(), MYSQL_TYPE_LONGLONG), json!(big));
+        assert_eq!(
+            text(
+                b"-170141183460469231731687303715884105728",
+                MYSQL_TYPE_LONGLONG
+            ),
+            json!("-170141183460469231731687303715884105728")
+        );
+        // DECIMAL: text, trailing zeros kept.
+        assert_eq!(
+            text(
+                b"1234567890123456789012345678.1200000000",
+                MYSQL_TYPE_NEWDECIMAL
+            ),
+            json!("1234567890123456789012345678.1200000000")
+        );
+        assert_eq!(text(b"0.10", MYSQL_TYPE_DECIMAL), json!("0.10"));
+        // FLOAT/DOUBLE: numbers; NaN and infinity have no JSON number, so they stay text.
+        assert_eq!(text(b"1.5", MYSQL_TYPE_DOUBLE), json!(1.5));
+        assert_eq!(text(b"1.5", MYSQL_TYPE_FLOAT), json!(1.5));
+        assert_eq!(text(b"nan", MYSQL_TYPE_DOUBLE), json!("nan"));
+        assert_eq!(text(b"inf", MYSQL_TYPE_DOUBLE), json!("inf"));
+        assert_eq!(text(b"-inf", MYSQL_TYPE_FLOAT), json!("-inf"));
+        // Dates and times: text as the server prints them.
+        assert_eq!(text(b"2026-12-15", MYSQL_TYPE_DATE), json!("2026-12-15"));
+        assert_eq!(
+            text(b"2026-12-15 01:02:03", MYSQL_TYPE_DATETIME),
+            json!("2026-12-15 01:02:03")
+        );
+        // Strings: Unicode intact; a NUL byte kept; invalid UTF-8 replaced, no panic.
+        assert_eq!(
+            text("Việt – 日本 🦀".as_bytes(), MYSQL_TYPE_VAR_STRING),
+            json!("Việt – 日本 🦀")
+        );
+        assert_eq!(text(b"a\0b", MYSQL_TYPE_VAR_STRING), json!("a\u{0}b"));
+        assert_eq!(
+            text(&[0x66, 0xff, 0x6f], MYSQL_TYPE_VAR_STRING),
+            json!("f\u{fffd}o")
+        );
+        assert_eq!(
+            text(&[0xff, 0xfe], MYSQL_TYPE_BLOB),
+            json!("\u{fffd}\u{fffd}")
+        );
+        // JSON and the types that arrive as JSON text: not parsed, so they compare as text.
+        for (t, ty) in [
+            ("{\"a\": [1, 2]}", MYSQL_TYPE_JSON),
+            ("[1,2,3]", MYSQL_TYPE_VAR_STRING),
+            ("{1:2}", MYSQL_TYPE_VAR_STRING),
+            ("{\"x\":1}", MYSQL_TYPE_VAR_STRING),
+            ("", MYSQL_TYPE_VAR_STRING),
+        ] {
+            assert_eq!(text(t.as_bytes(), ty), json!(t));
+        }
+        // NULL is not the empty string.
+        assert_eq!(cell(My::NULL, MYSQL_TYPE_VAR_STRING), Value::Null);
+        assert_eq!(cell(My::NULL, MYSQL_TYPE_LONGLONG), Value::Null);
+        assert_ne!(text(b"", MYSQL_TYPE_VAR_STRING), Value::Null);
+        // A number column that holds text (a driver surprise) is kept as text, not lost.
+        assert_eq!(text(b"abc", MYSQL_TYPE_LONGLONG), json!("abc"));
+    }
+
+    #[test]
+    fn type_names_are_the_drivers_lowercased() {
+        use ColumnType::*;
+        assert_eq!(type_name(MYSQL_TYPE_LONGLONG), "longlong");
+        assert_eq!(type_name(MYSQL_TYPE_NEWDECIMAL), "newdecimal");
+        assert_eq!(type_name(MYSQL_TYPE_VAR_STRING), "var_string");
+        assert_eq!(type_name(MYSQL_TYPE_JSON), "json");
+    }
+
     fn profile() -> Value {
         json!({"adapter": "starrocks", "host": "fe.example", "port": 9030, "user": "svc_dbt_w_prod",
                "token": "JWT.TOKEN.X", "verify": true, "tls_cert": null})
@@ -1683,6 +1779,121 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// Every column type read back through the real driver, and which ones `<=>` can compare
+    /// (the list `data_diff::uncomparable` is built from).
+    #[tokio::test]
+    #[ignore = "needs a StarRocks container (EGRET_TEST_STARROCKS=host:port)"]
+    async fn starrocks_live_every_column_type_reads_back_and_only_aggregate_states_do_not_compare()
+    {
+        let schema = "ci_ef56ab78_9";
+        let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
+        let cols = [
+            ("c_bool", "BOOLEAN", "true"),
+            ("c_tiny", "TINYINT", "-128"),
+            ("c_big", "BIGINT", "9223372036854775807"),
+            (
+                "c_large",
+                "LARGEINT",
+                "170141183460469231731687303715884105727",
+            ),
+            (
+                "c_dec",
+                "DECIMAL(38,10)",
+                "1234567890123456789012345678.1200000000",
+            ),
+            ("c_dbl", "DOUBLE", "1.5"),
+            ("c_date", "DATE", "'2026-12-15'"),
+            ("c_dt", "DATETIME", "'2026-12-15 01:02:03'"),
+            ("c_str", "VARCHAR(100)", "'Việt 日本'"),
+            ("c_json", "JSON", "parse_json('{\"a\": [1, 2]}')"),
+            ("c_arr", "ARRAY<INT>", "[1, 2]"),
+            ("c_map", "MAP<INT,INT>", "map{1:2}"),
+            ("c_struct", "STRUCT<a INT, b INT>", "row(1, 2)"),
+        ];
+        let ddl: Vec<String> = cols.iter().map(|(n, t, _)| format!("{n} {t}")).collect();
+        let vals: Vec<&str> = cols.iter().map(|(_, _, v)| *v).collect();
+        for q in [
+            format!("DROP DATABASE IF EXISTS `{schema}` FORCE"),
+            format!("CREATE DATABASE `{schema}`"),
+            format!(
+                "CREATE TABLE `{schema}`.`t` (id BIGINT, {}) DISTRIBUTED BY HASH(id) BUCKETS 1 \
+                 PROPERTIES('replication_num'='1')",
+                ddl.join(", ")
+            ),
+            format!(
+                "INSERT INTO `{schema}`.`t` VALUES (1, {}), (2, {})",
+                vals.join(", "),
+                vec!["NULL"; vals.len()].join(", ")
+            ),
+            format!(
+                "CREATE TABLE `{schema}`.`agg` (id BIGINT, bm BITMAP BITMAP_UNION, h HLL HLL_UNION) \
+                 AGGREGATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1')"
+            ),
+        ] {
+            c.query_drop(q).await.unwrap();
+        }
+        let read = |sql: String| async move {
+            let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
+            let r = StarRocksEngineSql::in_session(
+                &mut c,
+                INTERNAL_CATALOG,
+                vec![sql],
+                10,
+                LIVE_LIMIT,
+                "",
+            )
+            .await;
+            let _ = c.disconnect().await;
+            r
+        };
+        // Types as `information_schema` names them, for the skip list and the type-change check.
+        let names = read(format!(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = '{schema}' \
+             ORDER BY table_name, ordinal_position"
+        ))
+        .await
+        .unwrap();
+        println!("{:?}", names.rows);
+        let ty = |n: &str| {
+            names
+                .rows
+                .iter()
+                .find(|r| r[0] == json!(n))
+                .map(|r| r[1].as_str().unwrap().to_string())
+                .unwrap()
+        };
+        assert_eq!(ty("bm"), "bitmap");
+        assert_eq!(ty("h"), "hll");
+        assert_eq!(ty("c_large"), "bigint unsigned", "the LARGEINT quirk");
+        // Values: the row with data, then the row of NULLs.
+        let row = read(format!("SELECT * FROM `{schema}`.`t` ORDER BY id"))
+            .await
+            .unwrap();
+        println!("{:?}", row.rows);
+        let (full, nulls) = (&row.rows[0], &row.rows[1]);
+        assert_eq!(full[2], json!(-128));
+        assert_eq!(full[3], json!(i64::MAX));
+        assert_eq!(full[4], json!("170141183460469231731687303715884105727"));
+        assert_eq!(full[5], json!("1234567890123456789012345678.1200000000"));
+        assert_eq!(full[6], json!(1.5));
+        assert_eq!(full[9], json!("Việt 日本"));
+        assert!(nulls[1..].iter().all(|v| v.is_null()), "{nulls:?}");
+        // `<=>` works on every comparable type, including the complex ones; a differing value is seen.
+        for (n, _, _) in &cols {
+            let same = read(format!("SELECT count(*) FROM `{schema}`.`t` a JOIN `{schema}`.`t` b ON a.id = b.id WHERE NOT (a.{n} <=> b.{n})")).await;
+            assert_eq!(same.unwrap().rows[0][0], json!(0), "{n}");
+            let diff = read(format!("SELECT count(*) FROM `{schema}`.`t` a JOIN `{schema}`.`t` b ON a.id <> b.id WHERE NOT (a.{n} <=> b.{n})")).await;
+            assert_eq!(diff.unwrap().rows[0][0], json!(2), "{n}");
+        }
+        for n in ["bm", "h"] {
+            let e = read(format!("SELECT count(*) FROM `{schema}`.`agg` a JOIN `{schema}`.`agg` b ON a.id = b.id WHERE NOT (a.{n} <=> b.{n})")).await;
+            assert!(e.is_err(), "{n} should not compare");
+        }
+        c.query_drop(format!("DROP DATABASE IF EXISTS `{schema}` FORCE"))
+            .await
+            .unwrap();
     }
 
     /// The server ends a statement at `query_timeout`, and a capped read of a huge result closes
