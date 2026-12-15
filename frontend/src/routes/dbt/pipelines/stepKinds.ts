@@ -56,12 +56,17 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   slack_not_configured: "This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications.",
   secret_not_permitted: "Using a secret needs the workflow:use_secrets permission.",
   location_unknown: "This workspace has no storage connection with that name.",
-  location_not_permitted: "The run's account may not read this workspace's storage. Use a storage connection bound to a warehouse of this workspace, and give the run's service account storage:read.",
   key_invalid: "The object key must be a plain path: no .. or empty segment, no backslash.",
+};
+
+const LOCATION_NOT_PERMITTED_TEXT = {
+  location: "The account running the step may not read storage: it lacks the platform storage:read permission. Give the run's service account storage:read.",
+  key: "This key is inside a prefix the platform keeps for its own data. Use another key.",
 };
 
 /** A sentence for an issue of one of the new codes; `null` when the code is not one of them. */
 export function engineIssueText(issue: DbtPipelineIssue): string | null {
+  if (issue.code === "location_not_permitted") return issue.path.endsWith("params.key") ? LOCATION_NOT_PERMITTED_TEXT.key : LOCATION_NOT_PERMITTED_TEXT.location;
   if (issue.code === "limit_exceeded" && issue.path.endsWith("params.timeout_s")) return "The time limit is outside what this kind of step allows.";
   // A param the server refuses (a template that does not render, a missing or unknown param): its message names the param.
   if (issue.code === "param_invalid" && issue.message) return issue.message.replace(/`/g, "");

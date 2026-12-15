@@ -140,6 +140,17 @@ describe("step kinds", () => {
     expect(issueText(issue("param_invalid", "steps[0].params.key", "`key` is required"))).toBe("key is required");
   });
 
+  it("picks location_not_permitted by path: location lacks platform storage:read, key uses a reserved prefix", () => {
+    const loc = engineIssueText(issue("location_not_permitted", "steps[0].params.location"))!;
+    const key = engineIssueText(issue("location_not_permitted", "steps[0].params.key"))!;
+    expect(loc).toContain("storage:read");
+    expect(loc).not.toContain("prefix");
+    expect(loc).not.toContain("this workspace's storage");
+    expect(key).toContain("prefix");
+    expect(key).not.toContain("storage:read");
+    expect(key).not.toContain("this workspace's storage");
+  });
+
   it("starts a new wait.object with the check interval and the schema time limit, and writes soft_fail only when true", () => {
     const step = newStep("wait.object" as never, [], schema("wait.object"));
     expect(step.params).toEqual({ interval_s: 60, timeout_s: 3600 });
