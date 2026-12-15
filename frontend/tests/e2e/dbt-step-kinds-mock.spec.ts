@@ -25,6 +25,10 @@ async function mockApi(page: Page, server: FakeDbtServer) {
       return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
     }
     if (path === `/api/ws/${WS}/databases`) return json(server.connections);
+    if (path === "/api/control-plane/storage") {
+      const r = server.handle(req.method(), path + url.search);
+      return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);
+    }
     if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
       const raw = req.postData();
       const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
@@ -104,5 +108,27 @@ test.describe("dbt pipeline step kinds on the mock API", () => {
         await page.screenshot({ path: `${SHOTS}/run-kinds-${theme}-${width}.png`, fullPage: true });
       });
     }
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`wait.object form and soft_fail checkbox: ${theme}`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: PERMS });
+      server.pipelines.engineKinds = true;
+      server.storageConnections = ["raw-landing", "lake"];
+      await mockApi(page, server);
+      await go(page, EDIT, theme, 1440, 1500);
+      await page.getByRole("combobox", { name: "Add step" }).click();
+      await page.getByRole("option", { name: /Wait for a file/ }).click();
+      await expect(page.getByLabel(/Time limit/)).toHaveValue("3600");
+      await page.getByLabel("Storage location").click();
+      await page.getByRole("option", { name: "raw-landing" }).click();
+      await page.getByLabel(/Object key or prefix/).fill("orders/{{ ds }}/_SUCCESS");
+      const soft = page.getByRole("checkbox", { name: "Skip the rest if this times out" });
+      await expect(soft).toBeVisible();
+      await soft.click();
+      await expect(soft).toHaveAttribute("aria-checked", "true");
+      expect(await noHScroll(page)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/wait-object-${theme}.png`, fullPage: true });
+    });
   }
 });
