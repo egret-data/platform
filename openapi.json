@@ -91883,7 +91883,7 @@
           },
           "waiting": {
             "$ref": "#/components/schemas/DbtPoolSlots",
-            "description": "Runs `queued` because of this pool."
+            "description": "Runs waiting for a slot of this pool (status `waiting`)."
           },
           "pipelines": {
             "type": "array",

@@ -17,7 +17,7 @@ export interface DbtPoolDto {
   slots: DbtPoolSlots;
   /** Runs holding a slot now. */
   used: DbtPoolSlots;
-  /** Runs `queued` because of this pool. */
+  /** Runs waiting for a slot of this pool (status `waiting`). */
   waiting: DbtPoolSlots;
   /** From the releases the environments pin. */
   pipelines: DbtPoolPipelineRef[];

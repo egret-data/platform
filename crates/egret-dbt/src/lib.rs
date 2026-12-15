@@ -1,4 +1,4 @@
-//! `egret-dbt`: the dbt Studio router (the routes are real except `GET /dbt/runs` and the pools routes, which answer 501).
+//! `egret-dbt`: the dbt Studio router (every route is real; none answers 501).
 //!
 //! Gating, in the order a request meets it:
 //! 1. session authentication (`WsContext`);

@@ -1343,7 +1343,7 @@ pub struct DbtPoolDto {
     pub slots: DbtPoolSlots,
     /// Runs holding a slot now.
     pub used: DbtPoolSlots,
-    /// Runs `queued` because of this pool.
+    /// Runs waiting for a slot of this pool (status `waiting`).
     pub waiting: DbtPoolSlots,
     /// From the releases the environments pin.
     pub pipelines: Vec<DbtPoolPipelineRef>,
