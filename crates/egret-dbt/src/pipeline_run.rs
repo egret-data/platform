@@ -114,7 +114,7 @@ fn command_of(t: DbtStepType) -> Option<&'static str> {
         DbtStepType::DbtSeed => "seed",
         DbtStepType::DbtSnapshot => "snapshot",
         DbtStepType::DbtSourceFreshness => "source freshness",
-        // Planned from `run_operation::command` (T2); refused until then.
+        // Planned from `run_operation::command` before this is reached.
         DbtStepType::WaitAsset | DbtStepType::Notify | DbtStepType::DbtRunOperation => return None,
         // The engine kinds are refused as `kind_not_supported` until an executor exists.
         DbtStepType::SqlQuery
@@ -328,6 +328,48 @@ pub fn plan_with(
             });
             continue;
         }
+        if step.step_type == DbtStepType::DbtRunOperation {
+            let name = sp.get("macro").and_then(Value::as_str).unwrap_or("");
+            if !crate::run_operation::macro_ok(name) {
+                return Err(ApiError::Domain(param_invalid(
+                    &step.id,
+                    "macro",
+                    "macro must be a plain macro name".into(),
+                )));
+            }
+            let args = match sp.get("args") {
+                Some(Value::Object(m)) => m.clone(),
+                None | Some(Value::Null) => serde_json::Map::new(),
+                _ => {
+                    return Err(ApiError::Domain(param_invalid(
+                        &step.id,
+                        "args",
+                        "args must be an object".into(),
+                    )))
+                }
+            };
+            // The rendered values are checked again: a variable may hold anything.
+            if let Err((suffix, why)) =
+                crate::run_operation::check_args(&Value::Object(args.clone()))
+            {
+                return Err(ApiError::Domain(param_invalid(
+                    &step.id,
+                    &format!("args{suffix}"),
+                    why,
+                )));
+            }
+            let command = crate::run_operation::command(name, &args)
+                .map_err(|m| ApiError::Domain(param_invalid(&step.id, "args", m)))?;
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                command,
+                params: None,
+            });
+            continue;
+        }
         if step.step_type.is_engine_kind() && crate::step_exec::available(step.step_type) {
             // The other engine kinds keep their params as written; the executor reads them.
             steps.push(PlannedStep {
@@ -414,6 +456,7 @@ fn render_params(
 ) -> DbtResult<Value> {
     use crate::pipeline_template::{render, render_shell};
     let script = step.step_type == DbtStepType::ScriptContainer;
+    let run_op = step.step_type == DbtStepType::DbtRunOperation;
     let one = |k: &str, v: &mut Value, shell: bool| -> DbtResult<()> {
         let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
             return Ok(());
@@ -434,6 +477,39 @@ fn render_params(
         for (k, v) in m.iter_mut() {
             if k == "sql" && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
             {
+                continue;
+            }
+            // A run-operation names its macro in the file: no value picks the macro. Its args
+            // are rendered one level down (a value, or an item of a list), never a secret.
+            if run_op && k == "macro" {
+                continue;
+            }
+            if run_op && k == "args" {
+                let msg = "secret() cannot be used in a run_operation";
+                let mut each = |name: &str, x: &mut Value| -> DbtResult<()> {
+                    if x.as_str()
+                        .is_some_and(crate::pipeline_template::holds_secret_call)
+                    {
+                        return Err(ApiError::Domain(param_invalid(
+                            &step.id,
+                            &format!("args.{name}"),
+                            msg.into(),
+                        )));
+                    }
+                    one(&format!("args.{name}"), x, false)
+                };
+                if let Value::Object(o) = v {
+                    for (name, x) in o.iter_mut() {
+                        match x {
+                            Value::Array(a) => {
+                                for y in a.iter_mut() {
+                                    each(name, y)?;
+                                }
+                            }
+                            _ => each(name, x)?,
+                        }
+                    }
+                }
                 continue;
             }
             // The image is the one thing a script step runs that a value must not choose.
@@ -731,6 +807,119 @@ mod tests {
 
     fn spec(yaml: &str) -> DbtPipelineSpec {
         pipeline_spec::parse_yaml(yaml).ok().unwrap().spec
+    }
+
+    const RUNOP: &str = "name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n        day: \"{{ ds }}\"\n        tables: [orders, \"{{ params.t }}\"]\n        dry_run: false\n";
+
+    fn plan_runop(yaml: &str, t: &str) -> DbtResult<Plan> {
+        plan(
+            &spec(yaml),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({ "t": t }));
+                r.full_refresh = None;
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+    }
+
+    #[test]
+    fn a_run_operation_is_planned_as_one_command_with_rendered_args() {
+        let p = plan_runop(RUNOP, "cust").ok().unwrap();
+        let s = &p.steps[0];
+        assert_eq!(s.step_type, "dbt.run_operation");
+        assert_eq!(
+            s.command,
+            "run-operation iceberg_maintenance --args {\"day\":\"2026-03-01\",\"dry_run\":false,\"retention_days\":7,\"tables\":[\"orders\",\"cust\"]}"
+        );
+        assert!(s.params.is_none());
+        // One token for every reader that splits on whitespace.
+        assert_eq!(s.command.split_whitespace().count(), 4);
+        // It never takes the flags of the other dbt steps.
+        assert!(!s.command.contains("--select") && !s.command.contains("--vars"));
+    }
+
+    #[test]
+    fn a_run_operation_does_not_take_a_full_refresh_a_select_or_the_run_vars() {
+        let p = plan_with(
+            &spec(RUNOP),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.full_refresh = Some(true);
+                r.vars = Some(serde_json::json!({"t": "x"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+            Some("tag:nightly"),
+        );
+        // A full refresh on staging may be refused by name; either way no flag is added.
+        if let Ok(p) = p {
+            let c = &p.steps[0].command;
+            assert!(
+                !c.contains("full-refresh") && !c.contains("--select"),
+                "{c}"
+            );
+        }
+        let p = plan_with(
+            &spec(RUNOP),
+            &req(|r| r.partition = Some("2026-03-01".into())),
+            DbtDeploymentType::Staging,
+            now(),
+            Some("tag:nightly"),
+        )
+        .ok()
+        .unwrap();
+        assert!(!p.steps[0].command.contains("tag:nightly"));
+    }
+
+    #[test]
+    fn a_run_operation_rendered_arg_that_is_not_a_plain_value_is_refused_without_echoing_it() {
+        for v in ["a}b", "{x", "a\nb", "a\tb", "x\u{0}"] {
+            let c = code(plan_runop(RUNOP, v));
+            assert!(c.contains("param_invalid"), "{v:?}: {c}");
+            assert!(
+                !c.contains(v) || v.chars().all(|c| c.is_ascii_graphic() && c != '"'),
+                "{c}"
+            );
+        }
+        // Too long a string, from a run variable.
+        let c = code(plan_runop(RUNOP, &"x".repeat(1025)));
+        assert!(
+            c.contains("param_invalid") && !c.contains(&"x".repeat(50)),
+            "{c}"
+        );
+        // A leading dash and YAML-like text are only text inside JSON.
+        for v in ["-x", "--args", "yes", "null", "a: b"] {
+            let p = plan_runop(RUNOP, v).ok().unwrap();
+            assert_eq!(p.steps[0].command.split_whitespace().count(), 4, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_secret_call_in_run_operation_args_is_refused_at_plan() {
+        let y = RUNOP.replace(
+            "retention_days: 7",
+            "retention_days: \"{{ secret('tok') }}\"",
+        );
+        let c = code(plan_runop(&y, "a"));
+        assert!(
+            c.contains("param_invalid") && c.contains("args.retention_days"),
+            "{c}"
+        );
+        assert!(!c.contains("tok"), "{c}");
+        assert!(c.contains("secret() cannot be used"), "{c}");
+        let y = RUNOP.replace("tables: [orders,", "tables: [\"{{ secret('tok') }}\",");
+        assert!(code(plan_runop(&y, "a")).contains("param_invalid"));
+    }
+
+    #[test]
+    fn a_run_operation_macro_is_never_rendered_and_must_be_a_plain_name() {
+        for m in ["{{ params.t }}", "a.b", "A", "x y", ""] {
+            let y = RUNOP.replace("iceberg_maintenance", &format!("\"{m}\""));
+            let c = code(plan_runop(&y, "iceberg_maintenance"));
+            assert!(c.contains("param_invalid"), "{m:?}: {c}");
+        }
     }
 
     #[test]

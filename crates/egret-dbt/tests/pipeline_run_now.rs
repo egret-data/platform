@@ -64,6 +64,7 @@ const SLOW_QUEUE: &str = "name: slowq\non_overlap: queue\nsteps:\n  - id: a\n   
 const PART: &str = "name: part\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
 const WITH_VARS: &str = "name: withvars\ninputs:\n  - name: region\n    type: string\n  - name: days\n    type: int\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const FLAKY: &str = "name: flaky\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:ok\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:boom\n  - id: c\n    type: dbt.test\n    after: [b]\n";
+const RUNOP: &str = "name: runop\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n        table: \"{{ params.t }}\"\n";
 const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
 
 struct W {
@@ -116,6 +117,7 @@ async fn world_on(fx: Fixture, exec: Arc<Exec>) -> W {
             ("ping.yml", NOTIFY),
             ("flaky.yml", FLAKY),
             ("withvars.yml", WITH_VARS),
+            ("runop.yml", RUNOP),
         ],
     );
     let (s, r) = fx
@@ -443,6 +445,45 @@ async fn vars_and_the_partition_reach_dbt_as_one_json_argument() {
     .await
     .unwrap();
     assert_eq!(n, 1);
+}
+
+/// G8: a run-operation reaches the pod as `run-operation <macro> --args <one json token>`.
+#[tokio::test]
+async fn run_operation_args_reach_the_pod_as_one_json_argument_and_a_bad_value_leaves_no_run() {
+    let w = world().await;
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "runop",
+            json!({"vars": {"t": "orders"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    let commands = w.exec.commands.lock().unwrap().clone();
+    assert_eq!(
+        commands,
+        ["run-operation iceberg_maintenance --args {\"retention_days\":7,\"table\":\"orders\"}"]
+    );
+    // A value that is not a plain one is refused at the request and leaves no run.
+    for bad in ["a}b", "a\nb", "{{ x", &"x".repeat(1025)] {
+        let (s, b) = w
+            .run(&w.admin, w.staging, "runop", json!({"vars": {"t": bad}}))
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(b["code"], "param_invalid", "{b}");
+        assert!(!b.to_string().contains(&"x".repeat(50)), "{b}");
+    }
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM dbt.job_runs WHERE project_id = $1 AND pipeline_name = 'runop'",
+    )
+    .bind(w.project)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
 }
 
 /// QA M2: the values of `vars` are for who may run pipelines; a reader sees the names only.

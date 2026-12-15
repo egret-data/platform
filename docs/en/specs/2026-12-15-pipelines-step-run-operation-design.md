@@ -110,7 +110,7 @@ Absent key = empty list = every `dbt.run_operation` is refused.
 | macro missing / not a string | `params.macro` | `macro is required` |
 | macro not matching regex | `params.macro` | `macro must be a plain macro name: lowercase letters, digits and _ (no package prefix)` |
 | macro not in allowlist, code `macro_not_allowed` | `params.macro` | `macro is not listed in run_operations of egret.yml` |
-| unknown key | `params.<k>` | `<k> is not a parameter of dbt.run_operation` |
+| unknown key | `params.<k>` | `` `<k>` is not a parameter of `dbt.run_operation` `` |
 | `args` not an object | `params.args` | `args must be an object` |
 | too many keys | `params.args` | `args has at most 32 keys` |
 | bad key | `params.args` | `an args name must be letters, digits and _` |
@@ -131,8 +131,8 @@ templates or run variables).
 - **Injection**: `--args` is one argv element built from a typed value (never a format of the
   user's text); macro name is regex-checked in Rust (`deploy_validate::step`), in `job.py`
   (`build_args`) and in the policy parser. `--args` cannot be written by hand: a hand-written
-  `run-operation` step in a job is still refused (`deploy_validate::step` only accepts it from the
-  pipeline planner via `step_with_run_operation`).
+  `run-operation` step in a job is still refused (`deploy_validate::step` keeps refusing it; the pipeline
+  planner builds the command itself with `run_operation::command` and never goes through it).
 - **Leaks**: logs and errors carry the macro name and arg **names**, not values. The pod log is
   dbt's own; `secret()` is refused so no secret can reach the arguments.
 - **Permission**: `pipeline:run_operation` on create/edit (validate returns `permission_denied`
