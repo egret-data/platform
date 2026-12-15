@@ -79,6 +79,7 @@ const MSG2: &str = "name: msg2\ninputs:\n  - name: a\n    type: string\n    defa
 const URL_HOST: &str = "name: urlhost\ninputs:\n  - name: h\n    type: string\n    default: hooks.example.test\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://{{ params.h }}/x\"\n      timeout_s: 30\n";
 const URL_PATH: &str = "name: urlpath\ninputs:\n  - name: p\n    type: string\n    default: a1\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://other.example.test/v/{{ params.p }}?q={{ params.p }}\"\n      timeout_s: 30\n";
 const URL_SECRET: &str = "name: urlsecret\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://hooks.example.test/{{ secret('api_token') }}\"\n      timeout_s: 30\n";
+const URL_HDR: &str = "name: urlhdr\ninputs:\n  - name: region\n    type: string\n    default: eu\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: https://other.example.test/x\n      headers:\n        X-Region: \"{{ params.region }}\"\n        Authorization: \"Bearer {{ secret('api_token') }}\"\n      body: \"{{ params.region }}\"\n      timeout_s: 30\n";
 const OUTPUTS: &str = "name: outputs\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:{{ outputs.a.tag }}\n";
 
 struct W {
@@ -655,6 +656,38 @@ async fn an_http_url_origin_is_written_and_only_the_path_and_query_are_templates
     assert!(
         !v.to_string().contains("http_url_origin_templated")
             && !v.to_string().contains("param_invalid"),
+        "{v}"
+    );
+}
+
+/// Only a text param of the step is rendered when the run is planned; a variable inside `headers`
+/// would be sent as text, so validate refuses it, and `secret()` there stays valid.
+#[tokio::test]
+async fn a_variable_in_a_header_is_refused_and_a_secret_call_there_is_not() {
+    let w = world().await;
+    let (s, v) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(&w.admin),
+            true,
+            &json!({"yaml": URL_HDR}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["valid"], false, "{v}");
+    let errs: Vec<(&str, &str)> = v["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["code"].as_str().unwrap(), e["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        errs,
+        [(
+            "template_not_rendered_here",
+            "steps[0].params.headers.X-Region"
+        )],
         "{v}"
     );
 }

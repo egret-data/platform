@@ -198,9 +198,10 @@ fn same_secret_calls(out: &str, written: usize) -> Result<(), String> {
 /// The scheme, host and port of an `http(s)` url as the file wrote it: the text before the first
 /// `/`, `?`, `#` or `\` after `://`. `None` when it is neither `http://` nor `https://`.
 pub fn url_origin(u: &str) -> Option<&str> {
-    let n = if u.starts_with("https://") {
+    let scheme = |p: &str| u.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
+    let n = if scheme("https://") {
         8
-    } else if u.starts_with("http://") {
+    } else if scheme("http://") {
         7
     } else {
         return None;
@@ -211,6 +212,12 @@ pub fn url_origin(u: &str) -> Option<&str> {
     Some(&u[..end])
 }
 
+/// Whether the text names a variable (`{{ ds }}`, `{{ params.x }}`), not only `secret()` calls.
+/// A text that does not parse counts as one.
+pub fn holds_variable(s: &str) -> bool {
+    parse(s).map_or(true, |v| v.iter().any(|g| matches!(g, Seg::Var(_))))
+}
+
 /// Whether the text calls `secret()` anywhere.
 pub fn holds_secret_call(s: &str) -> bool {
     parse(s).is_ok_and(|v| v.iter().any(|g| matches!(g, Seg::Secret(_))))
@@ -218,10 +225,12 @@ pub fn holds_secret_call(s: &str) -> bool {
 
 /// `http_url_origin_templated`: the scheme, host and port of an `http.request` url are written in
 /// the file, never rendered. `raw` is the url as the file wrote it, `rendered` what the run would
-/// call. A template is for the path and the query only.
+/// call. A template is for the path and the query only. A url that is not `http(s)://` is refused.
 pub fn check_url_origin(raw: &str, rendered: Option<&str>) -> Result<(), String> {
     let Some(origin) = url_origin(raw) else {
-        return Ok(());
+        return Err(
+            "the url must be http or https, and its scheme and host are written in the file".into(),
+        );
     };
     if origin.contains("{{") {
         return Err(
@@ -383,16 +392,22 @@ mod tests {
         assert_eq!(url_origin("https://a.com#f"), Some("https://a.com"));
         assert_eq!(url_origin("https://a.com\\x"), Some("https://a.com"));
         assert_eq!(url_origin("ftp://a.com"), None);
+        assert_eq!(url_origin("HTTPS://a.com/x"), Some("HTTPS://a.com"));
+        assert_eq!(url_origin("Http://a.com?q"), Some("Http://a.com"));
+        assert_eq!(url_origin("é"), None);
+        assert!(check_url_origin("ftp://a.com/{{ params.x }}", None).is_err());
         // The origin is written, never rendered.
         for raw in [
             "https://{{ params.h }}/p",
             "https://a.com{{ params.p }}",
             "https://a.{{ params.h }}",
             "{{ params.h }}/p",
+            "HTTPS://{{ params.p }}/x",
+            "hTtP://a.com{{ params.p }}",
         ] {
-            let r = check_url_origin(raw, None);
-            assert!(raw.starts_with("{{") || r.is_err(), "{raw}");
+            assert!(check_url_origin(raw, None).is_err(), "{raw}");
         }
+        assert!(check_url_origin("HTTPS://a.com/{{ params.p }}", None).is_ok());
         // A value in the path or the query, whatever it holds, keeps the origin.
         let raw = "https://a.com/v/{{ params.x }}?q={{ params.x }}";
         for v in [
@@ -427,6 +442,8 @@ mod tests {
         ] {
             assert!(check_url_origin(raw, Some(out)).is_err(), "{out}");
         }
+        assert!(holds_variable("a {{ params.x }}") && holds_variable("{{ ds }}"));
+        assert!(!holds_variable("Bearer {{ secret('k') }}") && !holds_variable("plain"));
         assert!(holds_secret_call("https://a.com/{{ secret('k') }}"));
         assert!(!holds_secret_call("https://a.com/{{ params.x }}"));
     }

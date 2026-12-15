@@ -240,19 +240,19 @@ pub fn plan_with(
                     continue;
                 };
                 match crate::pipeline_template::render(t, &render_ctx) {
-                    Ok(r) => {
-                        // Where an `http.request` goes is written in the file: the rendered url
-                        // keeps the origin of the text it came from, whatever a value held.
-                        if step.step_type == DbtStepType::HttpRequest && k == "url" {
-                            if let Err(m) = crate::pipeline_template::check_url_origin(t, Some(&r))
-                            {
-                                return Err(ApiError::Domain(origin_templated(&step.id, m)));
-                            }
-                        }
-                        *v = Value::String(r)
-                    }
+                    Ok(r) => *v = Value::String(r),
                     Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
                 }
+            }
+        }
+        // Where an `http.request` goes is written in the file: the rendered url keeps the origin
+        // of the text it came from, whatever a value held, and a url with no `http(s)://`
+        // origin at all is no url the step may call.
+        if step.step_type == DbtStepType::HttpRequest {
+            let raw = step.params.get("url").and_then(Value::as_str).unwrap_or("");
+            let rendered = sp.get("url").and_then(Value::as_str).unwrap_or("");
+            if let Err(m) = crate::pipeline_template::check_url_origin(raw, Some(rendered)) {
+                return Err(ApiError::Domain(origin_templated(&step.id, m)));
             }
         }
         if step.step_type == DbtStepType::WaitAsset {
@@ -935,5 +935,21 @@ mod tests {
             }
             other => panic!("expected a refusal, got {:?}", other.is_ok()),
         }
+    }
+
+    #[test]
+    fn an_http_url_with_no_http_origin_is_refused_when_planned() {
+        for url in ["ftp://example.com/x", "example.com/x", "\"\""] {
+            let s = spec(&format!("name: n\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: {url}\n      timeout_s: 30\n"));
+            match plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()) {
+                Err(ApiError::Domain(DbtHttpError::Design { code, .. })) => {
+                    assert_eq!(code, "http_url_origin_templated", "{url}")
+                }
+                other => panic!("{url}: expected a refusal, got ok={}", other.is_ok()),
+            }
+        }
+        // The scheme's case is the file's own.
+        let s = spec("name: n\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: HTTPS://example.com/x\n      timeout_s: 30\n");
+        assert!(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).is_ok());
     }
 }

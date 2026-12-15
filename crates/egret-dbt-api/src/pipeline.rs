@@ -67,6 +67,10 @@ pub mod issue_codes {
     /// rendered url would call another origin than the file wrote. A template is for the path and
     /// the query only.
     pub const HTTP_URL_ORIGIN_TEMPLATED: &str = "http_url_origin_templated";
+    /// R1.5 (G16): a variable (`{{ params.x }}`, `{{ ds }}`) sits inside a list or an object param
+    /// such as `headers`, which the run does not render. Only `secret()` is allowed there. `path`
+    /// points at the entry (`steps[0].params.headers.X-Region`).
+    pub const TEMPLATE_NOT_RENDERED_HERE: &str = "template_not_rendered_here";
     /// R1.5: the step calls `secret()` and the author of the file lacks `workflow:use_secrets`.
     pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
 }

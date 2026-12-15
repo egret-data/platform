@@ -283,7 +283,7 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
                 Some(u) if crate::pipeline_template::holds_secret_call(u) => {
                     bad("url", "the url cannot hold a secret")
                 }
-                Some(u) if !(u.starts_with("http://") || u.starts_with("https://")) => {
+                Some(u) if crate::pipeline_template::url_origin(u).is_none() => {
                     bad("url", "the url must be http or https")
                 }
                 // A template is for the path and the query: where the request goes is written.
@@ -364,32 +364,47 @@ fn check_templates(
         inputs: &inputs,
         steps: &steps,
     };
+    // Only a string that is a param of the step itself is rendered when the run is planned: one
+    // inside an object or a list (`headers`) goes out as written, so a variable there would be
+    // sent as text. `secret()` is not a variable and is opened by the step.
     fn walk(
         v: &Value,
         path: String,
+        nested: bool,
         ctx: &crate::pipeline_template::CheckCtx<'_>,
-        out: &mut Vec<(String, String)>,
+        out: &mut Vec<(String, &'static str, String)>,
     ) {
         match v {
             Value::String(t) if t.contains("{{") => {
                 if let Err(m) = crate::pipeline_template::check(t, ctx) {
-                    out.push((path, m));
+                    out.push((path, code::PARAM_INVALID, m));
+                } else if nested && crate::pipeline_template::holds_variable(t) {
+                    out.push((
+                        path,
+                        code::TEMPLATE_NOT_RENDERED_HERE,
+                        "a variable is rendered in a text param of the step, not inside a list or an object such as `headers`; only `secret()` is allowed here".into(),
+                    ));
                 }
             }
             Value::Array(a) => a
                 .iter()
                 .enumerate()
-                .for_each(|(n, x)| walk(x, format!("{path}[{n}]"), ctx, out)),
+                .for_each(|(n, x)| walk(x, format!("{path}[{n}]"), true, ctx, out)),
             Value::Object(m) => m
                 .iter()
-                .for_each(|(k, x)| walk(x, format!("{path}.{k}"), ctx, out)),
+                .for_each(|(k, x)| walk(x, format!("{path}.{k}"), true, ctx, out)),
             _ => {}
         }
     }
     let mut found = Vec::new();
-    walk(&s.params, "params".into(), &ctx, &mut found);
-    for (path, m) in found {
-        errors.push(step_issue(i, s, &path, code::PARAM_INVALID, m));
+    match s.params.as_object() {
+        Some(m) => m
+            .iter()
+            .for_each(|(k, x)| walk(x, format!("params.{k}"), false, &ctx, &mut found)),
+        None => walk(&s.params, "params".into(), true, &ctx, &mut found),
+    }
+    for (path, c, m) in found {
+        errors.push(step_issue(i, s, &path, c, m));
     }
 }
 
