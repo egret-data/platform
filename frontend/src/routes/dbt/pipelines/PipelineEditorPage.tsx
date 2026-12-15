@@ -22,7 +22,7 @@ import {
   useDbtGetPipeline,
   useDbtListStepTypes,
 } from "@/api/generated/dbt/dbt";
-import type { DbtPipelineIssue, DbtPipelineSpec, DbtStepType, DbtValidatePipelineResponse } from "@/api/generated/model";
+import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType, DbtValidatePipelineResponse } from "@/api/generated/model";
 import { dbtErrorKind, selectorPreviewProblem } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
@@ -43,6 +43,7 @@ import {
   removeStep,
   setParam,
   setStep,
+  setStepRetry,
   stepRows,
   stepSummary,
   timeoutMinutes,
@@ -542,6 +543,8 @@ function StepForm({
         </>
       ) : null}
 
+      <RetryFields spec={spec} index={index} step={s} locked={locked} issues={issues} onChange={onChange} />
+
       {others.length > 0 ? (
         <fieldset className="space-y-1.5" aria-describedby="f-after-msg">
           <legend className="text-sm font-medium">Runs after</legend>
@@ -569,6 +572,165 @@ function StepForm({
         </Button>
       ) : null}
     </div>
+  );
+}
+
+/** The Retry group of the step form: the step's own retry policy, or empty to use the pipeline default. */
+function RetryFields({
+  spec, index, step, locked, issues, onChange,
+}: {
+  spec: DbtPipelineSpec;
+  index: number;
+  step: DbtPipelineStepDto;
+  locked: boolean;
+  issues: DbtPipelineIssue[];
+  onChange: (s: DbtPipelineSpec) => void;
+}) {
+  const retry = step.retry ?? undefined;
+  const issueFor = (key: string) => issues.find((i) => i.path.endsWith(`.retry.${key}`));
+  const setRetry = (next: DbtPipelineRetry | undefined) =>
+    onChange({ ...spec, steps: spec.steps.map((item, i) => (i === index ? setStepRetry(item, next) : item)) });
+  const update = (patch: Partial<DbtPipelineRetry>) => {
+    if (retry) setRetry({ ...retry, ...patch });
+  };
+  const attemptsIssue = issueFor("attempts");
+  const delayIssue = issueFor("delay_s");
+  const backoffIssue = issueFor("backoff");
+  const maxIssue = issueFor("max_delay_s");
+  const delay = retry?.delay_s ?? 60;
+  const grow = retry?.backoff === "exponential";
+  const disabled = locked || !retry;
+  const firstHint = "Enter Retries first to override the pipeline default.";
+  // Each numeric box keeps what you typed for as long as you type; an out-of-range draft is held
+  // back from the model and leaving the box shows the saved value again (like WaitMinutes).
+  const [attemptsTyped, setAttemptsTyped] = useState<string | null>(null);
+  const [delayTyped, setDelayTyped] = useState<string | null>(null);
+  const [maxTyped, setMaxTyped] = useState<string | null>(null);
+  const savedAttempts = retry ? String(retry.attempts) : "";
+  const attemptsRaw = attemptsTyped ?? savedAttempts;
+  const attemptsBad = attemptsTyped !== null && attemptsRaw !== "" && !(Number.isInteger(Number(attemptsRaw)) && Number(attemptsRaw) >= 0 && Number(attemptsRaw) <= 5);
+  const attemptsMsg = attemptsBad ? "Enter a whole number from 0 to 5." : attemptsIssue ? issueText(attemptsIssue) : "0 to 5. Empty uses the pipeline default.";
+  const savedDelay = retry ? String(delay) : "";
+  const delayRaw = delayTyped ?? savedDelay;
+  const delayBad = delayTyped !== null && !(delayRaw !== "" && Number.isInteger(Number(delayRaw)) && Number(delayRaw) >= 1 && Number(delayRaw) <= 3600);
+  const delayMsg = delayBad ? "Enter a whole number from 1 to 3600." : delayIssue ? issueText(delayIssue) : "1 to 3600 seconds (default 60).";
+  const savedMax = retry?.max_delay_s != null ? String(retry.max_delay_s) : "";
+  const maxRaw = maxTyped ?? savedMax;
+  const maxBad = maxTyped !== null && maxRaw !== "" && !(Number.isInteger(Number(maxRaw)) && Number(maxRaw) >= delay && Number(maxRaw) <= 86400);
+  const maxMsg = maxBad ? `Enter a whole number from ${delay} to 86400.` : maxIssue ? issueText(maxIssue) : `At least ${delay}, at most 86400 seconds.`;
+
+  return (
+    <fieldset className="space-y-3">
+      <legend className="text-sm font-medium">Retry</legend>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="f-retry-attempts">Retries</Label>
+          <Input
+            id="f-retry-attempts"
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={5}
+            step={1}
+            disabled={locked}
+            value={attemptsRaw}
+            placeholder="Pipeline default"
+            aria-invalid={!!attemptsBad || !!attemptsIssue}
+            aria-describedby="f-retry-attempts-msg"
+            onChange={(e) => {
+              const raw = e.target.value;
+              setAttemptsTyped(raw);
+              if (raw === "") {
+                setDelayTyped(null);
+                setMaxTyped(null);
+                return setRetry(undefined);
+              }
+              const n = Number(raw);
+              if (Number.isInteger(n) && n >= 0 && n <= 5) setRetry(retry ? { ...retry, attempts: n } : { attempts: n });
+            }}
+            onBlur={() => setAttemptsTyped(null)}
+          />
+          <p id="f-retry-attempts-msg" className={`text-xs ${attemptsBad || attemptsIssue ? "text-destructive" : "text-muted-foreground"}`}>
+            {attemptsMsg}
+          </p>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="f-retry-delay">Wait (seconds)</Label>
+          <Input
+            id="f-retry-delay"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={3600}
+            step={1}
+            disabled={disabled}
+            value={delayRaw}
+            placeholder="60"
+            title={!retry ? firstHint : undefined}
+            aria-invalid={!!delayBad || !!delayIssue}
+            aria-describedby="f-retry-delay-msg"
+            onChange={(e) => {
+              const raw = e.target.value;
+              setDelayTyped(raw);
+              const n = Number(raw);
+              if (raw !== "" && Number.isInteger(n) && n >= 1 && n <= 3600) update({ delay_s: n });
+            }}
+            onBlur={() => setDelayTyped(null)}
+          />
+          <p id="f-retry-delay-msg" className={`text-xs ${delayBad || delayIssue ? "text-destructive" : "text-muted-foreground"}`}>
+            {delayMsg}
+          </p>
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-2 text-sm">
+          <Checkbox
+            id="f-retry-grow"
+            checked={grow}
+            disabled={disabled}
+            title={!retry ? firstHint : undefined}
+            aria-describedby={backoffIssue ? "f-retry-backoff-msg" : undefined}
+            onCheckedChange={(on) => {
+              if (!retry) return;
+              setMaxTyped(null);
+              const next: DbtPipelineRetry = { ...retry, backoff: on ? "exponential" : "constant" };
+              if (!on) delete next.max_delay_s;
+              setRetry(next);
+            }}
+          />
+          <Label htmlFor="f-retry-grow">Grow wait</Label>
+        </div>
+        {backoffIssue ? <p id="f-retry-backoff-msg" className="text-xs text-destructive">{issueText(backoffIssue)}</p> : null}
+      </div>
+      {grow && retry ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="f-retry-max">Longest wait (seconds)</Label>
+          <Input
+            id="f-retry-max"
+            type="number"
+            inputMode="numeric"
+            min={delay}
+            max={86400}
+            step={1}
+            disabled={locked}
+            value={maxRaw}
+            placeholder={String(delay)}
+            aria-invalid={!!maxBad || !!maxIssue}
+            aria-describedby="f-retry-max-msg"
+            onChange={(e) => {
+              const raw = e.target.value;
+              setMaxTyped(raw);
+              const n = Number(raw);
+              if (raw !== "" && Number.isInteger(n) && n >= delay && n <= 86400) update({ max_delay_s: n });
+            }}
+            onBlur={() => setMaxTyped(null)}
+          />
+          <p id="f-retry-max-msg" className={`text-xs ${maxBad || maxIssue ? "text-destructive" : "text-muted-foreground"}`}>
+            {maxMsg}
+          </p>
+        </div>
+      ) : null}
+    </fieldset>
   );
 }
 

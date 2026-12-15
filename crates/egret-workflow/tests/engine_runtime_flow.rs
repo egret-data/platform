@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use egret_dbt_api::ports::{
-    DbtEngineRunPort, ExecutionEnd, PipelineFlowSpec, PipelineFlowStep, RunStart, StepRequest,
-    StepResult,
+    DbtEngineRunPort, ExecutionEnd, PipelineFlowRetry, PipelineFlowSpec, PipelineFlowStep,
+    RunStart, StepRequest, StepResult,
 };
 use egret_workflow::worker::handlers::dbt_engine_run::{FinishRun, RunStep, StartRun};
 use egret_workflow::worker::{Outcome, Registry, TaskHandler, TaskInput};
@@ -40,6 +40,10 @@ struct Fake {
     run: Uuid,
     /// The run `StartRun` was asked to bind, per call (5b).
     bound: Mutex<Vec<Option<Uuid>>>,
+    /// Step id -> fail while `req.attempt <= n`.
+    flaky: Mutex<std::collections::HashMap<String, u32>>,
+    /// (step id, attempt) in the order the fake was asked to run them.
+    attempts: Mutex<Vec<(String, i32)>>,
 }
 
 impl Fake {
@@ -57,6 +61,8 @@ impl Fake {
             state_at_cancel: Default::default(),
             run,
             bound: Default::default(),
+            flaky: Default::default(),
+            attempts: Default::default(),
         })
     }
 }
@@ -80,6 +86,10 @@ impl DbtEngineRunPort for Fake {
             .lock()
             .unwrap()
             .push(format!("step {} run={}", req.step, req.run));
+        self.attempts
+            .lock()
+            .unwrap()
+            .push((req.step.clone(), req.attempt));
         if self.hang.lock().unwrap().contains(&req.step) {
             self.stop.notified().await;
             return Ok(StepResult {
@@ -88,7 +98,13 @@ impl DbtEngineRunPort for Fake {
                 outputs: json!({}),
             });
         }
-        let bad = self.failing.contains(&req.step);
+        let flaky = self
+            .flaky
+            .lock()
+            .unwrap()
+            .get(&req.step)
+            .is_some_and(|n| req.attempt <= i32::try_from(*n).unwrap_or(i32::MAX));
+        let bad = self.failing.contains(&req.step) || flaky;
         Ok(StepResult {
             status: if bad { "error" } else { "success" }.into(),
             error: bad.then(|| "boom".to_string()),
@@ -155,6 +171,7 @@ fn spec(ws: Uuid, env: Uuid, engine: bool) -> PipelineFlowSpec {
         step_type: "dbt.build".into(),
         timeout_s,
         continue_on_failure: cont,
+        retry: None,
     };
     PipelineFlowSpec {
         workspace: ws,
@@ -317,6 +334,50 @@ fn the_flow_compiles_to_the_engine_only_when_the_switch_is_on() {
     );
 }
 
+#[test]
+fn the_flow_writes_retry_only_on_steps_that_have_one() {
+    let ws = Uuid::new_v4();
+    let env = Uuid::new_v4();
+    let mut sp = spec(ws, env, true);
+    sp.steps[0].retry = Some(PipelineFlowRetry {
+        max_attempts: 3,
+        delay_s: 60,
+        exponential_max_s: Some(600),
+    });
+    let src = egret_workflow::managed::pipeline_source(&sp);
+    let flow = egret_workflow::spec::parse(&src).expect("retry flow parses");
+    let steps = flow
+        .tasks
+        .iter()
+        .find(|t| t.id == "steps")
+        .expect("Dag task");
+    let children = steps.children();
+    let a = children.iter().find(|t| t.id == "a").expect("step a");
+    let b = children.iter().find(|t| t.id == "b").expect("step b");
+    match a.retry.as_ref().expect("a has retry") {
+        egret_workflow::models::Retry::Exponential {
+            common,
+            interval,
+            max_interval,
+            delay_factor,
+        } => {
+            assert_eq!(common.max_attempts, Some(3));
+            assert_eq!(interval.as_ref().expect("interval").source(), "PT60S");
+            assert_eq!(
+                max_interval.as_ref().expect("maxInterval").source(),
+                "PT600S"
+            );
+            assert_eq!(*delay_factor, Some(2.0));
+        }
+        other => panic!("expected exponential retry, got {other:?}"),
+    }
+    assert!(b.retry.is_none(), "step b has no retry: {}", b.id);
+    assert!(src.contains("maxAttempts: 3"), "{src}");
+    assert!(src.contains("interval: PT60S"), "{src}");
+    assert!(src.contains("maxInterval: PT600S"), "{src}");
+    assert!(src.contains("delayFactor: 2.0"), "{src}");
+}
+
 /// A kill of a run whose step is running: the step's `cancel_step` reaches the dbt side, the next step never
 /// starts, and the execution is KILLED. `FinishRun` is NOT guaranteed in this case (a kill that lands in the
 /// after phase stops the phase), which is what the dbt-side sweep is for.
@@ -441,5 +502,131 @@ async fn a_steps_timeout_calls_cancel_step_while_the_execution_is_still_running(
         fake.state_at_cancel.lock().unwrap().as_deref(),
         Some("RUNNING"),
         "a timeout is cancelled while the execution is running (a kill is KILLING)"
+    );
+}
+
+/// Tick until the execution is terminal, returning it and what the fake saw.
+async fn run_source_until_done(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    fake: Arc<Fake>,
+    src: &str,
+) -> (String, Vec<String>, Vec<ExecutionEnd>, Vec<(String, i32)>) {
+    let h = Handlers {
+        start: StartRun::with_port(fake.clone()),
+        step: RunStep::with_port(fake.clone()),
+        finish: FinishRun::with_port(fake.clone()),
+    };
+    let ex = egret_workflow::worker::start_execution(pool, ws, None, src, json!({}))
+        .await
+        .expect("start execution");
+    let mut exec = String::new();
+    let mut terminal_ticks = 0;
+    for _ in 0..200 {
+        egret_workflow::worker::tick(pool, 64, &h)
+            .await
+            .expect("tick");
+        exec = sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+            .bind(ex)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let terminal = matches!(
+            exec.as_str(),
+            "SUCCESS" | "FAILED" | "WARNING" | "KILLED" | "CANCELLED" | "RETRIED"
+        );
+        if terminal {
+            if !fake.finished.lock().unwrap().is_empty() {
+                break;
+            }
+            terminal_ticks += 1;
+            if terminal_ticks >= 10 {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let calls = fake.calls.lock().unwrap().clone();
+    let finished = fake.finished.lock().unwrap().clone();
+    let attempts = fake.attempts.lock().unwrap().clone();
+    (exec, calls, finished, attempts)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_attempt_is_retried_and_the_run_succeeds(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = egret_metastore::Db { pool: pool.clone() };
+    let (ws, _) = common::seed_workspace(&db).await;
+    let fake = Fake::new(None, &[]);
+    fake.flaky.lock().unwrap().insert("a".into(), 1);
+    let mut sp = spec(ws, Uuid::new_v4(), true);
+    sp.steps[0].retry = Some(PipelineFlowRetry {
+        max_attempts: 2,
+        delay_s: 1,
+        exponential_max_s: None,
+    });
+    let src = egret_workflow::managed::pipeline_source(&sp);
+    let (exec, calls, finished, attempts) =
+        run_source_until_done(&pool, ws, fake.clone(), &src).await;
+    let run = fake.run;
+    assert_eq!(
+        calls,
+        [
+            "start daily".to_string(),
+            format!("step a run={run}"),
+            format!("step a run={run}"),
+            format!("step b run={run}"),
+            "finish".to_string(),
+        ]
+    );
+    assert_eq!(
+        attempts,
+        [
+            ("a".to_string(), 1),
+            ("a".to_string(), 2),
+            ("b".to_string(), 1),
+        ]
+    );
+    assert_eq!(exec, "SUCCESS");
+    assert_eq!(finished, [ExecutionEnd::Success]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn retry_runs_out_then_continue_on_failure_goes_on(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = egret_metastore::Db { pool: pool.clone() };
+    let (ws, _) = common::seed_workspace(&db).await;
+    let fake = Fake::new(None, &["a"]);
+    let mut sp = spec(ws, Uuid::new_v4(), true);
+    sp.steps[0].continue_on_failure = true;
+    sp.steps[0].retry = Some(PipelineFlowRetry {
+        max_attempts: 2,
+        delay_s: 1,
+        exponential_max_s: None,
+    });
+    let src = egret_workflow::managed::pipeline_source(&sp);
+    let (_exec, calls, _finished, attempts) =
+        run_source_until_done(&pool, ws, fake.clone(), &src).await;
+    let run = fake.run;
+    let step_calls: Vec<_> = calls
+        .iter()
+        .filter(|c| c.starts_with("step "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        step_calls,
+        [
+            format!("step a run={run}"),
+            format!("step a run={run}"),
+            format!("step b run={run}"),
+        ]
+    );
+    assert_eq!(
+        attempts,
+        [
+            ("a".to_string(), 1),
+            ("a".to_string(), 2),
+            ("b".to_string(), 1),
+        ]
     );
 }

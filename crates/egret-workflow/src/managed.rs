@@ -372,7 +372,7 @@ pub fn pipeline_source(spec: &PipelineFlowSpec) -> String {
 /// runner does one at a time) -> `FinishRun` in `afterExecution`. The `Dag` is skipped when
 /// `StartRun` records no run (paused, overlap), and `FinishRun` settles the run however the
 /// execution ended.
-// TODO(PR 3, G16): `retry:` per step from the spec. TODO(PR 4): `pool:` on RunStep.
+// TODO(PR 4): `pool:` on RunStep.
 // TODO(5b): relax the chain to the steps' own `after` lists; `concurrency:` from `on_overlap`.
 fn pipeline_source_engine(spec: &PipelineFlowSpec) -> String {
     use crate::worker::handlers::dbt_engine_run::{FINISH_TYPE_ID, START_TYPE_ID, STEP_TYPE_ID};
@@ -401,6 +401,22 @@ fn pipeline_source_engine(spec: &PipelineFlowSpec) -> String {
         ));
         if let Some(t) = s.timeout_s {
             out.push_str(&format!("          timeout: PT{t}S\n"));
+        }
+        if let Some(r) = &s.retry {
+            if let Some(max) = r.exponential_max_s {
+                out.push_str(&format!(
+                    "          retry:\n            type: exponential\n            \
+                     interval: PT{}S\n            maxAttempts: {}\n            \
+                     maxInterval: PT{max}S\n            delayFactor: 2.0\n",
+                    r.delay_s, r.max_attempts
+                ));
+            } else {
+                out.push_str(&format!(
+                    "          retry:\n            type: constant\n            \
+                     interval: PT{}S\n            maxAttempts: {}\n",
+                    r.delay_s, r.max_attempts
+                ));
+            }
         }
         if s.continue_on_failure {
             out.push_str("          allowFailure: true\n");

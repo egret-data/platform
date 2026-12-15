@@ -90946,6 +90946,41 @@
           }
         }
       },
+      "DbtPipelineRetry": {
+        "type": "object",
+        "description": "Retry policy for a pipeline step or a pipeline default.\n\n`attempts` counts retries after the first try (0..=5). `delay_s` is 1..=3600 seconds\n(default 60). `backoff` is `constant` (default) or `exponential`; `exponential` requires\n`max_delay_s` (`delay_s`..=86400) and `constant` refuses it. Unknown keys are refused.",
+        "required": [
+          "attempts"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Retries after the first try: 0 to 5. 0 means no retry.",
+            "minimum": 0
+          },
+          "delay_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wait before the first retry in seconds: 1 to 3600. Default 60.",
+            "minimum": 0
+          },
+          "backoff": {
+            "$ref": "#/components/schemas/DbtRetryBackoff",
+            "description": "Wait growth: `constant` (default) or `exponential` (doubles each retry)."
+          },
+          "max_delay_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Cap on the wait in seconds (`delay_s` to 86400). Required with `exponential`,\nrefused with `constant`.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "DbtPipelineSource": {
         "type": "object",
         "required": [
@@ -91005,6 +91040,17 @@
           },
           "on_overlap": {
             "$ref": "#/components/schemas/DbtPipelineOverlap"
+          },
+          "retry": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineRetry",
+                "description": "Default retry policy for steps that do not set their own `retry`."
+              }
+            ]
           },
           "notify": {
             "oneOf": [
@@ -91086,6 +91132,17 @@
           "on_failure": {
             "$ref": "#/components/schemas/DbtStepOnFailure",
             "description": "What to do when this step fails; the steps after it are `skipped` on `stop`."
+          },
+          "retry": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineRetry",
+                "description": "Retry policy for this step; replaces the pipeline's `retry` whole."
+              }
+            ]
           },
           "publish_assets": {
             "type": "array",
@@ -92526,6 +92583,14 @@
           "seed",
           "snapshot",
           "source"
+        ]
+      },
+      "DbtRetryBackoff": {
+        "type": "string",
+        "description": "How the wait between retries grows.",
+        "enum": [
+          "constant",
+          "exponential"
         ]
       },
       "DbtReviewNotCounted": {

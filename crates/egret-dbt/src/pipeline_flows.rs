@@ -13,12 +13,16 @@ use async_trait::async_trait;
 use chrono::Utc;
 use egret_core::Result;
 use egret_dbt_api::ports::{
-    DbtEngineRunPort, ExecutionEnd, PipelineFlowStep, RunStart, StepRequest, StepResult,
+    DbtEngineRunPort, ExecutionEnd, PipelineFlowRetry, PipelineFlowStep, RunStart, StepRequest,
+    StepResult,
 };
 use egret_dbt_api::ports::{
     DbtPipelinePort, PipelineFlowPort, PipelineFlowSpec, RunProgress, ScheduledStart,
 };
-use egret_dbt_api::{DbtPipelineSpec, DbtPipelineTrigger, DbtRunPipelineRequest, DbtStepOnFailure};
+use egret_dbt_api::{
+    DbtPipelineSpec, DbtPipelineStepDto, DbtPipelineTrigger, DbtRetryBackoff,
+    DbtRunPipelineRequest, DbtStepOnFailure,
+};
 use egret_metastore::Db;
 use uuid::Uuid;
 
@@ -47,6 +51,22 @@ fn schedules(spec: &DbtPipelineSpec) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The step's own retry policy, else the pipeline default; `attempts: 0` means no retry.
+fn effective_retry(spec: &DbtPipelineSpec, step: &DbtPipelineStepDto) -> Option<PipelineFlowRetry> {
+    let r = step.retry.as_ref().or(spec.retry.as_ref())?;
+    if r.attempts == 0 {
+        return None;
+    }
+    Some(PipelineFlowRetry {
+        max_attempts: u32::from(r.attempts) + 1,
+        delay_s: r.delay_s,
+        exponential_max_s: match r.backoff {
+            DbtRetryBackoff::Constant => None,
+            DbtRetryBackoff::Exponential => r.max_delay_s,
+        },
+    })
+}
+
 /// The steps of a pinned file in run order, as the engine-compiled flow needs them.
 fn flow_steps(spec: &DbtPipelineSpec) -> Vec<PipelineFlowStep> {
     let (order, _cycle) = crate::pipeline_spec::topo_order(&spec.steps);
@@ -66,6 +86,7 @@ fn flow_steps(spec: &DbtPipelineSpec) -> Vec<PipelineFlowStep> {
                     .and_then(|v| v.as_u64())
                     .and_then(|v| u32::try_from(v).ok()),
                 continue_on_failure: s.on_failure == DbtStepOnFailure::Continue,
+                retry: effective_retry(spec, s),
             }
         })
         .collect()
@@ -506,5 +527,57 @@ impl DbtEngineRunPort for ScheduledPipelines {
             return Ok(());
         }
         self.runner.engine_finish(run, end, error).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egret_dbt_api::ports::PipelineFlowRetry;
+
+    #[test]
+    fn effective_retry_prefers_the_step_and_zero_means_none() {
+        let yaml = "\
+name: retry_flow
+retry:
+  attempts: 2
+  delay_s: 60
+steps:
+  - id: a
+    type: dbt.build
+  - id: b
+    type: dbt.build
+    retry:
+      attempts: 0
+  - id: c
+    type: dbt.build
+    retry:
+      attempts: 1
+      delay_s: 10
+      backoff: exponential
+      max_delay_s: 100
+";
+        let mut spec = crate::pipeline_spec::parse_yaml(yaml).ok().unwrap().spec;
+        assert_eq!(
+            effective_retry(&spec, &spec.steps[0]),
+            Some(PipelineFlowRetry {
+                max_attempts: 3,
+                delay_s: 60,
+                exponential_max_s: None,
+            })
+        );
+        // Review Focus 1: the step's retry: {attempts: 0} replaces the pipeline default.
+        assert_eq!(effective_retry(&spec, &spec.steps[1]), None);
+        assert_eq!(
+            effective_retry(&spec, &spec.steps[2]),
+            Some(PipelineFlowRetry {
+                max_attempts: 2,
+                delay_s: 10,
+                exponential_max_s: Some(100),
+            })
+        );
+        spec.retry = None;
+        spec.steps[0].retry = None;
+        assert_eq!(effective_retry(&spec, &spec.steps[0]), None);
     }
 }

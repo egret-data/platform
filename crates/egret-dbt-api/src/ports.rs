@@ -100,6 +100,16 @@ pub struct PipelineFlowSpec {
     pub by: Option<Uuid>,
 }
 
+/// Effective retry policy for one step, ready for the engine's per-task `retry:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineFlowRetry {
+    /// Total tries, the engine's `maxAttempts`: `attempts + 1`, always >= 2.
+    pub max_attempts: u32,
+    pub delay_s: u32,
+    /// `Some(max_delay_s)` for exponential backoff (factor 2.0), `None` for constant.
+    pub exponential_max_s: Option<u32>,
+}
+
 /// One step of the pinned pipeline file, as the compiled flow needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineFlowStep {
@@ -111,8 +121,9 @@ pub struct PipelineFlowStep {
     pub timeout_s: Option<u32>,
     /// `on_failure: continue`: the flow goes on after this step fails (`allowFailure`).
     pub continue_on_failure: bool,
-    // TODO(PR 3, G16): retry policy and templated params; PR 4: pool. RunStep already accepts
-    // `retry`/`pool` hooks in the flow; the compile fills them once the spec carries them.
+    /// Effective retry policy: the step's own, else the pipeline default; `None` when no retry.
+    pub retry: Option<PipelineFlowRetry>,
+    // TODO(PR 3, G16): templated params; PR 4: pool.
 }
 
 /// dbt -> workflow, for pipelines (P4.4). One hidden flow (`managed_by = 'release'`) per

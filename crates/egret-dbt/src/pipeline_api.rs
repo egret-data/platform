@@ -2438,6 +2438,7 @@ fn detail_of(
         triggers: vec![],
         pool: None,
         on_overlap: DbtPipelineOverlap::Skip,
+        retry: None,
         notify: None,
         inputs: vec![],
         steps: vec![],

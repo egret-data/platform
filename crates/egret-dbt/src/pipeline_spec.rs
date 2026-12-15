@@ -132,8 +132,23 @@ pub fn has_comments(text: &str) -> bool {
     })
 }
 
+/// Where a value sits, so only real spec defaults are dropped and a `params.vars` entry that
+/// happens to be named `backoff`, `on_failure`, `on_overlap` or `delay_s` is kept.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefaultLocation {
+    Root,
+    Steps,
+    Step,
+    Retry,
+    Other,
+}
+
 /// Drops nulls, empty lists and default values so the printed file is the one a person writes.
 fn strip_defaults(v: &mut serde_norway::Value) {
+    strip_at(v, DefaultLocation::Root);
+}
+
+fn strip_at(v: &mut serde_norway::Value, at: DefaultLocation) {
     use serde_norway::Value as Y;
     match v {
         Y::Mapping(m) => {
@@ -143,8 +158,18 @@ fn strip_defaults(v: &mut serde_norway::Value) {
                     let k = k.as_str().unwrap_or("");
                     matches!(val, Y::Null)
                         || matches!(val, Y::Sequence(s) if s.is_empty())
-                        || (k == "on_overlap" && val.as_str() == Some("skip"))
-                        || (k == "on_failure" && val.as_str() == Some("stop"))
+                        || (at == DefaultLocation::Root
+                            && k == "on_overlap"
+                            && val.as_str() == Some("skip"))
+                        || (at == DefaultLocation::Step
+                            && k == "on_failure"
+                            && val.as_str() == Some("stop"))
+                        || (at == DefaultLocation::Retry
+                            && k == "backoff"
+                            && val.as_str() == Some("constant"))
+                        || (at == DefaultLocation::Retry
+                            && k == "delay_s"
+                            && val.as_u64() == Some(60))
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
@@ -153,14 +178,25 @@ fn strip_defaults(v: &mut serde_norway::Value) {
             }
             let keys: Vec<Y> = m.keys().cloned().collect();
             for k in keys {
+                let next = match (at, k.as_str().unwrap_or("")) {
+                    (DefaultLocation::Root, "steps") => DefaultLocation::Steps,
+                    (DefaultLocation::Root, "retry") => DefaultLocation::Retry,
+                    (DefaultLocation::Step, "retry") => DefaultLocation::Retry,
+                    _ => DefaultLocation::Other,
+                };
                 if let Some(child) = m.get_mut(&k) {
-                    strip_defaults(child);
+                    strip_at(child, next);
                 }
             }
         }
         Y::Sequence(s) => {
+            let next = if at == DefaultLocation::Steps {
+                DefaultLocation::Step
+            } else {
+                DefaultLocation::Other
+            };
             for c in s {
-                strip_defaults(c);
+                strip_at(c, next);
             }
         }
         _ => {}
@@ -433,6 +469,49 @@ fn check_selector(
     }
 }
 
+/// Checks one retry policy. `at` is `retry` (pipeline default) or `steps[i].retry`; paths are
+/// `{at}.{key}`. Reports one error per field in order attempts -> delay_s -> max_delay_s.
+fn check_retry(r: &DbtPipelineRetry, at: &str, errors: &mut Vec<DbtPipelineIssue>) {
+    if r.attempts > 5 {
+        errors.push(issue(
+            format!("{at}.attempts"),
+            code::RETRY_INVALID,
+            "`attempts` is 0 to 5 (retries after the first try)",
+        ));
+    }
+    if !(1..=3600).contains(&r.delay_s) {
+        errors.push(issue(
+            format!("{at}.delay_s"),
+            code::RETRY_INVALID,
+            "`delay_s` is 1 to 3600 seconds",
+        ));
+    }
+    match r.backoff {
+        DbtRetryBackoff::Constant => {
+            if r.max_delay_s.is_some() {
+                errors.push(issue(
+                    format!("{at}.max_delay_s"),
+                    code::RETRY_INVALID,
+                    "`max_delay_s` only goes with `backoff: exponential`",
+                ));
+            }
+        }
+        DbtRetryBackoff::Exponential => match r.max_delay_s {
+            None => errors.push(issue(
+                format!("{at}.max_delay_s"),
+                code::RETRY_INVALID,
+                "`exponential` needs `max_delay_s`",
+            )),
+            Some(max) if !(r.delay_s..=86400).contains(&max) => errors.push(issue(
+                format!("{at}.max_delay_s"),
+                code::RETRY_INVALID,
+                "`max_delay_s` is at least `delay_s` and at most 86400",
+            )),
+            Some(_) => {}
+        },
+    }
+}
+
 /// Checks a spec. `file_name` is the name of the file it was read from (without `.yml`), when it
 /// came from one: the two must agree. Pool and asset names are checked against the workspace by
 /// the caller that knows it, not here.
@@ -530,6 +609,10 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
         }
     }
 
+    if let Some(r) = &spec.retry {
+        check_retry(r, "retry", &mut errors);
+    }
+
     // Steps.
     if spec.steps.is_empty() || spec.steps.len() > MAX_STEPS {
         errors.push(issue(
@@ -581,6 +664,9 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
             }
         }
         check_templates(&mut errors, spec, i, s);
+        if let Some(r) = &s.retry {
+            check_retry(r, &format!("steps[{i}].retry"), &mut errors);
+        }
         if is_dbt(s.step_type) {
             if s.params.get("full_refresh").and_then(Value::as_bool) == Some(true) {
                 errors.push(step_issue(
@@ -1016,6 +1102,7 @@ steps:
             params: json!({}),
             after: after.iter().map(|a| a.to_string()).collect(),
             on_failure: DbtStepOnFailure::Stop,
+            retry: None,
             publish_assets: vec![],
         }
     }
@@ -1482,5 +1569,215 @@ steps:
         assert!(by("script.container")
             .requires
             .contains(&"pipeline:script".to_string()));
+    }
+    fn retry(
+        attempts: u8,
+        delay_s: u32,
+        backoff: DbtRetryBackoff,
+        max_delay_s: Option<u32>,
+    ) -> DbtPipelineRetry {
+        DbtPipelineRetry {
+            attempts,
+            delay_s,
+            backoff,
+            max_delay_s,
+        }
+    }
+
+    fn assert_retry_error(c: &Checked, path: &str, message: &str) {
+        assert_eq!(
+            c.errors.len(),
+            1,
+            "{:?}",
+            c.errors
+                .iter()
+                .map(|e| (&e.code, &e.path, &e.message))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(c.errors[0].code, code::RETRY_INVALID);
+        assert_eq!(c.errors[0].path, path);
+        assert_eq!(c.errors[0].message, message);
+    }
+
+    #[test]
+    fn retry_in_bounds_passes() {
+        let mut s = good();
+        s.retry = Some(retry(2, 60, DbtRetryBackoff::Constant, None));
+        s.steps[0].retry = Some(retry(3, 30, DbtRetryBackoff::Exponential, Some(600)));
+        let c = check(&s, None);
+        assert!(
+            c.errors.is_empty(),
+            "{:?}",
+            c.errors
+                .iter()
+                .map(|e| (&e.code, &e.path, &e.message))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn retry_out_of_bounds_is_refused() {
+        let mut s = good();
+        s.steps[0].retry = Some(retry(6, 60, DbtRetryBackoff::Constant, None));
+        assert_retry_error(
+            &check(&s, None),
+            "steps[0].retry.attempts",
+            "`attempts` is 0 to 5 (retries after the first try)",
+        );
+
+        for delay in [0, 3601] {
+            let mut s = good();
+            s.steps[0].retry = Some(retry(1, delay, DbtRetryBackoff::Constant, None));
+            assert_retry_error(
+                &check(&s, None),
+                "steps[0].retry.delay_s",
+                "`delay_s` is 1 to 3600 seconds",
+            );
+        }
+
+        let mut s = good();
+        s.steps[0].retry = Some(retry(1, 60, DbtRetryBackoff::Exponential, None));
+        assert_retry_error(
+            &check(&s, None),
+            "steps[0].retry.max_delay_s",
+            "`exponential` needs `max_delay_s`",
+        );
+
+        // Review Focus 5: max_delay_s without exponential backoff is refused, not ignored.
+        let mut s = good();
+        s.steps[0].retry = Some(retry(1, 60, DbtRetryBackoff::Constant, Some(100)));
+        assert_retry_error(
+            &check(&s, None),
+            "steps[0].retry.max_delay_s",
+            "`max_delay_s` only goes with `backoff: exponential`",
+        );
+
+        for max_delay in [30, 86401] {
+            let mut s = good();
+            s.steps[0].retry = Some(retry(1, 60, DbtRetryBackoff::Exponential, Some(max_delay)));
+            assert_retry_error(
+                &check(&s, None),
+                "steps[0].retry.max_delay_s",
+                "`max_delay_s` is at least `delay_s` and at most 86400",
+            );
+        }
+
+        let mut s = good();
+        s.retry = Some(retry(6, 60, DbtRetryBackoff::Constant, None));
+        assert_retry_error(
+            &check(&s, None),
+            "retry.attempts",
+            "`attempts` is 0 to 5 (retries after the first try)",
+        );
+
+        // One error per field, in order attempts -> delay_s -> max_delay_s.
+        let mut s = good();
+        s.steps[0].retry = Some(retry(6, 0, DbtRetryBackoff::Constant, Some(1)));
+        let c = check(&s, None);
+        let paths: Vec<_> = c.errors.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "steps[0].retry.attempts",
+                "steps[0].retry.delay_s",
+                "steps[0].retry.max_delay_s"
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_unknown_key_is_a_parse_error() {
+        let yaml = "\
+name: retry_unknown
+steps:
+  - id: a
+    type: dbt.build
+    retry: { attempts: 1, tries: 2 }
+";
+        let e = parse_yaml(yaml).err().expect("unknown retry key must fail");
+        assert!(e.message.contains("tries"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_param_named_backoff_survives_round_trip() {
+        let y = "name: p\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      vars:\n        backoff: constant\n";
+        let out = to_yaml(&parse_yaml(y).ok().unwrap().spec);
+        assert!(out.contains("backoff"), "{out}");
+    }
+
+    #[test]
+    fn default_named_params_inside_params_vars_survive_round_trip() {
+        let y = "\
+name: p
+steps:
+  - id: a
+    type: dbt.build
+    params:
+      vars:
+        backoff: constant
+        on_failure: stop
+        on_overlap: skip
+        delay_s: 60
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let out = to_yaml(&spec);
+        for key in ["backoff", "on_failure", "on_overlap", "delay_s"] {
+            assert!(out.contains(key), "{key} missing in:\n{out}");
+        }
+        let back = parse_yaml(&out).ok().unwrap().spec;
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+    }
+
+    #[test]
+    fn exponential_retry_round_trips_through_yaml() {
+        let y = "\
+name: exp_retry
+steps:
+  - id: a
+    type: dbt.build
+    retry:
+      attempts: 2
+      delay_s: 30
+      backoff: exponential
+      max_delay_s: 600
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let out = to_yaml(&spec);
+        assert!(out.contains("exponential"), "{out}");
+        assert!(out.contains("max_delay_s: 600"), "{out}");
+        let back = parse_yaml(&out).ok().unwrap().spec;
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+    }
+
+    #[test]
+    fn retry_round_trips_through_yaml() {
+        let y = "\
+name: retry_round_trip
+retry:
+  attempts: 2
+steps:
+  - id: a
+    type: dbt.build
+    retry:
+      attempts: 3
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let out = to_yaml(&spec);
+        let back = parse_yaml(&out).ok().unwrap().spec;
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+        assert!(out.contains("attempts: 2"), "{out}");
+        assert!(out.contains("attempts: 3"), "{out}");
+        // defaults the user did not write are not printed
+        assert!(!out.contains("delay_s"), "{out}");
+        assert!(!out.contains("backoff"), "{out}");
     }
 }

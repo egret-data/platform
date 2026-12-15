@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { parse } from "yaml";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -482,6 +483,137 @@ describe("Pipeline editor: the fields", () => {
     await ready();
     expect(screen.getByText(/do not wait for each other. For now they run one at a time/)).toBeTruthy();
     expect(screen.queryByText(/in parallel/i)).toBeNull();
+  });
+});
+
+describe("Pipeline editor: retry fields", () => {
+  const withRetry = (s: FakeDbtServer) =>
+    s.pipelines.setYaml("name: daily_sales\nsteps:\n  - id: build\n    type: dbt.build\n    retry:\n      attempts: 2\n");
+  const latestRetry = () => {
+    const sent = validations().at(-1)?.body as { spec?: { steps?: { retry?: Record<string, unknown> }[] } } | undefined;
+    return sent?.spec?.steps?.[0]?.retry;
+  };
+
+  it("sets a retry on a step", async () => {
+    setup();
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
+    await userEvent.type(screen.getByLabelText("Retries"), "3");
+    const wait = screen.getByLabelText("Wait (seconds)");
+    await userEvent.clear(wait);
+    await userEvent.type(wait, "30");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    await userEvent.type(await screen.findByLabelText("Longest wait (seconds)"), "600");
+    await userEvent.click(screen.getByRole("tab", { name: "Code" }));
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    await waitFor(() => {
+      const doc = parse(box.value) as { steps: { id: string; retry?: unknown }[] };
+      expect(doc.steps.find((step) => step.id === "build_marts")?.retry).toEqual({
+        attempts: 3,
+        delay_s: 30,
+        backoff: "exponential",
+        max_delay_s: 600,
+      });
+    }, LONG);
+  });
+
+  it("clearing Retries removes the step retry", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    await waitFor(() => expect(validations().at(-1)?.body).toMatchObject({ spec: { steps: [{ retry: { attempts: 2 } }] } }), LONG);
+    const retries = screen.getByLabelText("Retries") as HTMLInputElement;
+    expect(retries.value).toBe("2");
+    await userEvent.clear(retries);
+    await waitFor(() => {
+      const sent = validations().at(-1)?.body as { spec: { steps: Record<string, unknown>[] } } | undefined;
+      expect(sent).toBeTruthy();
+      expect("retry" in sent!.spec.steps[0]).toBe(false);
+    }, LONG);
+  });
+
+  it("longest wait shows only when Grow wait is ticked", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    expect(screen.queryByLabelText("Longest wait (seconds)")).toBeNull();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    expect(await screen.findByLabelText("Longest wait (seconds)")).toBeTruthy();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    await waitFor(() => expect(screen.queryByLabelText("Longest wait (seconds)")).toBeNull());
+  });
+
+  it("types Longest wait digit by digit when Wait is 60", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    const max = (await screen.findByLabelText("Longest wait (seconds)")) as HTMLInputElement;
+    await userEvent.type(max, "600");
+    expect(max.value).toBe("600");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, backoff: "exponential", max_delay_s: 600 }), LONG);
+  });
+
+  it("clears Wait and types 30; Retries can be replaced digit by digit too", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2 }), LONG);
+    const wait = screen.getByLabelText("Wait (seconds)") as HTMLInputElement;
+    expect(wait.value).toBe("60");
+    await userEvent.clear(wait);
+    expect(wait.value).toBe("");
+    await userEvent.type(wait, "30");
+    expect(wait.value).toBe("30");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, delay_s: 30 }), LONG);
+    const retries = screen.getByLabelText("Retries") as HTMLInputElement;
+    await userEvent.clear(retries);
+    expect(retries.value).toBe("");
+    await userEvent.type(retries, "4");
+    expect(retries.value).toBe("4");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 4 }), LONG);
+  });
+
+  it("does not save a Longest wait below Wait", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, backoff: "exponential" }), LONG);
+    const max = (await screen.findByLabelText("Longest wait (seconds)")) as HTMLInputElement;
+    await userEvent.type(max, "10");
+    expect(max.value).toBe("10");
+    await userEvent.tab();
+    expect(max.value).toBe("");
+    expect(document.getElementById("f-retry-max-msg")?.textContent).toContain("At least 60");
+    await new Promise((r) => setTimeout(r, 600));
+    const retry = latestRetry()!;
+    expect(retry).toMatchObject({ attempts: 2, backoff: "exponential" });
+    expect("max_delay_s" in retry).toBe(false);
+  });
+
+  it("server retry errors show on the field", async () => {
+    setup(DEV, (s) =>
+      s.failAlways.set("POST /pipelines/validate", {
+        status: 200,
+        body: {
+          valid: false,
+          errors: [
+            {
+              path: "steps[0].retry.attempts",
+              code: "retry_invalid",
+              message: "`attempts` is 0 to 5 (retries after the first try)",
+              line: null,
+              step_id: "wait_raw_orders",
+            },
+          ],
+          warnings: [],
+          graph: { nodes: [], edges: [], parallel: false },
+          selector_matches: null,
+        },
+      }),
+    );
+    await ready();
+    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("1 problem"), LONG);
+    const retries = screen.getByLabelText("Retries");
+    expect(retries.getAttribute("aria-invalid")).toBe("true");
+    expect(retries.getAttribute("aria-describedby")).toBe("f-retry-attempts-msg");
+    await waitFor(() => expect(document.getElementById("f-retry-attempts-msg")?.textContent).toBe("attempts is 0 to 5 (retries after the first try)"), LONG);
   });
 });
 
