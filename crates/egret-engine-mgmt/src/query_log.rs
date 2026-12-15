@@ -88,7 +88,7 @@ PROPERTIES (
   \"partition_retention_condition\" = \"`timestamp` >= current_date() - interval 30 day\"
 );";
 
-/// Where egret's FE image (`4.1.7-egret.4` and later) ships the plugin.
+/// Where egret's FE image (`4.2.0-egret.2` and later) ships the plugin.
 const AUDIT_LOADER_ZIP: &str = "/opt/egret/auditloader.zip";
 
 /// The name the plugin registers under, as `SHOW PLUGINS` lists it.
@@ -98,7 +98,7 @@ const AUDIT_LOADER_PLUGIN: &str = "AuditLoader";
 const SHOW_PLUGINS_NAME_COLUMN: &str = "Name";
 
 /// The `SHOW PLUGINS` column that carries a plugin's load state, and the
-/// value a loaded plugin has there (measured in Task 5 on `4.1.7-egret.4`).
+/// value a loaded plugin has there (measured in Task 5 on `4.2.0-egret.2`).
 const SHOW_PLUGINS_STATUS_COLUMN: &str = "Status";
 const PLUGIN_STATUS_INSTALLED: &str = "INSTALLED";
 
@@ -899,7 +899,7 @@ pub(crate) fn parse_filter(
 
 /// An instant as a `DATETIME` literal for the FE.
 fn sql_datetime(t: &NaiveDateTime) -> String {
-    // UTC: measured in Task 5 on egret's `4.1.7-egret.4` image, whose
+    // UTC: measured in Task 5 on egret's `4.2.0-egret.2` image, whose
     // `@@time_zone` and `@@system_time_zone` are `Etc/UTC` and whose audit
     // `timestamp` matched `date -u` to the second. This is the one place the
     // instants of a read become FE wall-clock text.
@@ -1569,7 +1569,7 @@ pub mod live_testing {
 mod tests {
     use super::*;
 
-    const EGRET_4: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4";
+    const EGRET_4: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2";
     const OFFICIAL_416: &str = "starrocks/fe-ubuntu:4.1.6";
 
     fn show_plugins(header: &[&str], rows: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
@@ -1581,7 +1581,7 @@ mod tests {
         out
     }
 
-    /// The header measured on a real FE in Task 5 (`4.1.7-egret.4`).
+    /// The header measured on a real FE in Task 5 (`4.2.0-egret.2`).
     fn real_header() -> Vec<&'static str> {
         crate::starrocks_ddl::SHOW_PLUGINS_HEADER.to_vec()
     }
