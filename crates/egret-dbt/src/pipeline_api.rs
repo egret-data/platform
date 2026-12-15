@@ -197,6 +197,16 @@ async fn validate_pipeline(
             .await,
         );
         more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
+        more.extend(crate::step_run_operation::permission_issues(&st, &ctx, &spec).await);
+        if spec
+            .steps
+            .iter()
+            .any(|s| s.step_type == egret_dbt_api::DbtStepType::DbtRunOperation)
+        {
+            // The list of the project, from its stored policy (the base commit's `egret.yml`).
+            let allowed = crate::gate_ops::allowed_macros(&st.projects.db(), id).await?;
+            more.extend(pipeline_spec::check_allowlist(&spec, &allowed));
+        }
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);
@@ -608,6 +618,7 @@ async fn run_pipeline(
         _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
     };
     let plan = crate::pipeline_run::plan(spec, &req, pin.env.deployment_type, chrono::Utc::now())?;
+    crate::pipeline_run::allow_macros(&st.projects.db(), id, &plan).await?;
     if !st.jobs.enabled() {
         return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
@@ -642,6 +653,12 @@ async fn run_pipeline(
         .and_then(|v| v.as_object())
         .map(|m| m.keys().collect())
         .unwrap_or_default();
+    // A `dbt.run_operation` step is audited by the name of its macro, never by its arguments.
+    let macros: Vec<&str> = plan
+        .steps
+        .iter()
+        .filter_map(|s| crate::run_operation::macro_of(&s.command))
+        .collect();
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),
@@ -654,6 +671,7 @@ async fn run_pipeline(
             "partition": plan.partition,
             "full_refresh": plan.full_refresh,
             "var_keys": var_keys,
+            "macros": macros,
         }),
     ));
     match engine {
@@ -990,6 +1008,7 @@ async fn rerun_run(
     };
     let mut plan =
         crate::pipeline_run::plan(spec, &request, pin.env.deployment_type, chrono::Utc::now())?;
+    crate::pipeline_run::allow_macros(&st.projects.db(), id, &plan).await?;
     if from_failed {
         let done = runs.succeeded_steps(run).await?;
         plan.steps.retain(|s| !done.contains(&s.step_id));

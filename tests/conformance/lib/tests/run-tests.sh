@@ -166,5 +166,22 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# The dbt.run_operation example project is complete, and its egret.yml lists the macro its
+# pipeline runs (the Rust test `conformance_example_run_operation_pipeline_is_valid_...` checks
+# that the pipeline validates).
+EX="$LIB/../projects/example_cosmos_cleanup_dag"
+ex_ok=1
+for f in scenario.yaml airflow/cleanup_dag.py egret/pipeline.yaml egret/egret.yml golden/README.md; do
+  [[ -s "$EX/$f" ]] || { printf 'FAIL  example project lacks %s\n' "$f" >&2; ex_ok=0; }
+done
+macro="$(sed -n 's/^ *macro: *//p' "$EX/egret/pipeline.yaml")"
+grep -qx "  - $macro" "$EX/egret/egret.yml" || { printf 'FAIL  egret.yml does not list %s\n' "$macro" >&2; ex_ok=0; }
+if [[ "$ex_ok" == 1 ]]; then
+  printf 'PASS  example_cosmos_cleanup_dag is complete and lists its macro\n'
+  PASS=$((PASS + 1))
+else
+  FAIL=$((FAIL + 1))
+fi
+
 printf '\ncompare fixture tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

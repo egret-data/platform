@@ -514,6 +514,10 @@ pub struct DbtProjectPolicyDoc {
     pub project_owners: Vec<String>,
     pub protected_paths: Vec<String>,
     pub design_gate: DbtDesignGatePolicy,
+    /// Macros a `dbt.run_operation` step may run (`run_operations:` in `egret.yml`). Empty when
+    /// the file has none: every such step is refused.
+    #[serde(default)]
+    pub run_operations: Vec<String>,
 }
 
 /// The workspace floor: a project may be stricter, never looser.

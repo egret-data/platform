@@ -333,6 +333,8 @@ async fn create_release(
             );
             p.errors
                 .extend(crate::step_script::script_issues(&st, &ctx, spec).await);
+            p.errors
+                .extend(crate::step_run_operation::permission_issues(&st, &ctx, spec).await);
         }
     }
     let new = NewRelease {

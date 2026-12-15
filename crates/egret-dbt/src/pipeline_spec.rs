@@ -269,7 +269,116 @@ fn cron_ok(c: &str) -> bool {
 }
 
 fn is_dbt(t: DbtStepType) -> bool {
-    !matches!(t, DbtStepType::WaitAsset | DbtStepType::Notify) && !t.is_engine_kind()
+    !matches!(
+        t,
+        DbtStepType::WaitAsset | DbtStepType::Notify | DbtStepType::DbtRunOperation
+    ) && !t.is_engine_kind()
+}
+
+/// `params.args.<name>` or `params.args.<name>[n]`: the strings of a run-operation that the
+/// planner renders (a variable is allowed in them).
+fn is_run_operation_arg(path: &str) -> bool {
+    path.strip_prefix("params.args.").is_some_and(|r| {
+        let (k, tail) = r.split_once('[').map_or((r, ""), |(k, t)| (k, t));
+        let tail_ok = tail.is_empty()
+            || tail
+                .strip_suffix(']')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        !k.is_empty() && !k.contains('.') && tail_ok
+    })
+}
+
+const MACRO_SHAPE: &str =
+    "macro must be a plain macro name: lowercase letters, digits and _ (no package prefix)";
+
+/// The findings about the macros of `dbt.run_operation` steps against the project's allowlist
+/// (`run_operations` of `egret.yml`). Apart from `check` because the list comes from the policy.
+/// A macro that is not a plain name is `check`'s finding; here it is skipped. The name is compared
+/// as written: no case folding, no trimming.
+pub fn check_allowlist(spec: &DbtPipelineSpec, allowed: &[String]) -> Vec<DbtPipelineIssue> {
+    spec.steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.step_type == DbtStepType::DbtRunOperation)
+        .filter_map(|(i, s)| {
+            let m = s.params.get("macro")?.as_str()?;
+            (crate::run_operation::macro_ok(m) && !allowed.iter().any(|a| a == m)).then(|| {
+                step_issue(
+                    i,
+                    s,
+                    "params.macro",
+                    code::MACRO_NOT_ALLOWED,
+                    NOT_LISTED.to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The message of `macro_not_allowed`, on validate and on a refused plan.
+pub const NOT_LISTED: &str = "macro is not listed in run_operations of egret.yml";
+
+/// The pure checks of a `dbt.run_operation` step (the rules are `crate::run_operation`). The
+/// allowlist of `egret.yml` is checked apart, where the policy is known. No message holds a value.
+fn check_run_operation(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    use crate::pipeline_template::holds_secret_call;
+    let mut bad = |path: &str, why: &str| {
+        errors.push(step_issue(i, s, path, code::PARAM_INVALID, why.to_string()))
+    };
+    if let Some(p) = s.params.as_object() {
+        let mut extra: Vec<&String> = p.keys().filter(|k| *k != "macro" && *k != "args").collect();
+        extra.sort();
+        for k in extra {
+            bad(
+                &format!("params.{k}"),
+                &format!("`{k}` is not a parameter of `dbt.run_operation`"),
+            );
+        }
+    }
+    match s.params.get("macro") {
+        Some(Value::String(m)) if holds_secret_call(m) => {
+            bad("params.macro", "secret() cannot be used in a run_operation")
+        }
+        Some(Value::String(m)) if crate::run_operation::macro_ok(m) => {}
+        Some(Value::String(_)) => bad("params.macro", MACRO_SHAPE),
+        _ => bad("params.macro", "macro is required"),
+    }
+    let args = match s.params.get("args") {
+        None | Some(Value::Null) => return,
+        Some(a) => a,
+    };
+    // A value that calls `secret()` never reaches the command line; one with a variable is
+    // checked here as an empty word and again, rendered, when the run is planned.
+    let mut stand_in = args.clone();
+    let mut secret_at: Vec<String> = vec![];
+    if let Some(m) = stand_in.as_object_mut() {
+        for (k, v) in m.iter_mut() {
+            let mut one = |x: &mut Value, at: String| {
+                if let Some(t) = x.as_str().filter(|t| t.contains("{{")) {
+                    if holds_secret_call(t) {
+                        secret_at.push(at);
+                    }
+                    *x = Value::String(String::new());
+                }
+            };
+            match v {
+                Value::Array(a) => {
+                    for (n, x) in a.iter_mut().enumerate() {
+                        one(x, format!("params.args.{k}[{n}]"));
+                    }
+                }
+                _ => one(v, format!("params.args.{k}")),
+            }
+        }
+    }
+    for at in &secret_at {
+        bad(at, "secret() cannot be used in a run_operation");
+    }
+    if secret_at.is_empty() {
+        if let Err((suffix, why)) = crate::run_operation::check_args(&stand_in) {
+            bad(&format!("params.args{suffix}"), &why);
+        }
+    }
 }
 
 /// The findings of a step of one of the R1.5 kinds, in this order: `timeout_s` missing
@@ -526,7 +635,10 @@ fn check_templates(
         }
     }
     for (path, c, m) in found {
-        if script && c == code::TEMPLATE_NOT_RENDERED_HERE && is_script_text(&path) {
+        if c == code::TEMPLATE_NOT_RENDERED_HERE
+            && ((script && is_script_text(&path))
+                || (s.step_type == DbtStepType::DbtRunOperation && is_run_operation_arg(&path)))
+        {
             continue;
         }
         errors.push(step_issue(i, s, &path, c, m));
@@ -768,6 +880,8 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
             }
             check_selector(&mut errors, i, s, "select");
             check_selector(&mut errors, i, s, "exclude");
+        } else if s.step_type == DbtStepType::DbtRunOperation {
+            check_run_operation(&mut errors, i, s);
         } else if s.step_type.is_engine_kind() {
             check_engine_kind(&mut errors, i, s);
         } else if s.step_type == DbtStepType::WaitAsset {
@@ -1103,6 +1217,29 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
     }
 }
 
+/// `params` of `dbt.run_operation`; the rules are those of `crate::run_operation`.
+fn run_operation_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["macro"],
+        "properties": {
+            "macro": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,63}$",
+                "description": "a project macro, listed in `run_operations` of egret.yml; no package prefix, no template"},
+            "args": {"type": "object", "maxProperties": 32,
+                "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
+                "additionalProperties": {"oneOf": [
+                    {"type": "string", "maxLength": 1024, "description": "no { or }, no control character; may use {{ var }}"},
+                    {"type": "integer"},
+                    {"type": "boolean"},
+                    {"type": "array", "maxItems": 100, "items": {"oneOf": [
+                        {"type": "string", "maxLength": 1024}, {"type": "integer"}, {"type": "boolean"}]}}
+                ]},
+                "description": "at most 16 KiB once encoded; no nested object, no float, no null; secret() is refused"}
+        },
+        "additionalProperties": false
+    })
+}
+
 /// The step types, with the JSON Schema of each `params`. `enabled` says whether this build runs
 /// the type; the R1.5 types are declared before they run, so a file naming one is refused with
 /// `kind_not_supported` rather than as an unknown value.
@@ -1157,6 +1294,11 @@ pub fn step_types() -> DbtStepTypeList {
     ] {
         items.push(entry(t, l, engine_kind_schema(t)));
     }
+    items.push(entry(
+        DbtStepType::DbtRunOperation,
+        "dbt run-operation",
+        run_operation_schema(),
+    ));
     DbtStepTypeList { items }
 }
 
@@ -1437,7 +1579,7 @@ steps:
     #[test]
     fn step_types_cover_every_type_once() {
         let l = step_types();
-        assert_eq!(l.items.len(), 14);
+        assert_eq!(l.items.len(), 15);
         let all: BTreeSet<String> = l
             .items
             .iter()
@@ -1449,7 +1591,8 @@ steps:
                     .to_string()
             })
             .collect();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 15);
+        assert!(all.contains("dbt.run_operation"));
         assert!(all.contains("wait_asset") && all.contains("dbt.source_freshness"));
     }
 
@@ -1494,6 +1637,253 @@ steps:
             params,
             ..step("q", &[])
         }
+    }
+
+    fn runop(params: serde_json::Value) -> Checked {
+        let mut s = good();
+        s.steps = vec![engine_step(DbtStepType::DbtRunOperation, params)];
+        check(&s, None)
+    }
+
+    fn only(c: &Checked) -> (&str, &str, &str) {
+        assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
+        let e = &c.errors[0];
+        (e.code.as_str(), e.path.as_str(), e.message.as_str())
+    }
+
+    fn allow(params: serde_json::Value, listed: &[&str]) -> Vec<DbtPipelineIssue> {
+        let mut s = good();
+        s.steps = vec![engine_step(DbtStepType::DbtRunOperation, params)];
+        let listed: Vec<String> = listed.iter().map(|m| m.to_string()).collect();
+        check_allowlist(&s, &listed)
+    }
+
+    #[test]
+    fn a_run_operation_macro_must_be_listed_in_egret_yml() {
+        assert!(allow(json!({"macro": "purge"}), &["purge"]).is_empty());
+        assert!(allow(json!({"macro": "purge"}), &["a", "purge", "b"]).is_empty());
+        let e = allow(json!({"macro": "purge", "args": {"n": 1}}), &[]);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(
+            (
+                e[0].code.as_str(),
+                e[0].path.as_str(),
+                e[0].message.as_str()
+            ),
+            (
+                "macro_not_allowed",
+                "steps[0].params.macro",
+                "macro is not listed in run_operations of egret.yml"
+            )
+        );
+        assert_eq!(e[0].step_id.as_deref(), Some("q"));
+        // the exact name, nothing looser
+        for listed in [
+            &["Purge"][..],
+            &["purge "],
+            &["purg"],
+            &["purge2"],
+            &["pkg.purge"],
+            &[""],
+        ] {
+            assert_eq!(
+                allow(json!({"macro": "purge"}), listed).len(),
+                1,
+                "{listed:?}"
+            );
+        }
+        // a name the shape check refuses is its own finding, not a second one here
+        for m in [
+            json!("Purge"),
+            json!("a.b"),
+            json!(3),
+            json!(null),
+            json!("{{ x }}"),
+        ] {
+            assert!(allow(json!({ "macro": m }), &["purge"]).is_empty());
+        }
+        assert!(allow(json!({}), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_allowlist_check_only_looks_at_run_operation_steps_and_names_each_one() {
+        let mut s = good();
+        s.steps = vec![
+            engine_step(DbtStepType::DbtRunOperation, json!({"macro": "ok_one"})),
+            engine_step(DbtStepType::DbtRunOperation, json!({"macro": "bad_one"})),
+            engine_step(DbtStepType::DbtRunOperation, json!({"macro": "bad_one"})),
+            engine_step(DbtStepType::DbtRun, json!({"macro": "bad_one"})),
+        ];
+        let e = check_allowlist(&s, &["ok_one".to_string()]);
+        let paths: Vec<&str> = e.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["steps[1].params.macro", "steps[2].params.macro"],
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_operation_with_typed_args_is_valid() {
+        let c = runop(json!({"macro": "iceberg_maintenance", "args": {
+            "retention_days": 7, "dry_run": false, "tables": ["a", "b"],
+            "day": "{{ ds }}", "x": ["{{ steps.q.output }}".replace("steps.q.output", "ds")]}}));
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        assert!(runop(json!({"macro": "m"})).errors.is_empty());
+        assert!(runop(json!({"macro": "m", "args": null})).errors.is_empty());
+        assert!(runop(json!({"macro": "m", "args": {}})).errors.is_empty());
+    }
+
+    #[test]
+    fn a_run_operation_is_refused_with_the_message_of_the_spec() {
+        let long = "x".repeat(1025);
+        let rows: Vec<(serde_json::Value, &str, &str)> = vec![
+            (json!({}), "params.macro", "macro is required"),
+            (json!({"macro": 3}), "params.macro", "macro is required"),
+            (json!({"macro": null}), "params.macro", "macro is required"),
+            (json!({"macro": "a.b"}), "params.macro", MACRO_SHAPE),
+            (json!({"macro": "pkg.m"}), "params.macro", MACRO_SHAPE),
+            (json!({"macro": "A"}), "params.macro", MACRO_SHAPE),
+            (json!({"macro": "a b"}), "params.macro", MACRO_SHAPE),
+            (json!({"macro": "{{ ds }}"}), "params.macro", MACRO_SHAPE),
+            (json!({"macro": "-x"}), "params.macro", MACRO_SHAPE),
+            (
+                json!({"macro": "m", "select": "x"}),
+                "params.select",
+                "`select` is not a parameter of `dbt.run_operation`",
+            ),
+            (
+                json!({"macro": "m", "timeout_s": 5}),
+                "params.timeout_s",
+                "`timeout_s` is not a parameter of `dbt.run_operation`",
+            ),
+            (
+                json!({"macro": "m", "args": [1]}),
+                "params.args",
+                "args must be an object",
+            ),
+            (
+                json!({"macro": "m", "args": "x"}),
+                "params.args",
+                "args must be an object",
+            ),
+            (
+                json!({"macro": "m", "args": {"1a": 1}}),
+                "params.args",
+                "an args name must be letters, digits and _",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": {"b": 1}}}),
+                "params.args.a",
+                "an args value must be a string, an integer, a boolean or a list of those",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": 1.5}}),
+                "params.args.a",
+                "an args value must be a string, an integer, a boolean or a list of those",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": null}}),
+                "params.args.a",
+                "an args value must be a string, an integer, a boolean or a list of those",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": [[1]]}}),
+                "params.args.a",
+                "an args value must be a string, an integer, a boolean or a list of those",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": "x}"}}),
+                "params.args.a",
+                "an args value cannot hold { or }",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": "x\ny"}}),
+                "params.args.a",
+                "an args value cannot hold a control character",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": long}}),
+                "params.args.a",
+                "an args string is at most 1024 characters",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": "{{ secret('t') }}"}}),
+                "params.args.a",
+                "secret() cannot be used in a run_operation",
+            ),
+            (
+                json!({"macro": "m", "args": {"a": ["{{ secret('t') }}"]}}),
+                "params.args.a[0]",
+                "secret() cannot be used in a run_operation",
+            ),
+            (
+                json!({"macro": "{{ secret('t') }}"}),
+                "params.macro",
+                "secret() cannot be used in a run_operation",
+            ),
+        ];
+        for (p, path, msg) in rows {
+            let c = runop(p.clone());
+            let (code_, got_path, got_msg) = only(&c);
+            assert_eq!(code_, code::PARAM_INVALID, "{p}");
+            assert_eq!(got_path, format!("steps[0].{path}"), "{p}");
+            assert_eq!(got_msg, msg, "{p}");
+        }
+    }
+
+    #[test]
+    fn a_run_operation_error_never_holds_the_value() {
+        let c = runop(json!({"macro": "m", "args": {"a": "SENTINEL}"}}));
+        assert!(!format!("{:?}", c.errors).contains("SENTINEL"));
+        let c = runop(json!({"macro": "SENTINEL.x"}));
+        assert!(!format!("{:?}", c.errors).contains("SENTINEL"));
+        let c = runop(json!({"macro": "m", "args": {"SENTINEL-x": 1}}));
+        assert!(!format!("{:?}", c.errors).contains("SENTINEL"));
+    }
+
+    #[test]
+    fn a_run_operation_takes_a_variable_in_an_arg_value_and_a_list_item() {
+        let c = runop(json!({"macro": "m", "args": {"d": "{{ nope }}"}}));
+        assert_eq!(only(&c).0, code::PARAM_INVALID);
+        let c = runop(json!({"macro": "m", "args": {"d": ["{{ nope }}"]}}));
+        assert_eq!(only(&c).0, code::PARAM_INVALID);
+        assert_eq!(
+            only(&runop(json!({"macro": "m", "args": {"d": "{{ "}}))).0,
+            code::PARAM_INVALID
+        );
+    }
+
+    /// The conformance example `example_cosmos_cleanup_dag`: its pipeline is valid, its
+    /// `egret.yml` lists the macro the step runs, and the planned command is the one dbt gets.
+    #[test]
+    fn conformance_example_run_operation_pipeline_is_valid_and_its_macro_is_listed() {
+        const DIR: &str = "../../tests/conformance/projects/example_cosmos_cleanup_dag/egret";
+        let read = |f: &str| {
+            std::fs::read_to_string(format!("{}/{DIR}/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let parsed = parse_yaml(&read("pipeline.yaml")).unwrap();
+        let checked = check(&parsed.spec, Some("cleanup_dag"));
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let policy = crate::policy::parse_policy(&read("egret.yml")).unwrap();
+        assert_eq!(policy.run_operations, ["purge_old_rows"]);
+        assert!(check_allowlist(&parsed.spec, &policy.run_operations).is_empty());
+        // without the list the same file is refused
+        assert_eq!(check_allowlist(&parsed.spec, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_run_operation_is_in_the_step_types_and_needs_its_permission() {
+        let l = step_types();
+        let t = l
+            .items
+            .iter()
+            .find(|t| t.step_type == DbtStepType::DbtRunOperation)
+            .unwrap();
+        assert!(t.enabled);
+        assert_eq!(t.requires, ["pipeline:run_operation"]);
+        assert_eq!(t.params_schema["additionalProperties"], json!(false));
+        assert_eq!(t.params_schema["required"], json!(["macro"]));
     }
 
     #[test]

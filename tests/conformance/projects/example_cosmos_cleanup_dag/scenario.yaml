@@ -1,0 +1,11 @@
+# Scenario for example_cosmos_cleanup_dag. The harness is a skeleton (exit 3, not provisioned):
+# no golden Airflow result is recorded for this project yet.
+name: example_cosmos_cleanup_dag
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: run_once
+    action: run
+    target: cleanup_dag
+    runs: 1
+ignored_columns: {}

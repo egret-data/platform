@@ -92734,6 +92734,13 @@
           },
           "design_gate": {
             "$ref": "#/components/schemas/DbtDesignGatePolicy"
+          },
+          "run_operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Macros a `dbt.run_operation` step may run (`run_operations:` in `egret.yml`). Empty when\nthe file has none: every such step is refused."
           }
         }
       },
@@ -94661,7 +94668,8 @@
           "wait.time",
           "wait.sql",
           "wait.http",
-          "script.container"
+          "script.container",
+          "dbt.run_operation"
         ]
       },
       "DbtStepTypeDto": {

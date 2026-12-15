@@ -54,6 +54,12 @@ pub mod issue_codes {
     pub const SCRIPT_DISABLED: &str = "script_disabled";
     /// R1.5: the image of a `script.container` step is not on the workspace's allowlist.
     pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
+    /// The author of the file lacks the permission the step needs (`pipeline:run_operation` for
+    /// `dbt.run_operation`). `path` is `steps[i].type`.
+    pub const PERMISSION_DENIED: &str = "permission_denied";
+    /// A `dbt.run_operation` step names a macro the project's `egret.yml` does not list under
+    /// `run_operations`. `path` is `params.macro`.
+    pub const MACRO_NOT_ALLOWED: &str = "macro_not_allowed";
     /// R1.5: a non-dbt step states no `params.timeout_s`.
     pub const TIMEOUT_REQUIRED: &str = "timeout_required";
     /// R1.5 (G16): a step param holds a `{{ ... }}` template that cannot be rendered: bad syntax,
@@ -317,6 +323,9 @@ pub enum DbtStepType {
     /// R1.5: run commands in a container image the workspace allows.
     #[serde(rename = "script.container")]
     ScriptContainer,
+    /// R1.5: run an allowlisted dbt macro (`dbt run-operation`) in the job pod.
+    #[serde(rename = "dbt.run_operation")]
+    DbtRunOperation,
 }
 
 /// What a step does, for grouping in the editor.
@@ -364,6 +373,7 @@ impl DbtStepType {
             Self::WaitSql => "wait.sql",
             Self::WaitHttp => "wait.http",
             Self::ScriptContainer => "script.container",
+            Self::DbtRunOperation => "dbt.run_operation",
         }
     }
 
@@ -371,7 +381,7 @@ impl DbtStepType {
         Self::ALL.iter().copied().find(|t| t.as_str() == s)
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::DbtBuild,
         Self::DbtRun,
         Self::DbtTest,
@@ -386,6 +396,7 @@ impl DbtStepType {
         Self::WaitSql,
         Self::WaitHttp,
         Self::ScriptContainer,
+        Self::DbtRunOperation,
     ];
 
     pub fn kind(self) -> DbtStepKind {
@@ -395,7 +406,8 @@ impl DbtStepType {
             | Self::DbtTest
             | Self::DbtSeed
             | Self::DbtSnapshot
-            | Self::DbtSourceFreshness => DbtStepKind::Dbt,
+            | Self::DbtSourceFreshness
+            | Self::DbtRunOperation => DbtStepKind::Dbt,
             Self::WaitAsset => DbtStepKind::Asset,
             Self::Notify => DbtStepKind::Notify,
             Self::SqlQuery => DbtStepKind::Sql,

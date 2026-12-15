@@ -89,6 +89,11 @@ const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \
 /// Pipelines of the pool `lake`; `poolbad` fails its step.
 const POOLED: &str = "name: pooled\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const POOLBAD: &str = "name: poolbad\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n";
+const CLEANUP: &str = "name: cleanup\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n";
+/// A daily pipeline whose only step runs a macro: backfills and asset triggers plan it.
+const CLEANUPD: &str = "name: cleanupd\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n";
+/// Starts after `raw.orders` is published and runs a macro.
+const CLEANUPA: &str = "name: cleanupa\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
 /// again (a fast run could finish in between and make the second start legal).
@@ -340,6 +345,9 @@ async fn world() -> (W, Arc<Rec>) {
             ("manual.yml", MANUAL),
             ("pooled.yml", POOLED),
             ("poolbad.yml", POOLBAD),
+            ("cleanup.yml", CLEANUP),
+            ("cleanupd.yml", CLEANUPD),
+            ("cleanupa.yml", CLEANUPA),
             ("partial.yml", PARTIAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
@@ -520,6 +528,73 @@ async fn the_reconciler_makes_a_flow_per_scheduled_pipeline_and_pause_reaches_it
         StatusCode::OK
     );
     assert!(rec.last(w.staging, "nightly").unwrap().enabled);
+}
+
+/// G8 T5: a scheduled fire reads the list of `egret.yml` as it is now: a macro that is not
+/// listed (never, or no longer) starts no run and no pod step.
+#[tokio::test]
+async fn a_scheduled_run_operation_runs_only_while_egret_yml_lists_its_macro() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let ws = w.fx.ws.0;
+    let fire = execution_of(
+        &w,
+        w.staging,
+        "cleanup",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap()
+    };
+    let allow = |macros: serde_json::Value| async {
+        let (_, p) =
+            w.fx.send_json(
+                "GET",
+                &format!("/projects/{}/policy", w.project),
+                Some(&w.admin),
+                false,
+                "",
+            )
+            .await;
+        let mut doc = p["effective"].clone();
+        doc["run_operations"] = macros;
+        sqlx::query(
+            "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+             ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+        )
+        .bind(w.project)
+        .bind(doc)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    };
+    let before = runs().await;
+    for listed in [json!([]), json!(["other"]), json!(["Iceberg_Maintenance"])] {
+        allow(listed.clone()).await;
+        let out = port
+            .start_scheduled(ws, w.staging, "cleanup", fire)
+            .await
+            .unwrap();
+        let ScheduledStart::NotRunnable(why) = out else {
+            panic!("{listed}: {out:?}")
+        };
+        assert!(why.starts_with("macro_not_allowed"), "{why}");
+    }
+    assert_eq!(runs().await, before, "no run was made");
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+    allow(json!(["iceberg_maintenance"])).await;
+    let out = port
+        .start_scheduled(ws, w.staging, "cleanup", fire)
+        .await
+        .unwrap();
+    assert!(matches!(out, ScheduledStart::Queued(_)), "{out:?}");
+    assert_eq!(runs().await, before + 1);
 }
 
 #[tokio::test]
@@ -2924,6 +2999,205 @@ async fn run_step_runs_the_stamped_command_and_finish_settles_the_run() {
         .await
         .unwrap();
     assert_eq!(status(&w, run).await, "success");
+}
+
+/// Puts `run_operations` into the stored policy of the project, as a reload of `egret.yml` does.
+async fn set_allowed(w: &W, macros: serde_json::Value) {
+    let (_, p) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/policy", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    let mut doc = p["effective"].clone();
+    doc["run_operations"] = macros;
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+         ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+    )
+    .bind(w.project)
+    .bind(doc)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+/// QA M1: the engine path (`RunStep`) reads the allowlist again before the pod step, as the
+/// legacy runner does: a macro removed after the plan fails the step and the pod never sees it.
+#[tokio::test]
+async fn the_engine_path_refuses_a_macro_removed_from_the_allowlist_after_the_plan() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let (run, ex) = engine_run(&w, w.staging, "cleanup").await;
+    set_allowed(&w, json!([])).await;
+    let mut req = step_req(&w, w.staging, run, ex, "m", 1);
+    req.pipeline = "cleanup".into();
+    let res = port.run_step(&req).await.unwrap();
+    assert_eq!(res.status, "error", "{res:?}");
+    let why = res.error.clone().unwrap_or_default();
+    assert!(why.starts_with("macro_not_allowed"), "{why}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran the macro"
+    );
+    // Listed again: the same step reaches the pod.
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    req.attempt = 2;
+    let res = port.run_step(&req).await.unwrap();
+    assert_eq!(res.status, "success", "{res:?}");
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
+}
+
+/// A release of `sha` with the `cleanup` pipeline, made by `who`; the errors stamped on the file.
+async fn release_with_cleanup(w: &W, who: &User, sha: String) -> Value {
+    set_pipelines(&sha, &[("cleanup.yml", CLEANUP)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/releases", w.project),
+            Some(who),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1::uuid AND name = 'cleanup'",
+    )
+    .bind(r["id"].as_str().unwrap())
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+fn error_codes_of(e: &Value) -> Vec<String> {
+    e.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// QA A5: a release stamps the file with `permission_denied` when its author lacks
+/// `pipeline:run_operation`, as `validate` does; one who holds it gets a clean file.
+#[tokio::test]
+async fn a_release_flags_a_run_operation_step_whose_author_lacks_the_permission() {
+    let (w, _rec) = world().await;
+    let fresh = || format!("{}{}", Uuid::new_v4().simple(), "0".repeat(8));
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let held = release_with_cleanup(&w, &w.admin, fresh()).await;
+    assert_eq!(held, json!([]), "the author holds the permission");
+    // An author who may create releases but does not hold `pipeline:run_operation`.
+    let editor = w.fx.member("dbt_release_no_pipeline").await;
+    let denied = release_with_cleanup(&w, &editor, fresh()).await;
+    assert_eq!(error_codes_of(&denied), ["permission_denied"], "{denied}");
+    assert_eq!(denied[0]["path"], "steps[0].type", "{denied}");
+}
+
+/// A backfill of `cleanupd` over two days; the id.
+async fn backfill_cleanupd(w: &W) -> String {
+    let body = json!({"env": w.staging, "from": "2026-03-01", "to": "2026-03-02"});
+    let (s, p) = api(
+        w,
+        &w.admin,
+        "POST",
+        "/pipelines/cleanupd/backfills/plan",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut body = body;
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) = api(w, &w.admin, "POST", "/pipelines/cleanupd/backfills", body).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["id"].as_str().unwrap().to_string()
+}
+
+/// Ticks the runner until the backfill has left `queued`/`running` (one day starts per tick at
+/// `max_parallel` 1, and nothing else ticks while a day is cancelled).
+async fn ticked_until_settled(w: &W, id: &str) -> Value {
+    for _ in 0..100 {
+        let _ = w.fx.state.jobs.tick().await;
+        let b = backfill(w, &w.admin, id).await;
+        if !matches!(b["status"].as_str(), Some("queued" | "running")) {
+            return b;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("backfill {id} did not settle");
+}
+
+/// QA A6: the backfill advance reads the allowlist for each day: a macro that is not listed
+/// cancels the days and no pod step runs; once listed, the same request runs both days.
+#[tokio::test]
+async fn a_backfill_runs_a_macro_only_while_egret_yml_lists_it() {
+    let (w, _rec) = world().await;
+    set_allowed(&w, json!([])).await;
+    let id = backfill_cleanupd(&w).await;
+    let b = ticked_until_settled(&w, &id).await;
+    assert!(runs_of(&b).is_empty(), "a run was made: {b}");
+    let days: Vec<&str> = b["partitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(days, ["cancelled", "cancelled"], "{b}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran a macro"
+    );
+
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let id = backfill_cleanupd(&w).await;
+    let b = ticked_until_settled(&w, &id).await;
+    assert_eq!(b["status"], "succeeded", "{b}");
+    assert_eq!(runs_of(&b).len(), 2, "{b}");
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 2);
+}
+
+/// QA A7: an asset trigger plans the macro against the list read now: unlisted, the published
+/// asset starts no run; listed, it starts one.
+#[tokio::test]
+async fn an_asset_trigger_starts_a_macro_only_while_egret_yml_lists_it() {
+    let (w, _rec) = world().await;
+    set_allowed(&w, json!([])).await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    // `mart` (no macro) shows the trigger fired; the macro pipeline made no run beside it.
+    for _ in 0..100 {
+        if !asset_runs(&w, w.staging, "mart").await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(asset_runs(&w, w.staging, "mart").await.len(), 1);
+    assert!(asset_runs(&w, w.staging, "cleanupa").await.is_empty());
+    assert!(!w
+        .exec
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.starts_with("run-operation")));
+
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        got = asset_runs(&w, w.staging, "cleanupa").await;
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].1, "asset");
 }
 
 #[tokio::test]

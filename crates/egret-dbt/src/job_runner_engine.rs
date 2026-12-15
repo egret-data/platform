@@ -232,6 +232,10 @@ impl JobRunner {
                 .engine_kind_step(req, idx, t, &plan, params, deadline)
                 .await;
         }
+        // A macro is run only while `egret.yml` lists it, read now as the legacy runner does.
+        if let Some(why) = self.macro_refusal(&plan, &command).await {
+            return self.engine_step_failed(req, idx, why).await;
+        }
         if !plan.run_as_principal.starts_with(SERVICE_PRINCIPAL_PREFIX) {
             return self
                 .engine_step_failed(req, idx, "the run-as principal is not valid".into())

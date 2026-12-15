@@ -148,6 +148,11 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
                     continue;
                 }
             };
+            if let Err(why) = crate::pipeline_run::allow_macros(&db, project, &p).await {
+                ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
+                tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: macro not allowed, run not created");
+                continue;
+            }
             let engine = runner.engine_route(env, &name).await;
             match PipelineRunRepo::new(db.clone())
                 .create_on(

@@ -419,6 +419,19 @@ pub async fn is_manifest(bytes: &[u8]) -> bool {
     .unwrap_or(false)
 }
 
+/// Why `macro_name` may not run given the allowlist read now (`None` = the list could not be
+/// read). Only an exact name on a list that was read allows it: a doubt refuses.
+fn macro_verdict(macro_name: &str, allowed: Option<&[String]>) -> Option<String> {
+    match allowed {
+        Some(list) if list.iter().any(|a| a == macro_name) => None,
+        Some(_) => Some(format!(
+            "macro_not_allowed: {}",
+            crate::pipeline_spec::NOT_LISTED
+        )),
+        None => Some("macro_not_allowed: the project policy could not be read".to_string()),
+    }
+}
+
 /// The commands dbt accepts `--defer` for.
 pub const DEFER_COMMANDS: [&str; 5] = ["build", "run", "test", "compile", "snapshot"];
 
@@ -999,6 +1012,15 @@ impl JobRunner {
         let _ = self.tick().await;
     }
 
+    /// Why a `run-operation` command may not start now, or `None` when the command is not one or
+    /// its macro is listed. Both runners ask before the pod step. A policy that cannot be read
+    /// refuses: a doubt never allows a macro.
+    pub(crate) async fn macro_refusal(&self, plan: &RunPlanRow, command: &str) -> Option<String> {
+        let m = crate::run_operation::macro_of(command)?;
+        let allowed = crate::gate_ops::allowed_macros(&self.repo.db(), plan.project_id).await;
+        macro_verdict(m, allowed.ok().as_deref())
+    }
+
     async fn drive(
         &self,
         exec: &Arc<dyn JobExecutor>,
@@ -1168,6 +1190,17 @@ impl JobRunner {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return (DbtRunStatus::TimedOut, Some("the run timed out".into()));
+            }
+            // A macro is run only while `egret.yml` lists it: the policy may have changed since the
+            // plan. The list is read now; nothing starts when it cannot be read or does not list it.
+            if let Some(why) = self.macro_refusal(plan, command).await {
+                let idx = i as i32;
+                let _ = self.repo.step_start(plan.id, idx).await;
+                let _ = self
+                    .repo
+                    .step_finish(plan.id, idx, DbtRunStatus::Error)
+                    .await;
+                return (DbtRunStatus::Error, Some(why));
             }
             // The principal is checked and its token minted for this step only, so a principal
             // disabled in between fails the next step, and the token dies with the step.
@@ -1478,6 +1511,41 @@ fn one_line(s: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// QA A10: a policy that cannot be read refuses the macro (fail closed); a list that was
+    /// read allows an exact name only.
+    #[test]
+    fn a_macro_is_refused_unless_the_list_was_read_and_names_it_exactly() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let why = macro_verdict("purge", None).unwrap();
+        assert!(why.starts_with("macro_not_allowed"), "{why}");
+        assert!(why.contains("could not be read"), "{why}");
+        assert!(macro_verdict("purge", Some(&list(&["purge"]))).is_none());
+        assert!(
+            macro_verdict("purge", Some(&list(&[]))).is_some(),
+            "empty list"
+        );
+        assert!(macro_verdict("purge", Some(&list(&["purge_all"]))).is_some());
+        assert!(macro_verdict("purge_all", Some(&list(&["purge"]))).is_some());
+        assert!(macro_verdict("purge", Some(&list(&["Purge", "purge "]))).is_some());
+        let not_listed = macro_verdict("purge", Some(&list(&["a"]))).unwrap();
+        assert!(!not_listed.contains("could not be read"), "{not_listed}");
+    }
+
+    /// QA R5: `run-operation` takes no `--defer --state`: it is not a command dbt defers, and the
+    /// runner leaves its command (one `--args` token) as it was planned.
+    #[test]
+    fn run_operation_is_never_given_a_defer_state() {
+        assert!(!DEFER_COMMANDS.contains(&"run-operation"));
+        for c in [
+            "run-operation purge",
+            "run-operation purge --args {\"a\":1}",
+        ] {
+            assert_eq!(with_defer(c, "/state"), c);
+        }
+        // The commands that do defer still get it.
+        assert_eq!(with_defer("run", "/s"), "run --defer --state /s");
+    }
 
     /// The docs page is dbt's `--static` page (manifest and catalog embedded), verified in a real
     /// browser under this exact header: it needs no `connect-src`, so the policy stays closed.
