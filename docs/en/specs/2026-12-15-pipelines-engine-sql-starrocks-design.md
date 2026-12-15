@@ -97,6 +97,17 @@ These bind the tests (the plan repeats them per task).
 - **Token expiry.** The JWT lives as long as the call's limit; a drop longer than that fails with the engine's login error, which is scrubbed. Do not refresh a token inside a session.
 - **Two engines in one workspace.** `AdaptiveEngineSql` reads the engine of the connection **per call**, so a connection edited from Trino to StarRocks between two calls uses the new executor the next time. The test switches the engine under a live fake.
 
+## Decisions (Lead, 2026-12-15)
+
+Answers to the open questions below; the questions stay for the record.
+
+1. Open the StarRocks binding for CI, preview and data diff. Studio sessions (`personal_schema`) and WAP stay off.
+2. No fake IdP in this PR. The real JWT login is left to the nightly conformance suite; Task 6 only adds the nightly live tests, and the JWT live test is a follow-up.
+3. WAP on StarRocks stays refused (`422 wap_unsupported_engine`); an emulation is R2.
+4. Data diff on StarRocks gets the same 3600 s bound as on Trino.
+5. Docs say StarRocks 4.1+.
+6. Roadmap: G7b says "WAP refused"; PR 13 FE is 0.5 d.
+
 ## Open questions
 
 1. **What does PR 13 unlock?** The gate in `check_engine` is the thing that makes G7b reachable and the roadmap's M1 true. Proposal: allow StarRocks projects for CI, preview and data diff now, keep Studio sessions (`personal_schema`) and WAP off, with the capabilities above. The alternative (leave the gate until Studio sessions work on StarRocks) makes PR 13 mergeable but untestable end to end; the conformance projects `jaffle_shop` and `demo-dwh` need the binding anyway. Needs Lead and PO; Task 1 and Task 7 depend on it.
