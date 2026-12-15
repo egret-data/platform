@@ -1,4 +1,6 @@
 # Scenario for basic_cosmos_dag (jaffle_shop on Trino).
+# The source Cosmos DAG's ProfileConfig targets Postgres; the conformance matrix runs this
+# project on Trino per the R1.5 plan section 7.
 # Run on both sides: seed jaffle_shop, then run the DAG / pipeline once.
 name: basic_cosmos_dag
 engine: trino
@@ -16,7 +18,7 @@ steps:
     target: basic_cosmos_dag
     runs: 1
     full_refresh: true
-compare:
-  # Row order is not part of the checksum. jaffle_shop has no timestamp, random or env-derived
-  # columns in its models or seeds, so every column is deterministic.
-  ignore_columns: []
+# Top-level map of table name -> columns to ignore when comparing.
+# Row order is not part of the checksum. jaffle_shop has no timestamp, random or env-derived
+# columns in its models or seeds, so every column is deterministic.
+ignored_columns: {}

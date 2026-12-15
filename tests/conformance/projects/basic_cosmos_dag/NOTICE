@@ -1,0 +1,15 @@
+NOTICE
+
+This conformance project includes a verbatim copy of the Airflow DAG
+dev/dags/basic_cosmos_dag.py and uses the jaffle_shop dbt project from
+astronomer/astronomer-cosmos:
+
+  Repository: https://github.com/astronomer/astronomer-cosmos
+  Tag: astronomer-cosmos-v1.16.0 (1.16.0)
+  Commit: af5c1b52a36455c2e886a99c8ff41557014942aa
+  Source DAG: dev/dags/basic_cosmos_dag.py
+  License: Apache License, Version 2.0
+  License text:
+  https://github.com/astronomer/astronomer-cosmos/blob/af5c1b52a36455c2e886a99c8ff41557014942aa/LICENSE
+
+The copied DAG is distributed under the Apache License, Version 2.0.

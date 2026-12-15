@@ -3,6 +3,9 @@
 `egret/pipeline.yaml` is the hand-written Egret equivalent of `airflow/basic_cosmos_dag.py`.
 The file is installed as `pipelines/basic_cosmos_dag.yml` in the `jaffle_shop` dbt project; the
 pipeline name matches that file name. `scenario.yaml` runs it once with full refresh.
+The original DAG's Cosmos `ProfileConfig` targets Postgres; the conformance matrix runs this
+project on Trino per the R1.5 plan section 7. The profile is environment configuration, not part
+of `pipeline.yaml`.
 
 | Airflow / Cosmos (commit `af5c1b52`) | Egret | Notes |
 |---|---|---|
