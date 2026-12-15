@@ -926,6 +926,36 @@ pub async fn engine(
     .expect("database")
 }
 
+/// A connection whose engine the schema does not allow (as an older row or a restored dump could
+/// hold): the CHECK is dropped and re-added `NOT VALID` in one transaction, like `gateway.rs`.
+pub async fn unknown_engine(fx: &Fixture, ws: Uuid, kind: &str) -> Uuid {
+    let name = format!("dbt-odd-{}-{}", kind, Uuid::new_v4().simple());
+    let mut tx = fx.db.pool.begin().await.expect("begin");
+    sqlx::query("ALTER TABLE query.databases DROP CONSTRAINT databases_engine_check")
+        .execute(&mut *tx)
+        .await
+        .expect("drop check");
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+         VALUES ($1,$2,'127.0.0.1',1,$3) RETURNING id",
+    )
+    .bind(name)
+    .bind(kind)
+    .bind(ws)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("odd database");
+    sqlx::query(
+        "ALTER TABLE query.databases ADD CONSTRAINT databases_engine_check \
+         CHECK (engine = ANY (ARRAY['trino'::text, 'starrocks'::text])) NOT VALID",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("re-add check");
+    tx.commit().await.expect("commit");
+    id
+}
+
 /// Engine tokens without a signer: the value is recognisable so tests can assert it never leaks.
 pub struct FakeTokens;
 

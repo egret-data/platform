@@ -154,11 +154,10 @@ async fn check_secret(st: &DbtState, ws: Uuid, id: Uuid) -> Result<(), Error> {
     }
 }
 
-/// Whether the dbt adapter for `kind` can be bound to a project yet. Mirrors the binding gate
-/// in `check_engine`: Trino is ready; StarRocks stays false until its project/session path is
-/// enabled there.
+/// Whether the dbt adapter for `kind` can be bound to a project: Trino and StarRocks. Mirrors
+/// the binding gate in `check_engine`.
 fn adapter_ready(kind: DbtEngineKind) -> bool {
-    matches!(kind, DbtEngineKind::Trino)
+    matches!(kind, DbtEngineKind::Trino | DbtEngineKind::StarRocks)
 }
 
 /// What the dbt adapter supports for `kind` and this connection profile. `data_diff` and
@@ -185,26 +184,32 @@ fn adapter_capabilities(
     }
 }
 
-/// The engine must exist here, be Trino, and be able to enforce a personal schema.
+/// The engine must exist in this workspace and be Trino or StarRocks.
 ///
-/// This is the one gate that keeps StarRocks off: the adapter, the job pod profile and the CI,
-/// preview and data-diff SQL for StarRocks are in place, but no project can be bound to a
-/// StarRocks connection (here and in `update`) until the Studio session path and the
-/// project form support it. Switching it on is a change to this function and its test
-/// (`engine_must_be_a_ranger_trino_connection_of_this_workspace`).
+/// A Trino connection must also be able to enforce a personal schema (Ranger profile), because
+/// its Studio sessions and CI schemas rely on it. A StarRocks connection binds whatever its
+/// profile: it serves CI, preview and data diff only. Studio sessions are refused for it at
+/// `sessions_api::start` (`personal_schema_unsupported`) and WAP deploys are refused
+/// (`wap_unsupported_engine`). Covered by
+/// `engine_must_be_ranger_trino_or_starrocks_of_this_workspace` and
+/// `the_engine_can_be_changed_between_trino_and_starrocks_but_not_to_another_engine`.
 async fn check_engine(st: &DbtState, ws: Uuid, id: Uuid) -> DbtResult<EngineInfo> {
     let info = st.projects.engine_info(ws, id).await?.ok_or_else(|| {
         Error::InvalidInput("engine_database_id: no such connection in this workspace".into())
     })?;
-    if info.kind != "trino" {
-        return Err(Error::InvalidInput(format!(
-            "engine_database_id: dbt Studio supports Trino, not {}",
-            info.kind
-        ))
-        .into());
-    }
-    if !info.personal_schema_supported() {
-        return Err(ApiError::Domain(DbtHttpError::PersonalSchemaUnsupported));
+    match info.kind.as_str() {
+        "trino" => {
+            if !info.personal_schema_supported() {
+                return Err(ApiError::Domain(DbtHttpError::PersonalSchemaUnsupported));
+            }
+        }
+        "starrocks" => {}
+        other => {
+            return Err(Error::InvalidInput(format!(
+                "engine_database_id: dbt supports Trino and StarRocks, not {other}"
+            ))
+            .into());
+        }
     }
     Ok(info)
 }
@@ -709,7 +714,7 @@ mod tests {
                     Ok(crate::data_diff::Dialect::Trino)
                 )
             );
-            assert_eq!(adapter_ready(kind), kind == DbtEngineKind::Trino);
+            assert!(adapter_ready(kind));
         }
         assert!(adapter_capabilities(DbtEngineKind::Trino, true).personal_schema);
         assert!(!adapter_capabilities(DbtEngineKind::Trino, false).personal_schema);
