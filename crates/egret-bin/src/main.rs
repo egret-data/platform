@@ -4348,6 +4348,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 allow_hosts: config.automation.webhook_allow_hosts.clone(),
             },
             resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+            slack_tokens: std::sync::Arc::new(
+                egret_automation::deliver::slack_config::SlackConfigRepo::new(
+                    db.clone(),
+                    secrets.clone(),
+                ),
+            ),
+            slack: std::sync::Arc::new(egret_bin::dbt_notify::RealSlack),
         })),
         // P3 BE#3: the hidden workflow flow of a scheduled job.
         changes: egret_dbt::ChangeRepo::new(db.clone()),
