@@ -20,6 +20,7 @@ import {
   dbtSelectorPreview,
   dbtValidatePipeline,
   useDbtGetPipeline,
+  useDbtGetPolicy,
   useDbtListStepTypes,
 } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType, DbtValidatePipelineResponse } from "@/api/generated/model";
@@ -32,7 +33,7 @@ import {
   MAX_STEPS,
   STEP_LABEL,
   callProblem,
-  isDbtStep,
+  takesSelector,
   keptParams,
   issueStepIndex,
   issueText,
@@ -51,6 +52,8 @@ import {
   MIN_WAIT_MIN,
   MAX_WAIT_MIN,
 } from "./editorModel";
+import { RunOperationFields } from "./RunOperationFields";
+import { RUN_OPERATION_PERMISSION, RUN_OPERATION_TYPE } from "./runOperationModel";
 import { KindBadge, SchemaFields, TemplateHelp, TypeOptions } from "./StepKindParts";
 import { defaultParams, kindOfType, rendersTemplates, type TypeItem } from "./stepKinds";
 
@@ -134,7 +137,11 @@ export default function PipelineEditorPage() {
   const pending = body !== settled || validate.isFetching;
   const step = spec?.steps[selected];
 
-  const preview = useDebounced(step && isDbtStep(step.type) ? { select: String(step.params?.select ?? ""), exclude: String(step.params?.exclude ?? "") } : null);
+  // TODO(BE contract): `run_operations` is not on the generated policy type yet; read it defensively.
+  const policy = useDbtGetPolicy(ws, projectId, { query: { retry: false, staleTime: 60_000, enabled: step?.type === RUN_OPERATION_TYPE } });
+  const rawMacros = policy.data?.status === 200 ? (policy.data.data.effective as { run_operations?: unknown }).run_operations : undefined;
+  const allowedMacros = Array.isArray(rawMacros) && rawMacros.every((m) => typeof m === "string") ? (rawMacros as string[]) : null;
+  const preview = useDebounced(step && takesSelector(step.type) ? { select: String(step.params?.select ?? ""), exclude: String(step.params?.exclude ?? "") } : null);
   const matches = useQuery({
     queryKey: ["dbt", "pipeline-selector", ws, projectId, preview],
     enabled: !!preview && (canEdit || can("dbt:read")),
@@ -243,6 +250,8 @@ export default function PipelineEditorPage() {
 
   // Every type the server lists, switched-off ones too: the picker shows them with their reason.
   const typeList: TypeItem[] = types.data?.status === 200 ? types.data.data.items : FALLBACK_TYPES;
+  // A person without the permission does not see the command to add; a step that is already there stays readable.
+  const pickable = typeList.filter((t) => t.type !== RUN_OPERATION_TYPE || can(RUN_OPERATION_PERMISSION));
   /** A change from the form; `at` is the step to stay on (a rename moves the step's name in the URL). */
   const update = (next: DbtPipelineSpec, at = selected) => {
     setSpec(next);
@@ -350,7 +359,7 @@ export default function PipelineEditorPage() {
                         <SelectValue placeholder="Add step" />
                       </SelectTrigger>
                       <SelectContent>
-                        <TypeOptions items={typeList} />
+                        <TypeOptions items={pickable} />
                       </SelectContent>
                     </Select>
                     </span>
@@ -383,6 +392,8 @@ export default function PipelineEditorPage() {
                   index={selected}
                   locked={locked}
                   typeList={typeList}
+                  pickable={pickable}
+                  allowedMacros={allowedMacros}
                   issues={errors.filter((e) => issueStepIndex(e, spec) === selected)}
                   matches={matches}
                   onChange={(next) => update(next)}
@@ -438,12 +449,14 @@ export default function PipelineEditorPage() {
 }
 
 function StepForm({
-  spec, index, locked, typeList, issues, matches, onChange, onRemove,
+  spec, index, locked, typeList, pickable, allowedMacros, issues, matches, onChange, onRemove,
 }: {
   spec: DbtPipelineSpec;
   index: number;
   locked: boolean;
   typeList: TypeItem[];
+  pickable: TypeItem[];
+  allowedMacros: string[] | null;
   issues: DbtPipelineIssue[];
   matches: { data?: { count: number; models: { name: string }[]; truncated: boolean }; isError: boolean; isFetching: boolean; error?: unknown };
   onChange: (s: DbtPipelineSpec) => void;
@@ -498,7 +511,7 @@ function StepForm({
         <Select value={s.type} disabled={locked} onValueChange={(t) => pickType(t as DbtStepType)}>
           <SelectTrigger id="f-type" aria-invalid={!!typeIssue} aria-describedby={typeIssue ? "f-type-msg" : undefined}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <TypeOptions items={typeList} />
+            <TypeOptions items={typeList.filter((t) => pickable.includes(t) || t.type === s.type)} />
           </SelectContent>
         </Select>
         {typeIssue ? <p id="f-type-msg" className="text-xs text-destructive" data-testid="type-error">{issueText(typeIssue)}</p> : null}
@@ -513,7 +526,7 @@ function StepForm({
         ) : null}
       </div>
 
-      {isDbtStep(s.type) ? (
+      {takesSelector(s.type) ? (
         <>
           {text("select", "Select", undefined, "e.g. tag:marts+", !loading && problem?.where === "select" ? problem.text : undefined)}
           <p className={`-mt-2 text-xs ${!loading && problem?.where === "line" ? "text-destructive" : "text-muted-foreground"}`} data-testid="selector-matches" aria-live="polite" aria-busy={loading}>
@@ -536,6 +549,9 @@ function StepForm({
       ) : null}
       {rendersTemplates(s.type) ? <TemplateHelp type={s.type} /> : null}
       {generated ? <SchemaFields key={s.type} schema={schemaOf(s.type)} params={p} locked={locked} issues={issues} onParam={(k, v) => onChange(setParam(spec, index, k, v))} /> : null}
+      {s.type === RUN_OPERATION_TYPE ? (
+        <RunOperationFields params={p} locked={locked} issues={issues} allowedMacros={allowedMacros} onParams={(next) => onChange(setStep(spec, index, { params: next }))} />
+      ) : null}
       {s.type === "notify" ? (
         <>
           {text("channel", "Channel", undefined, "e.g. #data-alerts")}

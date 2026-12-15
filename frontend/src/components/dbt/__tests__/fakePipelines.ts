@@ -66,7 +66,29 @@ function selectorRefusal(box: "select" | "exclude", text: string): string | null
 
 const issue = (path: string, code: string, message: string, extra: Record<string, unknown> = {}) => ({ path, code, message, line: null, ...extra });
 
-export function validateSpec(spec: Spec, engineKinds = false) {
+/** The spec's "Shared format" for `dbt.run_operation`, with its messages word for word. */
+function runOperationIssues(i: number, s: Step, p: Record<string, any>, allowed: string[]) {
+  const out: any[] = [];
+  const at = (k: string, code: string, m: string) => out.push(issue(`steps[${i}].params.${k}`, code, m, { step_id: s.id }));
+  for (const k of Object.keys(p)) if (k !== "macro" && k !== "args") at(k, "param_invalid", `${k} is not a parameter of dbt.run_operation`);
+  if (typeof p.macro !== "string" || p.macro === "") at("macro", "param_invalid", "macro is required");
+  else if (!/^[a-z_][a-z0-9_]{0,63}$/.test(p.macro)) at("macro", "param_invalid", "macro must be a plain macro name: lowercase letters, digits and _ (no package prefix)");
+  else if (!allowed.includes(p.macro)) at("macro", "macro_not_allowed", "macro is not listed in run_operations of egret.yml");
+  if (p.args !== undefined) {
+    if (p.args === null || typeof p.args !== "object" || Array.isArray(p.args)) at("args", "param_invalid", "args must be an object");
+    else {
+      const entries = Object.entries(p.args);
+      if (entries.length > 32) at("args", "param_invalid", "args has at most 32 keys");
+      for (const [k, v] of entries) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) at("args", "param_invalid", "an args name must be letters, digits and _");
+        else if (!(typeof v === "string" || typeof v === "boolean" || Number.isInteger(v) || (Array.isArray(v) && v.every((x) => typeof x === "string" || typeof x === "boolean" || Number.isInteger(x))))) at("args", "param_invalid", "an args value must be a string, an integer, a boolean or a list of those");
+      }
+    }
+  }
+  return out;
+}
+
+export function validateSpec(spec: Spec, engineKinds = false, runOperations: string[] = ["iceberg_maintenance", "vacuum_logs"]) {
   const errors: any[] = [];
   const warnings: any[] = [];
   const ids = new Set<string>();
@@ -79,7 +101,8 @@ export function validateSpec(spec: Spec, engineKinds = false) {
       if (!ids.has(a)) errors.push(issue(`steps[${i}].after`, "step_id_unknown_after", `This step waits for ${a}, but there is no step with that name.`, { step_id: s.id }));
     }
     const p = s.params ?? {};
-    if (s.type.startsWith("dbt.")) {
+    if (s.type === "dbt.run_operation") errors.push(...runOperationIssues(i, s, p, runOperations));
+    else if (s.type.startsWith("dbt.")) {
       if (p.full_refresh) errors.push(issue(`steps[${i}].params.full_refresh`, "full_refresh_in_code", "Full refresh cannot be set in the file. Choose it when you run the pipeline.", { step_id: s.id }));
       if (typeof p.select === "string" && p.select && !SELECTOR.test(p.select)) errors.push(issue(`steps[${i}].params.select`, "selector_invalid", `"${p.select}" is not a dbt selector.`, { step_id: s.id }));
     }
@@ -110,7 +133,7 @@ export function validateSpec(spec: Spec, engineKinds = false) {
   if (dbt.length > 1 && dbt.every((s) => !s.after?.length)) warnings.push(issue("steps", "steps_serialized", "No step waits for another, so they all start together."));
   const matches: Record<string, unknown> = {};
   spec.steps.forEach((s) => {
-    if (!s.type.startsWith("dbt.")) return;
+    if (!s.type.startsWith("dbt.") || s.type === "dbt.run_operation") return;
     const m = matchSelector(String(s.params?.select ?? ""), String(s.params?.exclude ?? ""));
     if (m) matches[s.id] = { count: m.length, unit: s.type === "dbt.test" ? "tests" : "models", truncated: false };
   });
@@ -184,6 +207,7 @@ export class FakePipelines {
       return { status: 200, body: { items: [
         dbt("dbt.build", "dbt build"), dbt("dbt.run", "dbt run"), dbt("dbt.test", "dbt test"), dbt("dbt.seed", "dbt seed"), dbt("dbt.snapshot", "dbt snapshot"),
         dbt("dbt.source_freshness", "Source freshness"),
+        { type: "dbt.run_operation", label: "dbt run-operation", kind: "dbt", requires: ["pipeline:run_operation"], enabled: true, params_schema: { type: "object", required: ["macro"], additionalProperties: false, properties: { macro: { type: "string", pattern: "^[a-z_][a-z0-9_]{0,63}$" }, args: { type: "object" } } } },
         { type: "wait_asset", label: "Wait for asset", kind: "asset", requires: [], enabled: true, params_schema: { type: "object" } },
         { type: "notify", label: "Notify", kind: "notify", requires: [], enabled: true, params_schema: { type: "object" } },
         ...ENGINE_TYPES.map((t) => ({ ...t, enabled: this.engineKinds, disabled_reason: this.engineKinds ? null : "kind_not_supported" })),
