@@ -50,6 +50,11 @@ pub fn check_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelin
         ))
     };
     match s.params.get("connection").and_then(Value::as_str) {
+        Some(c) if c.contains("{{") || c.contains("{%") => bad(
+            errors,
+            "connection",
+            "`connection` is a name as written: templating is not supported",
+        ),
         Some(c) if !c.trim().is_empty() && c.len() <= MAX_NAME => {}
         _ => bad(
             errors,
@@ -102,6 +107,10 @@ pub async fn connection_issues(
         let Some(name) = s.params.get("connection").and_then(Value::as_str) else {
             continue;
         };
+        // A templated name is already refused by `check_params`; it is no connection to look up.
+        if name.contains("{{") || name.contains("{%") {
+            continue;
+        }
         if connection_id(db, workspace, name).await.is_none() {
             out.push(step_issue(
                 i,
@@ -245,6 +254,11 @@ mod tests {
             ("catalog", json!("a.b"), "steps[0].params.catalog"),
             ("sql", json!("   ;"), "steps[0].params.sql"),
             ("sql", json!("select {{ x }}"), "steps[0].params.sql"),
+            (
+                "connection",
+                json!("{{ params.c }}"),
+                "steps[0].params.connection",
+            ),
             (
                 "sql",
                 json!("select 1; drop table t"),

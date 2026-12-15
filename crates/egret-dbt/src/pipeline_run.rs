@@ -233,26 +233,7 @@ pub fn plan_with(
             continue;
         };
         // The string params of the step, templates rendered.
-        let mut sp = step.params.clone();
-        if let Some(m) = sp.as_object_mut() {
-            for (k, v) in m.iter_mut() {
-                // The text of a statement is never rendered: a value pasted into it is SQL, not a
-                // value. `sql` goes to the engine as the file wrote it (a `{{` in it is refused
-                // by the validator and again by the executor), so no run value can change it.
-                if k == "sql"
-                    && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
-                {
-                    continue;
-                }
-                let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
-                    continue;
-                };
-                match crate::pipeline_template::render(t, &render_ctx) {
-                    Ok(r) => *v = Value::String(r),
-                    Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
-                }
-            }
-        }
+        let sp = render_params(step, &render_ctx)?;
         // Where an `http.request` goes is written in the file: the rendered url keeps the origin
         // of the text it came from, whatever a value held, and a url with no `http(s)://`
         // origin at all is no url the step may call.
@@ -420,6 +401,33 @@ pub fn plan_with(
         vars,
         steps,
     })
+}
+
+/// The string params of a step with their `{{ }}` templates rendered. The text of a statement
+/// (`sql` of `sql.query` and `wait.sql`) is never rendered: a value pasted into it is SQL, not a
+/// value. It goes to the engine as the file wrote it (a `{{` in it is refused by the validator and
+/// again by the executor), so no run value can change it.
+fn render_params(
+    step: &egret_dbt_api::DbtPipelineStepDto,
+    ctx: &crate::pipeline_template::RenderCtx<'_>,
+) -> DbtResult<Value> {
+    let mut sp = step.params.clone();
+    if let Some(m) = sp.as_object_mut() {
+        for (k, v) in m.iter_mut() {
+            if k == "sql" && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
+            {
+                continue;
+            }
+            let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
+                continue;
+            };
+            match crate::pipeline_template::render(t, ctx) {
+                Ok(r) => *v = Value::String(r),
+                Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
+            }
+        }
+    }
+    Ok(sp)
 }
 
 /// Who a run is recorded as started by.
@@ -688,6 +696,41 @@ mod tests {
 
     fn spec(yaml: &str) -> DbtPipelineSpec {
         pipeline_spec::parse_yaml(yaml).ok().unwrap().spec
+    }
+
+    #[test]
+    fn the_text_of_a_statement_is_not_rendered_but_a_url_is() {
+        let params = serde_json::Map::from_iter([(
+            "x".to_string(),
+            serde_json::json!("'; drop table t; --"),
+        )]);
+        let ctx = crate::pipeline_template::RenderCtx {
+            partition: None,
+            params: &params,
+        };
+        let sp_of = |ty: &str, p: &str| {
+            let y = format!("name: n\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: s\n    type: {ty}\n    params: {p}\n");
+            let spec = spec(&y);
+            render_params(&spec.steps[0], &ctx).ok().unwrap()
+        };
+        for ty in ["sql.query", "wait.sql"] {
+            let sp = sp_of(
+                ty,
+                r#"{connection: c, catalog: hive, sql: "select {{ params.x }}", timeout_s: 60, interval_s: 30}"#,
+            );
+            assert_eq!(sp["sql"], "select {{ params.x }}", "{ty}");
+        }
+        // Another param of the same step is still rendered, and so is a url.
+        let sp = sp_of(
+            "sql.query",
+            r#"{connection: "{{ params.x }}", catalog: hive, sql: "select 1", timeout_s: 60}"#,
+        );
+        assert_eq!(sp["connection"], "'; drop table t; --");
+        let sp = sp_of(
+            "http.request",
+            r#"{method: GET, url: "https://a.test/{{ params.x }}", timeout_s: 30}"#,
+        );
+        assert_eq!(sp["url"], "https://a.test/'; drop table t; --");
     }
 
     const PLAIN: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:x\n  - id: b\n    type: dbt.test\n    after: [a]\n";
