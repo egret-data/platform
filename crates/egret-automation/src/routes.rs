@@ -219,6 +219,7 @@ pub fn automation_router() -> Router<AutomationState> {
         egret_automation_api::DbtAlertKind,
         egret_automation_api::DbtAlertScopeKind,
         egret_automation_api::DbtAlertScope,
+        egret_automation_api::DbtAlertDeadline,
         egret_automation_api::DbtAlertCondition,
         crate::deliver::smtp_config::SmtpConfigDto,
         crate::deliver::smtp_config::SmtpConfigBody,

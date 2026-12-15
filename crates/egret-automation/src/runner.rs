@@ -555,6 +555,7 @@ impl AutomationRunner {
             K::FreshnessWarn => "source(s) past the freshness warning limit",
             K::PipelineFailed => "failed pipeline(s)",
             K::BuildTimeAbove => "build time above its usual level",
+            K::DeadlineMissed => "pipeline(s) past their deadline",
         };
         let summary = if resolved {
             format!("resolved: {what}")

@@ -4097,3 +4097,52 @@ async fn a_dbt_alert_is_checked_against_the_workspace_and_the_dbt_permissions() 
         assert_eq!(s, StatusCode::FORBIDDEN, "{missing}: {v}");
     }
 }
+
+#[tokio::test]
+async fn a_deadline_missed_dbt_alert_validates_finish_by_and_round_trips_deadline() {
+    let Some(fx) = setup().await else { return };
+    let path = format!("/ws/{}/alerts", fx.slug);
+    let ok = member_with(&fx, None).await;
+    let proj = Uuid::new_v4();
+    let mut body: serde_json::Value =
+        serde_json::from_str(&dbt_json(proj, "daily_sales", serde_json::json!({}))).unwrap();
+    body["dbt_condition"]["kind"] = "deadline_missed".into();
+    body["dbt_condition"]["scope"] =
+        serde_json::json!({"kind": "pipeline", "value": "daily_sales"});
+    body["dbt_condition"]["deadline"] =
+        serde_json::json!({"finish_by": "00:00", "timezone": "Asia/Bangkok"});
+
+    let (s, v) = req(&fx, &ok, "POST", &path, Some(body.to_string())).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "dbt_condition_invalid", "{v}");
+    assert_eq!(
+        v["error"], "deadline.finish_by must be a time from 00:01 to 23:59 (HH:MM)",
+        "{v}"
+    );
+
+    body["dbt_condition"]["deadline"] =
+        serde_json::json!({"finish_by": "06:00", "timezone": "Asia/Bangkok"});
+    let (s, created) = req(&fx, &ok, "POST", &path, Some(body.to_string())).await;
+    assert_eq!(s, StatusCode::OK, "{created}");
+    assert_eq!(
+        created["dbt_condition"]["deadline"],
+        serde_json::json!({"finish_by": "06:00", "timezone": "Asia/Bangkok"}),
+        "{created}"
+    );
+    let id = created["id"].as_str().expect("created id");
+    let (s, got) = req(
+        &fx,
+        &ok,
+        "GET",
+        &format!("/ws/{}/alerts/{id}", fx.slug),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    assert_eq!(got["dbt_condition"]["kind"], "deadline_missed", "{got}");
+    assert_eq!(
+        got["dbt_condition"]["deadline"],
+        serde_json::json!({"finish_by": "06:00", "timezone": "Asia/Bangkok"}),
+        "{got}"
+    );
+}

@@ -188,6 +188,7 @@ impl DbtAlertPort for DbtAlerts {
                 })?;
                 self.build_time(&t, pct).await?
             }
+            DbtAlertKind::DeadlineMissed => Vec::new(),
         };
         Ok(DbtAlertMeasure {
             value: incidents.len() as f64,

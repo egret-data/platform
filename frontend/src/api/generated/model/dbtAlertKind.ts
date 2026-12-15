@@ -19,4 +19,5 @@ export const DbtAlertKind = {
   freshness_warn: 'freshness_warn',
   pipeline_failed: 'pipeline_failed',
   build_time_above: 'build_time_above',
+  deadline_missed: 'deadline_missed',
 } as const;

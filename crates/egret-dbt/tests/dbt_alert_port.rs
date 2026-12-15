@@ -106,6 +106,7 @@ impl Ctx {
                 value: v.map(str::to_string),
             },
             threshold_pct: None,
+            deadline: None,
             send_resolved: true,
         }
     }

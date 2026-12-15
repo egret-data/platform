@@ -82633,11 +82633,41 @@
             "format": "int32",
             "description": "Only for `build_time_above`: 10 to 1000."
           },
+          "deadline": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtAlertDeadline",
+                "description": "Only for `deadline_missed`."
+              }
+            ]
+          },
           "send_resolved": {
             "type": "boolean",
             "description": "Send one \"resolved\" message when the open incidents drop to zero (default true)."
           }
         }
+      },
+      "DbtAlertDeadline": {
+        "type": "object",
+        "description": "Local wall-clock deadline for a `deadline_missed` dbt alert.",
+        "required": [
+          "finish_by",
+          "timezone"
+        ],
+        "properties": {
+          "finish_by": {
+            "type": "string",
+            "description": "Local wall-clock time, \"HH:MM\", 00:01 to 23:59."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone, for example \"Asia/Bangkok\"."
+          }
+        },
+        "additionalProperties": false
       },
       "DbtAlertKind": {
         "type": "string",
@@ -82647,7 +82677,8 @@
           "freshness_error",
           "freshness_warn",
           "pipeline_failed",
-          "build_time_above"
+          "build_time_above",
+          "deadline_missed"
         ]
       },
       "DbtAlertScope": {

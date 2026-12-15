@@ -270,6 +270,8 @@ pub enum DbtAlertKind {
     PipelineFailed,
     /// Today's build time is above the 14-day median by `threshold_pct`.
     BuildTimeAbove,
+    /// Today's run of the pipeline in `scope` has not finished successfully by `deadline`.
+    DeadlineMissed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -290,6 +292,37 @@ pub struct DbtAlertScope {
     pub value: Option<String>,
 }
 
+/// Local wall-clock deadline for a `deadline_missed` dbt alert.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DbtAlertDeadline {
+    /// Local wall-clock time, "HH:MM", 00:01 to 23:59.
+    pub finish_by: String,
+    /// IANA time zone, for example "Asia/Bangkok".
+    pub timezone: String,
+}
+
+/// Parses a `deadline.finish_by` value: exactly `HH:MM` (two digits each), from 00:01 to 23:59.
+/// Returns `(hour, minute)`; `None` for anything else, including `00:00`.
+pub fn parse_finish_by(s: &str) -> Option<(u32, u32)> {
+    let b = s.as_bytes();
+    if b.len() != 5
+        || b[2] != b':'
+        || !b[0].is_ascii_digit()
+        || !b[1].is_ascii_digit()
+        || !b[3].is_ascii_digit()
+        || !b[4].is_ascii_digit()
+    {
+        return None;
+    }
+    let hour = u32::from(b[0] - b'0') * 10 + u32::from(b[1] - b'0');
+    let minute = u32::from(b[3] - b'0') * 10 + u32::from(b[4] - b'0');
+    if hour > 23 || minute > 59 || (hour == 0 && minute == 0) {
+        return None;
+    }
+    Some((hour, minute))
+}
+
 /// The condition of a `dbt_alert` (P4.5). Required when `type` is `dbt_alert`, refused
 /// otherwise.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -301,6 +334,9 @@ pub struct DbtAlertCondition {
     /// Only for `build_time_above`: 10 to 1000.
     #[serde(default)]
     pub threshold_pct: Option<i32>,
+    /// Only for `deadline_missed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<DbtAlertDeadline>,
     /// Send one "resolved" message when the open incidents drop to zero (default true).
     #[serde(default = "default_true")]
     pub send_resolved: bool,

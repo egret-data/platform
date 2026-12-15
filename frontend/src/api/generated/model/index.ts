@@ -249,6 +249,7 @@ export * from './dataUsage';
 export * from './dbtAccessPrincipalKind';
 export * from './dbtAdapterCapabilities';
 export * from './dbtAlertCondition';
+export * from './dbtAlertDeadline';
 export * from './dbtAlertKind';
 export * from './dbtAlertScope';
 export * from './dbtAlertScopeKind';
