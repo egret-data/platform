@@ -7,10 +7,19 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use egret_automation_api::{DbtAlertCondition, DbtAlertKind, DbtAlertScopeKind};
-use egret_dbt_api::{DbtAlertIncident, DbtAlertMeasure, DbtAlertPort, DbtAlertPortError};
+use chrono_tz::Tz;
+use egret_automation_api::{
+    parse_finish_by, DbtAlertCondition, DbtAlertDeadline, DbtAlertKind, DbtAlertScopeKind,
+};
+use egret_dbt_api::{
+    DbtAlertIncident, DbtAlertMeasure, DbtAlertPort, DbtAlertPortError, DbtPipelineSpec,
+    DbtPipelineTrigger,
+};
 use egret_metastore::Db;
 use uuid::Uuid;
+
+use crate::alert_deadline::{due_deadline, DeadlineInputs};
+use crate::pipeline_state::PipelineStateRepo;
 
 /// `(unique_id, run_id, failing_since, last_finished)` of a failing node.
 type FailedRow = (String, Uuid, Option<DateTime<Utc>>, DateTime<Utc>);
@@ -188,7 +197,10 @@ impl DbtAlertPort for DbtAlerts {
                 })?;
                 self.build_time(&t, pct).await?
             }
-            DbtAlertKind::DeadlineMissed => Vec::new(),
+            DbtAlertKind::DeadlineMissed => {
+                self.deadline_missed(&t, value, c.deadline.as_ref(), Utc::now())
+                    .await?
+            }
         };
         Ok(DbtAlertMeasure {
             value: incidents.len() as f64,
@@ -199,6 +211,113 @@ impl DbtAlertPort for DbtAlerts {
 }
 
 impl DbtAlerts {
+    /// `deadline_missed` measured at a chosen instant; the integration tests call this with a
+    /// fixed `now`, while [`DbtAlertPort::measure`] uses the current time.
+    pub async fn deadline_missed_at(
+        &self,
+        ws: Uuid,
+        c: &DbtAlertCondition,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<DbtAlertIncident>, DbtAlertPortError> {
+        let t = self.target(ws, c).await?;
+        let (kind, value) = scope(c);
+        if kind != DbtAlertScopeKind::Pipeline {
+            return Ok(Vec::new());
+        }
+        self.deadline_missed(&t, value, c.deadline.as_ref(), now)
+            .await
+    }
+
+    /// Today's run of `pipeline` has not finished successfully by the configured local deadline.
+    async fn deadline_missed(
+        &self,
+        t: &Target,
+        value: Option<String>,
+        deadline: Option<&DbtAlertDeadline>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<DbtAlertIncident>, DbtAlertPortError> {
+        let Some(pipeline) = value else {
+            return Ok(Vec::new());
+        };
+        let deadline = deadline.ok_or_else(|| {
+            DbtAlertPortError::Invalid("deadline is required for deadline_missed".into())
+        })?;
+        let finish_by = parse_finish_by(&deadline.finish_by).ok_or_else(|| {
+            DbtAlertPortError::Invalid(
+                "deadline.finish_by must be a time from 00:01 to 23:59 (HH:MM)".into(),
+            )
+        })?;
+        let tz: Tz = deadline.timezone.parse().map_err(|_| {
+            DbtAlertPortError::Invalid("deadline.timezone is not a known time zone".into())
+        })?;
+        let Some(release) = t.release else {
+            return Ok(Vec::new());
+        };
+        let row: Option<(Option<serde_json::Value>,)> = sqlx::query_as(
+            "SELECT spec FROM dbt.release_pipelines \
+             WHERE project_id = $1 AND release_id = $2 AND name = $3",
+        )
+        .bind(t.project)
+        .bind(release)
+        .bind(&pipeline)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let Some((Some(spec),)) = row else {
+            return Ok(Vec::new());
+        };
+        let spec: DbtPipelineSpec = serde_json::from_value(spec).map_err(internal)?;
+        let schedules: Vec<(String, String)> = spec
+            .triggers
+            .iter()
+            .filter_map(|trigger| match trigger {
+                DbtPipelineTrigger::Schedule { cron, timezone } => {
+                    Some((cron.clone(), timezone.clone()))
+                }
+                DbtPipelineTrigger::Asset { .. } => None,
+            })
+            .collect();
+        let paused = PipelineStateRepo::new(self.db.clone())
+            .state(t.env, &pipeline)
+            .await
+            .map_err(|e| internal(format!("{e:?}")))?
+            .paused;
+        let inputs = DeadlineInputs {
+            now,
+            finish_by,
+            tz,
+            schedules: &schedules,
+            paused,
+        };
+        let Some((day, day_start, deadline_at)) = due_deadline(&inputs) else {
+            return Ok(Vec::new());
+        };
+        let succeeded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.job_runs \
+             WHERE project_id = $1 AND environment_id = $2 AND pipeline_name = $3 \
+               AND status = 'success' AND backfill_id IS NULL AND finished_at >= $4)",
+        )
+        .bind(t.project)
+        .bind(t.env)
+        .bind(&pipeline)
+        .bind(day_start)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        if succeeded {
+            return Ok(Vec::new());
+        }
+        Ok(vec![DbtAlertIncident {
+            key: format!("{pipeline}:{day}"),
+            title: format!(
+                "pipeline {pipeline} did not finish by {} ({}) on {day}",
+                deadline.finish_by, deadline.timezone
+            ),
+            path: format!("/runs/{}", t.project),
+            since: Some(deadline_at),
+        }])
+    }
+
     /// The nodes of the scope as a list of `unique_id`s, for a tag scope; `None` for the others.
     async fn tag_ids(
         &self,
