@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Guard for the conformance suite: no Airflow container, process or pod may exist.
+
+assert_no_airflow() {
+  local found=0 detail
+  if command -v docker >/dev/null 2>&1; then
+    detail="$(docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -i '[a]irflow' || true)"
+    if [[ -n "$detail" ]]; then
+      printf 'no-airflow: docker container found:\n%s\n' "$detail" >&2
+      found=1
+    fi
+  fi
+
+  # Check the process name (`comm`), not the full command line: the harness itself has
+  # `no_airflow` in function names/arguments and must not match its own shell.
+  detail="$(ps -eo pid=,comm= 2>/dev/null | grep -i '[a]irflow' || true)"
+  if [[ -n "$detail" ]]; then
+    printf 'no-airflow: process found:\n%s\n' "$detail" >&2
+    found=1
+  fi
+
+  if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
+    detail="$(kubectl get pods -A --no-headers 2>/dev/null | grep -i '[a]irflow' || true)"
+    if [[ -n "$detail" ]]; then
+      printf 'no-airflow: pod found:\n%s\n' "$detail" >&2
+      found=1
+    fi
+  fi
+
+  if (( found )); then
+    return "$CONFORMANCE_EXIT_NO_AIRFLOW"
+  fi
+  printf 'no-airflow: PASS (no Airflow container, process or pod found)\n'
+  return 0
+}

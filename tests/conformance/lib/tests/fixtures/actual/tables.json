@@ -1,0 +1,10 @@
+{
+  "orders": [
+    { "id": 2, "status": "new", "amount": 7, "updated_at": "2026-01-02T00:00:00Z" },
+    { "id": 1, "status": "paid", "amount": 10, "updated_at": "2026-01-01T00:00:00Z" }
+  ],
+  "customers": [
+    { "id": 1, "name": "Ada" },
+    { "id": 2, "name": "Grace" }
+  ]
+}

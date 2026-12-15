@@ -1,0 +1,4 @@
+[
+  { "asset": "raw.orders", "event": "published" },
+  { "asset": "mart.customers", "event": "published" }
+]

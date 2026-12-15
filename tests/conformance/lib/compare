@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Compare actual conformance results with golden results (Python stdlib only).
+
+Exit 0 on match, 1 on mismatch, 2 on usage/input error.
+Tables, nodes and asset events are all compared; tables use rows + order-independent
+checksum with non-deterministic columns ignored per scenario.yaml.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+
+def parse_scenario(path: Path) -> dict:
+    """Parse the small YAML subset used by conformance scenarios.
+
+    Supported:
+      ignored_columns:
+        table_name:
+          - column
+        other_table: [column_a, column_b]
+    Other top-level keys are ignored. This avoids a third-party YAML dependency.
+    """
+    ignored: dict[str, list[str]] = {}
+    in_ignored = False
+    current: str | None = None
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        if indent == 0:
+            current = None
+            in_ignored = content == "ignored_columns:"
+            continue
+        if not in_ignored:
+            continue
+        if indent == 2:
+            if ":" not in content:
+                raise ValueError(f"{path}:{lineno}: expected table mapping")
+            table, rest = content.split(":", 1)
+            current = table.strip().strip("\"'")
+            ignored.setdefault(current, [])
+            rest = rest.strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                inner = rest[1:-1].strip()
+                if inner:
+                    ignored[current].extend(
+                        item.strip().strip("\"'") for item in inner.split(",") if item.strip()
+                    )
+            elif rest:
+                raise ValueError(f"{path}:{lineno}: unsupported ignored_columns syntax")
+        elif indent >= 4 and content.startswith("- ") and current is not None:
+            ignored[current].append(content[2:].strip().strip("\"'"))
+        else:
+            raise ValueError(f"{path}:{lineno}: unsupported scenario.yaml syntax")
+    return {"ignored_columns": ignored}
+
+
+def load_json(path: Path, kind: str):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise SystemExit(f"compare: missing {kind} file: {path}") from None
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"compare: invalid JSON in {path}: {exc}") from None
+
+
+def canonical(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def table_checksum(rows: list, ignored_columns: list[str]) -> str:
+    ignored = set(ignored_columns)
+    lines = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("each table row must be a JSON object")
+        filtered = {k: v for k, v in row.items() if k not in ignored}
+        lines.append(canonical(filtered))
+    lines.sort()
+    digest = hashlib.sha256()
+    for line in lines:
+        digest.update(line.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def compare(actual_dir: Path, golden_dir: Path, scenario_path: Path) -> dict:
+    scenario = parse_scenario(scenario_path)
+    ignored_by_table = scenario["ignored_columns"]
+    actual_tables = load_json(actual_dir / "tables.json", "actual tables")
+    golden_tables = load_json(golden_dir / "tables.json", "golden tables")
+    actual_nodes = load_json(actual_dir / "nodes.json", "actual nodes")
+    golden_nodes = load_json(golden_dir / "nodes.json", "golden nodes")
+    actual_assets = load_json(actual_dir / "assets.json", "actual assets")
+    golden_assets = load_json(golden_dir / "assets.json", "golden assets")
+
+    if not isinstance(actual_tables, dict) or not isinstance(golden_tables, dict):
+        raise ValueError("tables.json must be a JSON object")
+    if not isinstance(actual_nodes, dict) or not isinstance(golden_nodes, dict):
+        raise ValueError("nodes.json must be a JSON object")
+    if not isinstance(actual_assets, list) or not isinstance(golden_assets, list):
+        raise ValueError("assets.json must be a JSON array")
+
+    table_items = []
+    for table in sorted(set(actual_tables) | set(golden_tables)):
+        actual_present = table in actual_tables
+        golden_present = table in golden_tables
+        if not actual_present:
+            table_items.append({
+                "table": table,
+                "ok": False,
+                "reason": "missing table in actual",
+            })
+            continue
+        if not golden_present:
+            table_items.append({
+                "table": table,
+                "ok": False,
+                "reason": "unexpected table in actual (not in golden)",
+            })
+            continue
+        rows = actual_tables[table]
+        golden_entry = golden_tables[table]
+        if not isinstance(rows, list):
+            table_items.append({"table": table, "ok": False, "reason": "actual table is not an array of rows"})
+            continue
+        if not isinstance(golden_entry, dict) or "rows" not in golden_entry or "checksum" not in golden_entry:
+            table_items.append({"table": table, "ok": False, "reason": "golden entry must have rows and checksum"})
+            continue
+        checksum = table_checksum(rows, ignored_by_table.get(table, []))
+        actual_rows = len(rows)
+        golden_rows = golden_entry["rows"]
+        golden_checksum = golden_entry["checksum"]
+        problems = []
+        if actual_rows != golden_rows:
+            problems.append(f"rows actual={actual_rows} golden={golden_rows}")
+        if checksum != golden_checksum:
+            problems.append(f"checksum actual={checksum} golden={golden_checksum}")
+        table_items.append({
+            "table": table,
+            "ok": not problems,
+            "actual_rows": actual_rows,
+            "golden_rows": golden_rows,
+            "actual_checksum": checksum,
+            "golden_checksum": golden_checksum,
+            "reason": "; ".join(problems),
+        })
+
+    node_items = []
+    for node in sorted(set(actual_nodes) | set(golden_nodes)):
+        actual_present = node in actual_nodes
+        golden_present = node in golden_nodes
+        actual_status = actual_nodes.get(node)
+        golden_status = golden_nodes.get(node)
+        if not actual_present:
+            reason = "missing node in actual"
+        elif not golden_present:
+            reason = "unexpected node in actual (not in golden)"
+        elif actual_status != golden_status:
+            reason = f"status actual={actual_status} golden={golden_status}"
+        else:
+            reason = ""
+        node_items.append({
+            "node": node,
+            "ok": reason == "",
+            "actual": actual_status,
+            "golden": golden_status,
+            "reason": reason,
+        })
+
+    golden_events = Counter(canonical(event) for event in golden_assets)
+    actual_events = Counter(canonical(event) for event in actual_assets)
+    missing_events = sorted((golden_events - actual_events).elements())
+    unexpected_events = sorted((actual_events - golden_events).elements())
+    assets_ok = not missing_events and not unexpected_events
+
+    tables_ok = all(item["ok"] for item in table_items)
+    nodes_ok = all(item["ok"] for item in node_items)
+    return {
+        "ok": tables_ok and nodes_ok and assets_ok,
+        "ignored_columns": ignored_by_table,
+        "tables": {"ok": tables_ok, "items": table_items},
+        "nodes": {"ok": nodes_ok, "items": node_items},
+        "assets": {
+            "ok": assets_ok,
+            "missing": missing_events,
+            "unexpected": unexpected_events,
+            "actual_count": len(actual_assets),
+            "golden_count": len(golden_assets),
+        },
+    }
+
+
+def emit(result: dict) -> None:
+    for item in result["tables"]["items"]:
+        table = item["table"]
+        if item["ok"]:
+            print(f"table {table}: OK rows={item.get('actual_rows')} checksum={item.get('actual_checksum')}")
+        else:
+            print(f"table {table}: FAIL {item['reason']}")
+    for item in result["nodes"]["items"]:
+        node = item["node"]
+        if item["ok"]:
+            print(f"node {node}: OK status={item['actual']}")
+        else:
+            print(f"node {node}: FAIL {item['reason']}")
+    assets = result["assets"]
+    if assets["ok"]:
+        print(f"assets: OK events={assets['actual_count']}")
+    else:
+        if assets["missing"]:
+            print(f"assets: FAIL missing events: {assets['missing']}")
+        if assets["unexpected"]:
+            print(f"assets: FAIL unexpected events: {assets['unexpected']}")
+    print("compare: " + ("PASS" if result["ok"] else "FAIL"))
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Compare actual conformance results with golden results")
+    parser.add_argument("--actual", required=True, type=Path, help="actual results directory")
+    parser.add_argument("--golden", required=True, type=Path, help="golden directory")
+    parser.add_argument("--scenario", required=True, type=Path, help="scenario.yaml")
+    parser.add_argument("--json-out", type=Path, help="write machine-readable compare result")
+    args = parser.parse_args(argv)
+    try:
+        result = compare(args.actual, args.golden, args.scenario)
+    except ValueError as exc:
+        print(f"compare: error: {exc}", file=sys.stderr)
+        return 2
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    emit(result)
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

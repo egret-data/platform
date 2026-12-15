@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Step 1: provision. Only existing repo stacks/scripts may be called here.
+# There is no script yet that brings up Kind + real Trino + Egret with a project's data:
+#   - scripts/e2e/dbt-kind.sh up  : Kind + Calico + Helm/Egret, but a FAKE Trino only
+#   - deploy/docker-compose.dev.yml + `just up` : Postgres/Valkey/RustFS/real Trino/StarRocks
+#   - just serve / `cargo run -p egret-bin -- serve` : Egret backend
+# TODO(R1.5 PR 1): wire those together and seed projects/<project>/ data + pipelines.
+# Until then this returns EXIT_NOT_PROVISIONED (3) with a clear message.
+provision() {
+  local project="$1" project_dir="$2" out_dir="$3"
+
+  if [[ -n "${CONFORMANCE_PROVISION_CMD:-}" ]]; then
+    note "running CONFORMANCE_PROVISION_CMD for $project"
+    bash -c "$CONFORMANCE_PROVISION_CMD"
+    return $?
+  fi
+
+  if [[ ! -f "$project_dir/source.lock" ]]; then
+    note "not provisioned: $project has no source.lock yet ($project_dir)"
+    return "$CONFORMANCE_EXIT_NOT_PROVISIONED"
+  fi
+
+  cat >&2 <<'MSG'
+conformance: not provisioned: no existing repository script starts Kind + real Trino + Egret
+conformance: for this conformance project yet.
+conformance: TODO(R1.5 PR 1): reuse scripts/e2e/dbt-kind.sh (Kind + Egret), deploy/docker-compose.dev.yml
+conformance: (real Trino/StarRocks) and just serve (Egret), then seed projects/<project>/ data.
+MSG
+  return "$CONFORMANCE_EXIT_NOT_PROVISIONED"
+}

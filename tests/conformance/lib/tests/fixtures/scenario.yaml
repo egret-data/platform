@@ -1,0 +1,5 @@
+project: fixture
+ignored_columns:
+  orders:
+    - updated_at
+  customers: []

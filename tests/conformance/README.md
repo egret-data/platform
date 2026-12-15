@@ -1,0 +1,130 @@
+# Migration conformance suite
+
+Harness for the R1.5 Airflow → Egret migration (plan section 7). It compares an Egret run with
+golden results recorded from Airflow 3.4.1 + Cosmos 1.16.0 on the same engine and data. Nightly
+runs never start Airflow; the harness guards that no Airflow container, process or pod exists.
+
+This is PR 1 (the skeleton): the compare and report steps and their tests are complete. The
+provision and scenario steps are explicit TODOs that return exit code 3 (`not provisioned`)
+until they are wired to existing repo stacks. No real golden files or Airflow runs are added yet.
+
+## Run
+
+```sh
+tests/conformance/run.sh <project>       # provision -> scenario -> compare -> report
+tests/conformance/run.sh --help
+tests/conformance/lib/tests/run-tests.sh # compare fixture tests (or: make -C tests/conformance test)
+```
+
+Steps (each lives in `lib/`):
+
+1. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
+   has `airflow` in its name. Failure exits 4.
+2. `provision` — intended to reuse existing repo scripts/stacks only: `scripts/e2e/dbt-kind.sh up`
+   (Kind + Calico + Helm/Egret, currently with a fake Trino), `deploy/docker-compose.dev.yml` /
+   `just up` (Postgres, Valkey, RustFS, real Trino, StarRocks) and `just serve`. No existing
+   script brings up Kind + real Trino + Egret with the project data yet, so by default it prints a
+   TODO, says `not provisioned`, and exits 3. `CONFORMANCE_PROVISION_CMD` can call an existing
+   command when wiring it.
+3. `scenario` — runs the project's scenario on Egret and writes actual results. Not wired yet:
+   returns `not provisioned` (exit 3); `CONFORMANCE_SCENARIO_CMD` receives `CONFORMANCE_ACTUAL_DIR`.
+4. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
+   mismatch, 2 on usage/input error.
+5. `report` — `lib/report` writes `out/<project>/report.md` (markdown). `out/` is git-ignored.
+
+Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error, `3` not provisioned
+(clear TODO), `4` Airflow guard failed.
+
+## Project layout
+
+```text
+tests/conformance/
+  run.sh
+  lib/                 guard, provision, scenario, compare, report, tests/
+  projects/<project>/
+    source.lock        pinned Git URL + commit of the Airflow project
+    airflow/           original DAGs
+    egret/             pipelines written by hand following the G0 guide
+    scenario.yaml      scenario description + ignored columns
+    golden/            tables.json, nodes.json, assets.json
+  out/<project>/       actual/ + compare.json + steps.tsv + report.md (git-ignored)
+```
+
+`golden/<project>/` at the conformance root is also accepted (and `CONFORMANCE_GOLDEN_DIR`
+overrides either); plan section 7 keeps `golden/` inside the project.
+
+Actual results are written to `out/<project>/actual/{tables,nodes,assets}.json`.
+
+## Golden format
+
+`golden/tables.json` — object keyed by table name:
+
+```json
+{
+  "orders": { "rows": 2, "checksum": "<64-char sha256 hex>" }
+}
+```
+
+Checksum is order-independent: for each row (a JSON object), drop the columns listed under
+`ignored_columns` in `scenario.yaml`, serialise with sorted keys and compact separators
+(`{"amount":10,"id":1}`), sort the rows lexicographically, then SHA-256 the UTF-8 lines each
+followed by `\n`. Actual `tables.json` has the same table keys but maps each table to its rows:
+
+```json
+{
+  "orders": [
+    { "id": 1, "amount": 10, "updated_at": "2026-01-01T00:00:00Z" }
+  ]
+}
+```
+
+`golden/nodes.json` (and actual `nodes.json`) — object keyed by node id, value is the outcome
+`success`, `fail` or `skip`:
+
+```json
+{ "model.jaffle_shop.stg_customers": "success" }
+```
+
+`golden/assets.json` (and actual `assets.json`) — array of emitted asset event objects (compared
+as an order-independent multiset; missing or unexpected events fail):
+
+```json
+[ { "asset": "mart.customers", "event": "published" } ]
+```
+
+`scenario.yaml` declares the non-deterministic columns to ignore, keyed by table:
+
+```yaml
+project: basic_cosmos_dag
+ignored_columns:
+  raw.orders:
+    - updated_at
+    - _ingested_at
+  mart.customers: [updated_at]
+```
+
+## Tests
+
+`lib/tests/run-tests.sh` uses the small fixture in `lib/tests/fixtures/` and checks: match → 0,
+reordered rows → 0, changed ignored column → 0, row-count mismatch → non-zero, checksum mismatch
+→ non-zero, node outcome mismatch → non-zero, missing asset event → non-zero, and report output.
+
+## Recording golden (described only; Airflow is not installed)
+
+Golden is recorded once per pin by running the project on **Airflow 3.4.1 + Cosmos 1.16.0**
+against the same engine and data, in a reviewed PR:
+
+```sh
+make golden PROJECT=<project>
+```
+
+That target is only a placeholder for now (exits 3): it needs an Airflow environment and the
+project's pinned `source.lock`, and must write `golden/tables.json`, `golden/nodes.json`,
+`golden/assets.json` in the format above. Normal conformance runs never invoke Airflow.
+
+## CI
+
+`.github/workflows/conformance.yml` runs on `workflow_dispatch` and on pull requests labelled
+`run-conformance`, on the self-hosted runner (`egret-local`), matrixed by project, and uploads
+`out/<project>/report.md` as an artifact. There is **no nightly schedule yet**; it will be added
+in PR 19 when the suite is green (to avoid a red run occupying the runner every night).

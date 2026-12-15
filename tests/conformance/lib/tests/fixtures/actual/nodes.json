@@ -1,0 +1,5 @@
+{
+  "model.jaffle_shop.stg_customers": "success",
+  "model.jaffle_shop.customers": "success",
+  "test.jaffle_shop.not_null_customers_id": "skip"
+}
