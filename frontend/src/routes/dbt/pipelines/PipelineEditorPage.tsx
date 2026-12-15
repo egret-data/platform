@@ -52,6 +52,7 @@ import {
   MAX_WAIT_MIN,
 } from "./editorModel";
 import { KindBadge, SchemaFields, TemplateHelp, TypeOptions } from "./StepKindParts";
+import { NotifyFields } from "./NotifyFields";
 import { defaultParams, kindOfType, rendersTemplates, type TypeItem } from "./stepKinds";
 
 const DEBOUNCE_MS = 400;
@@ -383,7 +384,8 @@ export default function PipelineEditorPage() {
                   index={selected}
                   locked={locked}
                   typeList={typeList}
-                  issues={errors.filter((e) => issueStepIndex(e, spec) === selected)}
+                  ws={ws}
+                  issues={[...errors, ...warnings].filter((e) => issueStepIndex(e, spec) === selected)}
                   matches={matches}
                   onChange={(next) => update(next)}
                   onRemove={() => update(removeStep(spec, selected), Math.max(0, selected - 1))}
@@ -438,12 +440,13 @@ export default function PipelineEditorPage() {
 }
 
 function StepForm({
-  spec, index, locked, typeList, issues, matches, onChange, onRemove,
+  spec, index, locked, typeList, ws, issues, matches, onChange, onRemove,
 }: {
   spec: DbtPipelineSpec;
   index: number;
   locked: boolean;
   typeList: TypeItem[];
+  ws: string;
   issues: DbtPipelineIssue[];
   matches: { data?: { count: number; models: { name: string }[]; truncated: boolean }; isError: boolean; isFetching: boolean; error?: unknown };
   onChange: (s: DbtPipelineSpec) => void;
@@ -506,7 +509,7 @@ function StepForm({
           <div className="space-y-2 rounded-md border border-destructive/50 p-2 text-xs" role="alert" data-testid="switch-type">
             <p>Changing to {STEP_LABEL[switchTo] ?? switchTo} clears what you filled in here ({Object.keys(p).filter((k) => !(k in keptParams(s.type, switchTo, p))).join(", ")}).</p>
             <div className="flex gap-2">
-              <Button size="sm" variant="destructive" onClick={() => { onChange(setStep(spec, index, { type: switchTo, params: keptParams(s.type, switchTo, p) })); setSwitchTo(null); }}>Change and clear</Button>
+              <Button size="sm" variant="destructive" onClick={() => { onChange(setStep(spec, index, { type: switchTo, params: { ...newStep(switchTo, spec.steps, schemaOf(switchTo)).params, ...keptParams(s.type, switchTo, p) } })); setSwitchTo(null); }}>Change and clear</Button>
               <Button size="sm" variant="outline" onClick={() => setSwitchTo(null)}>Keep {STEP_LABEL[s.type] ?? s.type}</Button>
             </div>
           </div>
@@ -537,10 +540,13 @@ function StepForm({
       {rendersTemplates(s.type) ? <TemplateHelp type={s.type} /> : null}
       {generated ? <SchemaFields key={s.type} schema={schemaOf(s.type)} params={p} locked={locked} issues={issues} onParam={(k, v) => onChange(setParam(spec, index, k, v))} /> : null}
       {s.type === "notify" ? (
-        <>
-          {text("channel", "Channel", undefined, "e.g. #data-alerts")}
-          {text("message", "Message")}
-        </>
+        <NotifyFields
+          params={p}
+          locked={locked}
+          issues={issues}
+          ws={ws}
+          onParams={(next) => onChange(setStep(spec, index, { params: next }))}
+        />
       ) : null}
 
       <RetryFields spec={spec} index={index} step={s} locked={locked} issues={issues} onChange={onChange} />

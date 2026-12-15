@@ -736,6 +736,170 @@ describe("Pipeline editor: retry fields", () => {
   });
 });
 
+describe("Pipeline editor: notify step", () => {
+  const lastNotifyParams = (id = "notify_failure") => {
+    const body = validations().at(-1)?.body as { spec?: { steps?: { id: string; params?: Record<string, unknown> }[] } } | undefined;
+    return body?.spec?.steps?.find((s) => s.id === id)?.params;
+  };
+  const pick = async (label: string, option: string) => {
+    await userEvent.click(screen.getByRole("combobox", { name: label }));
+    await userEvent.click(await screen.findByRole("option", { name: option }));
+  };
+  const openNotify = async () => {
+    setup();
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("notify_failure"));
+  };
+
+  it("adds a new notify step with channel email", async () => {
+    setup();
+    await ready();
+    await userEvent.click(screen.getByRole("combobox", { name: "Add step" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Notify" }));
+    await waitFor(() => {
+      const steps = (validations().at(-1)?.body as { spec?: { steps?: { id: string; params?: Record<string, unknown> }[] } })?.spec?.steps ?? [];
+      expect(steps.find((s) => s.id === "notify")?.params).toEqual({ channel: "email" });
+    }, LONG);
+    expect(screen.getByRole("combobox", { name: "Channel" }).textContent).toContain("Email");
+    expect(screen.getByLabelText("To")).toBeTruthy();
+  });
+
+  it("Slack shows Slack channel, hides To/URL/Signing secret, and sends #ops as to", async () => {
+    await openNotify();
+    await pick("Channel", "Slack");
+    expect(screen.queryByLabelText("To")).toBeNull();
+    expect(screen.queryByLabelText("URL")).toBeNull();
+    expect(screen.queryByLabelText("Signing secret")).toBeNull();
+    const channel = screen.getByLabelText("Slack channel");
+    expect(channel.getAttribute("placeholder")).toBe("#data-alerts");
+    await userEvent.type(channel, "#ops");
+    await waitFor(() => expect(lastNotifyParams()).toEqual({ channel: "slack", to: "#ops" }), LONG);
+    expect(within(screen.getByTestId("step-list")).getByText("Slack #ops, on failure")).toBeTruthy();
+  });
+
+  it("switching email to webhook to slack drops old keys, keeps message/when, and makes the right YAML", async () => {
+    setup(DEV, (s) => { s.workspaceSecrets = ["PAGER_KEY"]; });
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("notify_failure"));
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    await pick("When", "On success");
+    await pick("Channel", "Webhook");
+    expect(screen.queryByLabelText("To")).toBeNull();
+    const url = screen.getByLabelText("URL");
+    expect(url.getAttribute("placeholder")).toBe("https://hooks.example.com/…");
+    expect(screen.getByLabelText("Signing secret")).toBeTruthy();
+    fireEvent.change(url, { target: { value: "https://h.test/hook" } });
+    await pick("Signing secret", "PAGER_KEY");
+    await waitFor(() => expect(lastNotifyParams()).toEqual({
+      channel: "webhook", url: "https://h.test/hook", secret: "PAGER_KEY", message: "hello", when: "success",
+    }), LONG);
+
+    await pick("Channel", "Slack");
+    expect(screen.queryByLabelText("URL")).toBeNull();
+    expect(screen.queryByLabelText("Signing secret")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Slack channel"), { target: { value: "#ops" } });
+    await waitFor(() => expect(lastNotifyParams()).toEqual({
+      channel: "slack", to: "#ops", message: "hello", when: "success",
+    }), LONG);
+
+    await userEvent.click(screen.getByRole("tab", { name: "Code" }));
+    const yaml = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    await waitFor(() => expect(yaml.value).toContain("channel: slack"), LONG);
+    expect(yaml.value).toContain("#ops");
+    expect(yaml.value).toContain("message: hello");
+    expect(yaml.value).toContain("when: success");
+    expect(yaml.value).not.toMatch(/\burl:/);
+    expect(yaml.value).not.toMatch(/\bsecret:/);
+  });
+
+  it("webhook with Signing secret None sends no secret key, even after picking one", async () => {
+    setup(DEV, (s) => { s.workspaceSecrets = ["PAGER_KEY"]; });
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("notify_failure"));
+    await pick("Channel", "Webhook");
+    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://h.test/hook" } });
+    await waitFor(() => {
+      const p = lastNotifyParams();
+      expect(p).toEqual({ channel: "webhook", url: "https://h.test/hook" });
+      expect("secret" in p!).toBe(false);
+    }, LONG);
+    await pick("Signing secret", "PAGER_KEY");
+    await waitFor(() => expect(lastNotifyParams()).toEqual({ channel: "webhook", url: "https://h.test/hook", secret: "PAGER_KEY" }), LONG);
+    await pick("Signing secret", "None");
+    await waitFor(() => {
+      const p = lastNotifyParams();
+      expect(p).toEqual({ channel: "webhook", url: "https://h.test/hook" });
+      expect("secret" in p!).toBe(false);
+    }, LONG);
+  });
+
+  it("useSecrets 403 gives a text box with the hint and sends the typed secret name", async () => {
+    setup(DEV, (s) => { s.failAlways.set("GET /api/control-plane/secrets", { status: 403, body: { error: "forbidden" } }); });
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("notify_failure"));
+    await pick("Channel", "Webhook");
+    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://h.test/hook" } });
+    await waitFor(() => expect(screen.getByLabelText("Signing secret").tagName).toBe("INPUT"), LONG);
+    expect(screen.getByText("The name of a workspace secret.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Signing secret"), { target: { value: "PAGER_KEY" } });
+    await waitFor(() => expect(lastNotifyParams()).toEqual({
+      channel: "webhook", url: "https://h.test/hook", secret: "PAGER_KEY",
+    }), LONG);
+  });
+
+  it("When defaults to On failure without sending when, and On success sends success", async () => {
+    await openNotify();
+    await waitFor(() => expect(lastNotifyParams()).toEqual({ channel: "email", to: "ops@x.test" }), LONG);
+    expect(screen.getByRole("combobox", { name: "When" }).textContent).toContain("On failure");
+    await userEvent.click(screen.getByRole("combobox", { name: "When" }));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["On failure", "On success", "Always"]);
+    await userEvent.click(await screen.findByRole("option", { name: "On success" }));
+    await waitFor(() => expect(lastNotifyParams()).toEqual({ channel: "email", to: "ops@x.test", when: "success" }), LONG);
+    expect(screen.getByRole("combobox", { name: "When" }).textContent).toContain("On success");
+  });
+
+  it("shows a slack_not_configured warning under Slack channel and a param_invalid message under URL", async () => {
+    setup(DEV, (s) => {
+      s.pipelines.setYaml("name: daily_sales\nsteps:\n  - id: tell\n    type: notify\n    params:\n      channel: slack\n      to: \"#ops\"\n");
+      s.failAlways.set("POST /pipelines/validate", { status: 200, body: {
+        valid: false,
+        errors: [{ path: "steps[0].params.url", code: "param_invalid", message: "`url` must start with https://", step_id: "tell" }],
+        warnings: [{ path: "steps[0].params.to", code: "slack_not_configured", message: "", step_id: "tell" }],
+        graph: { nodes: [], edges: [], parallel: false }, selector_matches: {},
+      } });
+    });
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("tell"));
+    await waitFor(() => expect(document.getElementById("f-to-msg")?.textContent).toBe("This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications."), LONG);
+    expect(screen.getByLabelText("Slack channel").getAttribute("aria-describedby")).toBe("f-to-msg");
+    await pick("Channel", "Webhook");
+    await waitFor(() => expect(document.getElementById("f-url-msg")?.textContent).toBe("url must start with https://"), LONG);
+    expect(screen.getByLabelText("URL").getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("disables every notify field in a locked (read-only released) view", async () => {
+    setup(READ, (s) => {
+      s.pipelines.setYaml("name: daily_sales\nsteps:\n  - id: tell\n    type: notify\n    params:\n      channel: webhook\n      url: https://hooks.example.com/x\n      secret: PAGER_KEY\n      message: hi\n      when: always\n");
+    }, "daily_sales", "?step=tell");
+    await ready();
+    expect(await screen.findByTestId("pipeline-readonly", undefined, LONG)).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Channel" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("URL") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Signing secret") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("combobox", { name: "When" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(true);
+  });
+
+  it("shows the 2000-character limit in plain words at 2001 characters", async () => {
+    await openNotify();
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "a".repeat(2001) } });
+    const msg = document.getElementById("f-message-msg");
+    expect(msg?.textContent).toContain("2001");
+    expect(msg?.textContent).toContain("2000");
+    expect(msg?.textContent).toMatch(/limit/i);
+  });
+});
+
 describe("editorModel: order and messages", () => {
   it("puts every step without 'after' in the first row; the rest by how deep they wait", () => {
     const s = [{ id: "z", type: "notify", after: ["a", "b"] }, { id: "a", type: "dbt.build" }, { id: "b", type: "dbt.build" }, { id: "c", type: "dbt.test", after: ["a"] }] as never;

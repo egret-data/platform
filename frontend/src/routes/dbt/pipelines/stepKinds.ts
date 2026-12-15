@@ -53,6 +53,8 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   template_not_rendered_here: "A variable is filled in only in a text value of the step itself (the address path or query, the body, a selector). Inside a list or an object, such as headers, env or commands, only a secret is allowed.",
   script_disabled: "Container scripts are switched off for this workspace, or you lack the pipeline:script permission.",
   image_not_allowed: "This image is not on the workspace's list of allowed images.",
+  slack_not_configured: "This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications.",
+  secret_not_permitted: "Using a secret needs the workflow:use_secrets permission.",
 };
 
 /** A sentence for an issue of one of the new codes; `null` when the code is not one of them. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
-import { newStep, issueText } from "./editorModel";
+import { newStep, issueText, setNotifyChannel, stepSummary } from "./editorModel";
 import {
   defaultParams, disabledText, rendersTemplates, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
 } from "./stepKinds";
@@ -113,5 +113,28 @@ describe("step kinds", () => {
     expect(engineSummary("http.request", { url: "https://x", timeout_s: 60 })).toBe("GET https://x · up to 1 min");
     expect(engineSummary("wait.time", { until: "06:30" })).toBe("until 06:30");
     expect(engineSummary("script.container", {})).toBe("no image yet");
+  });
+
+  it("starts a new notify step on email and drops channel keys when switching", () => {
+    expect(newStep("notify", []).params).toEqual({ channel: "email" });
+    expect(setNotifyChannel({ channel: "email", to: "ops@x.test", message: "hi", when: "success" }, "webhook")).toEqual({
+      channel: "webhook", message: "hi", when: "success",
+    });
+    expect(setNotifyChannel({ channel: "webhook", url: "https://hooks.example.com/x", secret: "PAGER_KEY", message: "hi", when: "always" }, "slack")).toEqual({
+      channel: "slack", message: "hi", when: "always",
+    });
+  });
+
+  it("summarises notify steps in words without showing a webhook URL", () => {
+    expect(stepSummary({ type: "notify", params: { channel: "slack", to: "#ops" } } as never)).toBe("Slack #ops, on failure");
+    const webhook = stepSummary({ type: "notify", params: { channel: "webhook", url: "https://h.test/services/T0K3N", when: "always" } } as never);
+    expect(webhook).toBe("Webhook h.test, always");
+    expect(webhook).not.toContain("T0K3N");
+    expect(stepSummary({ type: "notify", params: { channel: "email", to: "ops@x.test", when: "success" } } as never)).toBe("Email ops@x.test, on success");
+  });
+
+  it("gives the new notify issue codes their sentences", () => {
+    expect(engineIssueText(issue("slack_not_configured", "steps[0].params.to"))).toBe("This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications.");
+    expect(engineIssueText(issue("secret_not_permitted", "steps[0].params.secret"))).toBe("Using a secret needs the workflow:use_secrets permission.");
   });
 });

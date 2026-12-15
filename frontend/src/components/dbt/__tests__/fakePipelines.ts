@@ -23,7 +23,7 @@ export const DAILY_SALES: Spec = {
     { id: "build_staging", type: "dbt.build", params: { select: "tag:staging" }, after: ["wait_raw_orders"] },
     { id: "build_marts", type: "dbt.build", params: { select: "tag:marts+", exclude: "tag:slow" }, after: ["build_staging"] },
     { id: "test_marts", type: "dbt.test", params: { select: "tag:marts+" }, after: ["build_marts"] },
-    { id: "notify_failure", type: "notify", params: { channel: "#data-alerts" }, after: ["test_marts"] },
+    { id: "notify_failure", type: "notify", params: { channel: "email", to: "ops@x.test" }, after: ["test_marts"] },
   ],
 };
 
@@ -185,7 +185,19 @@ export class FakePipelines {
         dbt("dbt.build", "dbt build"), dbt("dbt.run", "dbt run"), dbt("dbt.test", "dbt test"), dbt("dbt.seed", "dbt seed"), dbt("dbt.snapshot", "dbt snapshot"),
         dbt("dbt.source_freshness", "Source freshness"),
         { type: "wait_asset", label: "Wait for asset", kind: "asset", requires: [], enabled: true, params_schema: { type: "object" } },
-        { type: "notify", label: "Notify", kind: "notify", requires: [], enabled: true, params_schema: { type: "object" } },
+        { type: "notify", label: "Notify", kind: "notify", requires: [], enabled: true, params_schema: {
+          type: "object",
+          required: ["channel"],
+          properties: {
+            channel: { enum: ["email", "slack", "webhook"] },
+            to: { type: "string", description: "email: an address, or the id of a user who is a member of the workspace; slack: a channel, #name or its id" },
+            url: { type: "string", maxLength: 2048, description: "webhook: an https address, written as it is (no variable, no secret)" },
+            secret: { type: "string", maxLength: 128, description: "webhook: the name of a workspace secret that signs the body (X-Egret-Signature); the author needs workflow:use_secrets" },
+            message: { type: "string", maxLength: 2000 },
+            when: { enum: ["failure", "success", "always"], default: "failure" },
+          },
+          additionalProperties: false,
+        } },
         ...ENGINE_TYPES.map((t) => ({ ...t, enabled: this.engineKinds, disabled_reason: this.engineKinds ? null : "kind_not_supported" })),
       ] } };
     }

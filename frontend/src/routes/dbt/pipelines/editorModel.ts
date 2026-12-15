@@ -32,11 +32,29 @@ export function stepSummary(step: DbtPipelineStepDto): string {
     const h = typeof p.timeout_s === "number" ? ` up to ${p.timeout_s % 3600 === 0 ? `${p.timeout_s / 3600} h` : `${Math.round(p.timeout_s / 60)} min`}` : "";
     return `${str(p.asset) || "no asset yet"}${h}`;
   }
-  if (step.type === "notify") return str(p.channel) ? `Channel ${str(p.channel)}` : "No channel yet";
+  if (step.type === "notify") {
+    const channel = str(p.channel);
+    const when = str(p.when) || "failure";
+    const whenText = when === "success" ? "on success" : when === "always" ? "always" : "on failure";
+    if (channel === "email") return `Email ${str(p.to) || "no recipient yet"}, ${whenText}`;
+    if (channel === "slack") return `Slack ${str(p.to) || "no channel yet"}, ${whenText}`;
+    if (channel === "webhook") return `Webhook ${webhookHost(str(p.url)) || "no URL yet"}, ${whenText}`;
+    return channel ? `Channel ${channel}` : "No channel yet";
+  }
   if (/^(sql|http|wait|script)\./.test(step.type)) return engineSummary(step.type, p);
   const sel = str(p.select);
   const ex = str(p.exclude);
   return `${sel ? `select ${sel}` : "all models"}${ex ? `, exclude ${ex}` : ""}`;
+}
+
+/** The host of a webhook URL, never its path or query (those can hold a token). */
+function webhookHost(raw: string): string {
+  if (!raw.trim()) return "";
+  try {
+    return new URL(raw).host;
+  } catch {
+    return "";
+  }
 }
 
 /** A free step id like `build_2`, so a new step never collides with a name in use. */
@@ -51,8 +69,16 @@ export function uniqueStepId(type: DbtStepType | string, steps: DbtPipelineStepD
 export function newStep(type: DbtStepType, steps: DbtPipelineStepDto[], schema?: unknown): DbtPipelineStepDto {
   const last = steps[steps.length - 1];
   // A type of R1.5 starts with the defaults of its `params_schema` (the time limit), so it is valid on that field.
-  const params: Record<string, unknown> = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "" } : defaultParams(schema);
+  const params: Record<string, unknown> = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "email" } : defaultParams(schema);
   return { id: uniqueStepId(type, steps), type, params, ...(last ? { after: [last.id] } : {}) };
+}
+
+/** A new channel for a notify step: keep message/when, drop the old channel's target fields. */
+export function setNotifyChannel(params: Record<string, unknown>, channel: string): Record<string, unknown> {
+  const next: Record<string, unknown> = { channel };
+  if ("message" in params) next.message = params.message;
+  if ("when" in params) next.when = params.when;
+  return next;
 }
 
 export function setStep(spec: DbtPipelineSpec, index: number, patch: Partial<DbtPipelineStepDto>): DbtPipelineSpec {
