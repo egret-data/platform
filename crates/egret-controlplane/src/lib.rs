@@ -50,7 +50,10 @@ pub use governance_lineage::{
     LineageReader, LineageTableRef, ObjectLineage, ReadersIncomplete, ViewLineageInfo,
 };
 pub use governance_tags::ObjectTags;
-pub use storage_scope::{ConnStoreOpener, S3StoreOpener, StorageScope, SystemPrefixes};
+pub use storage_scope::{
+    key_is_visible, scope_object_key, ConnStoreOpener, S3StoreOpener, ScopeRefusal, StorageScope,
+    SystemPrefixes,
+};
 pub use view_exposure::{
     EngineNotChecked, ExposureEngine, LineageState, MatchedBy, MaterializedViewLister, MvRow,
     SecurityMode, TrinoViewItem, TrinoViewReason, ViewExposureDto, ViewExposureItem,

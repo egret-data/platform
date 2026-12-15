@@ -406,7 +406,9 @@ fn check_unknown_params(
     }
 }
 
-pub(crate) fn plain_object_key(raw: &str) -> bool {
+/// `raw` with each `{{ … }}` replaced by `x`: what the key rules are applied to before the
+/// run renders it.
+pub(crate) fn mask_placeholders(raw: &str) -> String {
     let mut out = String::new();
     let mut rest = raw;
     while let Some(i) = rest.find("{{") {
@@ -422,6 +424,11 @@ pub(crate) fn plain_object_key(raw: &str) -> bool {
         }
     }
     out.push_str(rest);
+    out
+}
+
+pub(crate) fn plain_object_key(raw: &str) -> bool {
+    let out = mask_placeholders(raw);
     let mut forms = vec![out];
     for _ in 0..4 {
         let last = forms.last().expect("non-empty");

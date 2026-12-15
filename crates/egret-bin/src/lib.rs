@@ -5,6 +5,7 @@ pub mod bootstrap;
 pub mod dbt_notify;
 pub mod engine_minter;
 pub mod identity;
+pub mod pipeline_object_probe;
 pub mod reconfigurer;
 pub mod workflow_secrets;
 

@@ -18,6 +18,9 @@ use egret_dbt_api::{DbtStepKind, DbtStepType};
 use serde_json::Value;
 use uuid::Uuid;
 
+/// The permission to look at objects in a storage connection.
+pub const STORAGE_READ: &str = "storage:read";
+
 /// A step's `outputs` JSON is at most this long once serialised.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -83,6 +86,12 @@ pub trait StepAccess: Send + Sync {
     /// put it in the environment (when there is one), and the run-as service account. Any doubt
     /// (a person who is gone, no such account, a lookup error) is `false`.
     async fn may_use_secrets(&self, ctx: &StepCtx) -> bool;
+
+    /// `true` only when the run-as service account holds `storage:read` in the run's workspace
+    /// now. Any doubt (no such account in this workspace, a lookup error) is `false`.
+    async fn may_read_storage(&self, _ctx: &StepCtx) -> bool {
+        false
+    }
 }
 
 /// [`StepAccess`] decided by the policy engine.
@@ -92,8 +101,13 @@ pub struct PdpStepAccess {
 }
 
 impl PdpStepAccess {
-    /// Whether `user` holds `workflow:use_secrets` in `workspace` right now.
-    async fn user_may(&self, workspace: Uuid, user: Uuid) -> bool {
+    /// Whether `user` holds `action` in `workspace` right now.
+    async fn user_may(
+        &self,
+        resource: egret_core::authz::Resource,
+        user: Uuid,
+        action: &str,
+    ) -> bool {
         let Ok(groups) =
             sqlx::query_scalar::<_, Uuid>("SELECT group_id FROM user_groups WHERE user_id = $1")
                 .bind(user)
@@ -107,11 +121,9 @@ impl PdpStepAccess {
             group_ids: groups.into_iter().map(egret_core::ids::GroupId).collect(),
             impersonator: None,
         };
-        let resource =
-            egret_core::authz::Resource::Workspace(egret_core::ids::WorkspaceId(workspace));
         matches!(
             self.pdp
-                .authorize(&subject, crate::step_issues::USE_SECRETS, &resource)
+                .authorize(&subject, action, &resource)
                 .await,
             Ok(d) if d.allow
         )
@@ -120,6 +132,25 @@ impl PdpStepAccess {
 
 #[async_trait]
 impl StepAccess for PdpStepAccess {
+    async fn may_read_storage(&self, ctx: &StepCtx) -> bool {
+        // The run-as account of THIS workspace, and nobody else: a name that is another
+        // workspace's account, or none, is a refusal.
+        let Ok(Some(account)) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM service_accounts \
+             WHERE scope = 'workspace' AND workspace_id = $1 AND name = $2",
+        )
+        .bind(ctx.workspace)
+        .bind(&ctx.principal)
+        .fetch_optional(&self.db.pool)
+        .await
+        else {
+            return false;
+        };
+        // Like the storage API: `storage:read` is a platform permission, asked on the platform.
+        self.user_may(egret_core::authz::Resource::Platform, account, STORAGE_READ)
+            .await
+    }
+
     async fn may_use_secrets(&self, ctx: &StepCtx) -> bool {
         // The run-as account is looked up in THIS workspace only: the name of another
         // workspace's account, or none at all, is a refusal.
@@ -172,7 +203,16 @@ impl StepAccess for PdpStepAccess {
             }
         }
         for user in who {
-            if !self.user_may(ctx.workspace, user).await {
+            if !self
+                .user_may(
+                    egret_core::authz::Resource::Workspace(egret_core::ids::WorkspaceId(
+                        ctx.workspace,
+                    )),
+                    user,
+                    crate::step_issues::USE_SECRETS,
+                )
+                .await
+            {
                 return false;
             }
         }

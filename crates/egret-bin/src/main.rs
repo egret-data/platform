@@ -358,6 +358,19 @@ async fn init(config: Config, force: bool) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Helper: connect to the DB (runs migrations so tokens table is present).
+/// KI-206: what the Storage router keeps closed to anyone but a platform admin, and the opener
+/// of a connection's store. The `wait.object` probe is built from the same value.
+fn storage_scope_of(config: &Config) -> egret_controlplane::StorageScope {
+    egret_controlplane::StorageScope::s3(egret_controlplane::SystemPrefixes::new(
+        &config.storage.bucket,
+        [
+            config.engine.results_prefix.as_str(),
+            config.apps.storage.prefix.as_str(),
+            config.workflow.storage.prefix.as_str(),
+        ],
+    ))
+}
+
 async fn connect_db(config: &Config) -> anyhow::Result<Db> {
     let db = Db::connect(&config.database.url, config.database.max_connections)
         .await
@@ -3726,16 +3739,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         },
         // KI-206: Storage Browse and Download keep the prefixes egret writes
         // in its own bucket closed to anyone but a platform admin.
-        storage_scope: egret_controlplane::StorageScope::s3(
-            egret_controlplane::SystemPrefixes::new(
-                &config.storage.bucket,
-                [
-                    config.engine.results_prefix.as_str(),
-                    config.apps.storage.prefix.as_str(),
-                    config.workflow.storage.prefix.as_str(),
-                ],
-            ),
-        ),
+        storage_scope: storage_scope_of(&config),
     });
 
     // egret mini machine-IdP: mints Catalog Client tokens (/oauth/token + JWKS).
@@ -4257,6 +4261,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         retry: egret_dbt::Retry::default(),
         lost_after: std::time::Duration::from_secs(15 * 60),
     });
+    // `wait.object`: a storage connection bound to a warehouse of the run's workspace, read
+    // only, under the Storage router's own key rules.
+    let object_probe: std::sync::Arc<dyn egret_dbt::pipeline_wait::ObjectProbe> =
+        std::sync::Arc::new(egret_bin::pipeline_object_probe::StorageObjectProbe {
+            db: db.clone(),
+            registry: egret_storage::StorageRegistry::new(db.clone()),
+            secrets: std::sync::Arc::new(workspace_secrets.clone()),
+            scope: storage_scope_of(&config),
+        });
     let dbt = Some(egret_dbt::DbtState {
         plan_key: std::sync::Arc::new(
             <sha2::Sha256 as sha2::Digest>::digest(
@@ -4327,6 +4340,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 db: db.clone(),
                 sql: engine_sql,
             }));
+            reg.register(std::sync::Arc::new(
+                egret_dbt::pipeline_wait::WaitObjectStep {
+                    probe: object_probe.clone(),
+                    access: std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
+                        pdp: pdp.clone(),
+                        db: db.clone(),
+                    }),
+                },
+            ));
             if let Some(port) = egret_workflow::script_step::current() {
                 reg = reg.with_script(port, std::sync::Arc::new(workspace_secrets.clone()));
             }
@@ -4365,6 +4387,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         release_hook: Default::default(),
         script: egret_workflow::script_step::current()
             .map(|p| p as std::sync::Arc<dyn egret_dbt_api::ports::ScriptRunPort>),
+        objects: Some(object_probe.clone()),
         engine_sql: Some(std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
             dbt_tokens_ci.clone(),

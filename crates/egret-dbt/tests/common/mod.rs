@@ -583,6 +583,7 @@ fn mount(
         ci_stale_days: 14,
         preview_enabled: false,
         engine_sql: None,
+        objects: None,
         release_hook: Default::default(),
         script: None,
         githosts: Arc::new(FakeGitHosts),
@@ -639,6 +640,14 @@ impl Fixture {
         flows: Arc<dyn egret_dbt_api::ports::PipelineFlowPort>,
     ) -> Self {
         Self::build(None, Some(exec), None, Some(flows)).await
+    }
+
+    /// The same fixture with `wait.object` locations looked at by `probe` at validate and release.
+    #[allow(dead_code)]
+    pub fn with_objects(mut self, probe: Arc<dyn egret_dbt::pipeline_wait::ObjectProbe>) -> Self {
+        self.state.objects = Some(probe);
+        self.router = router_of(&self.state);
+        self
     }
 
     async fn build(

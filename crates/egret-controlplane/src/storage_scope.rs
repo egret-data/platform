@@ -248,6 +248,49 @@ impl<'a> ConnView<'a> {
     }
 }
 
+/// Why [`scope_object_key`] refused a key. No text: a caller outside this crate (a pipeline
+/// step) reports a code, never a message that names a prefix or a bucket.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScopeRefusal {
+    /// The key (or the connection's stored key prefix) breaks the key rules.
+    Invalid,
+    /// The key is under a prefix egret owns in its own bucket.
+    SystemPrefix,
+}
+
+/// The key from the bucket root for `raw` (relative to the connection's Key prefix) as a caller
+/// who is **not** a platform admin may read it: the same [`ConnView::scope_key`] the Browse and
+/// Download routes call. A key ending in `/` is a folder.
+pub fn scope_object_key(
+    system: &SystemPrefixes,
+    bucket: &str,
+    key_prefix: Option<&str>,
+    raw: &str,
+) -> Result<String, ScopeRefusal> {
+    let kind = if raw.ends_with('/') {
+        KeyKind::Folder
+    } else {
+        KeyKind::Object
+    };
+    let view =
+        ConnView::new(system, bucket, key_prefix, false).map_err(|_| ScopeRefusal::Invalid)?;
+    view.scope_key(raw, kind).map_err(|e| match e {
+        CpError::ForbiddenBecause(_) => ScopeRefusal::SystemPrefix,
+        _ => ScopeRefusal::Invalid,
+    })
+}
+
+/// Whether a listed key (from the bucket root) is one the same caller sees in a Browse listing:
+/// inside the connection's Key prefix and not under a system prefix.
+pub fn key_is_visible(
+    system: &SystemPrefixes,
+    bucket: &str,
+    key_prefix: Option<&str>,
+    abs_key: &str,
+) -> bool {
+    ConnView::new(system, bucket, key_prefix, false).is_ok_and(|v| v.visible(abs_key).is_some())
+}
+
 /// `raw`, then each further percent-decoding of it until it stops changing
 /// (bounded): a server that decodes once more must not see a different path.
 fn decoded_forms(raw: &str) -> Vec<String> {
@@ -320,6 +363,40 @@ mod tests {
 
     fn sys() -> SystemPrefixes {
         SystemPrefixes::new("warehouse", ["query-results", "apps/", "workflow/"])
+    }
+
+    #[test]
+    fn scope_object_key_is_the_browse_rule_for_a_non_admin() {
+        let s = sys();
+        let k = |p: Option<&str>, raw: &str| scope_object_key(&s, "warehouse", p, raw);
+        assert_eq!(k(None, "in/a.csv"), Ok("in/a.csv".to_string()));
+        assert_eq!(
+            k(Some("sandbox"), "a/b.csv"),
+            Ok("sandbox/a/b.csv".to_string())
+        );
+        assert_eq!(k(None, "in/"), Ok("in/".to_string()));
+        for bad in ["../x", "a/%2e%2e/x", "a//b", "a\\b"] {
+            assert_eq!(k(None, bad), Err(ScopeRefusal::Invalid), "{bad}");
+        }
+        for sysk in ["apps/x", "APPS/x", "%61pps/x", "query-results", "workflow/"] {
+            assert_eq!(k(None, sysk), Err(ScopeRefusal::SystemPrefix), "{sysk}");
+        }
+        // Another bucket keeps no system prefix.
+        assert!(scope_object_key(&s, "lake", None, "apps/x").is_ok());
+    }
+
+    #[test]
+    fn key_is_visible_follows_the_key_prefix_and_the_system_prefixes() {
+        let s = sys();
+        assert!(key_is_visible(&s, "warehouse", None, "in/x"));
+        assert!(!key_is_visible(&s, "warehouse", None, "apps/x"));
+        assert!(key_is_visible(
+            &s,
+            "warehouse",
+            Some("sandbox"),
+            "sandbox/x"
+        ));
+        assert!(!key_is_visible(&s, "warehouse", Some("sandbox"), "other/x"));
     }
 
     fn view<'a>(s: &'a SystemPrefixes, prefix: Option<&str>, admin: bool) -> ConnView<'a> {

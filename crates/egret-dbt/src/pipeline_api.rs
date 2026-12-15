@@ -199,6 +199,24 @@ async fn validate_pipeline(
             )
             .await,
         );
+        if let Some(probe) = &st.objects {
+            let may_read = egret_core::authz::require(
+                &*st.pdp,
+                &ctx.principal,
+                crate::step_exec::STORAGE_READ,
+            )
+            .await
+            .is_ok();
+            more.extend(
+                crate::pipeline_wait::location_issues(
+                    &**probe,
+                    ctx.workspace_id.0,
+                    &spec,
+                    may_read,
+                )
+                .await,
+            );
+        }
         more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
         more.extend(crate::step_run_operation::permission_issues(&st, &ctx, &spec).await);
         if spec
