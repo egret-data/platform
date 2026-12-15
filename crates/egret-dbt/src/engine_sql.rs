@@ -231,6 +231,8 @@ pub(crate) const DENIED_WORDS: &[&str] = &[
     "update",
     "delete",
     "sleep",
+    "set_var",
+    "set_user_variable",
 ];
 
 /// What one pass of the SQL scanner saw.
@@ -240,6 +242,8 @@ pub(crate) struct SqlScan {
     /// The first word from [`DENIED_WORDS`] found outside them.
     pub denied: Option<&'static str>,
     pub separator: bool,
+    /// A StarRocks optimizer hint `/*+ ... */` was seen.
+    pub hint: bool,
 }
 
 /// One lexer for the separator check and the statement gate, following StarRocks's rules:
@@ -255,6 +259,7 @@ pub(crate) fn scan_sql(
     let mut first: Option<String> = None;
     let mut denied: Option<&'static str> = None;
     let mut separator = false;
+    let mut hint = false;
     let mark_non_word = |first: &mut Option<String>| {
         if first.is_none() {
             *first = Some(String::new());
@@ -281,6 +286,9 @@ pub(crate) fn scan_sql(
             continue;
         }
         if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if bytes.get(i + 2) == Some(&b'+') {
+                hint = true;
+            }
             i += 2;
             let mut closed = false;
             while i + 1 < bytes.len() {
@@ -375,6 +383,7 @@ pub(crate) fn scan_sql(
         first,
         denied,
         separator,
+        hint,
     })
 }
 

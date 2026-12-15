@@ -43,11 +43,17 @@ macro_rules! cols {
     };
 }
 
-macro_rules! ranger_col {
+macro_rules! ranger_expr {
     () => {
         "COALESCE((SELECT s.mechanism = 'ranger' FROM engine_mgmt.engines e \
           JOIN policy.authz_services s ON s.id = e.authz_service_id \
-          WHERE e.id = d.engine_id), false) AS ranger_profile"
+          WHERE e.id = d.engine_id), false)"
+    };
+}
+
+macro_rules! ranger_col {
+    () => {
+        concat!(ranger_expr!(), " AS ranger_profile")
     };
 }
 
@@ -287,14 +293,11 @@ impl ProjectRepo {
     /// The engine connection `database_id` of THIS workspace; `None` when it does not exist
     /// here (another workspace's connection is not visible).
     pub async fn engine_info(&self, ws: Uuid, database_id: Uuid) -> Result<Option<EngineInfo>> {
-        let row: Option<(String, String, i32, bool)> = sqlx::query_as(
-            "SELECT d.engine, d.host, d.port, \
-                    COALESCE(s.mechanism = 'ranger', false) \
-             FROM query.databases d \
-             LEFT JOIN engine_mgmt.engines e ON e.id = d.engine_id \
-             LEFT JOIN policy.authz_services s ON s.id = e.authz_service_id \
-             WHERE d.workspace_id = $1 AND d.id = $2",
-        )
+        let row: Option<(String, String, i32, bool)> = sqlx::query_as(concat!(
+            "SELECT d.engine, d.host, d.port, ",
+            ranger_expr!(),
+            " FROM query.databases d WHERE d.workspace_id = $1 AND d.id = $2"
+        ))
         .bind(ws)
         .bind(database_id)
         .fetch_optional(&self.db.pool)

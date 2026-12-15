@@ -49,15 +49,18 @@ pub(crate) fn session_setup_statements(catalog: &str) -> Vec<String> {
 /// Measured on StarRocks 4.1.x / 4.2.0 with a SELECT-only account:
 /// - `SELECT ... INTO OUTFILE`, `FILES()`, `INSERT INTO FILES` need only SELECT on stock 4.1.6,
 ///   and are gated on OPERATE by the patched FE (`4.2.0-egret.2`);
-/// - `\'` is an escaped quote in `'...'`, `"..."` is a string, `#` starts a comment;
-/// - `||` is logical OR, `INTO/**/OUTFILE` is two tokens, keywords are case-insensitive.
+/// - `\'` is an escaped quote in `'...'`, `"..."` is a string, `||` is logical OR,
+///   `INTO/**/OUTFILE` is two tokens, keywords are case-insensitive;
+/// - on 4.2.0 `#` is NOT a comment: it parses what follows (`# files(...)` reads a file), so the
+///   gate scans both `#` readings; `/*+ ... */` optimizer hints (`SET_VAR`, `SET_USER_VARIABLE`)
+///   override the server-pinned session, so any `/*+` hint is refused.
 ///
 /// So the gate follows those lexer rules and fails closed on one statement that is not SELECT/WITH.
 pub(crate) fn is_read(sql: &str) -> Result<(), &'static str> {
     let body = sql.trim_end();
     let body = body.trim_end_matches(';');
-    let check = |mode: DashDashMode| -> Result<(), &'static str> {
-        let s = scan_sql(body.as_bytes(), mode, true).map_err(|_| NOT_A_READ)?;
+    let check = |mode: DashDashMode, hash_is_comment: bool| -> Result<(), &'static str> {
+        let s = scan_sql(body.as_bytes(), mode, hash_is_comment).map_err(|_| NOT_A_READ)?;
         if s.separator {
             return Err(STATEMENT_SEPARATOR);
         }
@@ -65,13 +68,18 @@ pub(crate) fn is_read(sql: &str) -> Result<(), &'static str> {
             Some("select") | Some("with") => {}
             _ => return Err(NOT_A_READ),
         }
-        if s.denied.is_some() {
+        if s.hint || s.denied.is_some() {
             return Err(REACHES_OUTSIDE);
         }
         Ok(())
     };
-    check(DashDashMode::Always)?;
-    check(DashDashMode::NeedsSpace)?;
+    // `--` has two readings and StarRocks 4.2 does not treat `#` as a comment; scan every
+    // combination and refuse if any reading refuses (fail closed).
+    for mode in [DashDashMode::Always, DashDashMode::NeedsSpace] {
+        for hash_is_comment in [true, false] {
+            check(mode, hash_is_comment)?;
+        }
+    }
     // The existing separator rules stay authoritative (`#` as code on 4.1.3, trailing `;`).
     if has_statement_separator(sql) {
         return Err(STATEMENT_SEPARATOR);
@@ -1123,8 +1131,14 @@ mod tests {
             "SELECT `a``b` FROM t",
             "SELECT 1 -- ; drop table t\n",
             "SELECT 1 /* drop table files outfile */",
-            "SELECT 1 # comment with drop table\n",
-            "# leading comment\nSELECT 1",
+            "SELECT 1 #\n",
+            "SELECT 1 # note\n",
+            "SELECT 'a#b'",
+            "SELECT '#'",
+            "SELECT '/*+ SET_VAR(query_timeout=1) */'",
+            "SELECT 1 /* + not a hint */",
+            "SELECT 1 /*! not a hint */",
+            "SELECT `set_var` FROM t",
             "select 'a\\';b'",
         ] {
             assert_eq!(is_read(ok), Ok(()), "{ok:?}");
@@ -1142,6 +1156,7 @@ mod tests {
             "(SELECT 1)",
             "/* c */\nDROP TABLE t",
             "/* */ insert into t values (1)",
+            "# leading comment\nSELECT 1",
             "\nDROP TABLE t",
             "UPDATE t SET x = 1",
             "DELETE FROM t",
@@ -1185,6 +1200,23 @@ mod tests {
             "SELECT * FROM t WHERE execute = 'x'",
             "SELECT * FROM t WHERE admin = 'x'",
             "SELECT * FROM t WHERE cache = 'x'",
+            // S1: `#` is not a comment on StarRocks 4.2; the words after it are live code.
+            "SELECT 1 # comment with drop table\n",
+            "SELECT 1 # drop table",
+            "SELECT 1 # into outfile 'file:///tmp/x'\n",
+            "SELECT 1 #\nDROP TABLE t",
+            "select * from # files('path'='file:///etc/hostname','format'='csv')",
+            "select 1 # into outfile 'file:///tmp/x' properties('format'='csv')",
+            // M1: optimizer hints override the server-pinned session.
+            "SELECT /*+ SET_VAR(query_timeout=99999) */ 1",
+            "SELECT /*+ set_var(sql_mode='') */ 1",
+            "/*+ SET_VAR(query_timeout=1) */ SELECT 1",
+            "SELECT /*+ SET_USER_VARIABLE('x'='1') */ 1",
+            "SELECT 1 WHERE set_var = 1",
+            "SELECT 1 WHERE SeT_uSeR_vArIaBlE = 1",
+            // L1: `--x` is not a comment under the NeedsSpace reading.
+            "select 1 --x into outfile 'x'",
+            "select 1 --x into outfile 'x'\n",
         ] {
             assert_eq!(is_read(bad), Err(REACHES_OUTSIDE), "{bad:?}");
         }
@@ -1218,6 +1250,8 @@ mod tests {
             "UPDATE",
             "DELETE",
             "SLEEP",
+            "SET_VAR",
+            "SET_USER_VARIABLE",
         ] {
             for sql in [
                 format!("SELECT 1 WHERE {} = 1", word),
@@ -1312,7 +1346,8 @@ mod tests {
             "`files`",
             "`set`",
             "/* drop */",
-            "# outfile",
+            "/* + */",
+            "# note",
             "<=> 1",
             "AND id > 2",
             "LIKE 'a%'",
@@ -2123,6 +2158,9 @@ mod tests {
                 "INSERT INTO FILES('path'='file:///tmp/g7b3_live.parquet','format'='parquet') \
                  SELECT * FROM `{schema}`.`orders`"
             ),
+            "select * from # files('path'='file:///etc/hostname','format'='csv')".to_string(),
+            "select 1 # into outfile 'file:///tmp/g7b3_live_hash.csv' properties('format'='csv')"
+                .to_string(),
         ];
         for sql in &bypasses {
             assert!(is_read(sql).is_err(), "the gate accepted: {sql}");
