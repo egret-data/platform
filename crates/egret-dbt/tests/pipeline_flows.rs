@@ -128,6 +128,22 @@ const SOFTFAILERR: &str = "name: softfailerr\nsteps:\n  - id: w\n    type: wait_
 const PINGSUCCESS: &str = "name: pingsuccess\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: ns\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: never on failure\n      when: success\n  - id: na\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n      message: always on failure\n      when: always\n";
 /// G3 Task 3: a scheduled soft-fail wait whose run budget can cut it short, and a dependent.
 const SOFTBUDGET: &str = "name: softbudget\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a continued dbt failure, then a step that succeeds; the run ends success.
+const CONTINUE_OK: &str = "name: continueok\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n";
+/// G3 Task 3 rework: the last step of the run fails with `on_failure: continue`.
+const CONTINUE_LAST: &str = "name: continuelast\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    on_failure: continue\n    params:\n      select: boom\n";
+/// G3 Task 3 rework: a step without `on_failure` that fails, and the step after it.
+const STOPFAIL: &str = "name: stopfail\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n";
+/// G3 Task 3 rework: a wait that errors (its asset check fails) with `on_failure: continue`.
+const WAITCONTINUE: &str = "name: waitcontinue\nsteps:\n  - id: w\n    type: wait_asset\n    on_failure: continue\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a wait that errors without `on_failure`, and the step after it.
+const WAITSTOP: &str = "name: waitstop\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a continued failure followed by a soft-fail wait timeout in the same run.
+const CONTINUESOFT: &str = "name: continuesoft\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a continued failure, then a step slow enough to cancel while running.
+const CONTINUESLOW: &str = "name: continueslow\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: slow\n";
+/// G3 Task 3 rework: a three-deep chain declared in reverse dependency order.
+const SHUFFLED: &str = "name: shuffled\nsteps:\n  - id: deep\n    type: dbt.build\n    after: [mid]\n  - id: mid\n    type: dbt.build\n    after: [w]\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: indep\n    type: dbt.build\n";
 
 /// A flow port that only remembers what it was told.
 #[derive(Default)]
@@ -400,6 +416,14 @@ async fn world() -> (W, Arc<Rec>) {
             ("softfailerr.yml", SOFTFAILERR),
             ("pingsuccess.yml", &pingsuccess),
             ("softbudget.yml", SOFTBUDGET),
+            ("continueok.yml", CONTINUE_OK),
+            ("continuelast.yml", CONTINUE_LAST),
+            ("stopfail.yml", STOPFAIL),
+            ("waitcontinue.yml", WAITCONTINUE),
+            ("waitstop.yml", WAITSTOP),
+            ("continuesoft.yml", CONTINUESOFT),
+            ("continueslow.yml", CONTINUESLOW),
+            ("shuffled.yml", SHUFFLED),
         ],
     );
     let (s, r) = fx
@@ -6805,4 +6829,419 @@ async fn rerun_from_failed_repeats_a_skipped_step() {
         "skipped step runs again: {ids:?}"
     );
     assert_eq!(finished(&w, new).await, "error");
+}
+
+// ── G3 Task 3 rework: legacy `on_failure: continue` and cancel-race guards ──
+
+async fn create_legacy_run(w: &W, name: &str, yaml: &str) -> Uuid {
+    let spec = egret_dbt::pipeline_spec::parse_yaml(yaml)
+        .ok()
+        .unwrap()
+        .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &Default::default(),
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone())
+        .create(
+            w.project,
+            w.staging,
+            name,
+            spec.on_overlap,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A legacy JobRunner on its own one-connection pool with a statement timeout: a lock held on
+/// `dbt.asset_partitions` makes the wait step's asset check fail with a DB error.
+async fn legacy_jobs_with_statement_timeout(w: &W) -> egret_dbt::JobRunner {
+    let url = egret_test_db::url().await.expect("test database");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = 50")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .expect("timed pool");
+    let db = egret_metastore::Db { pool };
+    let (tx, _rx) = egret_audit::AuditSink::new(16);
+    egret_dbt::JobRunner::new(
+        egret_dbt::RunRepo::new(db.clone()).with_secrets(w.fx.secrets.clone()),
+        Some(w.exec.clone()),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(db),
+        tx,
+    )
+    .for_workspace(w.fx.ws.0)
+}
+
+async fn step_statuses(w: &W, run: Uuid) -> std::collections::HashMap<String, String> {
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1",
+    )
+    .bind(run)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect()
+}
+
+async fn lock_asset_partitions<'a>(w: &'a W) -> sqlx::Transaction<'a, sqlx::Postgres> {
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE dbt.asset_partitions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+/// M a: a dbt step with `on_failure: continue` fails; the next step still runs and the step row
+/// stays `error`.
+#[tokio::test]
+async fn a_continued_dbt_failure_goes_on_to_the_next_step() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "tolerant", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("a".to_string(), "error".to_string()),
+            ("b".to_string(), "error".to_string()),
+        ]
+    );
+    assert_eq!(
+        *w.exec.commands.lock().unwrap(),
+        ["build --select boom", "build --select bust"]
+    );
+}
+
+/// M d: a step without `on_failure` still stops the run when it fails.
+#[tokio::test]
+async fn a_step_without_on_failure_stops_the_run() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "stopfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    let statuses = step_statuses(&w, run).await;
+    assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+    assert_ne!(statuses.get("b").map(String::as_str), Some("success"));
+    assert_eq!(
+        *w.exec.commands.lock().unwrap(),
+        ["build --select boom"],
+        "the step after the failure never ran"
+    );
+}
+
+/// M c: a continued failure leaves the run `success` in both runtimes, with the step row `error`.
+#[tokio::test]
+async fn a_continued_failure_ends_the_run_success_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continueok", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(
+            statuses.get("a").map(String::as_str),
+            Some("error"),
+            "engine={engine}: {statuses:?}"
+        );
+        assert_eq!(
+            statuses.get("b").map(String::as_str),
+            Some("success"),
+            "engine={engine}: {statuses:?}"
+        );
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build --select boom", "build"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: continuing on the last step still ends the run `success`.
+#[tokio::test]
+async fn continue_on_the_last_step_ends_the_run_success() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continuelast", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("success"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("error"));
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build", "build --select boom"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: a continued failure followed by a soft-fail timeout in the same run.
+#[tokio::test]
+async fn a_continued_failure_then_a_soft_fail_timeout_is_success() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "continuesoft", "w", 1).await;
+        let run = run_now(&w, w.staging, "continuesoft", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("w").map(String::as_str), Some("skipped"));
+        assert_eq!(statuses.get("dep").map(String::as_str), Some("skipped"));
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build --select boom"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: a cancel arriving after a continued failure cancels the run and the running step.
+#[tokio::test]
+async fn a_cancel_after_a_continued_failure_cancels_the_run() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continueslow", "").await;
+        wait_until("the slow step to run", || async {
+            let st: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'b'",
+            )
+            .bind(run)
+            .fetch_optional(&w.fx.db.pool)
+            .await
+            .unwrap();
+            st.as_deref() == Some("running")
+        })
+        .await;
+        let (s, c) = api(
+            &w,
+            &w.admin,
+            "POST",
+            &format!("/runs/{run}/cancel"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{engine}: {c}");
+        assert_eq!(finished(&w, run).await, "cancelled", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("cancelled"));
+    }
+}
+
+/// M b: a wait step with `on_failure: continue` fails with an error (not a timeout); the run goes
+/// on. Also M d for waits: without `on_failure`, the same error stops the run.
+#[tokio::test]
+async fn a_continued_wait_failure_goes_on_to_the_next_step() {
+    let (w, _rec) = world().await;
+    let jobs = legacy_jobs_with_statement_timeout(&w).await;
+
+    let run = create_legacy_run(&w, "waitcontinue", WAITCONTINUE).await;
+    let lock = lock_asset_partitions(&w).await;
+    jobs.execute(run).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(status(&w, run).await, "success");
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("w".to_string(), "error".to_string()),
+            ("b".to_string(), "success".to_string()),
+        ]
+    );
+    assert_eq!(*w.exec.commands.lock().unwrap(), ["build"]);
+
+    let run = create_legacy_run(&w, "waitstop", WAITSTOP).await;
+    let lock = lock_asset_partitions(&w).await;
+    jobs.execute(run).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(status(&w, run).await, "error");
+    let statuses = step_statuses(&w, run).await;
+    assert_eq!(statuses.get("w").map(String::as_str), Some("error"));
+    assert_ne!(statuses.get("b").map(String::as_str), Some("success"));
+    assert_eq!(
+        *w.exec.commands.lock().unwrap(),
+        ["build"],
+        "the step after the failed wait never ran"
+    );
+}
+
+/// L-b: the chain is three deep and declared in reverse order, so one pass over the spec's file
+/// order misses the transitive dependents in both runtimes.
+#[tokio::test]
+async fn a_shuffled_three_deep_chain_is_skipped_transitively_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "shuffled", "w", 1).await;
+        let run = run_now(&w, w.staging, "shuffled", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        for id in ["w", "mid", "deep"] {
+            assert_eq!(
+                statuses.get(id).map(String::as_str),
+                Some("skipped"),
+                "{id}: {statuses:?} engine={engine}"
+            );
+        }
+        assert_eq!(statuses.get("indep").map(String::as_str), Some("success"));
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// L-a (O4): a cancel that arrives while an engine step's `exec.run` is completing ends the step
+/// `cancelled`, not `success`.
+struct CancelThenSuccess(egret_dbt::RunRepo);
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for CancelThenSuccess {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        egret_dbt_api::DbtStepKind::Wait
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == egret_dbt_api::DbtStepType::WaitObject
+    }
+    async fn run(&self, ctx: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        self.0.request_cancel(ctx.run).await.unwrap();
+        egret_dbt::step_exec::StepOutput::Success(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_racing_an_engine_step_success_ends_the_step_cancelled() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600}),
+    )
+    .await;
+    let jobs = kinds_jobs(
+        &w,
+        Arc::new(CancelThenSuccess(egret_dbt::RunRepo::new(w.fx.db.clone()))),
+    );
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "cancelled", "{got:?}");
+    let (st, _, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "cancelled");
+}
+
+/// L-a (O8): a cancel that races the end of an engine `wait_asset` step ends it `cancelled`, not
+/// `success`. The asset is published and the cancel flag set in one transaction while the wait
+/// polls, so the wait ends `Published` and only the guard after it can cancel the step.
+#[tokio::test]
+async fn a_cancel_racing_a_wait_asset_completion_ends_the_step_cancelled() {
+    let (w, _rec) = world().await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let (run, ex) = engine_run(&w, w.staging, "softbudget").await;
+    set_step(
+        &w,
+        run,
+        "w",
+        "wait_asset",
+        json!({"asset": "raw.orders", "partition": "2026-03-03", "timeout_s": 60}),
+    )
+    .await;
+    let jobs = w.fx.state.jobs.clone();
+    let req = StepRequest {
+        workspace: w.fx.ws.0,
+        environment: w.staging,
+        pipeline: "softbudget".into(),
+        run,
+        step: "w".into(),
+        execution: ex,
+        attempt: 1,
+        vars: Default::default(),
+    };
+    let task = tokio::spawn(async move { jobs.engine_step(&req).await.unwrap() });
+    wait_until("the wait_asset step to be running", || async {
+        let st: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'w'",
+        )
+        .bind(run)
+        .fetch_optional(&w.fx.db.pool)
+        .await
+        .unwrap();
+        st.as_deref() == Some("running")
+    })
+    .await;
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE dbt.job_runs SET cancel_requested = true WHERE id = $1")
+        .bind(run)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.asset_partitions \
+           (environment_id, project_id, asset, partition_key, run_id) \
+         VALUES ($1, $2, 'raw.orders', '2026-03-03', $3)",
+    )
+    .bind(w.staging)
+    .bind(w.project)
+    .bind(raw)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the wait completes")
+        .unwrap();
+    assert_eq!(got.status, "cancelled", "{got:?}");
+    let (st, _, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "cancelled");
 }
