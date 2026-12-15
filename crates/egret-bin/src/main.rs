@@ -4355,6 +4355,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 ),
             ),
             slack: std::sync::Arc::new(egret_bin::dbt_notify::RealSlack),
+            transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
         })),
         // P3 BE#3: the hidden workflow flow of a scheduled job.
         changes: egret_dbt::ChangeRepo::new(db.clone()),

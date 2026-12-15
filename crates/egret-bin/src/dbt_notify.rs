@@ -1,10 +1,10 @@
 //! Delivery of a dbt job's notifications: email through the workspace's SMTP settings (the
 //! ones alerts use), a webhook through the egress guard (https only, vetted and pinned).
 
-use egret_automation::deliver::email::{self, EmailMessage};
+use egret_automation::deliver::email::{self, EmailError, EmailMessage};
 use egret_automation::deliver::slack::{self, SlackError};
 use egret_automation::deliver::slack_config::SlackConfigRepo;
-use egret_automation::deliver::smtp_config::SmtpConfigRepo;
+use egret_automation::deliver::smtp_config::{SmtpConfig, SmtpConfigRepo};
 use egret_automation::deliver::webhook::{self, WebhookError};
 use egret_dbt::pipeline_notify::{notify_code, StepDestination};
 use egret_dbt::{RunNotice, RunNotifier};
@@ -25,6 +25,52 @@ pub struct DbtNotifier {
     pub resolver: Arc<dyn Resolver>,
     pub slack_tokens: Arc<dyn SlackTokens>,
     pub slack: Arc<dyn SlackSender>,
+    pub transport: Arc<dyn StepTransport>,
+}
+
+#[async_trait::async_trait]
+pub trait StepTransport: Send + Sync {
+    async fn deliver_webhook(
+        &self,
+        url: &str,
+        signing_key: Option<&str>,
+        body: Vec<u8>,
+        policy: &SsrfPolicy,
+        resolver: Arc<dyn Resolver>,
+    ) -> Result<(), WebhookError>;
+
+    async fn send_email(
+        &self,
+        config: &SmtpConfig,
+        password: Option<String>,
+        msg: &EmailMessage<'_>,
+    ) -> Result<(), EmailError>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealTransport;
+
+#[async_trait::async_trait]
+impl StepTransport for RealTransport {
+    async fn deliver_webhook(
+        &self,
+        url: &str,
+        signing_key: Option<&str>,
+        body: Vec<u8>,
+        policy: &SsrfPolicy,
+        resolver: Arc<dyn Resolver>,
+    ) -> Result<(), WebhookError> {
+        webhook::deliver_body(url, signing_key, body, policy, resolver.as_ref()).await
+    }
+
+    async fn send_email(
+        &self,
+        config: &SmtpConfig,
+        password: Option<String>,
+        msg: &EmailMessage<'_>,
+    ) -> Result<(), EmailError> {
+        email::send(config, password, msg).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -88,7 +134,6 @@ pub struct EmailStepMessage {
 pub struct WebhookStepRequest {
     pub url: String,
     pub signing_key: Option<String>,
-    pub headers: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
 }
 
@@ -122,14 +167,9 @@ pub fn prepare_webhook_step(
     signing_key: Option<&str>,
     body: Vec<u8>,
 ) -> WebhookStepRequest {
-    let mut headers = vec![("Content-Type", "application/json".to_string())];
-    if let Some(key) = signing_key {
-        headers.push((webhook::SIGNATURE_HEADER, webhook::sign(key, &body)));
-    }
     WebhookStepRequest {
         url: url.to_string(),
         signing_key: signing_key.map(str::to_string),
-        headers,
         body,
     }
 }
@@ -163,13 +203,23 @@ impl DbtNotifier {
             .resolve_password(&config)
             .await
             .map_err(unavailable)?;
-        email::send(
-            &config,
-            password,
-            &email_message(&msg.to, &msg.subject, msg.body.clone()),
-        )
-        .await
-        .map_err(|_| notify_code::SEND_FAILED.to_string())
+        self.deliver_email_message(&config, password, msg).await
+    }
+
+    async fn deliver_email_message(
+        &self,
+        config: &SmtpConfig,
+        password: Option<String>,
+        msg: &EmailStepMessage,
+    ) -> Result<(), String> {
+        self.transport
+            .send_email(
+                config,
+                password,
+                &email_message(&msg.to, &msg.subject, msg.body.clone()),
+            )
+            .await
+            .map_err(|_| notify_code::SEND_FAILED.to_string())
     }
 
     async fn send_email(
@@ -203,15 +253,16 @@ impl DbtNotifier {
         if !req.url.starts_with("https://") {
             return Err(HOST_NOT_ALLOWED);
         }
-        webhook::deliver_body(
-            &req.url,
-            req.signing_key.as_deref(),
-            req.body.clone(),
-            &self.policy,
-            self.resolver.as_ref(),
-        )
-        .await
-        .map_err(webhook_error_code)
+        self.transport
+            .deliver_webhook(
+                &req.url,
+                req.signing_key.as_deref(),
+                req.body.clone(),
+                &self.policy,
+                self.resolver.clone(),
+            )
+            .await
+            .map_err(webhook_error_code)
     }
 }
 
@@ -319,6 +370,71 @@ mod tests {
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedWebhook {
+        url: String,
+        signing_key: Option<String>,
+        body: Vec<u8>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedEmail {
+        to: Vec<String>,
+        subject: String,
+        body: String,
+        html_is_none: bool,
+        attachments: usize,
+    }
+
+    #[derive(Default)]
+    struct FakeTransport {
+        webhooks: Mutex<Vec<RecordedWebhook>>,
+        emails: Mutex<Vec<RecordedEmail>>,
+        webhook_result: Mutex<Option<Result<(), WebhookError>>>,
+        email_result: Mutex<Option<Result<(), EmailError>>>,
+    }
+
+    impl FakeTransport {
+        fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl StepTransport for FakeTransport {
+        async fn deliver_webhook(
+            &self,
+            url: &str,
+            signing_key: Option<&str>,
+            body: Vec<u8>,
+            _policy: &SsrfPolicy,
+            _resolver: Arc<dyn Resolver>,
+        ) -> Result<(), WebhookError> {
+            self.webhooks.lock().unwrap().push(RecordedWebhook {
+                url: url.to_string(),
+                signing_key: signing_key.map(str::to_string),
+                body,
+            });
+            self.webhook_result.lock().unwrap().take().unwrap_or(Ok(()))
+        }
+
+        async fn send_email(
+            &self,
+            _config: &SmtpConfig,
+            _password: Option<String>,
+            msg: &EmailMessage<'_>,
+        ) -> Result<(), EmailError> {
+            self.emails.lock().unwrap().push(RecordedEmail {
+                to: msg.to.to_vec(),
+                subject: msg.subject.to_string(),
+                body: msg.body.clone(),
+                html_is_none: msg.html.is_none(),
+                attachments: msg.attachments.len(),
+            });
+            self.email_result.lock().unwrap().take().unwrap_or(Ok(()))
+        }
+    }
 
     struct FakeTokens(Option<String>);
 
@@ -476,6 +592,22 @@ mod tests {
         resolver: Arc<dyn Resolver>,
         allow_hosts: Vec<String>,
     ) -> (DbtNotifier, SlackCalls) {
+        notifier_with_transport(
+            token,
+            slack_result,
+            resolver,
+            allow_hosts,
+            Arc::new(RealTransport),
+        )
+    }
+
+    fn notifier_with_transport(
+        token: Option<&str>,
+        slack_result: Option<Result<(), SlackError>>,
+        resolver: Arc<dyn Resolver>,
+        allow_hosts: Vec<String>,
+        transport: Arc<dyn StepTransport>,
+    ) -> (DbtNotifier, SlackCalls) {
         let db =
             egret_metastore::Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret").unwrap();
         let secrets = egret_secrets::SecretStore::new(db.clone(), None);
@@ -491,6 +623,7 @@ mod tests {
                 resolver,
                 slack_tokens: Arc::new(FakeTokens(token.map(str::to_string))),
                 slack: Arc::new(slack),
+                transport,
             },
             calls,
         )
@@ -851,15 +984,9 @@ mod tests {
         assert_eq!(err, "smtp_unavailable");
     }
 
-    fn prepared_header<'a>(req: &'a WebhookStepRequest, name: &str) -> Option<&'a str> {
-        req.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    }
-
     #[test]
-    fn prepare_step_webhook_signs_the_seven_field_body_and_hides_the_url_and_secret() {
+    fn prepare_step_webhook_carries_the_signing_key_and_seven_field_body_and_hides_the_url_and_secret(
+    ) {
         let url = "https://hooks.example.test/T0K3N";
         let key = "s3cr3t-value";
         let res = prepare_step(
@@ -874,14 +1001,6 @@ mod tests {
         };
         assert_eq!(req.url, url);
         assert_eq!(req.signing_key.as_deref(), Some(key));
-        assert_eq!(
-            prepared_header(&req, webhook::SIGNATURE_HEADER),
-            Some(webhook::sign(key, &req.body).as_str())
-        );
-        assert_eq!(
-            prepared_header(&req, "Content-Type"),
-            Some("application/json")
-        );
         let parsed: Value = serde_json::from_slice(&req.body).unwrap();
         assert_eq!(
             parsed,
@@ -901,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_step_webhook_without_a_secret_has_no_signature_header() {
+    fn prepare_step_webhook_without_a_secret_has_no_signing_key() {
         let res = prepare_step(
             &StepDestination::Webhook {
                 url: "https://hooks.example.test/x".into(),
@@ -913,7 +1032,6 @@ mod tests {
             panic!("expected webhook");
         };
         assert_eq!(req.signing_key, None);
-        assert_eq!(prepared_header(&req, webhook::SIGNATURE_HEADER), None);
         let v: Value = serde_json::from_slice(&req.body).unwrap();
         assert_eq!(
             v.as_object().map(|o| o.len()),
@@ -938,10 +1056,6 @@ mod tests {
             };
             let v: Value = serde_json::from_slice(&req.body).unwrap();
             assert_eq!(v["message"], message);
-            assert_eq!(
-                prepared_header(&req, webhook::SIGNATURE_HEADER),
-                Some(webhook::sign("key", &req.body).as_str())
-            );
         }
     }
 
@@ -994,5 +1108,150 @@ mod tests {
         assert_eq!(msg.body, "body");
         assert!(msg.html.is_none());
         assert!(msg.attachments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_step_webhook_gives_the_transport_the_key_and_exact_body() {
+        let transport = Arc::new(FakeTransport::new());
+        let (n, _) = notifier_with_transport(
+            None,
+            None,
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+            transport.clone(),
+        );
+        let key = "s3cr3t";
+        let url = "https://hooks.example.test/T0K3N";
+        n.send_step(
+            Uuid::new_v4(),
+            &StepDestination::Webhook {
+                url: url.into(),
+                signing_key: Some(key.into()),
+            },
+            &notice(),
+        )
+        .await
+        .unwrap();
+        let hooks = transport.webhooks.lock().unwrap();
+        assert_eq!(hooks.len(), 1);
+        let got = &hooks[0];
+        assert_eq!(got.url, url);
+        assert_eq!(got.signing_key.as_deref(), Some(key));
+        assert_eq!(got.body, pipeline_webhook_body(&notice()));
+        let parsed: Value = serde_json::from_slice(&got.body).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "event": "dbt.pipeline.finished",
+                "pipeline": "daily_sales",
+                "step": "tell_pager",
+                "run_id": "6f3c0000-0000-4000-8000-000000000001",
+                "status": "success",
+                "message": "daily_sales for 2026-12-15",
+                "error": null
+            })
+        );
+        assert_eq!(
+            sign(got.signing_key.as_deref().unwrap(), &got.body),
+            sign(key, &pipeline_webhook_body(&notice())),
+            "the signature header deliver_body emits covers the exact bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_step_webhook_without_a_key_gives_the_transport_no_key() {
+        let transport = Arc::new(FakeTransport::new());
+        let (n, _) = notifier_with_transport(
+            None,
+            None,
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+            transport.clone(),
+        );
+        n.send_step(
+            Uuid::new_v4(),
+            &StepDestination::Webhook {
+                url: "https://hooks.example.test/x".into(),
+                signing_key: None,
+            },
+            &notice(),
+        )
+        .await
+        .unwrap();
+        let hooks = transport.webhooks.lock().unwrap();
+        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks[0].signing_key, None);
+        assert_eq!(hooks[0].body, pipeline_webhook_body(&notice()));
+    }
+
+    #[tokio::test]
+    async fn send_step_webhook_maps_the_transport_error() {
+        let transport = Arc::new(FakeTransport::new());
+        let (n, _) = notifier_with_transport(
+            None,
+            None,
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+            transport.clone(),
+        );
+        let dest = StepDestination::Webhook {
+            url: "https://hooks.example.test/x".into(),
+            signing_key: None,
+        };
+        *transport.webhook_result.lock().unwrap() = Some(Err(WebhookError::Status(500)));
+        let err = n
+            .send_step(Uuid::new_v4(), &dest, &notice())
+            .await
+            .unwrap_err();
+        assert_eq!(err, "webhook_status");
+
+        *transport.webhook_result.lock().unwrap() =
+            Some(Err(WebhookError::Transport("connection reset".into())));
+        let err = n
+            .send_step(Uuid::new_v4(), &dest, &notice())
+            .await
+            .unwrap_err();
+        assert_eq!(err, "send_failed");
+        assert!(!err.contains("connection reset"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn deliver_email_message_sends_the_prepared_recipient_subject_and_body() {
+        let transport = Arc::new(FakeTransport::new());
+        let (n, _) = notifier_with_transport(
+            None,
+            None,
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+            transport.clone(),
+        );
+        let config = SmtpConfig {
+            workspace_id: Uuid::new_v4(),
+            host: "smtp.example.test".into(),
+            port: 587,
+            username: None,
+            from_address: "alerts@example.test".into(),
+            from_name: None,
+            tls_mode: "starttls".into(),
+            password_secret_id: None,
+            updated_at: chrono::Utc::now(),
+        };
+        let msg = prepare_email_step("ops@example.test", &notice());
+        n.deliver_email_message(&config, Some("pw".into()), &msg)
+            .await
+            .unwrap();
+        let emails = transport.emails.lock().unwrap();
+        assert_eq!(emails.len(), 1);
+        assert_eq!(emails[0].to, vec!["ops@example.test".to_string()]);
+        assert_eq!(emails[0].subject, "dbt pipeline daily_sales succeeded");
+        assert_eq!(
+            emails[0].body,
+            "dbt pipeline: daily_sales\nstatus: success\nrun: 6f3c0000-0000-4000-8000-000000000001\ndaily_sales for 2026-12-15\n"
+        );
+        assert_ne!(emails[0].subject, emails[0].body);
+        assert!(
+            emails[0].html_is_none && emails[0].attachments == 0,
+            "email_message is plain text with no attachments"
+        );
     }
 }
