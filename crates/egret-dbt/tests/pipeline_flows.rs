@@ -142,6 +142,8 @@ const WAITSTOP: &str = "name: waitstop\nsteps:\n  - id: w\n    type: wait_asset\
 const CONTINUESOFT: &str = "name: continuesoft\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n";
 /// G3 Task 3 rework: a continued failure, then a step slow enough to cancel while running.
 const CONTINUESLOW: &str = "name: continueslow\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: slow\n";
+/// G3 Task 3 rework: a continued dbt failure, then a wait that times out without `soft_fail`.
+const CONTINUE_TIME: &str = "name: continuetime\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: w\n    type: wait_asset\n    after: [a]\n    params:\n      asset: raw.orders\n      timeout_s: 60\n";
 /// G3 Task 3 rework: a three-deep chain declared in reverse dependency order.
 const SHUFFLED: &str = "name: shuffled\nsteps:\n  - id: deep\n    type: dbt.build\n    after: [mid]\n  - id: mid\n    type: dbt.build\n    after: [w]\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: indep\n    type: dbt.build\n";
 
@@ -423,6 +425,7 @@ async fn world() -> (W, Arc<Rec>) {
             ("waitstop.yml", WAITSTOP),
             ("continuesoft.yml", CONTINUESOFT),
             ("continueslow.yml", CONTINUESLOW),
+            ("continuetime.yml", CONTINUE_TIME),
             ("shuffled.yml", SHUFFLED),
         ],
     );
@@ -6890,6 +6893,14 @@ async fn legacy_jobs_with_statement_timeout(w: &W) -> egret_dbt::JobRunner {
     .for_workspace(w.fx.ws.0)
 }
 
+async fn run_outcome(w: &W, run: Uuid) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, error FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
 async fn step_statuses(w: &W, run: Uuid) -> std::collections::HashMap<String, String> {
     sqlx::query_as::<_, (String, String)>(
         "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1",
@@ -7026,6 +7037,110 @@ async fn a_continued_failure_then_a_soft_fail_timeout_is_success() {
             ["build --select boom"],
             "engine={engine}"
         );
+    }
+}
+
+/// Edge: a continued failure, then a real failure: the run is `error` with the real failure's
+/// message in both runtimes, and `first_failed_step` skips the continued step.
+#[tokio::test]
+async fn a_continued_failure_then_a_real_failure_reports_the_real_one_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "tolerant", "").await;
+        assert_eq!(finished(&w, run).await, "error", "engine={engine}");
+        let (st, why) = run_outcome(&w, run).await;
+        assert_eq!(
+            (st.as_str(), why.as_deref()),
+            ("error", Some("model customers failed")),
+            "engine={engine}"
+        );
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("error"));
+        let first = egret_dbt::RunRepo::new(w.fx.db.clone())
+            .first_failed_step(run)
+            .await
+            .unwrap();
+        let (step_status, step_error) = first.expect("a failed step is reported");
+        assert_eq!(step_status, "error", "engine={engine}");
+        if engine {
+            assert_eq!(step_error.as_deref(), Some("model customers failed"));
+        }
+    }
+}
+
+/// Edge: only a continued step fails: the run is `success` and has no first failed step.
+#[tokio::test]
+async fn a_continued_failure_only_reports_no_first_failed_step_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continueok", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let (st, why) = run_outcome(&w, run).await;
+        assert_eq!(
+            (st.as_str(), why.as_deref()),
+            ("success", None),
+            "engine={engine}"
+        );
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("success"));
+        assert_eq!(
+            egret_dbt::RunRepo::new(w.fx.db.clone())
+                .first_failed_step(run)
+                .await
+                .unwrap(),
+            None,
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: a continued failure, then a timeout: the run reports the timed-out step.
+#[tokio::test]
+async fn a_continued_failure_then_a_timeout_reports_the_timed_out_step_in_both_runtimes() {
+    const WHY: &str = "asset raw.orders was not published in time";
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "continuetime", "w", 1).await;
+        let run = run_now(&w, w.staging, "continuetime", "").await;
+        assert_eq!(finished(&w, run).await, "timed_out", "engine={engine}");
+        let (st, why) = run_outcome(&w, run).await;
+        assert_eq!(
+            (st.as_str(), why.as_deref()),
+            ("timed_out", Some(WHY)),
+            "engine={engine}"
+        );
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("w").map(String::as_str), Some("timed_out"));
+        let first = egret_dbt::RunRepo::new(w.fx.db.clone())
+            .first_failed_step(run)
+            .await
+            .unwrap();
+        let (step_status, step_error) = first.expect("the timed out step is reported");
+        assert_eq!(step_status, "timed_out", "engine={engine}");
+        if engine {
+            assert_eq!(step_error.as_deref(), Some(WHY));
+        }
     }
 }
 
