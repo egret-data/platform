@@ -6,6 +6,8 @@
 //! 3. the handler's permission: `dbt:read` (see projects), `dbt:develop` (own session, edit,
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
+#[allow(dead_code)] // Task 3 of the deadline-alert plan uses this.
+mod alert_deadline;
 pub mod alert_port;
 mod argv;
 pub mod backfill;
