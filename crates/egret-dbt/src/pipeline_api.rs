@@ -181,6 +181,9 @@ async fn validate_pipeline(
     if let Some(spec) = spec {
         out.warnings
             .extend(crate::step_issues::runtime_issues(&st, id, &spec).await);
+        let db = st.jobs.repo.db();
+        out.warnings
+            .extend(crate::pipeline_notify::slack_warnings(&db, ctx.workspace_id.0, &spec).await);
         let mut more =
             crate::pipeline_notify::member_issues(&st.jobs.repo, ctx.workspace_id.0, &spec).await;
         more.extend(crate::step_issues::kind_issues(&st, &ctx, &spec).await);

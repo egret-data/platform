@@ -167,6 +167,52 @@ pub async fn member_issues(
     out
 }
 
+/// One warning per slack notify step when the workspace has no Slack app configured. A query
+/// error says nothing (the author cannot fix it here) rather than an error.
+pub async fn slack_warnings(
+    db: &egret_metastore::Db,
+    workspace: Uuid,
+    spec: &DbtPipelineSpec,
+) -> Vec<DbtPipelineIssue> {
+    let slack_steps: Vec<_> = spec
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.step_type == DbtStepType::Notify
+                && s.params.get("channel").and_then(|v| v.as_str()) == Some("slack")
+        })
+        .collect();
+    if slack_steps.is_empty() {
+        return Vec::new();
+    }
+    let exists: Result<bool, sqlx::Error> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM automation.slack_config WHERE workspace_id = $1)",
+    )
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await;
+    match exists {
+        Ok(true) => Vec::new(),
+        Ok(false) => slack_steps
+            .into_iter()
+            .map(|(i, s)| {
+                crate::pipeline_spec::step_issue(
+                    i,
+                    s,
+                    "params.to",
+                    issue_codes::SLACK_NOT_CONFIGURED,
+                    "this workspace has no Slack app yet; the step will fail until an administrator sets one up".into(),
+                )
+            })
+            .collect(),
+        Err(e) => {
+            tracing::debug!(error = %e, "slack config lookup failed");
+            Vec::new()
+        }
+    }
+}
+
 /// Whether a step with this `when` sends for a run that ended like this.
 pub fn should_send(when: &str, status: DbtRunStatus) -> bool {
     match status {

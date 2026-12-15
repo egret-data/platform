@@ -173,7 +173,7 @@ fn type_name(t: DbtStepType) -> String {
 /// Refusals, in this order: the partition (`partition_required`, `partition_not_supported`,
 /// `partition_invalid`), a full refresh on production without `confirm` equal to the name
 /// (`confirmation_required`), `vars` (`invalid_vars`), then the file's steps. A step type the
-/// runner does not run yet (a `notify` step on a channel other than `email`) is `kind_not_supported`.
+/// runner does not run yet, or a `notify` step on an unknown channel, is `kind_not_supported`.
 pub fn plan(
     spec: &DbtPipelineSpec,
     req: &DbtRunPipelineRequest,
@@ -311,33 +311,100 @@ pub fn plan_with(
             continue;
         }
         if step.step_type == DbtStepType::Notify {
-            // Only email is delivered; a webhook or a chat channel is a later change.
-            if sp.get("channel").and_then(Value::as_str) != Some("email") {
-                return refuse(DbtHttpError::KindNotSupported);
-            }
-            let Some(to) = sp
-                .get("to")
-                .and_then(Value::as_str)
-                .filter(|t| crate::pipeline_notify::valid_recipient(t))
-            else {
-                return refuse(DbtHttpError::PipelineInvalid);
+            // Places and secrets are written as they are: read them from the raw params, not the
+            // rendered copy (`{{` there is refused, even when rendering would have succeeded).
+            let raw = &step.params;
+            let channel = match raw.get("channel").and_then(Value::as_str) {
+                Some(c @ ("email" | "slack" | "webhook")) => c,
+                _ => return refuse(DbtHttpError::KindNotSupported),
             };
-            let when = match sp.get("when").and_then(Value::as_str) {
+            for key in ["to", "url", "secret"] {
+                if raw
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.contains("{{"))
+                {
+                    return refuse(DbtHttpError::PipelineInvalid);
+                }
+            }
+            let when = match raw.get("when").and_then(Value::as_str) {
                 None | Some("failure") => "failure",
+                Some("success") => "success",
                 Some("always") => "always",
                 Some(_) => return refuse(DbtHttpError::PipelineInvalid),
             };
-            steps.push(PlannedStep {
-                step_id: step.id.clone(),
-                step_type: type_name(step.step_type),
-                label: step.label.clone(),
-                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
-                command: "notify email".into(),
-                params: Some(serde_json::json!({
-                    "channel": "email", "to": to, "when": when,
-                    "message": sp.get("message").and_then(Value::as_str)
-                })),
-            });
+            let message = sp.get("message").and_then(Value::as_str);
+            match channel {
+                "email" => {
+                    let Some(to) = raw
+                        .get("to")
+                        .and_then(Value::as_str)
+                        .filter(|t| crate::pipeline_notify::valid_recipient(t))
+                    else {
+                        return refuse(DbtHttpError::PipelineInvalid);
+                    };
+                    steps.push(PlannedStep {
+                        step_id: step.id.clone(),
+                        step_type: type_name(step.step_type),
+                        label: step.label.clone(),
+                        continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                        command: "notify email".into(),
+                        params: Some(serde_json::json!({
+                            "channel": "email", "to": to, "when": when,
+                            "message": message
+                        })),
+                    });
+                }
+                "slack" => {
+                    let Some(to) = raw
+                        .get("to")
+                        .and_then(Value::as_str)
+                        .filter(|t| crate::pipeline_notify::slack_channel_ok(t))
+                    else {
+                        return refuse(DbtHttpError::PipelineInvalid);
+                    };
+                    steps.push(PlannedStep {
+                        step_id: step.id.clone(),
+                        step_type: type_name(step.step_type),
+                        label: step.label.clone(),
+                        continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                        command: "notify slack".into(),
+                        params: Some(serde_json::json!({
+                            "channel": "slack", "to": to, "when": when,
+                            "message": message
+                        })),
+                    });
+                }
+                "webhook" => {
+                    let Some(url) = raw
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|u| crate::pipeline_notify::webhook_url_problem(u).is_none())
+                    else {
+                        return refuse(DbtHttpError::PipelineInvalid);
+                    };
+                    let secret = match raw.get("secret") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) if crate::pipeline_notify::secret_name_ok(s) => {
+                            Some(s.as_str())
+                        }
+                        Some(_) => return refuse(DbtHttpError::PipelineInvalid),
+                    };
+                    steps.push(PlannedStep {
+                        step_id: step.id.clone(),
+                        step_type: type_name(step.step_type),
+                        label: step.label.clone(),
+                        continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                        command: "notify webhook".into(),
+                        params: Some(serde_json::json!({
+                            "channel": "webhook", "url": url,
+                            "secret": secret, "when": when,
+                            "message": message
+                        })),
+                    });
+                }
+                _ => unreachable!("channel was checked above"),
+            }
             continue;
         }
         if step.step_type == DbtStepType::SqlQuery {
@@ -1427,6 +1494,82 @@ mod tests {
         );
         assert_eq!(
             code(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
+    }
+
+    #[test]
+    fn a_slack_notify_step_plans_its_channel_recipient_and_rendered_message() {
+        let s = spec("name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: \"#data-alerts\"\n      message: \"daily for {{ ds }}\"\n");
+        let r = req(|r| r.partition = Some("2026-03-01".into()));
+        let p = plan(&s, &r, DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[1].command, "notify slack");
+        assert_eq!(
+            p.steps[1].params,
+            Some(serde_json::json!({"channel": "slack", "to": "#data-alerts",
+                "when": "failure", "message": "daily for 2026-03-01"}))
+        );
+    }
+
+    #[test]
+    fn a_webhook_notify_step_plans_the_secret_name_not_its_value() {
+        let s = spec("name: n\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://hooks.example.test/egret/daily\n      secret: PAGER_SIGNING_KEY\n      message: hi\n");
+        let p = plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[1].command, "notify webhook");
+        assert_eq!(
+            p.steps[1].params,
+            Some(serde_json::json!({"channel": "webhook",
+                "url": "https://hooks.example.test/egret/daily",
+                "secret": "PAGER_SIGNING_KEY", "when": "failure", "message": "hi"}))
+        );
+    }
+
+    #[test]
+    fn notify_plan_refuses_bad_channel_url_template_secret_and_when() {
+        let teams = spec(
+            "name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: teams\n",
+        );
+        assert_eq!(
+            code(plan(
+                &teams,
+                &req(|_| {}),
+                DbtDeploymentType::Staging,
+                now()
+            )),
+            "KindNotSupported"
+        );
+        let http = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: http://hooks.example.test/x\n");
+        assert_eq!(
+            code(plan(&http, &req(|_| {}), DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
+        let templ = spec("name: n\ninputs:\n  - name: c\n    type: string\n    default: \"#ops\"\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: slack\n      to: \"{{ params.c }}\"\n");
+        let r = req(|r| r.vars = Some(serde_json::json!({"c": "#ops"})));
+        assert_eq!(
+            code(plan(&templ, &r, DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
+        let bad_secret = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://hooks.example.test/x\n      secret: \"bad name\"\n");
+        assert_eq!(
+            code(plan(
+                &bad_secret,
+                &req(|_| {}),
+                DbtDeploymentType::Staging,
+                now()
+            )),
+            "PipelineInvalid"
+        );
+        let success = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: email\n      to: ops@example.test\n      when: success\n");
+        let p = plan(&success, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[0].params.as_ref().unwrap()["when"], "success");
+        let sometimes = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: email\n      to: ops@example.test\n      when: sometimes\n");
+        assert_eq!(
+            code(plan(
+                &sometimes,
+                &req(|_| {}),
+                DbtDeploymentType::Staging,
+                now()
+            )),
             "PipelineInvalid"
         );
     }

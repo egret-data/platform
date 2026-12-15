@@ -66,6 +66,7 @@ const WITH_VARS: &str = "name: withvars\ninputs:\n  - name: region\n    type: st
 const FLAKY: &str = "name: flaky\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:ok\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:boom\n  - id: c\n    type: dbt.test\n    after: [b]\n";
 const RUNOP: &str = "name: runop\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n        table: \"{{ params.t }}\"\n";
 const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
+const PING_SLACK: &str = "name: pingslack\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: \"#ops\"\n";
 
 struct W {
     fx: Fixture,
@@ -115,6 +116,7 @@ async fn world_on(fx: Fixture, exec: Arc<Exec>) -> W {
             ("slowq.yml", SLOW_QUEUE),
             ("part.yml", PART),
             ("ping.yml", NOTIFY),
+            ("pingslack.yml", PING_SLACK),
             ("flaky.yml", FLAKY),
             ("withvars.yml", WITH_VARS),
             ("runop.yml", RUNOP),
@@ -194,6 +196,19 @@ impl W {
             .await
             .unwrap()
     }
+}
+
+/// A release stamped before the channel validation: its stored errors are empty, while the
+/// pipeline still names an unknown notify channel. The plan must refuse it as kind_not_supported.
+async fn clear_release_errors(w: &W, name: &str) {
+    sqlx::query(
+        "UPDATE dbt.release_pipelines SET errors = '[]'::jsonb WHERE release_id = $1 AND name = $2",
+    )
+    .bind(w.release)
+    .bind(name)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
 }
 
 async fn until(w: &W, run: &str, want: &str) {
@@ -292,6 +307,9 @@ async fn run_now_says_why_it_will_not_run() {
         (StatusCode::UNPROCESSABLE_ENTITY, "confirmation_required"),
         "{b}"
     );
+    // `ping` names an unknown channel: validation refuses it today, so a fresh release marks
+    // it invalid. Model a release stamped before that validation: the plan still refuses it.
+    clear_release_errors(&w, "ping").await;
     let (s, b) = w.run(&w.admin, w.staging, "ping", json!({})).await;
     assert_eq!(
         (s, code(&b).as_str()),
@@ -304,6 +322,15 @@ async fn run_now_says_why_it_will_not_run() {
         .await
         .unwrap();
     assert_eq!(n, 0, "a refused request leaves no run behind");
+}
+
+#[tokio::test]
+async fn a_slack_notify_step_is_accepted_when_a_run_starts() {
+    let w = world().await;
+    let (s, b) = w.run(&w.admin, w.staging, "pingslack", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["pipeline"], "pingslack");
+    until(&w, b["id"].as_str().unwrap(), "success").await;
 }
 
 #[tokio::test]
@@ -1072,6 +1099,7 @@ async fn a_rerun_of_a_pipeline_with_a_step_the_runner_cannot_run_is_400_and_decl
         .execute(&w.fx.db.pool)
         .await
         .unwrap();
+    clear_release_errors(&w, "ping").await;
     let (s, b) = w.rerun(&w.admin, &old, json!({"from": "start"})).await;
     assert_eq!(
         (s, b["code"].as_str().unwrap_or_default()),

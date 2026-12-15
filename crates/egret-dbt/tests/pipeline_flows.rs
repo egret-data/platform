@@ -4583,6 +4583,159 @@ async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
     r
 }
 
+async fn validate_notify(w: &W, who: &User, yaml: &str) -> Value {
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}
+
+/// Make a release that stamps exactly one pipeline file, and return its id.
+async fn release_yaml(w: &W, who: &User, name: &str, yaml: &str) -> Uuid {
+    let sha = format!("{}{}", Uuid::new_v4().simple(), "a".repeat(8));
+    let file = format!("{name}.yml");
+    set_pipelines(&sha, &[(&file, yaml)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/releases", w.project),
+            Some(who),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    r["id"].as_str().unwrap().parse().unwrap()
+}
+
+fn notify_errors(r: &Value) -> Vec<String> {
+    r["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A notify webhook host the guard refuses is an error at validate and in the release; a public
+/// host with no secret is clean.
+#[tokio::test]
+async fn a_notify_webhook_host_is_checked_at_validate_and_in_the_release() {
+    let (w, _rec) = world().await;
+    let bad = "name: hooked\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://127.0.0.1/x\n";
+    let r = validate_notify(&w, &w.admin, bad).await;
+    assert_eq!(r["valid"], false, "{r}");
+    assert_eq!(notify_errors(&r), ["host_not_allowed"], "{r}");
+    assert_eq!(r["errors"][0]["path"], "steps[0].params.url", "{r}");
+    assert!(r["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("the host is not allowed:"));
+    let good = "name: hookok\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://8.8.8.8/hook\n";
+    let r = validate_notify(&w, &w.admin, good).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+
+    let release = release_yaml(&w, &w.admin, "hooked", bad).await;
+    let errors: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'hooked'",
+    )
+    .bind(release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(errors[0]["code"], "host_not_allowed", "{errors}");
+    assert_eq!(errors[0]["path"], "steps[0].params.url", "{errors}");
+}
+
+/// A notify webhook naming a secret needs `workflow:use_secrets` at validate; the admin has it,
+/// an editor does not, and a public webhook without a secret is clean for the editor.
+#[tokio::test]
+async fn a_notify_webhook_secret_needs_use_secrets_at_validate() {
+    let (w, _rec) = world().await;
+    let with_secret = "name: hooksec\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://8.8.8.8/hook\n      secret: PAGER_SIGNING_KEY\n";
+    let r = validate_notify(&w, &w.admin, with_secret).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+    let editor = w.fx.member("ws_editor").await;
+    let r = validate_notify(&w, &editor, with_secret).await;
+    assert_eq!(r["valid"], false, "{r}");
+    assert_eq!(notify_errors(&r), ["secret_not_permitted"], "{r}");
+    assert_eq!(r["errors"][0]["path"], "steps[0].params.secret", "{r}");
+    assert_eq!(
+        r["errors"][0]["message"], "calling secret() needs workflow:use_secrets",
+        "{r}"
+    );
+    let no_secret = "name: hookplain\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://8.8.8.8/hook\n";
+    let r = validate_notify(&w, &editor, no_secret).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+}
+
+/// A slack notify step without a workspace Slack app is a warning at validate, never an error;
+/// once the workspace has a Slack app the warning is gone, and a release never gets it as an
+/// error.
+#[tokio::test]
+async fn a_slack_notify_step_warns_only_when_the_workspace_has_no_slack_app() {
+    let (w, _rec) = world().await;
+    let yaml = "name: slacked\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: slack\n      to: \"#data-alerts\"\n";
+    let r = validate_notify(&w, &w.admin, yaml).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["warnings"][0]["code"], "slack_not_configured", "{r}");
+    assert_eq!(r["warnings"][0]["path"], "steps[0].params.to", "{r}");
+    assert_eq!(
+        r["warnings"][0]["message"],
+        "this workspace has no Slack app yet; the step will fail until an administrator sets one up",
+        "{r}"
+    );
+    let release = release_yaml(&w, &w.admin, "slacked", yaml).await;
+    let errors: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'slacked'",
+    )
+    .bind(release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(errors, json!([]), "a slack warning is not a release error");
+
+    let secret =
+        w.fx.secrets
+            .create(
+                Some(w.fx.ws.0),
+                &format!("slack-token-{}", Uuid::new_v4().simple()),
+                None,
+                "xoxb-test",
+            )
+            .await
+            .unwrap();
+    let secret_ref: Uuid =
+        sqlx::query_scalar("SELECT secret_ref FROM workspace_secrets WHERE id = $1")
+            .bind(secret)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO automation.slack_config (workspace_id, token_secret_id) VALUES ($1, $2)",
+    )
+    .bind(w.fx.ws.0)
+    .bind(secret_ref)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let r = validate_notify(&w, &w.admin, yaml).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
+}
+
 /// A step that calls `secret()` and the server it would reach.
 async fn secret_step(w: &W, env: Uuid) -> (Uuid, Uuid, String, Arc<Mutex<Vec<String>>>) {
     let (url, seen) = http_server(200).await;
