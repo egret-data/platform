@@ -1640,7 +1640,10 @@ steps:
                 .extend(extra.as_object().unwrap().clone());
             s.steps = vec![engine_step(DbtStepType::WaitHttp, p)];
             let c = check(&s, None);
-            c.errors.iter().map(|e| e.path.clone()).collect::<Vec<_>>()
+            // One path once: a template is also checked by the generic template walk.
+            let mut paths = c.errors.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+            paths.dedup();
+            paths
         };
         assert!(run(json!({})).is_empty());
         assert!(
@@ -1675,7 +1678,13 @@ steps:
                 DbtStepType::WaitSql,
                 json!({"connection": "wh", "catalog": "hive", "sql": sql, "interval_s": 60, "timeout_s": 3600}),
             )];
-            check(&s, None).errors.len()
+            let mut paths = check(&s, None)
+                .errors
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>();
+            paths.dedup();
+            paths.len()
         };
         assert_eq!(run("select count(*) > 0 from t"), 0);
         assert_eq!(run("select {{ x }}"), 1);
