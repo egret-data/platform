@@ -42,6 +42,7 @@ use egret_dbt::{
     JobExecutor, JobRunner, LogLine, ProcessJobExecutor, RunPlanRow, RunRepo, Started, StepEnd,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
@@ -62,7 +63,9 @@ struct FakeExec {
     live: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     tokens: Mutex<Vec<String>>,
-    cancel: Notify,
+    /// One cancel signal per pod, never shared between runs: a notification
+    /// sent to a pod that is not yet waiting stays queued for that pod only.
+    cancels: Mutex<HashMap<String, Arc<Notify>>>,
     /// `start` never returns (a clone of a huge repository, a stuck registry).
     hang_start: std::sync::atomic::AtomicBool,
     /// `start` creates its pod before it hangs or waits (as a real one does), and the pod's name is
@@ -125,13 +128,14 @@ impl JobExecutor for FakeExec {
     }
     async fn run_step(
         &self,
-        _pod: &str,
+        pod: &str,
         _i: usize,
         command: &str,
         engine: &Value,
         timeout: Duration,
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
+        let cancel = self.cancel_of(pod);
         self.commands.lock().unwrap().push(command.to_string());
         let token = engine["token"].as_str().unwrap_or("").to_string();
         self.tokens.lock().unwrap().push(token.clone());
@@ -162,7 +166,7 @@ impl JobExecutor for FakeExec {
         }
         if command.contains("slow") {
             tokio::select! {
-                _ = self.cancel.notified() => StepEnd::Cancelled,
+                _ = cancel.notified() => StepEnd::Cancelled,
                 _ = tokio::time::sleep(timeout) => StepEnd::TimedOut,
             }
         } else {
@@ -188,8 +192,8 @@ impl JobExecutor for FakeExec {
     async fn abandon(&self, run: &RunPlanRow) {
         self.abandoned.lock().unwrap().push(run.id);
     }
-    async fn cancel(&self, _pod: &str) {
-        self.cancel.notify_one();
+    async fn cancel(&self, pod: &str) {
+        self.cancel_of(pod).notify_one();
     }
     async fn stop(&self, pod: &str) {
         self.live.lock().unwrap().retain(|p| p != pod);
@@ -197,6 +201,17 @@ impl JobExecutor for FakeExec {
     }
     async fn pods(&self) -> Vec<String> {
         self.live.lock().unwrap().clone()
+    }
+}
+
+impl FakeExec {
+    fn cancel_of(&self, pod: &str) -> Arc<Notify> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .entry(pod.to_string())
+            .or_default()
+            .clone()
     }
 }
 

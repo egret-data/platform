@@ -412,7 +412,11 @@ async fn a_block_inside_a_wait_for_runs_its_docker_child_each_iteration(pool: Pg
             .await
             .unwrap_or_else(|e| panic!("start: {e}\n{source}"));
     let mut runs = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // A Docker container or snapshot copy can take longer than 120 s on a
+    // loaded runner, so the bound is on no progress, not on the whole test:
+    // any commit that touches the execution or a task run resets it.
+    let mut deadline = Instant::now() + Duration::from_secs(120);
+    let mut last_progress: Option<i64> = None;
     let end = loop {
         tick_with(&pool, 1, &reg, WorkerTiming::default())
             .await
@@ -424,9 +428,9 @@ async fn a_block_inside_a_wait_for_runs_its_docker_child_each_iteration(pool: Pg
         .fetch_optional(&pool)
         .await
         .expect("the child");
-        if let Some((id, state)) = row {
-            if state != "CREATED" && runs.last() != Some(&(id, state.clone())) {
-                runs.push((id, state));
+        if let Some((id, state)) = &row {
+            if state != "CREATED" && runs.last() != Some(&(*id, state.clone())) {
+                runs.push((*id, state.clone()));
             }
         }
         let state: String =
@@ -438,9 +442,23 @@ async fn a_block_inside_a_wait_for_runs_its_docker_child_each_iteration(pool: Pg
         if matches!(state.as_str(), "SUCCESS" | "FAILED" | "WARNING" | "KILLED") {
             break state;
         }
+        let progress: i64 = sqlx::query_scalar(
+            "SELECT COALESCE((EXTRACT(EPOCH FROM MAX(updated_at)) * 1000)::bigint, 0) \
+               FROM (SELECT updated_at FROM workflow.task_runs WHERE execution_id = $1 \
+                     UNION ALL \
+                     SELECT updated_at FROM workflow.executions WHERE id = $1) x",
+        )
+        .bind(ex)
+        .fetch_one(&pool)
+        .await
+        .expect("the progress stamp");
+        if last_progress != Some(progress) {
+            last_progress = Some(progress);
+            deadline = Instant::now() + Duration::from_secs(120);
+        }
         assert!(
             Instant::now() < deadline,
-            "not ended within 120 s: {runs:?}"
+            "no progress within 120 s: {runs:?} (execution {state}, child {row:?}, stamp {progress})"
         );
     };
     let done: Vec<_> = runs.iter().filter(|(_, s)| s == "SUCCESS").collect();
