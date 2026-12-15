@@ -60,6 +60,7 @@ pub mod run_operation;
 pub mod step_exec;
 pub mod step_http;
 pub mod step_issues;
+pub mod step_run_operation;
 pub mod step_script;
 pub mod step_wait;
 
@@ -203,3 +204,5 @@ pub const DBT_DESIGN_APPROVE: &str = "dbt:design:approve";
 pub const DBT_PIPELINE_MANAGE: &str = "pipeline:manage";
 pub const DBT_PIPELINE_BACKFILL: &str = "pipeline:backfill";
 pub const DBT_PIPELINE_SCRIPT: &str = "pipeline:script";
+/// Writes and releases pipelines with `dbt.run_operation` steps (`ws_admin` only).
+pub const DBT_PIPELINE_RUN_OPERATION: &str = "pipeline:run_operation";

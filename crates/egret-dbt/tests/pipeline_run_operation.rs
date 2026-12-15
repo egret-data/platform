@@ -187,3 +187,73 @@ async fn a_shape_error_is_reported_once_and_not_as_an_allowlist_miss() {
     let codes: Vec<String> = issues(&b).into_iter().map(|i| i.0).collect();
     assert_eq!(codes, ["param_invalid"], "{b}");
 }
+
+#[tokio::test]
+async fn validate_needs_pipeline_run_operation_to_author_the_step() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let editor = fx.member("ws_editor").await;
+    let pid = project(&fx, &admin, "shop").await;
+    allow(&fx, &admin, pid, &["iceberg_maintenance"], json!([])).await;
+    let one = yaml(&["iceberg_maintenance"]);
+
+    // `ws_admin` holds the permission: the file is valid.
+    let (_, b) = validate(&fx, pid, &admin, &one).await;
+    assert_eq!(b["valid"], true, "{b}");
+
+    // An editor does not (it is `ws_admin` only), even for a listed macro.
+    let (s, b) = validate(&fx, pid, &editor, &one).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["valid"], false, "{b}");
+    let i = issues(&b);
+    assert_eq!(i.len(), 1, "{b}");
+    assert_eq!(
+        (i[0].0.as_str(), i[0].1.as_str()),
+        ("permission_denied", "steps[0].type"),
+        "{b}"
+    );
+    assert!(i[0].2.contains("pipeline:run_operation"), "{b}");
+    assert!(!b.to_string().contains(SENTINEL), "{b}");
+
+    // A file without the step is not asked for the permission.
+    let (_, b) = validate(
+        &fx,
+        pid,
+        &editor,
+        "name: p\nsteps:\n  - id: a\n    type: dbt.build\n",
+    )
+    .await;
+    assert_eq!(b["valid"], true, "{b}");
+
+    // Both findings show when both are true (unlisted and not permitted), once each.
+    let (_, b) = validate(&fx, pid, &editor, &yaml(&["other_macro"])).await;
+    let mut codes: Vec<String> = issues(&b).into_iter().map(|i| i.0).collect();
+    codes.sort();
+    assert_eq!(codes, ["macro_not_allowed", "permission_denied"], "{b}");
+}
+
+#[tokio::test]
+async fn the_migration_grants_run_operation_to_ws_admin_only_like_script() {
+    let fx = Fixture::new().await;
+    let holders = |perm: &'static str| {
+        let pool = fx.db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT r.scope || ':' || r.name FROM role_permissions p JOIN roles r ON r.id = p.role_id \
+                 WHERE p.permission = $1 ORDER BY 1",
+            )
+            .bind(perm)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let run_operation = holders("pipeline:run_operation").await;
+    assert_eq!(run_operation, ["workspace:ws_admin"]);
+    assert_eq!(run_operation, holders("pipeline:script").await);
+    // The grant is declared in the catalog, so a custom role can be given it.
+    assert!(egret_core::rbac::PERMISSIONS
+        .iter()
+        .any(|p| p.key == "pipeline:run_operation"));
+}

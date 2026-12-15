@@ -54,6 +54,9 @@ pub mod issue_codes {
     pub const SCRIPT_DISABLED: &str = "script_disabled";
     /// R1.5: the image of a `script.container` step is not on the workspace's allowlist.
     pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
+    /// The author of the file lacks the permission the step needs (`pipeline:run_operation` for
+    /// `dbt.run_operation`). `path` is `steps[i].type`.
+    pub const PERMISSION_DENIED: &str = "permission_denied";
     /// A `dbt.run_operation` step names a macro the project's `egret.yml` does not list under
     /// `run_operations`. `path` is `params.macro`.
     pub const MACRO_NOT_ALLOWED: &str = "macro_not_allowed";

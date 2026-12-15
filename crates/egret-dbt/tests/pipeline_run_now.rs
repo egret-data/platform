@@ -452,6 +452,7 @@ async fn vars_and_the_partition_reach_dbt_as_one_json_argument() {
 async fn run_operation_args_reach_the_pod_as_one_json_argument_and_a_bad_value_leaves_no_run() {
     let w = world().await;
     allow(&w, w.project, &["iceberg_maintenance"], json!([])).await;
+    let _ = w.fx.drain_audit().await;
     let (s, b) = w
         .run(
             &w.admin,
@@ -462,6 +463,29 @@ async fn run_operation_args_reach_the_pod_as_one_json_argument_and_a_bad_value_l
         .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{b}");
     until(&w, b["id"].as_str().unwrap(), "success").await;
+    // The audit of the run names the macro and never an argument.
+    let run_audit: Vec<String> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|e| match e {
+                egret_audit::AuditEvent::Mutation { action, detail, .. }
+                    if action == "dbt.pipeline.run" =>
+                {
+                    Some(detail.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(run_audit.len(), 1, "{run_audit:?}");
+    assert!(
+        run_audit[0].contains("\"macros\":[\"iceberg_maintenance\"]"),
+        "{run_audit:?}"
+    );
+    assert!(
+        !run_audit[0].contains("orders") && !run_audit[0].contains("retention_days"),
+        "{run_audit:?}"
+    );
     let commands = w.exec.commands.lock().unwrap().clone();
     assert_eq!(
         commands,

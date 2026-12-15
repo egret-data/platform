@@ -46,7 +46,7 @@ pub fn requires(t: DbtStepType) -> Vec<String> {
         DbtStepType::ScriptContainer => {
             &["engine_runtime", "workflow_containers", "pipeline:script"]
         }
-        DbtStepType::DbtRunOperation => &["pipeline:run_operation"],
+        DbtStepType::DbtRunOperation => &[crate::DBT_PIPELINE_RUN_OPERATION],
         _ => &[],
     };
     r.iter().map(|s| s.to_string()).collect()

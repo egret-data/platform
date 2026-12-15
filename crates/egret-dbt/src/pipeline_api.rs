@@ -197,6 +197,7 @@ async fn validate_pipeline(
             .await,
         );
         more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
+        more.extend(crate::step_run_operation::permission_issues(&st, &ctx, &spec).await);
         if spec
             .steps
             .iter()
@@ -652,6 +653,12 @@ async fn run_pipeline(
         .and_then(|v| v.as_object())
         .map(|m| m.keys().collect())
         .unwrap_or_default();
+    // A `dbt.run_operation` step is audited by the name of its macro, never by its arguments.
+    let macros: Vec<&str> = plan
+        .steps
+        .iter()
+        .filter_map(|s| crate::run_operation::macro_of(&s.command))
+        .collect();
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),
@@ -664,6 +671,7 @@ async fn run_pipeline(
             "partition": plan.partition,
             "full_refresh": plan.full_refresh,
             "var_keys": var_keys,
+            "macros": macros,
         }),
     ));
     match engine {

@@ -433,6 +433,12 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Workspace
     ),
     perm!(
+        "pipeline:run_operation",
+        "dbt Studio",
+        "Write and release pipelines with dbt.run_operation steps, which run a macro the project's egret.yml lists",
+        Scope::Workspace
+    ),
+    perm!(
         "policy:read",
         "Policies",
         "View Ranger policies",
