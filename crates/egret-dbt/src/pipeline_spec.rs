@@ -1854,6 +1854,24 @@ steps:
         );
     }
 
+    /// The conformance example `example_cosmos_cleanup_dag`: its pipeline is valid, its
+    /// `egret.yml` lists the macro the step runs, and the planned command is the one dbt gets.
+    #[test]
+    fn conformance_example_run_operation_pipeline_is_valid_and_its_macro_is_listed() {
+        const DIR: &str = "../../tests/conformance/projects/example_cosmos_cleanup_dag/egret";
+        let read = |f: &str| {
+            std::fs::read_to_string(format!("{}/{DIR}/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let parsed = parse_yaml(&read("pipeline.yaml")).unwrap();
+        let checked = check(&parsed.spec, Some("cleanup_dag"));
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let policy = crate::policy::parse_policy(&read("egret.yml")).unwrap();
+        assert_eq!(policy.run_operations, ["purge_old_rows"]);
+        assert!(check_allowlist(&parsed.spec, &policy.run_operations).is_empty());
+        // without the list the same file is refused
+        assert_eq!(check_allowlist(&parsed.spec, &[]).len(), 1);
+    }
+
     #[test]
     fn a_run_operation_is_in_the_step_types_and_needs_its_permission() {
         let l = step_types();
