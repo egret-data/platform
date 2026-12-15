@@ -354,8 +354,14 @@ async fn pools_need_dbt_read_and_manage() {
     let blind = w.fx.member("dbt_d_noread").await; // no dbt:read
     let (s, _) = w.fx.send("GET", "/pools", Some(&reader), false).await;
     assert_eq!(s, StatusCode::OK);
-    let (s, _) = w.fx.send("GET", "/pools/lake", Some(&reader), false).await;
+    let (s, d) = w.fx.send("GET", "/pools/lake", Some(&reader), false).await;
     assert_eq!(s, StatusCode::OK);
+    // `dbt:read` alone gets the counts; who holds and who waits needs `dbt:run:read` too.
+    assert_eq!(d["slots"]["production"], 1, "{d}");
+    assert!(
+        d.get("holders").is_none() && d.get("queue").is_none(),
+        "{d}"
+    );
     for who in [&blind] {
         assert_eq!(
             w.fx.send("GET", "/pools", Some(who), false).await.0,
@@ -601,4 +607,105 @@ async fn a_run_waiting_for_an_asset_is_waiting_in_the_list() {
         w.fx.send("GET", "/runs?status=queued", Some(&w.admin), false)
             .await;
     assert_eq!(q["items"].as_array().unwrap().len(), 0, "{q}");
+}
+
+/// `RunRepo::claim`, the path the job runner takes, not a hand-made update.
+async fn claim(w: &W, run: Uuid, cap: i64) -> bool {
+    egret_dbt::RunRepo::new(w.fx.db.clone())
+        .claim(run, "owner-1", cap)
+        .await
+        .unwrap()
+}
+
+async fn run_row(w: &W, run: Uuid) -> (String, Option<Uuid>) {
+    sqlx::query_as("SELECT status::text, pool_id FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn claim_gives_the_one_slot_to_one_run_and_the_other_stays_queued_and_waiting() {
+    let w = world().await;
+    assert_eq!(w.pool("lake", 1, 1).await.0, StatusCode::CREATED);
+    let a = w.queued(w.production, "etl").await;
+    let b = w.queued(w.production, "etl").await;
+    assert!(claim(&w, a, 10).await, "the first run takes the slot");
+    assert!(!claim(&w, b, 10).await, "the second finds the pool full");
+
+    let (sa, pa) = run_row(&w, a).await;
+    let (sb, pb) = run_row(&w, b).await;
+    assert_eq!(sa, "running");
+    assert!(pa.is_some(), "the running run holds the pool");
+    assert_eq!((sb.as_str(), pb), ("queued", None));
+    let (s, l) =
+        w.fx.send("GET", "/runs?status=waiting", Some(&w.admin), false)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{l}");
+    let items = l["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{l}");
+    assert_eq!(items[0]["id"], b.to_string());
+    assert_eq!(items[0]["waiting"]["position"], 1, "{l}");
+
+    // The slot comes back when the run ends: the same `claim` then starts the waiting one.
+    w.end(a, "success").await;
+    assert!(claim(&w, b, 10).await);
+    assert_eq!(run_row(&w, b).await.0, "running");
+}
+
+#[tokio::test]
+async fn a_claim_that_does_not_happen_keeps_no_slot() {
+    let w = world().await;
+    assert_eq!(w.pool("lake", 1, 1).await.0, StatusCode::CREATED);
+    let a = w.queued(w.production, "etl").await;
+    let b = w.queued(w.production, "etl").await;
+    // The workspace is at its run cap: the update changes no row, the transaction rolls back.
+    assert!(!claim(&w, a, 0).await);
+    assert_eq!(run_row(&w, a).await, ("queued".to_string(), None));
+    let d = w.detail("lake").await;
+    assert_eq!(d["used"]["production"], 0, "{d}");
+    // So the slot is free for another run, and `a` was not left in the pool's books.
+    assert!(claim(&w, b, 10).await);
+    assert_eq!(run_row(&w, b).await.0, "running");
+}
+
+#[tokio::test]
+async fn only_dbt_run_read_sees_who_holds_and_who_waits() {
+    let w = world().await;
+    assert_eq!(w.pool("lake", 1, 1).await.0, StatusCode::CREATED);
+    let a = w.queued(w.production, "etl").await;
+    let b = w.queued(w.production, "etl").await;
+    assert!(claim(&w, a, 10).await);
+    assert!(!claim(&w, b, 10).await);
+
+    let counts_only = w.fx.member("dbt_d_none").await; // dbt:read
+    let run_reader = w.fx.member(&common::only_role("dbt:run:read")).await;
+    let (s, d) =
+        w.fx.send("GET", "/pools/lake", Some(&counts_only), false)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["used"]["production"], 1, "{d}");
+    assert_eq!(d["waiting"]["production"], 1, "{d}");
+    let text = d.to_string();
+    assert!(
+        !text.contains(&a.to_string()) && !text.contains(&b.to_string()),
+        "{d}"
+    );
+    assert!(
+        d.get("holders").is_none() && d.get("queue").is_none(),
+        "{d}"
+    );
+    // The list never carries run ids either.
+    let (s, l) = w.fx.send("GET", "/pools", Some(&counts_only), false).await;
+    assert_eq!(s, StatusCode::OK, "{l}");
+    assert!(!l.to_string().contains(&a.to_string()), "{l}");
+
+    let (s, d) =
+        w.fx.send("GET", "/pools/lake", Some(&run_reader), false)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["holders"][0]["run_id"], a.to_string(), "{d}");
+    assert_eq!(d["queue"][0]["run_id"], b.to_string(), "{d}");
+    assert_eq!(d["queue"][0]["position"], 1, "{d}");
 }
