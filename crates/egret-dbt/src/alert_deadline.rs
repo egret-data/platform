@@ -291,4 +291,37 @@ mod tests {
         });
         assert_eq!(got, None);
     }
+
+    #[test]
+    fn a_midnight_schedule_fires_exactly_at_day_start() {
+        let schedules = [sched("0 0 * * *", "Asia/Bangkok")];
+        let got = due_deadline(&DeadlineInputs {
+            now: local(Bangkok, 2026, 12, 15, 6, 0),
+            finish_by: (6, 0),
+            tz: Bangkok,
+            schedules: &schedules,
+            paused: false,
+        });
+        assert_eq!(
+            got,
+            Some((
+                NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+                utc(2026, 12, 14, 17, 0),
+                utc(2026, 12, 14, 23, 0),
+            ))
+        );
+    }
+
+    #[test]
+    fn a_schedule_with_an_unknown_timezone_is_not_firing() {
+        let schedules = [sched("0 5 * * *", "Mars/Base")];
+        let got = due_deadline(&DeadlineInputs {
+            now: local(Bangkok, 2026, 12, 15, 7, 0),
+            finish_by: (6, 0),
+            tz: Bangkok,
+            schedules: &schedules,
+            paused: false,
+        });
+        assert_eq!(got, None);
+    }
 }

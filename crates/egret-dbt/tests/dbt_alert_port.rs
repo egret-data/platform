@@ -12,6 +12,7 @@ use egret_automation_api::{
 use egret_dbt::DbtAlerts;
 use egret_dbt_api::{DbtAlertPort, DbtAlertPortError};
 use serde_json::json;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const A: &str = "model.shop.a";
@@ -736,4 +737,83 @@ async fn deadline_missed_is_zero_when_the_pipeline_is_not_in_the_pinned_release(
         .await
         .unwrap();
     assert!(got.is_empty(), "{got:?}");
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+fn captured_log() -> LogBuf {
+    static LOG: std::sync::OnceLock<LogBuf> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let buf = LogBuf::default();
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(buf.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        );
+        buf
+    })
+    .clone()
+}
+
+#[tokio::test]
+async fn deadline_missed_ignores_unparseable_schedule_and_warns() {
+    let log_buf = captured_log();
+    let c = setup().await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let now = bkk(2026, 12, 15, 6, 30);
+
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "not a cron",
+            "timezone": "Asia/Bangkok"
+        })],
+    )
+    .await;
+    let bad_cron = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert!(bad_cron.is_empty(), "{bad_cron:?}");
+
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "0 5 * * *",
+            "timezone": "Mars/Base"
+        })],
+    )
+    .await;
+    let bad_tz = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert!(bad_tz.is_empty(), "{bad_tz:?}");
+
+    let log = String::from_utf8(log_buf.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("pipeline=nightly"), "{log}");
+    assert!(log.contains("not a cron"), "{log}");
+    assert!(log.contains("Mars/Base"), "{log}");
 }

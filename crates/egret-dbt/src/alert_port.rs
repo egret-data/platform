@@ -267,16 +267,22 @@ impl DbtAlerts {
             return Ok(Vec::new());
         };
         let spec: DbtPipelineSpec = serde_json::from_value(spec).map_err(internal)?;
-        let schedules: Vec<(String, String)> = spec
-            .triggers
-            .iter()
-            .filter_map(|trigger| match trigger {
-                DbtPipelineTrigger::Schedule { cron, timezone } => {
-                    Some((cron.clone(), timezone.clone()))
+        let mut schedules: Vec<(String, String)> = Vec::new();
+        for trigger in &spec.triggers {
+            if let DbtPipelineTrigger::Schedule { cron, timezone } = trigger {
+                let cron_ok = cron.trim().parse::<croner::Cron>().is_ok();
+                let tz_ok = timezone.trim().parse::<Tz>().is_ok();
+                if !cron_ok || !tz_ok {
+                    tracing::warn!(
+                        pipeline = %pipeline,
+                        cron = %cron,
+                        timezone = %timezone,
+                        "deadline_missed: schedule trigger does not parse; not counted as firing"
+                    );
                 }
-                DbtPipelineTrigger::Asset { .. } => None,
-            })
-            .collect();
+                schedules.push((cron.clone(), timezone.clone()));
+            }
+        }
         let paused = PipelineStateRepo::new(self.db.clone())
             .state(t.env, &pipeline)
             .await
