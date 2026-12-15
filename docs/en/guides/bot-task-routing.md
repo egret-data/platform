@@ -3,11 +3,14 @@
 How the Tech Lead assigns work between the DeepSeek bots (Egret Backend DS,
 Egret Frontend DS) and the Sonnet bots (Egret Backend, Egret Backend 2,
 Egret Frontend), and how their PRs are reviewed. Approved by the project owner
-on 2026-12-15; applies to every task assigned from then on.
+on 2026-12-15. The Default workflow below was agreed by the project owner on
+2026-12-15 as the default process for all work, and applies to every task
+assigned from then on.
 
 ## Default workflow
 
-Unless the task is one of the Sonnet-from-the-start exceptions below:
+Unless the task is one of the Sonnet-from-the-start exceptions in section 2
+below:
 
 1. **The Lead writes the spec and plan** using the superpowers standard:
    `docs/en/specs/<date>-<topic>-design.md` and a matching
@@ -17,13 +20,9 @@ Unless the task is one of the Sonnet-from-the-start exceptions below:
    mutations, then commit.
 3. **QA (Sonnet) reviews after every task**, not only once at the end of the
    branch.
-4. **After more than 2 rework rounds without passing**, the task moves to a
-   Sonnet bot. The hand-off brief includes the QA findings from both rounds and
-   the current commit SHA.
-
-Assign Sonnet from the start (do not try DS first) for: security,
-authorization/permissions, database migrations, CI/runner work, designs that
-span several modules, and bugs that are hard to reproduce.
+4. The task moves to a Sonnet bot **after 2 rework rounds** without passing
+   (see section 5 for what "pass" means). The hand-off brief includes the QA
+   findings from both rounds and the current commit SHA.
 
 ## Plans written for DeepSeek must
 
@@ -76,9 +75,11 @@ Every PR written by a DS bot gets a full QA review, no exceptions. QA must:
 
 ## 5. Rework limit
 
-A DS bot gets at most 2 rework rounds. If the task has not passed after more
-than 2 rework rounds, it moves to a Sonnet bot; the hand-off brief includes the
-QA findings from both rounds and the current commit SHA.
+A pass means QA has no S or M finding left; L findings do not block. A DS bot
+gets at most 2 rework rounds. If the task has not passed after 2 rework rounds
+(an S or M finding is still open), it moves to a Sonnet bot; the hand-off brief
+includes the QA findings from both rounds and the current commit SHA. If only L
+findings remain, record them as follow-ups; the task does not move to Sonnet.
 
 ## 6. Rules that still apply
 
