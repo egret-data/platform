@@ -440,6 +440,19 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
     }
 }
 
+/// `path` is a line of `commands` (`params.commands[0]`) or a value of `env` (`params.env.K`),
+/// not something deeper.
+fn is_script_text(path: &str) -> bool {
+    let line = path
+        .strip_prefix("params.commands[")
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let env = path
+        .strip_prefix("params.env.")
+        .is_some_and(|k| !k.is_empty() && !k.contains(['.', '[']));
+    line || env
+}
+
 /// Every string of the step's params is a valid template for this file.
 fn check_templates(
     errors: &mut Vec<DbtPipelineIssue>,
@@ -493,7 +506,29 @@ fn check_templates(
             .for_each(|(k, x)| walk(x, format!("params.{k}"), false, &ctx, &mut found)),
         None => walk(&s.params, "params".into(), true, &ctx, &mut found),
     }
+    // A script step renders a variable in a line of `commands` and in a value of `env`.
+    let script = s.step_type == DbtStepType::ScriptContainer;
+    // A line of `commands` is text a shell reads and a log may show: it never carries a secret
+    // (`env` is where the step opens one).
+    if script {
+        if let Some(lines) = s.params.get("commands").and_then(Value::as_array) {
+            for (n, l) in lines.iter().enumerate() {
+                if l.as_str()
+                    .is_some_and(crate::pipeline_template::holds_secret_call)
+                {
+                    found.push((
+                        format!("params.commands[{n}]"),
+                        code::PARAM_INVALID,
+                        "`secret()` cannot be used in `commands`; pass it through `env`".into(),
+                    ));
+                }
+            }
+        }
+    }
     for (path, c, m) in found {
+        if script && c == code::TEMPLATE_NOT_RENDERED_HERE && is_script_text(&path) {
+            continue;
+        }
         errors.push(step_issue(i, s, &path, c, m));
     }
 }
@@ -1480,6 +1515,85 @@ steps:
             json!({"timeout_s": 60, "image": "python:3.12", "commands": ["echo hi"]}),
         )];
         assert!(check(&s, None).errors.is_empty());
+    }
+
+    #[test]
+    fn a_script_step_takes_a_variable_in_a_command_line_and_an_env_value_only() {
+        let mut s = parse_yaml("name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n")
+            .ok()
+            .unwrap()
+            .spec;
+        let run = |s: &mut DbtPipelineSpec, extra: serde_json::Value| {
+            let mut p = json!({"timeout_s": 60, "image": "python:3.12",
+                "commands": ["echo {{ ds }}"], "env": {"D": "{{ ds }}", "T": "{{ secret('t') }}"}});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            s.steps = vec![engine_step(DbtStepType::ScriptContainer, p)];
+            check(s, None)
+                .errors
+                .iter()
+                .map(|e| (e.code.clone(), e.path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(run(&mut s, json!({})).is_empty());
+        // The image never takes a template; a list or object of another key does not render.
+        assert_eq!(
+            run(&mut s, json!({"image": "r/{{ ds }}"}))[0].1,
+            "steps[0].params.image"
+        );
+        assert!(run(&mut s, json!({"labels": ["{{ ds }}"]})).contains(&(
+            code::TEMPLATE_NOT_RENDERED_HERE.to_string(),
+            "steps[0].params.labels[0]".to_string()
+        )));
+        // Deeper than a value of `env` is not rendered either.
+        let deep = run(&mut s, json!({"env": {"A": {"B": "{{ ds }}"}}}));
+        assert!(deep
+            .iter()
+            .any(|(c, p)| c == code::TEMPLATE_NOT_RENDERED_HERE && p == "steps[0].params.env.A.B"));
+        // A name that is no variable is still refused in a command.
+        let bad = run(&mut s, json!({"commands": ["echo {{ nope }}"]}));
+        assert_eq!(bad[0].0, code::PARAM_INVALID);
+    }
+
+    #[test]
+    fn a_secret_call_in_a_script_command_is_refused_but_not_in_env() {
+        let mut s = parse_yaml("name: n\nsteps:\n  - id: a\n    type: dbt.build\n")
+            .ok()
+            .unwrap()
+            .spec;
+        let run = |s: &mut DbtPipelineSpec, p: serde_json::Value| {
+            s.steps = vec![engine_step(DbtStepType::ScriptContainer, p)];
+            check(s, None)
+                .errors
+                .iter()
+                .map(|e| (e.code.clone(), e.path.clone()))
+                .collect::<Vec<_>>()
+        };
+        // The step opens a secret for `env`; a command line would carry it as text.
+        assert!(run(
+            &mut s,
+            json!({"timeout_s": 60, "image": "x", "commands": ["echo hi"], "env": {"T": "{{ secret('t') }}"}})
+        )
+        .is_empty());
+        for cmd in [
+            "curl -H {{ secret('t') }} x",
+            "echo {{secret('t')}}",
+            "echo a{{ secret('t') }}b",
+        ] {
+            let got = run(
+                &mut s,
+                json!({"timeout_s": 60, "image": "x", "commands": ["echo ok", cmd]}),
+            );
+            assert_eq!(
+                got,
+                vec![(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.commands[1]".to_string()
+                )],
+                "{cmd}"
+            );
+        }
     }
 
     #[test]
