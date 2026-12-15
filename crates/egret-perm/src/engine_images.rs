@@ -700,11 +700,19 @@ mod tests {
         "sha256:55ec35ecf6df85320557f017e0c3c16056d82a258cf4a4e79a80a6565ac6fdc5";
     const EGRET3_DIGEST: &str =
         "sha256:5c74c820f9b741bc8054247f47f3d54dd9e526710b6fc2b5a7873cae6bb2d2b0";
+    const EGRET42_DIGEST: &str =
+        "sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb";
     const EGRET_FE: &str = "ghcr.io/egret-data/egret-starrocks-fe";
 
     #[test]
     fn the_patched_rule_follows_level_and_release() {
         assert!(!is_patched_starrocks_fe("starrocks/fe-ubuntu:4.1.6"));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.1.6-egret.4"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.1.6-egret.99"
+        )));
         assert!(!is_patched_starrocks_fe(&format!(
             "{EGRET_FE}:4.1.7-egret.3@{EGRET3_DIGEST}"
         )));
@@ -725,11 +733,58 @@ mod tests {
     }
 
     #[test]
+    fn the_patched_rule_checks_repo_suffix_and_release_shape() {
+        // Only the egret repository counts by tag: a stock image with the same tag does not,
+        // and a mirror counts only by its digest.
+        assert!(!is_patched_starrocks_fe("starrocks/fe:4.2.0-egret.2"));
+        assert!(!is_patched_starrocks_fe(
+            "starrocks/fe-ubuntu:4.2.0-egret.2"
+        ));
+        assert!(!is_patched_starrocks_fe(
+            "registry.local/mirror/egret-starrocks-fe:4.2.0-egret.2"
+        ));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2"
+        )));
+        // A tag without the `-egret.` suffix, or with a malformed one, is not a patched tag.
+        assert!(!is_patched_starrocks_fe(&format!("{EGRET_FE}:4.2.0")));
+        assert!(!is_patched_starrocks_fe(&format!("{EGRET_FE}:4.2.0-egret")));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.x"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret."
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0.1-egret.2"
+        )));
+        // A digest-pinned ref is judged by the measured digest alone.
+        assert!(is_patched_starrocks_fe(
+            DEFAULT_ENGINE_IMAGES.starrocks_fe_image
+        ));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.1.7-egret.1@{EGRET42_DIGEST}"
+        )));
+        assert!(is_patched_starrocks_fe(&format!(
+            "registry.local/mirror/egret-starrocks-fe@{EGRET42_DIGEST}"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2@{EGRET3_DIGEST}"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        )));
+    }
+
+    #[test]
     fn the_4_2_0_default_is_patched_and_its_level_is_above_4_1_7_egret_4() {
         let d = DEFAULT_ENGINE_IMAGES.starrocks_fe_image;
         assert!(is_patched_starrocks_fe(d));
         assert!(is_patched_starrocks_fe(&format!(
             "{EGRET_FE}:4.2.0-egret.2"
+        )));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.10"
         )));
         // the digest of the 4.2.0 row counts for a mirror
         assert!(is_patched_starrocks_fe(
@@ -747,6 +802,12 @@ mod tests {
         );
         // egret.1 of a later release already carries every earlier patch
         assert!(l(&format!("{EGRET_FE}:4.2.0-egret.1")) > l(&format!("{EGRET_FE}:4.1.7-egret.4")));
+        assert_eq!(
+            l(&format!("{EGRET_FE}:4.2.0-egret.10")),
+            Some(14),
+            "levels are numeric, not textual: egret.10 is above egret.2"
+        );
+        assert!(l(&format!("{EGRET_FE}:4.2.0-egret.10")) > l(&format!("{EGRET_FE}:4.2.0-egret.2")));
         assert_eq!(l("starrocks/fe-ubuntu:4.2.0"), None);
         assert_eq!(l(&format!("{EGRET_FE}:4.2.0-egret.x")), None);
         // a later release never drops below the mask minimum, whatever its own N
