@@ -90957,6 +90957,7 @@
             "type": "integer",
             "format": "int32",
             "description": "Retries after the first try: 0 to 5. 0 means no retry.",
+            "maximum": 5,
             "minimum": 0
           },
           "delay_s": {

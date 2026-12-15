@@ -54,11 +54,12 @@ fn schedules(spec: &DbtPipelineSpec) -> Vec<(String, String)> {
 /// The step's own retry policy, else the pipeline default; `attempts: 0` means no retry.
 fn effective_retry(spec: &DbtPipelineSpec, step: &DbtPipelineStepDto) -> Option<PipelineFlowRetry> {
     let r = step.retry.as_ref().or(spec.retry.as_ref())?;
-    if r.attempts == 0 {
+    let retries = u32::try_from(r.attempts).ok()?;
+    if retries == 0 {
         return None;
     }
     Some(PipelineFlowRetry {
-        max_attempts: u32::from(r.attempts) + 1,
+        max_attempts: retries.checked_add(1)?,
         delay_s: r.delay_s,
         exponential_max_s: match r.backoff {
             DbtRetryBackoff::Constant => None,

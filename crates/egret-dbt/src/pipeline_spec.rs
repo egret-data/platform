@@ -472,7 +472,7 @@ fn check_selector(
 /// Checks one retry policy. `at` is `retry` (pipeline default) or `steps[i].retry`; paths are
 /// `{at}.{key}`. Reports one error per field in order attempts -> delay_s -> max_delay_s.
 fn check_retry(r: &DbtPipelineRetry, at: &str, errors: &mut Vec<DbtPipelineIssue>) {
-    if r.attempts > 5 {
+    if !(0..=5).contains(&r.attempts) {
         errors.push(issue(
             format!("{at}.attempts"),
             code::RETRY_INVALID,
@@ -1571,7 +1571,7 @@ steps:
             .contains(&"pipeline:script".to_string()));
     }
     fn retry(
-        attempts: u8,
+        attempts: i64,
         delay_s: u32,
         backoff: DbtRetryBackoff,
         max_delay_s: Option<u32>,
@@ -1779,5 +1779,79 @@ steps:
         // defaults the user did not write are not printed
         assert!(!out.contains("delay_s"), "{out}");
         assert!(!out.contains("backoff"), "{out}");
+    }
+    fn retry_yaml(placement: &str, attempts: &str) -> String {
+        match placement {
+            "step" => format!(
+                "name: attempts_check\nsteps:\n  - id: a\n    type: dbt.build\n    retry:\n      attempts: {attempts}\n"
+            ),
+            "root" => format!(
+                "name: attempts_check\nretry:\n  attempts: {attempts}\nsteps:\n  - id: a\n    type: dbt.build\n"
+            ),
+            other => panic!("unknown placement {other}"),
+        }
+    }
+
+    #[test]
+    fn retry_attempts_bounds_are_validated_at_both_locations() {
+        for (placement, path) in [
+            ("step", "steps[0].retry.attempts"),
+            ("root", "retry.attempts"),
+        ] {
+            for raw in ["0", "5"] {
+                let spec = parse_yaml(&retry_yaml(placement, raw)).ok().unwrap().spec;
+                let c = check(&spec, None);
+                assert!(
+                    c.errors.is_empty(),
+                    "{placement} attempts={raw}: {:?}",
+                    c.errors
+                        .iter()
+                        .map(|e| (&e.code, &e.path, &e.message))
+                        .collect::<Vec<_>>()
+                );
+            }
+            for raw in ["6", "-1", "300"] {
+                let spec = parse_yaml(&retry_yaml(placement, raw)).ok().unwrap().spec;
+                assert_retry_error(
+                    &check(&spec, None),
+                    path,
+                    "`attempts` is 0 to 5 (retries after the first try)",
+                );
+            }
+            let err = parse_yaml(&retry_yaml(placement, "\"3\""))
+                .err()
+                .expect("attempts as a string must be a parse error");
+            assert_eq!(err.code, code::YAML_SYNTAX, "{placement}: {}", err.message);
+            assert!(
+                err.message.contains("attempts") || err.message.contains("i64"),
+                "{placement}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn attempts_inside_params_vars_is_not_validated() {
+        let y = "\
+name: params_attempts
+steps:
+  - id: a
+    type: dbt.build
+    params:
+      vars:
+        attempts: 300
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let c = check(&spec, None);
+        assert!(
+            c.errors.is_empty(),
+            "{:?}",
+            c.errors
+                .iter()
+                .map(|e| (&e.code, &e.path, &e.message))
+                .collect::<Vec<_>>()
+        );
+        let out = to_yaml(&spec);
+        assert!(out.contains("attempts: 300"), "{out}");
     }
 }
