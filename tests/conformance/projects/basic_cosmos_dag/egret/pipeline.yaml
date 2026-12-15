@@ -1,0 +1,15 @@
+name: basic_cosmos_dag
+description: jaffle_shop dbt build migrated from the Cosmos basic_cosmos_dag DAG
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2023-01-01
+triggers:
+  - kind: schedule
+    cron: "0 0 * * *"
+    timezone: UTC
+on_overlap: skip
+steps:
+  - id: dbt_build
+    type: dbt.build
+    params: {}

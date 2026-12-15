@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Step 2: scenario. Runs the project's scenario on Egret and writes actual results to
+# out/<project>/actual/{tables,nodes,assets}.json. Wiring the scenario runner is a follow-up.
+scenario() {
+  local project="$1" project_dir="$2" out_dir="$3"
+  local scenario_file="$project_dir/scenario.yaml"
+
+  if [[ ! -f "$scenario_file" ]]; then
+    note "not provisioned: $project has no scenario.yaml yet ($scenario_file)"
+    return "$CONFORMANCE_EXIT_NOT_PROVISIONED"
+  fi
+
+  if [[ -n "${CONFORMANCE_SCENARIO_CMD:-}" ]]; then
+    note "running CONFORMANCE_SCENARIO_CMD for $project"
+    CONFORMANCE_OUT_DIR="$out_dir" CONFORMANCE_PROJECT_DIR="$project_dir" \
+      CONFORMANCE_ACTUAL_DIR="$out_dir/actual" bash -c "$CONFORMANCE_SCENARIO_CMD"
+    return $?
+  fi
+
+  cat >&2 <<'MSG'
+conformance: not provisioned: scenario execution is not wired yet.
+conformance: TODO(R1.5 PR 1): run projects/<project>/egret pipelines on Egret and export
+conformance: tables.json, nodes.json and assets.json into out/<project>/actual/.
+MSG
+  return "$CONFORMANCE_EXIT_NOT_PROVISIONED"
+}

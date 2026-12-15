@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Write the conformance markdown report (Python stdlib only)."""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import sys
+from pathlib import Path
+
+
+def escape_cell(value) -> str:
+    if value is None:
+        return ""
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def load_steps(out_dir: Path) -> list[tuple[str, str, str]]:
+    path = out_dir / "steps.tsv"
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 2:
+            continue
+        rows.append((parts[0], parts[1], parts[2] if len(parts) > 2 else ""))
+    return rows
+
+
+def render(project: str, out_dir: Path, golden_dir: Path, scenario: Path) -> str:
+    steps = load_steps(out_dir)
+    compare_path = out_dir / "compare.json"
+    compare = None
+    if compare_path.exists():
+        compare = json.loads(compare_path.read_text(encoding="utf-8"))
+
+    if compare is not None:
+        verdict = "PASS" if compare.get("ok") else "FAIL"
+    else:
+        failed_step = next((s for s in steps if s[1] != "0"), None)
+        verdict = f"NOT COMPLETED (step {failed_step[0]} exited {failed_step[1]})" if failed_step else "NOT RUN"
+
+    lines = [
+        f"# Conformance report: {project}",
+        "",
+        f"- Generated: {datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}",
+        f"- Result: **{verdict}**",
+        f"- Scenario: `{scenario}`",
+        f"- Golden: `{golden_dir}`",
+        "",
+    ]
+
+    source_lock = out_dir.parent.parent / "projects" / project / "source.lock"
+    if source_lock.exists():
+        lines += ["## Source pin", "", "```text", source_lock.read_text(encoding="utf-8").strip(), "```", ""]
+
+    lines += ["## Steps", "", "| Step | Exit | Note |", "| --- | --- | --- |"]
+    if steps:
+        for name, code, message in steps:
+            lines.append(f"| {escape_cell(name)} | {escape_cell(code)} | {escape_cell(message)} |")
+    else:
+        lines.append("| _none_ | | |")
+    lines.append("")
+
+    if compare is None:
+        lines += ["## Compare", "", "Not run (provision/scenario did not produce a comparison).", ""]
+        return "\n".join(lines)
+
+    lines += ["## Tables", "", "| Table | Result | Rows (actual/golden) | Checksum (actual/golden) | Detail |", "| --- | --- | --- | --- | --- |"]
+    for item in compare["tables"]["items"]:
+        rows = f"{item.get('actual_rows', '')}/{item.get('golden_rows', '')}"
+        checksums = f"`{item.get('actual_checksum', '')}` / `{item.get('golden_checksum', '')}`"
+        lines.append(
+            f"| {escape_cell(item['table'])} | {'PASS' if item['ok'] else 'FAIL'} | "
+            f"{escape_cell(rows)} | {escape_cell(checksums)} | {escape_cell(item.get('reason', ''))} |"
+        )
+    lines += ["", "## Nodes", "", "| Node | Result | Actual | Golden | Detail |", "| --- | --- | --- | --- | --- |"]
+    for item in compare["nodes"]["items"]:
+        lines.append(
+            f"| {escape_cell(item['node'])} | {'PASS' if item['ok'] else 'FAIL'} | "
+            f"{escape_cell(item.get('actual'))} | {escape_cell(item.get('golden'))} | "
+            f"{escape_cell(item.get('reason', ''))} |"
+        )
+    assets = compare["assets"]
+    lines += [
+        "",
+        "## Assets",
+        "",
+        f"- Result: **{'PASS' if assets['ok'] else 'FAIL'}**",
+        f"- Events actual/golden: {assets['actual_count']}/{assets['golden_count']}",
+        f"- Missing: `{json.dumps(assets['missing'])}`",
+        f"- Unexpected: `{json.dumps(assets['unexpected'])}`",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Write conformance markdown report")
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--out-dir", required=True, type=Path)
+    parser.add_argument("--golden-dir", required=True, type=Path)
+    parser.add_argument("--scenario", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args(argv)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(render(args.project, args.out_dir, args.golden_dir, args.scenario), encoding="utf-8")
+    print(f"report: wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

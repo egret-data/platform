@@ -1,0 +1,8 @@
+# Pinned source for the basic_cosmos_dag conformance project.
+repository: https://github.com/astronomer/astronomer-cosmos.git
+tag: astronomer-cosmos-v1.16.0
+version: 1.16.0
+commit: af5c1b52a36455c2e886a99c8ff41557014942aa
+license: Apache-2.0
+dag: dev/dags/basic_cosmos_dag.py
+dbt_project: dev/dags/dbt/jaffle_shop

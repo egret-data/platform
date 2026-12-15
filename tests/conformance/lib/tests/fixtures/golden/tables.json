@@ -1,0 +1,10 @@
+{
+  "customers": {
+    "checksum": "31acea930e422a699f8754b991ca33621895fafcd4f939ccbf34766667106a0b",
+    "rows": 2
+  },
+  "orders": {
+    "checksum": "440d9a28e6d7796bf0d3da4cb814c1bc2fa696f2f1b61b80e5497bd37327eb6b",
+    "rows": 2
+  }
+}

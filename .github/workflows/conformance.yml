@@ -1,0 +1,42 @@
+# R1.5 migration conformance suite (plan section 7, PR 1).
+# Manual dispatch or a pull request carrying the `run-conformance` label. No nightly schedule yet:
+# it lands in PR 19 when the suite is green, so a red night does not occupy the self-hosted runner.
+name: conformance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    # Fork PRs never reach the self-hosted runner: the repository is public, so only branches of
+    # this repository may run here (same guard as ci.yml).
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (contains(github.event.pull_request.labels.*.name, 'run-conformance') &&
+           github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, egret-local]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: basic_cosmos_dag
+            set: cosmos-trino
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run conformance harness
+        run: tests/conformance/run.sh "${{ matrix.project }}"
+      - name: Upload markdown report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ matrix.set }}-${{ matrix.project }}
+          path: tests/conformance/out/${{ matrix.project }}/report.md
+          if-no-files-found: warn
