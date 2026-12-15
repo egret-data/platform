@@ -164,8 +164,7 @@ pub struct DbtTestConnectionResponse {
     pub engine: DbtProbeResult,
     /// Engine family of the project's connection.
     pub engine_kind: DbtEngineKind,
-    /// The dbt adapter for this engine can be bound to projects yet. True for Trino; false for
-    /// StarRocks until StarRocks projects can be created.
+    /// The dbt adapter for this engine can be bound to projects: Trino and StarRocks.
     pub adapter_ready: bool,
     /// What the dbt adapter supports for this project's engine and connection profile. These
     /// flags describe the engine's SQL paths and are only usable when `adapter_ready` is true.
