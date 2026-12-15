@@ -65,6 +65,7 @@ struct FakeExec {
     tokens: Mutex<Vec<String>>,
     /// One cancel signal per pod, never shared between runs: a notification
     /// sent to a pod that is not yet waiting stays queued for that pod only.
+    /// `stop` drops the entry once the pod is gone.
     cancels: Mutex<HashMap<String, Arc<Notify>>>,
     /// `start` never returns (a clone of a huge repository, a stuck registry).
     hang_start: std::sync::atomic::AtomicBool,
@@ -198,6 +199,7 @@ impl JobExecutor for FakeExec {
     async fn stop(&self, pod: &str) {
         self.live.lock().unwrap().retain(|p| p != pod);
         self.stopped.lock().unwrap().push(pod.to_string());
+        self.cancels.lock().unwrap().remove(pod);
     }
     async fn pods(&self) -> Vec<String> {
         self.live.lock().unwrap().clone()

@@ -27,8 +27,8 @@ use axum::middleware::Next;
 use axum::response::Response;
 use egret_catalog_engine::{
     build_state, catalog_engine_router, create_memory_warehouse, ensure_bootstrapped,
-    front_catalog_router, run_lakekeeper_migrations, view_lock_key, ViewHold, LINEAGE_REFUSAL,
-    UNCONFIRMED_REFUSAL,
+    front_catalog_router, run_lakekeeper_migrations, view_lock_key, ViewHold, EXPLAIN_BUDGET,
+    LINEAGE_REFUSAL, UNCONFIRMED_REFUSAL,
 };
 use egret_metastore::Db;
 use egret_perm_compile::lineage::{
@@ -2240,6 +2240,12 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
         .map(|n| view_lock_key(&env.prefix, "s", n))
         .collect();
 
+    // A commit past the cap must answer while the permit is still held. The
+    // holder's gated EXPLAIN is bounded by `EXPLAIN_BUDGET`, after which it
+    // frees the permit and a commit that waited for it would answer just past
+    // that budget; keep both waits and the per-commit bound strictly below it.
+    let bound = EXPLAIN_BUDGET.saturating_sub(Duration::from_secs(1));
+    assert!(bound < EXPLAIN_BUDGET);
     // The one permit is held inside a gated EXPLAIN until every over-cap
     // commit has answered; no wall-clock race can let the permit free early.
     let (entered, release) = env.arm_explain_gate("GATED");
@@ -2250,7 +2256,7 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
         assert_eq!(status, StatusCode::CONFLICT, "the duplicate create: {body}");
     };
     let rest = async {
-        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+        tokio::time::timeout(bound, entered.notified())
             .await
             .expect("the permit holder reached its EXPLAIN");
         let mut set = tokio::task::JoinSet::new();
@@ -2263,7 +2269,7 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
                 (got, started.elapsed())
             });
         }
-        let answers: Vec<_> = tokio::time::timeout(Duration::from_secs(30), set.join_all())
+        let answers: Vec<_> = tokio::time::timeout(bound, set.join_all())
             .await
             .expect("every commit past the cap returned while the permit was still held");
         // Free the permit only now, and sample the record tasks that queue for
@@ -2289,8 +2295,8 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
     for ((status, body), took) in &answers {
         assert_eq!(*status, StatusCode::OK, "{body}");
         assert!(
-            *took < Duration::from_secs(30),
-            "a commit past the cap took {took:?}"
+            *took < bound,
+            "a commit past the cap took {took:?} (bound {bound:?})"
         );
     }
     assert_eq!(

@@ -414,8 +414,12 @@ async fn a_block_inside_a_wait_for_runs_its_docker_child_each_iteration(pool: Pg
     let mut runs = Vec::new();
     // A Docker container or snapshot copy can take longer than 120 s on a
     // loaded runner, so the bound is on no progress, not on the whole test:
-    // any commit that touches the execution or a task run resets it.
-    let mut deadline = Instant::now() + Duration::from_secs(120);
+    // any commit that touches the execution or a task run resets it. A hard
+    // ceiling still caps the whole run so a looping tick cannot hang forever.
+    const NO_PROGRESS: Duration = Duration::from_secs(120);
+    const HARD_CAP: Duration = Duration::from_secs(600);
+    let mut deadline = Instant::now() + NO_PROGRESS;
+    let hard_deadline = Instant::now() + HARD_CAP;
     let mut last_progress: Option<i64> = None;
     let end = loop {
         tick_with(&pool, 1, &reg, WorkerTiming::default())
@@ -454,11 +458,17 @@ async fn a_block_inside_a_wait_for_runs_its_docker_child_each_iteration(pool: Pg
         .expect("the progress stamp");
         if last_progress != Some(progress) {
             last_progress = Some(progress);
-            deadline = Instant::now() + Duration::from_secs(120);
+            deadline = Instant::now() + NO_PROGRESS;
         }
         assert!(
+            Instant::now() < hard_deadline,
+            "not ended within {} s even with progress: {runs:?} (execution {state}, child {row:?}, stamp {progress})",
+            HARD_CAP.as_secs()
+        );
+        assert!(
             Instant::now() < deadline,
-            "no progress within 120 s: {runs:?} (execution {state}, child {row:?}, stamp {progress})"
+            "no progress within {} s: {runs:?} (execution {state}, child {row:?}, stamp {progress})",
+            NO_PROGRESS.as_secs()
         );
     };
     let done: Vec<_> = runs.iter().filter(|(_, s)| s == "SUCCESS").collect();
