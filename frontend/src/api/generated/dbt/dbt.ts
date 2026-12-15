@@ -167,6 +167,7 @@ import type {
   DbtPlanDto,
   DbtPolicyDto,
   DbtPolicyFloor,
+  DbtPoolDetail,
   DbtPoolDto,
   DbtPoolList,
   DbtPreviewRequest,
@@ -1738,15 +1739,10 @@ export type dbtListPoolsResponse500 = {
   status: 500
 }
 
-export type dbtListPoolsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListPoolsResponseSuccess = (dbtListPoolsResponse200) & {
   headers: Headers;
 };
-export type dbtListPoolsResponseError = (dbtListPoolsResponse401 | dbtListPoolsResponse403 | dbtListPoolsResponse500 | dbtListPoolsResponse501) & {
+export type dbtListPoolsResponseError = (dbtListPoolsResponse401 | dbtListPoolsResponse403 | dbtListPoolsResponse500) & {
   headers: Headers;
 };
 
@@ -1761,7 +1757,7 @@ export const getDbtListPoolsUrl = (workspace: string,) => {
 }
 
 /**
- * Workspace pools with their slots, use and waiting runs, by environment type. P4.4 contract: 501 until its PR lands.
+ * Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`.
  * @summary List pools
  */
 export const dbtListPools = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtListPoolsResponse> => {
@@ -1883,15 +1879,10 @@ export type dbtCreatePoolResponse500 = {
   status: 500
 }
 
-export type dbtCreatePoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCreatePoolResponseSuccess = (dbtCreatePoolResponse201) & {
   headers: Headers;
 };
-export type dbtCreatePoolResponseError = (dbtCreatePoolResponse401 | dbtCreatePoolResponse403 | dbtCreatePoolResponse409 | dbtCreatePoolResponse422 | dbtCreatePoolResponse500 | dbtCreatePoolResponse501) & {
+export type dbtCreatePoolResponseError = (dbtCreatePoolResponse401 | dbtCreatePoolResponse403 | dbtCreatePoolResponse409 | dbtCreatePoolResponse422 | dbtCreatePoolResponse500) & {
   headers: Headers;
 };
 
@@ -1906,7 +1897,7 @@ export const getDbtCreatePoolUrl = (workspace: string,) => {
 }
 
 /**
- * Audited. P4.4 contract: 501 until its PR lands.
+ * Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`).
  * @summary Create a pool
  */
 export const dbtCreatePool = async (workspace: string,
@@ -1969,7 +1960,150 @@ export const useDbtCreatePool = <TError = ErrorBody,
       > => {
       return useMutation(getDbtCreatePoolMutationOptions(options), queryClient);
     }
-    export type dbtDeletePoolResponse204 = {
+    export type dbtGetPoolResponse200 = {
+  data: DbtPoolDetail
+  status: 200
+}
+
+export type dbtGetPoolResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetPoolResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetPoolResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetPoolResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetPoolResponseSuccess = (dbtGetPoolResponse200) & {
+  headers: Headers;
+};
+export type dbtGetPoolResponseError = (dbtGetPoolResponse401 | dbtGetPoolResponse403 | dbtGetPoolResponse404 | dbtGetPoolResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetPoolResponse = (dbtGetPoolResponseSuccess | dbtGetPoolResponseError)
+
+export const getDbtGetPoolUrl = (workspace: string,
+    name: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/pools/${encodeURIComponent(name)}`
+}
+
+/**
+ * The pool with its slots, the runs in use and the runs waiting (counts). Needs `dbt:read`. `holders` (the runs that hold its slots) and `queue` (the runs waiting, in queue order) name runs, so they are sent only to a caller who also has `dbt:run:read`, like `GET /dbt/runs`; without it they are absent and only the counts are returned.
+ * @summary Get a pool
+ */
+export const dbtGetPool = async (workspace: string,
+    name: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetPoolResponse> => {
+
+  return customInstance<dbtGetPoolResponse>(getDbtGetPoolUrl(workspace,name),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetPoolQueryKey = (workspace: string,
+    name: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/pools/${encodeURIComponent(name)}`
+    ] as const;
+    }
+
+
+export const getDbtGetPoolQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetPool>>, TError = ErrorBody>(workspace: string,
+    name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetPool>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetPoolQueryKey(workspace,name);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetPool>>> = ({ signal }) => dbtGetPool(workspace,name, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && name !== null && name !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetPool>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetPoolQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetPool>>>
+export type DbtGetPoolQueryError = ErrorBody
+
+
+export function useDbtGetPool<TData = Awaited<ReturnType<typeof dbtGetPool>>, TError = ErrorBody>(
+ workspace: string,
+    name: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetPool>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetPool>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetPool>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetPool<TData = Awaited<ReturnType<typeof dbtGetPool>>, TError = ErrorBody>(
+ workspace: string,
+    name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetPool>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetPool>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetPool>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetPool<TData = Awaited<ReturnType<typeof dbtGetPool>>, TError = ErrorBody>(
+ workspace: string,
+    name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetPool>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a pool
+ */
+
+export function useDbtGetPool<TData = Awaited<ReturnType<typeof dbtGetPool>>, TError = ErrorBody>(
+ workspace: string,
+    name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetPool>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetPoolQueryOptions(workspace,name,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtDeletePoolResponse204 = {
   data: void
   status: 204
 }
@@ -1999,15 +2133,10 @@ export type dbtDeletePoolResponse500 = {
   status: 500
 }
 
-export type dbtDeletePoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtDeletePoolResponseSuccess = (dbtDeletePoolResponse204) & {
   headers: Headers;
 };
-export type dbtDeletePoolResponseError = (dbtDeletePoolResponse401 | dbtDeletePoolResponse403 | dbtDeletePoolResponse404 | dbtDeletePoolResponse409 | dbtDeletePoolResponse500 | dbtDeletePoolResponse501) & {
+export type dbtDeletePoolResponseError = (dbtDeletePoolResponse401 | dbtDeletePoolResponse403 | dbtDeletePoolResponse404 | dbtDeletePoolResponse409 | dbtDeletePoolResponse500) & {
   headers: Headers;
 };
 
@@ -2023,7 +2152,7 @@ export const getDbtDeletePoolUrl = (workspace: string,
 }
 
 /**
- * Audited. P4.4 contract: 501 until its PR lands.
+ * Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`).
  * @summary Delete a pool
  */
 export const dbtDeletePool = async (workspace: string,
@@ -2116,15 +2245,10 @@ export type dbtUpdatePoolResponse500 = {
   status: 500
 }
 
-export type dbtUpdatePoolResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtUpdatePoolResponseSuccess = (dbtUpdatePoolResponse200) & {
   headers: Headers;
 };
-export type dbtUpdatePoolResponseError = (dbtUpdatePoolResponse401 | dbtUpdatePoolResponse403 | dbtUpdatePoolResponse404 | dbtUpdatePoolResponse422 | dbtUpdatePoolResponse500 | dbtUpdatePoolResponse501) & {
+export type dbtUpdatePoolResponseError = (dbtUpdatePoolResponse401 | dbtUpdatePoolResponse403 | dbtUpdatePoolResponse404 | dbtUpdatePoolResponse422 | dbtUpdatePoolResponse500) & {
   headers: Headers;
 };
 
@@ -2140,7 +2264,7 @@ export const getDbtUpdatePoolUrl = (workspace: string,
 }
 
 /**
- * Lowering slots below the runs in use is allowed: they finish, new ones wait. Audited. P4.4 contract: 501 until its PR lands.
+ * Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`.
  * @summary Change a pool
  */
 export const dbtUpdatePool = async (workspace: string,
@@ -22691,7 +22815,7 @@ export const getDbtListWorkspaceRunsUrl = (workspace: string,
 }
 
 /**
- * Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.
+ * Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. A run with a stored reason it is not going on is `waiting` (a full pool, or an upstream asset): its `waiting` object has the kind, the pool or asset key, `since` and, for a pool, the 1-based `position` in its queue. The environment access list is not applied to this read.
  * @summary List runs of every project in the workspace
  */
 export const dbtListWorkspaceRuns = async (workspace: string,

@@ -69,7 +69,7 @@ function RunRow({
   ws: string; r: DbtRunRowDto; now: number; showProject: boolean; child?: boolean; open?: boolean; onToggle?: () => void;
 }) {
   const st = rowStatus(r);
-  const detail = detailText(r);
+  const detail = detailText(r, now);
   const rel = r.release_number != null ? `#${r.release_number}` : "—";
   const env = r.env?.name ?? r.schema ?? "—";
   const by = triggeredByText(r.triggered_by);

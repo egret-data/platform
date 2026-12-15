@@ -11,6 +11,7 @@ export type DbtRunStatus = typeof DbtRunStatus[keyof typeof DbtRunStatus];
 
 export const DbtRunStatus = {
   queued: 'queued',
+  waiting: 'waiting',
   running: 'running',
   success: 'success',
   error: 'error',

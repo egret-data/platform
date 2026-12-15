@@ -1,6 +1,5 @@
-//! Route table and OpenAPI fragment. Most routes are real. The few still declared but not
-//! built (the pools routes and `GET /dbt/runs`) authorise first and only then answer 501, so
-//! the permission and feature contracts are tested while the behaviour lands route by route.
+//! Route table and OpenAPI fragment. Every route is real, the pools routes and
+//! `GET /dbt/runs` included; none answers 501.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRef, Query, State};

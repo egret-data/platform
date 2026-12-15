@@ -63,6 +63,27 @@ test("selecting a workspace navigates to /explore/:slug", async () => {
   );
 });
 
+test("switching workspace while on Concurrency pools opens the new workspace, not a missing page", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify([{ id: "1", slug: "sales", name: "Sales" }]), { status: 200 }));
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/explore/other/settings/pools/lake_write"]}>
+        <Routes>
+          <Route path="/explore/:workspace/*" element={<WorkspaceSwitcher />} />
+        </Routes>
+        <Routes>
+          <Route path="*" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await user.click(await screen.findByLabelText("Workspace"));
+  await user.click(await screen.findByText("Sales"));
+  await waitFor(() => expect(screen.getByTestId("loc").textContent).toBe("/explore/sales"));
+});
+
 function renderAt(path: string, workspaces: unknown[]) {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(workspaces), { status: 200 }));
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

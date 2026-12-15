@@ -12,6 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import PoolsPage from "@/routes/dbt/pools/PoolsPage";
+import PoolDetailPage from "@/routes/dbt/pools/PoolDetailPage";
 import { LegacyWorkflowsRedirect } from "@/routes/explore/settings/WorkflowEngine";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { RUNS_NOW } from "./fakeWorkspaceRuns";
@@ -47,6 +48,7 @@ function setup(path: string, permissions: string[] = ADMIN, tweak?: (s: FakeDbtS
           <Routes>
             <Route path="/explore/:workspace/dbt/*" element={<DbtRoutes />} />
             <Route path="/explore/:workspace/settings/pools" element={<PoolsPage />} />
+            <Route path="/explore/:workspace/settings/pools/:name" element={<PoolDetailPage />} />
             <Route path="/explore/:workspace/workflows/*" element={<LegacyWorkflowsRedirect />} />
             <Route path={`${legacyWorkflowsBase(":workspace")}/*`} element={<p>engine</p>} />
           </Routes>
@@ -139,6 +141,77 @@ describe("Concurrency pools", () => {
     expect(screen.queryByTestId("pool-dialog")).toBeNull();
   });
 
+  it("refuses slots above 256 on the form", async () => {
+    setup(POOLS);
+    const u = user();
+    await u.click(await screen.findByTestId("new-pool", {}, LONG));
+    await u.type(await screen.findByLabelText("Name"), "big_pool");
+    const prod = screen.getByLabelText("Production slots");
+    await u.clear(prod);
+    await u.type(prod, "257");
+    expect(screen.getByTestId("pool-problem").textContent).toContain("1 to 256");
+    expect((screen.getByTestId("save-pool") as HTMLButtonElement).disabled).toBe(true);
+    await u.clear(prod);
+    await u.type(prod, "256");
+    expect(screen.queryByTestId("pool-problem")).toBeNull();
+  });
+
+  it("shows the server's slots_invalid when it refuses the numbers", async () => {
+    setup(POOLS, ADMIN, (s) => { s.failAlways.set(`POST /api/ws/${WS}/dbt/pools`, { status: 422, body: { error: { code: "slots_invalid", message: "x" }, code: "slots_invalid", message: "x" } }); });
+    const u = user();
+    await u.click(await screen.findByTestId("new-pool", {}, LONG));
+    await u.type(await screen.findByLabelText("Name"), "p2");
+    await u.click(screen.getByTestId("save-pool"));
+    expect((await screen.findByTestId("pool-error", {}, LONG)).textContent).toContain("1 to 256");
+  });
+
+  it("opens a pool from the list: slots, who holds them and the queue, each run a link", async () => {
+    setup(POOLS);
+    await user().click(await screen.findByTestId("pool-link-lake_write", {}, LONG));
+    expect((await screen.findByRole("heading", { level: 1, name: "lake_write" }, LONG))).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe(`${POOLS}/lake_write`);
+    const prod = screen.getByTestId("slots-production");
+    expect(prod.textContent).toBe("Production211");
+    expect(screen.getByTestId("slots-staging").textContent).toBe("Staging100");
+    const hold = within(screen.getByTestId("pool-holders"));
+    expect(hold.getByText("daily_sales")).toBeTruthy();
+    expect(hold.getByRole("link", { name: "r-hold" }).getAttribute("href")).toBe(`/pipelines/${WS}/runs/p1/r-hold`);
+    const queue = within(screen.getByTestId("pool-queue"));
+    expect(queue.getByRole("link", { name: "r-waiting" }).getAttribute("href")).toBe(`/pipelines/${WS}/runs/p1/r-waiting`);
+    expect(within(screen.getByTestId("queue-r-waiting")).getByText("Production")).toBeTruthy();
+    expect(within(screen.getByTestId("queue-r-waiting")).getByText("1")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "daily_sales", hidden: false })).toBeTruthy();
+  });
+
+  it("says so when nobody holds a slot and nothing waits", async () => {
+    setup(`${POOLS}/warehouse_heavy`);
+    expect(await screen.findByTestId("no-holders", {}, LONG)).toBeTruthy();
+    expect(screen.getByTestId("no-queue")).toBeTruthy();
+  });
+
+  it("says a pool that does not exist does not exist, and a reader may open it", async () => {
+    setup(`${POOLS}/nope`, READ);
+    const box = await screen.findByTestId("pool-missing", {}, LONG);
+    expect(within(box).getByText("This pool does not exist")).toBeTruthy();
+    cleanup();
+    setup(`${POOLS}/lake_write`, READ);
+    expect(await screen.findByTestId("pool-holders", {}, LONG)).toBeTruthy();
+  });
+
+  it("without dbt:run:read the page shows the counts and says the run lists need that permission", async () => {
+    setup(`${POOLS}/lake_write`, ["dbt:read"]);
+    expect(await screen.findByTestId("runs-need-run-read", {}, LONG)).toBeTruthy();
+    expect(screen.getByTestId("slots-production").textContent).toBe("Production211");
+    expect(screen.queryByTestId("pool-holders")).toBeNull();
+    expect(screen.queryByTestId("pool-queue")).toBeNull();
+    expect(screen.queryByText("r-waiting")).toBeNull();
+  });
+
+  it("a server without pools says so on the detail page too", async () => {
+    setup(`${POOLS}/lake_write`, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools/lake_write`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
+    expect(within(await screen.findByTestId("pool-missing", {}, LONG)).getByText(/not turned on/)).toBeTruthy();
+  });
+
   const off = (s: FakeDbtServer) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); };
 
   it("tells a server without pools that pools are not turned on, with no numbers and no create or edit buttons", async () => {
@@ -149,6 +222,22 @@ describe("Concurrency pools", () => {
     expect(screen.queryByRole("button", { name: /New pool|Edit|Delete/ })).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText(/\d+\/\d+/)).toBeNull();
+  });
+
+  const NC = { status: 503, body: { error: { code: "dbt_not_configured", message: "x" }, code: "dbt_not_configured", message: "x" } };
+
+  it("answers 503 dbt_not_configured on the list with the plain not-switched-on message and no controls", async () => {
+    setup(POOLS, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, NC); });
+    const box = await screen.findByTestId("pools-not-configured", {}, LONG);
+    expect(box.textContent).toMatch(/not switched on for this server/);
+    expect(screen.queryByTestId("new-pool")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/Could not load/)).toBeNull();
+  });
+
+  it("answers 503 dbt_not_configured on the detail page the same way", async () => {
+    setup(`${POOLS}/lake_write`, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools/lake_write`, NC); });
+    expect(within(await screen.findByTestId("pool-missing", {}, LONG)).getAllByText(/not switched on for this server/).length).toBeGreaterThan(0);
   });
 
   it.each([

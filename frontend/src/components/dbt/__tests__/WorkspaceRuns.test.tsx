@@ -58,9 +58,10 @@ describe("Runs page", () => {
     const running = await screen.findByTestId("run-row-r-running", undefined, LONG);
     expect(within(running).getByText("Running")).toBeTruthy();
     expect(within(running).getByTestId("run-detail-r-running").textContent).toBe("build_marts, 4 of 14 models");
-    // The server never says `waiting`: a run held back by a pool or an asset is plain Queued.
-    expect(within(screen.getByTestId("run-row-r-waiting")).getByText("Queued")).toBeTruthy();
-    expect(screen.queryByTestId("run-detail-r-waiting")).toBeNull();
+    // A run held back by a pool or an asset is Waiting, and the row says for what and for how long.
+    expect(within(screen.getByTestId("run-row-r-waiting")).getByText("Waiting")).toBeTruthy();
+    expect(screen.getByTestId("run-detail-r-waiting").textContent).toBe("Waiting for pool lake_write, position 2 · waiting 12m");
+    expect(screen.getByTestId("run-detail-r-asset").textContent).toBe("Waiting for asset raw_sales (Dec 9) · waiting 8m");
     expect(within(screen.getByTestId("run-row-r-asset")).getByText("Asset raw_sales")).toBeTruthy();
     // `models_total` is null while the step has not counted its models yet.
     expect(screen.getByTestId("run-detail-r-nototal").textContent).toBe("dbt run, 3 models");
@@ -162,13 +163,14 @@ describe("Runs page", () => {
     expect(last().query.get("model")).toBe("dim_customers");
   });
 
-  it("never asks for status=waiting and has no Waiting choice", async () => {
+  it("filters by Waiting: asks for status=waiting and lists only the waiting runs", async () => {
     setup();
     await screen.findByTestId("run-row-r-running", undefined, LONG);
-    await userEvent.click(screen.getByRole("combobox", { name: "Status" }));
-    expect(await screen.findByRole("option", { name: "Queued" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: /waiting/i })).toBeNull();
-    expect(runCalls().every((c) => !c.query.getAll("status").includes("waiting"))).toBe(true);
+    await choose("Status", "Waiting");
+    await waitFor(() => expect(screen.queryByTestId("run-row-r-running")).toBeNull(), LONG);
+    expect(screen.getByTestId("run-row-r-waiting")).toBeTruthy();
+    expect(screen.getByTestId("run-row-r-asset")).toBeTruthy();
+    expect(runCalls().at(-1)!.query.getAll("status")).toEqual(["waiting"]);
   });
 
   it("says CI runs are left out when the server marks that source forbidden", async () => {

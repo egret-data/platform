@@ -196,6 +196,10 @@ pub struct DbtJobNotifications {
 #[serde(rename_all = "snake_case")]
 pub enum DbtRunStatus {
     Queued,
+    /// Queued, and the run has a stored reason it has not started (`waiting` object: a full pool
+    /// or an upstream asset). Only a read value and a `status` filter: the stored status stays
+    /// `queued`, so a run never moves to `waiting` and back by a write.
+    Waiting,
     Running,
     Success,
     Error,

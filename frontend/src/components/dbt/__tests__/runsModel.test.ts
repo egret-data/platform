@@ -28,15 +28,19 @@ describe("filters", () => {
 });
 
 describe("row text", () => {
-  it("calls a queued run Queued, even if the row carries a waiting object the server never sends", () => {
-    expect(rowStatus(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } })).label).toBe("Queued");
+  it("calls a queued run Queued and a run held by a pool or an asset Waiting", () => {
+    expect(rowStatus(run({ status: "waiting", waiting: { kind: "pool", name: "p", position: 1, since: "x" } }))).toEqual({ label: "Waiting", tone: "highlight" });
     expect(rowStatus(run({ status: "queued" })).label).toBe("Queued");
     expect(rowStatus(run({ status: "error" }))).toEqual({ label: "Failed", tone: "destructive" });
     // F-24: the server maps a rejected backfill to `error`; only raw_status tells it apart.
     expect(rowStatus(run({ kind: "backfill", status: "error", raw_status: "rejected" })).label).toBe("Rejected");
     expect(rowStatus(run({ kind: "backfill", status: "error", raw_status: "failed" })).label).toBe("Failed");
     expect(detailText(run({ kind: "backfill", status: "error", raw_status: "rejected", error_short: "too wide" }))?.text).toBe("Rejected: too wide");
-    expect(detailText(run({ status: "queued", waiting: { kind: "pool", name: "p", position: 1, since: "x" } }))).toBeNull();
+    expect(detailText(run({ status: "queued" }))).toBeNull();
+    const w = { kind: "pool" as const, name: "lake", position: 3, since: "2026-12-10T09:48:00Z" };
+    expect(detailText(run({ status: "waiting", waiting: w }))?.text).toBe("Waiting for pool lake, position 3");
+    expect(detailText(run({ status: "waiting", waiting: w }), Date.parse("2026-12-10T10:00:00Z"))?.text).toBe("Waiting for pool lake, position 3 · waiting 12m");
+    expect(detailText(run({ status: "waiting", waiting: { kind: "asset", name: "raw", partition: "2026-12-09", since: "2026-12-10T08:00:00Z" } }), Date.parse("2026-12-10T10:05:00Z"))?.text).toBe("Waiting for asset raw (Dec 9) · waiting 2h 05m");
   });
 
   it("shows progress, the failing model and a backfill's partitions", () => {

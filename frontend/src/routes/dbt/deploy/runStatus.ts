@@ -1,10 +1,11 @@
 import type { DbtRunStatus } from "@/api/generated/model";
 import type { StatusTone } from "@/components/ui/status-badge";
 
-export const RUN_STATUSES: DbtRunStatus[] = ["queued", "running", "success", "error", "cancelled", "timed_out"];
+export const RUN_STATUSES: DbtRunStatus[] = ["queued", "waiting", "running", "success", "error", "cancelled", "timed_out"];
 
 export const RUN_STATUS_LABEL: Record<DbtRunStatus, string> = {
   queued: "Queued",
+  waiting: "Waiting",
   running: "Running",
   success: "Success",
   error: "Error",
@@ -14,6 +15,7 @@ export const RUN_STATUS_LABEL: Record<DbtRunStatus, string> = {
 
 export const RUN_STATUS_TONE: Record<DbtRunStatus, StatusTone> = {
   queued: "neutral",
+  waiting: "highlight",
   running: "primary",
   success: "success",
   error: "destructive",
@@ -22,7 +24,7 @@ export const RUN_STATUS_TONE: Record<DbtRunStatus, StatusTone> = {
 };
 
 /** A run that has not finished: the page keeps polling and the log stream stays open. */
-export const isActiveRun = (status: DbtRunStatus) => status === "queued" || status === "running";
+export const isActiveRun = (status: DbtRunStatus) => status === "queued" || status === "waiting" || status === "running";
 
 /** How long the run took, or has been going: `45s`, `3m 5s`. Empty until it starts. */
 export function runDuration(startedAt: string | null | undefined, finishedAt: string | null | undefined, now = Date.now()): string {

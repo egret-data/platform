@@ -1,7 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
-import { TODAY } from "../../src/components/dbt/__tests__/fakeBackfills";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
 import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 
@@ -97,6 +96,47 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
   }
 
   for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 768]) {
+      test(`one pool and the waiting runs: ${theme} ${width}px`, async ({ page }) => {
+        await mockApi(page, fresh());
+        await go(page, "settings/pools", theme, width, 900);
+        await page.getByTestId("pool-link-lake_write").click();
+        await expect(page.getByTestId("pool-queue")).toBeVisible();
+        await expect(page.getByTestId("queue-r-waiting")).toContainText("Production");
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/pool-detail-${theme}-${width}.png` });
+
+        await go(page, "dbt/runs?status=waiting", theme, width, 700);
+        await expect(page.getByTestId("run-detail-r-waiting")).toContainText("Waiting for pool lake_write, position 2");
+        await expect(page.getByTestId("run-row-r-running")).toHaveCount(0);
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/runs-waiting-${theme}-${width}.png` });
+
+        await go(page, `dbt/runs/${PROJECT}/r-waiting`, theme, width, 700);
+        await expect(page.getByTestId("run-waiting")).toContainText("Waiting for pool lake_write, position 2");
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/run-waiting-${theme}-${width}.png` });
+      });
+    }
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`one pool without dbt:run:read shows the counts and the note: ${theme}`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: PERMS.filter((p) => p !== "dbt:run:read") });
+      server.wsRuns.seed();
+      server.seedPipelineRuns();
+      await mockApi(page, server);
+      await go(page, "settings/pools/lake_write", theme, 1440, 700);
+      await expect(page.getByTestId("runs-need-run-read")).toBeVisible();
+      await expect(page.getByTestId("slots-production")).toBeVisible();
+      await expect(page.getByTestId("pool-holders")).toHaveCount(0);
+      await expect(page.getByTestId("pool-queue")).toHaveCount(0);
+      expect(await noHScroll(page)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/pool-detail-no-run-read-${theme}-1440.png` });
+    });
+  }
+
+  for (const theme of ["light", "dark"] as const) {
     for (const width of [1440, 390]) {
       test(`pools not turned on (501): ${theme} ${width}px`, async ({ page }) => {
         const server = fresh();
@@ -108,6 +148,22 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
         await expect(page.getByRole("table")).toHaveCount(0);
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/pools-not-enabled-${theme}-${width}.png` });
+      });
+    }
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 390]) {
+      test(`pools not turned on (503 dbt_not_configured): ${theme} ${width}px`, async ({ page }) => {
+        const server = fresh();
+        server.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, { status: 503, body: { error: { code: "dbt_not_configured", message: "x" }, code: "dbt_not_configured", message: "x" } });
+        await mockApi(page, server);
+        await go(page, "settings/pools", theme, width, 700);
+        await expect(page.getByTestId("pools-not-configured")).toBeVisible();
+        await expect(page.getByTestId("new-pool")).toHaveCount(0);
+        await expect(page.getByRole("table")).toHaveCount(0);
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/pools-not-configured-${theme}-${width}.png` });
       });
     }
   }

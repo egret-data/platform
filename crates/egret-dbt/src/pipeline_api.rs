@@ -1,12 +1,12 @@
 //! P4.4 unified Pipelines: pipeline-as-code, runs, partitions and backfills are real routes.
 //! Run now, rerun and backfill need a job executor and answer 503 `dbt_not_configured` without
-//! one. Only `GET /dbt/runs` and the pools routes still authorise and then answer 501 `not_implemented`. See
+//! one. Pools (list, create, read, change, delete) are real too. See
 //! `egret-dbt-api::pipeline` and `drafts/p4.4-api-contract.md`.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::NaiveDate;
 use egret_core::http::{ApiError, ErrorBody};
@@ -848,7 +848,7 @@ async fn rerun_run(
     get,
     path = "/api/ws/{workspace}/dbt/runs",
     summary = "List runs of every project in the workspace",
-    description = "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. `waiting` is always `null` and `status=waiting` is refused (400): the reason a run is queued is not stored yet. The environment access list is not applied to this read.",
+    description = "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. `progress` (nodes dbt reported as finished, over those it announced) is set only while a pipeline or job run is `running`. `model` matches runs whose stored results hold a model with that name. `triggered_by.asset` names the asset of an `asset` run. A run with a stored reason it is not going on is `waiting` (a full pool, or an upstream asset): its `waiting` object has the kind, the pool or asset key, `since` and, for a pool, the 1-based `position` in its queue. The environment access list is not applied to this read.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -857,7 +857,7 @@ async fn rerun_run(
         ("kind" = Option<Vec<DbtRunRowKind>>, Query, description = "Default `pipeline`, `job`, `backfill`; add `ci` to include CI runs"),
         ("pipeline" = Option<String>, Query, description = "Pipeline or job name"),
         ("model" = Option<String>, Query, description = "Runs that built a model with this `name` (or the last segment of its `unique_id`)"),
-        ("status" = Option<Vec<DbtRunStatus>>, Query, description = "Repeat; `waiting` is queued with a `waiting` reason"),
+        ("status" = Option<Vec<DbtRunStatus>>, Query, description = "Repeat. `waiting` is a queued run that has a stored wait reason (full pool or upstream asset); `queued` then means queued with no reason yet"),
         ("triggered_by" = Option<DbtRunRowTrigger>, Query, description = "Who or what started it"),
         ("partition" = Option<String>, Query, description = "`YYYY-MM-DD`"),
         ("parent_id" = Option<Uuid>, Query, description = "Child runs of a backfill"),
@@ -870,7 +870,7 @@ async fn rerun_run(
         (status = 200, description = "OK", body = DbtWorkspaceRunPage),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 400, description = "`invalid_cursor`, or a filter that cannot be read (`status=waiting`, an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)", body = ErrorBody),
+        (status = 400, description = "`invalid_cursor`, or a filter that cannot be read (an unknown `kind`, `triggered_by` or `status`, a `partition` that is not `YYYY-MM-DD`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1806,7 +1806,7 @@ async fn rerun_backfill_failed(
     get,
     path = "/api/ws/{workspace}/dbt/pools",
     summary = "List pools",
-    description = "Workspace pools with their slots, use and waiting runs, by environment type. P4.4 contract: 501 until its PR lands.",
+    description = "Workspace pools by name with their slots, runs in use and runs waiting, by environment type (`production`, `staging`). Needs `dbt:read`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1816,7 +1816,6 @@ async fn rerun_backfill_failed(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_pools(
@@ -1825,14 +1824,53 @@ async fn list_pools(
     Path(_ws): Path<String>,
 ) -> DbtResult<Json<DbtPoolList>> {
     need_to(&st, &ctx, DBT_READ, "list pools").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let items = pools(&st).list(ctx.workspace_id.0).await?;
+    Ok(Json(DbtPoolList { items }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/pools/{name}",
+    summary = "Get a pool",
+    description = "The pool with its slots, the runs in use and the runs waiting (counts). Needs `dbt:read`. `holders` (the runs that hold its slots) and `queue` (the runs waiting, in queue order) name runs, so they are sent only to a caller who also has `dbt:run:read`, like `GET /dbt/runs`; without it they are absent and only the counts are returned.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("name" = String, Path, description = "Pool name"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtPoolDetail),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "`pool_not_found`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn get_pool(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, name)): Path<(String, String)>,
+) -> DbtResult<Json<DbtPoolDetail>> {
+    need_to(&st, &ctx, DBT_READ, "read pools").await?;
+    let with_runs = match egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ).await {
+        Ok(()) => true,
+        Err(egret_core::Error::Forbidden) => false,
+        Err(e) => return Err(e.into()),
+    };
+    match pools(&st)
+        .detail(ctx.workspace_id.0, &name, with_runs)
+        .await?
+    {
+        Some(d) => Ok(Json(d)),
+        None => Err(ApiError::Domain(DbtHttpError::PoolNotFound)),
+    }
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/pools",
     summary = "Create a pool",
-    description = "Audited. P4.4 contract: 501 until its PR lands.",
+    description = "Needs `dbt:manage`. Audited as `dbt.pool.create`. `slots` is 1 to 256 for each type (`slots_invalid`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1845,7 +1883,6 @@ async fn list_pools(
         (status = 409, description = "`pool_exists`", body = ErrorBody),
         (status = 422, description = "`slots_invalid`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn create_pool(
@@ -1855,15 +1892,28 @@ async fn create_pool(
     body: Result<Json<DbtCreatePoolRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPoolDto>)> {
     need_to(&st, &ctx, DBT_MANAGE, "create pools").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let made = pools(&st)
+        .create(ws, ctx.principal.user_id.0, &req)
+        .await?
+        .map_err(pool_refused)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.pool.create",
+        "dbt_pool",
+        Some(made.name.clone()),
+        serde_json::json!({"name": made.name, "slots": made.slots}),
+    ));
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/dbt/pools/{name}",
     summary = "Change a pool",
-    description = "Lowering slots below the runs in use is allowed: they finish, new ones wait. Audited. P4.4 contract: 501 until its PR lands.",
+    description = "Needs `dbt:manage`. Lowering slots below the runs in use is allowed: they finish, new ones wait. Raising them lets waiting runs start at the next scheduler tick. A pipeline that names the pool keeps validating only while its `max_parallel` fits the new slots of each environment type that runs it (`max_parallel_exceeds_pool` is then raised when it is next saved or run, never on this call). Audited as `dbt.pool.update`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1877,25 +1927,41 @@ async fn create_pool(
         (status = 404, description = "`pool_not_found`", body = ErrorBody),
         (status = 422, description = "`slots_invalid`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn update_pool(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _name)): Path<(String, String)>,
+    Path((_ws, name)): Path<(String, String)>,
     body: Result<Json<DbtUpdatePoolRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtPoolDto>> {
     need_to(&st, &ctx, DBT_MANAGE, "change pools").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let (before, after) = pools(&st)
+        .update(ws, &name, &req)
+        .await?
+        .map_err(pool_refused)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.pool.update",
+        "dbt_pool",
+        Some(name.clone()),
+        serde_json::json!({"name": name, "slots_before": before.slots,
+            "slots_after": after.slots,
+            "description_changed": req.description.is_some()}),
+    ));
+    // More slots: whatever waited may start now.
+    let _ = st.jobs.tick().await;
+    Ok(Json(after))
 }
 
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/dbt/pools/{name}",
     summary = "Delete a pool",
-    description = "Audited. P4.4 contract: 501 until its PR lands.",
+    description = "Needs `dbt:manage`. Audited as `dbt.pool.delete`. A pool that a pipeline of the pinned releases still names is refused with 409 `pool_in_use`, and the body lists those pipelines in `pipelines` (`project_id`, `name`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1908,16 +1974,51 @@ async fn update_pool(
         (status = 404, description = "`pool_not_found`", body = ErrorBody),
         (status = 409, description = "`pool_in_use`: pipelines still name it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn delete_pool(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _name)): Path<(String, String)>,
+    Path((_ws, name)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_to(&st, &ctx, DBT_MANAGE, "delete pools").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    pools(&st).delete(ws, &name).await?.map_err(pool_refused)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.pool.delete",
+        "dbt_pool",
+        Some(name.clone()),
+        serde_json::json!({"name": name}),
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn pools(st: &DbtState) -> crate::pool_store::PoolRepo {
+    crate::pool_store::PoolRepo::new(st.projects.db())
+}
+
+/// The HTTP answer for a refused pool call.
+fn pool_refused(r: crate::pool_store::PoolRefusal) -> crate::error::DbtApiError {
+    use crate::pool_store::PoolRefusal as R;
+    ApiError::Domain(match r {
+        R::Exists => DbtHttpError::PoolExists,
+        R::NotFound => DbtHttpError::PoolNotFound,
+        R::SlotsInvalid => DbtHttpError::SlotsInvalid,
+        R::NameInvalid => DbtHttpError::design(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+            "pool names are lower case letters, digits and _, starting with a letter (41 at most)",
+            serde_json::json!({"field": "name"}),
+        ),
+        R::InUse(pipelines) => DbtHttpError::design(
+            StatusCode::CONFLICT,
+            egret_dbt_api::codes::POOL_IN_USE,
+            "pipelines still use this pool",
+            serde_json::json!({"pipelines": pipelines}),
+        ),
+    })
 }
 
 pub fn pipeline_router() -> Router<DbtState> {
@@ -2017,7 +2118,7 @@ pub fn pipeline_router() -> Router<DbtState> {
         )
         .route(
             "/ws/{workspace}/dbt/pools/{name}",
-            patch(update_pool).delete(delete_pool),
+            get(get_pool).patch(update_pool).delete(delete_pool),
         )
 }
 
@@ -2048,6 +2149,7 @@ pub fn pipeline_router() -> Router<DbtState> {
         rerun_backfill_partition,
         rerun_backfill_failed,
         list_pools,
+        get_pool,
         create_pool,
         update_pool,
         delete_pool,
@@ -2156,6 +2258,8 @@ pub fn pipeline_router() -> Router<DbtState> {
         DbtPoolPipelineRef,
         DbtPoolDto,
         DbtPoolList,
+        DbtPoolDetail,
+        DbtPoolQueueItem,
         DbtCreatePoolRequest,
         DbtUpdatePoolRequest,
     ))

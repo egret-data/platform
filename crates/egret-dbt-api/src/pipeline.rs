@@ -1,7 +1,6 @@
 //! dbt Studio P4.4: unified Pipelines, partitions, backfills, pools and the workspace Runs list.
 //!
-//! Implemented, except `GET /dbt/runs` and the pools routes, which answer 501 `not_implemented`
-//! after their permission check. A pipeline
+//! All routes are implemented. A pipeline
 //! is `pipelines/<name>.yml` in the dbt repository; the copy that runs is the one stamped into
 //! the release an environment pins. See `drafts/p4.4-api-contract.md`.
 
@@ -1340,14 +1339,43 @@ pub struct DbtPoolDto {
     /// `^[a-z][a-z0-9_]{0,40}$`.
     pub name: String,
     pub description: Option<String>,
+    /// 1 to 256 for each type; outside it is `slots_invalid`.
     pub slots: DbtPoolSlots,
     /// Runs holding a slot now.
     pub used: DbtPoolSlots,
-    /// Runs `queued` because of this pool.
+    /// Runs waiting for a slot of this pool (status `waiting`).
     pub waiting: DbtPoolSlots,
     /// From the releases the environments pin.
     pub pipelines: Vec<DbtPoolPipelineRef>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// One run of a pool. In `queue` it waits for a slot and `position` is its 1-based place in line;
+/// in `holders` it holds a slot and `position` is the 1-based order in which the slots were taken.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolQueueItem {
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    /// Pipeline name.
+    pub pipeline: String,
+    /// The environment type whose slots it waits for.
+    pub deployment_type: DbtDeploymentType,
+    /// Queue: 1-based place in line (same as `waiting.position` on the run). Holders: 1-based order the slots were taken.
+    pub position: i32,
+    pub since: DateTime<Utc>,
+}
+
+/// A pool with the runs queued for it: what `GET .../pools/{name}` returns.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolDetail {
+    #[serde(flatten)]
+    pub pool: DbtPoolDto,
+    /// Runs holding a slot now (`used`), oldest first. Left out unless the caller also has `dbt:run:read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holders: Option<Vec<DbtPoolQueueItem>>,
+    /// Runs waiting for a slot, in queue order. Left out unless the caller also has `dbt:run:read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Vec<DbtPoolQueueItem>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

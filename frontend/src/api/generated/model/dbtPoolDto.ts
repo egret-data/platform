@@ -13,10 +13,11 @@ export interface DbtPoolDto {
   name: string;
   /** @nullable */
   description?: string | null;
+  /** 1 to 256 for each type; outside it is `slots_invalid`. */
   slots: DbtPoolSlots;
   /** Runs holding a slot now. */
   used: DbtPoolSlots;
-  /** Runs `queued` because of this pool. */
+  /** Runs waiting for a slot of this pool (status `waiting`). */
   waiting: DbtPoolSlots;
   /** From the releases the environments pin. */
   pipelines: DbtPoolPipelineRef[];

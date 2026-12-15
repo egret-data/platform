@@ -62,6 +62,7 @@ const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"))
 const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
 /** Workspace settings → Concurrency pools (P4.4), and Pipelines → Legacy workflows (the old Workflows area, moved). Lazy for the same reason. */
 const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
+const PoolDetailPage = lazy(() => import("@/routes/dbt/pools/PoolDetailPage"));
 const WorkflowEngine = lazy(() => import("@/routes/explore/settings/WorkflowEngine"));
 const LegacyWorkflowsRedirect = lazy(() => import("@/routes/explore/settings/WorkflowEngine").then((m) => ({ default: m.LegacyWorkflowsRedirect })));
 
@@ -470,6 +471,16 @@ function ExploreRoutes() {
                 <RequireFeature feature="dbt">
                   <LazyRouteArea area="Concurrency pools" fallback={<DbtFallback />}>
                     <PoolsPage />
+                  </LazyRouteArea>
+                </RequireFeature>
+              }
+            />
+            <Route
+              path="pools/:name"
+              element={
+                <RequireFeature feature="dbt">
+                  <LazyRouteArea area="Concurrency pools" fallback={<DbtFallback />}>
+                    <PoolDetailPage />
                   </LazyRouteArea>
                 </RequireFeature>
               }

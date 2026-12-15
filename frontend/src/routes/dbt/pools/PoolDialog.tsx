@@ -9,7 +9,7 @@ import type { DbtPoolDto } from "@/api/generated/model";
 import { errCode } from "@/routes/dbt/pipelines/pipelineModel";
 
 const NAME = /^[a-z][a-z0-9_]{0,40}$/;
-const whole = (v: string) => /^\d+$/.test(v.trim()) && Number(v) >= 1;
+const whole = (v: string) => /^\d+$/.test(v.trim()) && Number(v) >= 1 && Number(v) <= 256;
 
 /** Create (no `pool`) or edit a pool. The name is fixed once created. */
 export function PoolDialog({ ws, pool, onClose, onSaved }: { ws: string; pool?: DbtPoolDto; onClose: () => void; onSaved: () => void }) {
@@ -22,7 +22,7 @@ export function PoolDialog({ ws, pool, onClose, onSaved }: { ws: string; pool?: 
   const update = useDbtUpdatePool();
   const busy = create.isPending || update.isPending;
 
-  const problem = !pool && !NAME.test(name) ? "Name: lower case letters, digits and _, starting with a letter (up to 41 characters)." : !whole(prod) || !whole(stg) ? "Slots are whole numbers, 1 or more." : null;
+  const problem = !pool && !NAME.test(name) ? "Name: lower case letters, digits and _, starting with a letter (up to 41 characters)." : !whole(prod) || !whole(stg) ? "Slots are whole numbers from 1 to 256." : null;
   const lowering = pool && (Number(prod) < pool.used.production || Number(stg) < pool.used.staging);
 
   const save = async () => {
@@ -36,7 +36,7 @@ export function PoolDialog({ ws, pool, onClose, onSaved }: { ws: string; pool?: 
       onClose();
     } catch (e) {
       const c = errCode(e);
-      setError(c === "pool_exists" ? "A pool with this name already exists." : c === "slots_invalid" ? "Slots are whole numbers, 1 or more." : c === "pool_not_found" ? "This pool was deleted meanwhile." : e instanceof Error ? e.message : "Could not save the pool.");
+      setError(c === "pool_exists" ? "A pool with this name already exists." : c === "slots_invalid" ? "Slots are whole numbers from 1 to 256." : c === "pool_not_found" ? "This pool was deleted meanwhile." : e instanceof Error ? e.message : "Could not save the pool.");
     }
   };
 

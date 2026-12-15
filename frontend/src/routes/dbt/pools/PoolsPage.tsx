@@ -14,7 +14,7 @@ import { useDbtDeletePool, useDbtListPools } from "@/api/generated/dbt/dbt";
 import type { DbtPoolDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { DBT_NOT_CONFIGURED_MESSAGE, dbtErrorKind, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { errBody, errCode } from "@/routes/dbt/pipelines/pipelineModel";
 import { PoolDialog } from "./PoolDialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -62,6 +62,16 @@ export default function PoolsPage() {
       if (code === "pool_not_found") await q.refetch();
     }
   };
+
+  if (isDbtNotConfigured(q.error)) {
+    return (
+      <ListPageShell title="Concurrency pools" description="A pool caps how many runs of the pipelines that use it go at once.">
+        <div data-testid="pools-not-configured">
+          <EmptyState icon={Gauge} title="dbt is not switched on for this server" description={DBT_NOT_CONFIGURED_MESSAGE} />
+        </div>
+      </ListPageShell>
+    );
+  }
 
   if (notEnabled) {
     return (
@@ -129,7 +139,7 @@ export default function PoolsPage() {
                 return (
                   <TableRow key={p.name} data-testid={`pool-${p.name}`}>
                     <TableCell>
-                      <span className="font-medium">{p.name}</span>
+                      <Link to={`${p.name}`} className="font-medium underline-offset-2 hover:underline" data-testid={`pool-link-${p.name}`}>{p.name}</Link>
                       {p.description ? <div className="text-xs text-muted-foreground">{p.description}</div> : null}
                     </TableCell>
                     <TableCell className="text-sm tabular-nums" data-testid={`used-prod-${p.name}`}>
