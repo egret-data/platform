@@ -15,38 +15,28 @@ export function engineLabel(engine: string): string {
 }
 
 /**
- * The capability source of a project: API `capabilities` flags when present, otherwise
- * today's engine-family fallback (old servers and project DTOs without flags).
+ * What the adapter can do for a project, as the API states it (`capabilities` of the project DTO
+ * or of `test-connection`). A missing flag is a no: the screen hides or disables the feature
+ * instead of guessing from the engine's name.
  */
-export type EngineCapabilities = {
-  engine_kind?: string | null;
-  capabilities?: Partial<DbtAdapterCapabilities> | null;
-};
+type Capabilities = Partial<DbtAdapterCapabilities> | null | undefined;
 
 /** Whether Studio sessions (a personal schema) can run for this project. */
-export function supportsPersonalSchema(source: EngineCapabilities): boolean {
-  if (typeof source.capabilities?.personal_schema === "boolean") return source.capabilities.personal_schema;
-  if (!source.engine_kind) return true;
-  return source.engine_kind === "trino";
+export function supportsPersonalSchema(capabilities: Capabilities): boolean {
+  return capabilities?.personal_schema === true;
 }
 
 /** Whether write-audit-publish (safe publish) can run for this project. */
-export function supportsWriteAuditPublish(source: EngineCapabilities): boolean {
-  if (typeof source.capabilities?.write_audit_publish === "boolean") return source.capabilities.write_audit_publish;
-  if (!source.engine_kind) return true;
-  return source.engine_kind === "trino";
+export function supportsWriteAuditPublish(capabilities: Capabilities): boolean {
+  return capabilities?.write_audit_publish === true;
 }
 
 /** Whether the engine can run CI data diff for this project. */
-export function supportsDataDiff(source: EngineCapabilities): boolean {
-  if (typeof source.capabilities?.data_diff === "boolean") return source.capabilities.data_diff;
-  if (!source.engine_kind) return true;
-  return source.engine_kind === "trino" || source.engine_kind === "starrocks";
+export function supportsDataDiff(capabilities: Capabilities): boolean {
+  return capabilities?.data_diff === true;
 }
 
 /** Whether the engine can run model preview for this project. */
-export function supportsPreview(source: EngineCapabilities): boolean {
-  if (typeof source.capabilities?.preview === "boolean") return source.capabilities.preview;
-  if (!source.engine_kind) return true;
-  return source.engine_kind === "trino" || source.engine_kind === "starrocks";
+export function supportsPreview(capabilities: Capabilities): boolean {
+  return capabilities?.preview === true;
 }

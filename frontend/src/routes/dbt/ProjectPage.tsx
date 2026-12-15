@@ -59,7 +59,7 @@ export default function ProjectPage() {
     );
   }
 
-  const studioAvailable = supportsPersonalSchema(project);
+  const studioAvailable = supportsPersonalSchema(project.capabilities);
   const mono = (v: string) => <span className="font-mono text-xs">{v}</span>;
   const rows: [string, ReactNode][] = [
     ["Repository", mono(project.repo_url)],

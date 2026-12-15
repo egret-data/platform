@@ -188,13 +188,17 @@ export default function ProjectForm() {
   const engines = connections.filter((d) => isDbtSupportedEngine(d.engine));
   const hiddenConnections = connections.length - engines.length;
   const selectedConnection = connections.find((d) => d.id === engineId);
-  const selectedEngineKind = selectedConnection?.engine ?? (project && project.engine_database_id === engineId ? project.engine_kind : undefined);
-  const probeMatches = probe && selectedEngineKind !== undefined && probe.engine_kind === selectedEngineKind;
-  const capabilitySource = probeMatches
-    ? { engine_kind: probe.engine_kind, capabilities: probe.capabilities }
-    : { engine_kind: selectedEngineKind };
-  const studioSupported = supportsPersonalSchema(capabilitySource);
-  const wapSupported = supportsWriteAuditPublish(capabilitySource);
+  // A probe describes the connection it ran against: its flags apply only while that connection is selected.
+  const probeMatches = probe !== null && selectedConnection !== undefined && probe.engine_kind === selectedConnection.engine;
+  // Otherwise the project's own flags apply, and only while the project's engine is still the one selected.
+  // With neither, what the adapter can do is unknown: the form shows no capability claim.
+  const capabilities = probeMatches
+    ? probe.capabilities
+    : project !== undefined && project.engine_database_id === engineId
+      ? project.capabilities
+      : undefined;
+  const studioSupported = supportsPersonalSchema(capabilities);
+  const wapSupported = supportsWriteAuditPublish(capabilities);
   const secretList = secrets.data?.status === 200 ? secrets.data.data : [];
 
   return (
@@ -296,12 +300,16 @@ export default function ProjectForm() {
             <Label htmlFor="dbt-catalog">Dev catalog</Label>
             <Input id="dbt-catalog" value={devCatalog} onChange={(e) => setDevCatalog(e.target.value)} placeholder="dev" required />
             <p className="text-xs text-muted-foreground">
-              {studioSupported ? "Each developer gets a personal schema inside it." : "The catalog CI and previews build in."}
+              {capabilities
+                ? studioSupported
+                  ? "Each developer gets a personal schema inside it."
+                  : "The catalog CI and previews build in."
+                : "The catalog dbt builds in."}
             </p>
           </div>
         </div>
 
-        {!studioSupported || !wapSupported ? (
+        {capabilities && (!studioSupported || !wapSupported) ? (
           <p role="note" data-testid="engine-limits" className="text-xs text-muted-foreground">
             {[
               studioSupported ? null : `Studio sessions: ${PERSONAL_SCHEMA_UNSUPPORTED_TEXT}`,

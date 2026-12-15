@@ -141,9 +141,9 @@ describe("Safe publish (WAP) on StarRocks", () => {
     expect(sent("PUT", "/environments/env1/wap")).toHaveLength(0);
   });
 
-  it("uses the API capability flag over the engine name", async () => {
+  it("follows a project whose flags say safe publish is unavailable, whatever the engine is called", async () => {
     open(`${PROJECT}?tab=environments`, POLICY, (s) => {
-      s.engineKind = "trino";
+      s.engineKind = "duckdb";
       s.projectCapabilities = { personal_schema: true, write_audit_publish: false, data_diff: true, preview: true };
       s.environments.push(env({ release_id: "rel1" }));
     });

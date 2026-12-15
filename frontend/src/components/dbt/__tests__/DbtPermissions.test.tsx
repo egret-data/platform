@@ -153,10 +153,10 @@ describe("dbt permissions", () => {
       expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
     });
 
-    it("lets API capability flags win over the engine name", async () => {
+    it("follows the API capability flags, whatever the engine is called", async () => {
       renderAt(`/${PROJECT}`, {
         permissions: ALL,
-        engineKind: "trino",
+        engineKind: "duckdb",
         projectCapabilities: { personal_schema: false, write_audit_publish: true, data_diff: true, preview: true },
       });
       expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
@@ -164,10 +164,11 @@ describe("dbt permissions", () => {
       expect(screen.getByTestId("studio-unavailable")).toBeTruthy();
     });
 
-    it("keeps today's behaviour when the project carries no engine capabilities (old server)", async () => {
+    it("fails closed when the project carries no capabilities (old server)", async () => {
       renderAt(`/${PROJECT}`, { permissions: DEVELOP, engineKind: null });
-      expect(await screen.findByRole("link", { name: /Open Studio/ }, LONG)).toBeTruthy();
-      expect(screen.queryByTestId("studio-unavailable")).toBeNull();
+      expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
+      expect(screen.getByTestId("studio-unavailable")).toBeTruthy();
     });
 
     it("refuses /studio by URL with the personal-schema text and makes no session request", async () => {

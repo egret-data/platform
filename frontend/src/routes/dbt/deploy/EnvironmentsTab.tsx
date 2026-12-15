@@ -49,7 +49,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
   const envs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
   const projectQ = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const project = projectQ.data?.status === 200 ? projectQ.data.data : undefined;
-  const wapUnavailableReason = project && !supportsWriteAuditPublish(project) ? WAP_UNSUPPORTED_ENGINE_TEXT : undefined;
+  const wapUnavailableReason = project && !supportsWriteAuditPublish(project.capabilities) ? WAP_UNSUPPORTED_ENGINE_TEXT : undefined;
   const [editing, setEditing] = useState<DbtEnvironmentDto | "new" | null>(null);
   const [policyFor, setPolicyFor] = useState<DbtEnvironmentDto | null>(null);
   const [accessFor, setAccessFor] = useState<DbtEnvironmentDto | null>(null);

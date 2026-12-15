@@ -36,7 +36,7 @@ function StudioPageBody() {
   const databases = useDatabases(ws);
   const project = projectQ.data?.status === 200 ? projectQ.data.data : null;
   const engineName = (databases.data ?? []).find((d) => d.id === project?.engine_database_id)?.name ?? null;
-  const studioSupported = project ? supportsPersonalSchema(project) : true;
+  const studioSupported = supportsPersonalSchema(project?.capabilities);
   const session = useStudioSession(ws, projectId, { enabled: !projectQ.isLoading && studioSupported });
   const [restarting, setRestarting] = useState(false);
 

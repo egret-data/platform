@@ -61,10 +61,10 @@ export interface FakeOptions {
   /** Lineage nodes carry `original_file_path` (the server fills it from P1a-4 on). */
   lineagePaths?: boolean;
   warning?: string | null;
-  /** Engine family the project runs on (`trino` or `starrocks`); `null` omits `engine_kind`, like an old server. */
+  /** Engine family the project runs on (`trino` or `starrocks`); `null` omits `engine_kind` and `capabilities`, like an old server. */
   engineKind?: string | null;
-  /** Capabilities the project carries; omitted unless set. */
-  projectCapabilities?: { personal_schema?: boolean; write_audit_publish?: boolean; data_diff?: boolean; preview?: boolean } | null;
+  /** Capabilities the project DTO carries. Omitted: the fixture of `engineKind`; `null`: none (an old server). */
+  projectCapabilities?: FakeCapabilities | null;
   /** Connections `GET /ws/{ws}/databases` returns. */
   connections?: { id: string; name: string; engine: string; delegated?: boolean }[];
   /** Omit `capabilities` from the test-connection response, like an old server. */
@@ -72,6 +72,25 @@ export interface FakeOptions {
 }
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
+
+/** What the adapter can do on each engine family, as the server derives it for the project DTO. */
+export interface FakeCapabilities {
+  personal_schema: boolean;
+  write_audit_publish: boolean;
+  data_diff: boolean;
+  preview: boolean;
+}
+
+export const ENGINE_CAPABILITIES: Record<string, FakeCapabilities> = {
+  trino: { personal_schema: true, write_audit_publish: true, data_diff: true, preview: true },
+  starrocks: { personal_schema: false, write_audit_publish: false, data_diff: true, preview: true },
+};
+
+/** The flags of an engine fixture; an engine without one can do none of it, and no engine carries none. */
+export function capabilitiesFor(engine: string | null): FakeCapabilities | null {
+  if (engine === null) return null;
+  return ENGINE_CAPABILITIES[engine] ?? { personal_schema: false, write_audit_publish: false, data_diff: false, preview: false };
+}
 
 /** What the server sends for an environment that never had a policy set. */
 const DEFAULT_POLICY = { mode: "manual", source_env: null, required_approvals: 0, allow_self_approval: false, wait_minutes: 0, freeze_windows: [] };
@@ -270,7 +289,7 @@ export class FakeDbtServer {
   lineagePaths: boolean;
   lintMode: "ok" | "501" | "409" | "400";
   engineKind: string | null;
-  projectCapabilities: { personal_schema?: boolean; write_audit_publish?: boolean; data_diff?: boolean; preview?: boolean } | null;
+  projectCapabilities: FakeCapabilities | null | undefined;
   connections: { id: string; name: string; engine: string; delegated?: boolean }[];
   omitTestCapabilities: boolean;
   gitSecrets = [
@@ -315,7 +334,7 @@ export class FakeDbtServer {
     this.lintMode = opts.lintMode ?? "ok";
     this.warning = opts.warning ?? null;
     this.engineKind = opts.engineKind === undefined ? "trino" : opts.engineKind;
-    this.projectCapabilities = opts.projectCapabilities ?? null;
+    this.projectCapabilities = opts.projectCapabilities;
     this.connections = opts.connections ?? [{ id: "db1", name: "Trino dev", engine: "trino", delegated: true }];
     this.omitTestCapabilities = opts.omitTestCapabilities ?? false;
   }
@@ -369,7 +388,13 @@ export class FakeDbtServer {
     };
   }
 
+  /** The capability flags the DTO carries, derived the way the server does for the project's engine. */
+  private caps(): FakeCapabilities | null {
+    return this.projectCapabilities === undefined ? capabilitiesFor(this.engineKind) : this.projectCapabilities;
+  }
+
   private project() {
+    const caps = this.caps();
     return {
       id: PROJECT,
       name: "shop",
@@ -379,7 +404,7 @@ export class FakeDbtServer {
       git_secret_id: this.attachedSecret,
       engine_database_id: "db1",
       ...(this.engineKind ? { engine_kind: this.engineKind } : {}),
-      ...(this.projectCapabilities ? { capabilities: this.projectCapabilities } : {}),
+      ...(caps ? { capabilities: caps } : {}),
       dev_catalog: "dev",
       dbt_version: "1.9",
       created_by: "alice",
@@ -1187,9 +1212,8 @@ export class FakeDbtServer {
 
     if (rel === "/test-connection" && method === "POST") {
       const kind = this.engineKind ?? "trino";
-      const caps = this.projectCapabilities ?? (kind === "starrocks"
-        ? { personal_schema: false, write_audit_publish: false, data_diff: true, preview: true }
-        : { personal_schema: true, write_audit_publish: true, data_diff: true, preview: true });
+      // The probe answers for the project's engine; an old server that carries no flags still reports the legacy field.
+      const caps = this.caps() ?? capabilitiesFor(kind);
       return {
         status: 200,
         body: {
@@ -1198,8 +1222,8 @@ export class FakeDbtServer {
           engine: { ok: true, error: null },
           engine_kind: kind,
           adapter_ready: kind === "trino" || kind === "starrocks",
-          ...(this.omitTestCapabilities ? {} : { capabilities: caps }),
-          personal_schema_supported: !!caps.personal_schema,
+          ...(this.omitTestCapabilities || !caps ? {} : { capabilities: caps }),
+          personal_schema_supported: !!caps?.personal_schema,
         },
       };
     }

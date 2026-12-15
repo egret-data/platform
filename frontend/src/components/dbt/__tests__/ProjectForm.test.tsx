@@ -260,16 +260,21 @@ describe("project form engine support", () => {
     expect(screen.getByText(/Only Trino and StarRocks connections/)).toBeTruthy();
   });
 
-  it("explains on a StarRocks connection that Studio sessions and safe publish are not available yet, and clears it back on Trino", async () => {
-    renderSettings({ permissions: dbt, connections });
+  it("explains on a StarRocks project that Studio sessions and safe publish are not available", async () => {
+    renderSettings({ permissions: dbt, connections: [{ id: "db1", name: "StarRocks dev", engine: "starrocks", delegated: true }], engineKind: "starrocks" });
     await screen.findByDisplayValue("shop", undefined, LONG);
-    await pickEngine(/StarRocks dev/);
     const note = await screen.findByTestId("engine-limits");
     expect(note.textContent).toMatch(/Studio sessions/);
     expect(note.textContent).toMatch(/personal schema/);
     expect(note.textContent).toMatch(/Write-audit-publish \(safe publish\) is not available on StarRocks projects/);
-    await pickEngine(/Trino prod/);
+  });
+
+  it("claims nothing about the adapter while the selected connection's flags are unknown", async () => {
+    renderSettings({ permissions: dbt, connections });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await pickEngine(/StarRocks dev/);
     await waitFor(() => expect(screen.queryByTestId("engine-limits")).toBeNull());
+    expect(screen.getByText("The catalog dbt builds in.")).toBeTruthy();
   });
 
   it("sends the selected StarRocks connection as engine_database_id when switching a project from Trino", async () => {
@@ -292,12 +297,13 @@ describe("project form engine support", () => {
     expect(status.textContent).toMatch(/Preview: available/);
   });
 
-  it("keeps today's behaviour when test-connection comes without capabilities (old server)", async () => {
-    renderSettings({ permissions: dbt, connections, engineKind: "trino", omitTestCapabilities: true });
+  it("keeps the legacy personal-schema line from test-connection and claims nothing else when flags are absent (old server)", async () => {
+    renderSettings({ permissions: dbt, connections, engineKind: "trino", projectCapabilities: null, omitTestCapabilities: true });
     await screen.findByDisplayValue("shop", undefined, LONG);
     await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
     const status = await screen.findByRole("status", undefined, LONG);
     expect(status.textContent).toMatch(/Personal schemas: supported/);
+    expect(screen.queryByTestId("engine-limits")).toBeNull();
   });
 
   it("shows the server's 400 message inline when the chosen connection's engine is not supported", async () => {
@@ -327,11 +333,13 @@ describe("project form engine support", () => {
     expect(alert.textContent).toBe("Write-audit-publish (safe publish) is not available on StarRocks projects: StarRocks cannot move a table into another schema.");
   });
 
-  it("offers StarRocks connections on the new project form and notes the limits once selected", async () => {
+  it("offers StarRocks connections on the new project form and claims no adapter limits before the server answers", async () => {
     renderSettings({ permissions: dbt, connections }, null, "new");
     expect(await screen.findByLabelText(/Repository/i, undefined, LONG)).toBeTruthy();
     await pickEngine(/StarRocks dev/);
-    expect(await screen.findByTestId("engine-limits")).toBeTruthy();
+    // A project that does not exist yet carries no capabilities, and nothing probes the picker: no claim.
+    expect(screen.queryByTestId("engine-limits")).toBeNull();
+    expect(screen.getByText("The catalog dbt builds in.")).toBeTruthy();
   });
 });
 
