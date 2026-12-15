@@ -103,6 +103,7 @@ describe("step kinds", () => {
       expect(t, c).toBeTruthy();
       expect(t, c).not.toContain("_");
     }
+    expect(engineIssueText(issue("template_not_rendered_here", "steps[0].params.headers.X"))).toContain("headers, env or commands");
     // `limit_exceeded` elsewhere (too many steps) keeps the server's own words.
     expect(engineIssueText(issue("limit_exceeded", "steps"))).toBeNull();
   });

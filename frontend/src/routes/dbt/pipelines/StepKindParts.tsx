@@ -224,7 +224,7 @@ export function TemplateHelp({ type }: { type?: string }) {
       </dl>
       {type === "http.request" ? (
         <p className="mt-2" data-testid="template-help-http">
-          In the <code className="font-mono">url</code> field, write the scheme, host and port as they are: a variable is for the path and the query only. The body takes variables too, but a header does not: a header takes only a secret. The url takes no secret. A secret is written <code className="font-mono">{"{{ secret('NAME') }}"}</code> in the file, never in a run input.
+          In the <code className="font-mono">url</code> field, write the scheme, host and port as they are: a variable is for the path and the query only. The body takes variables too. Inside a list or an object, such as headers, env or commands, a variable is not filled in: only a secret is allowed. The url takes no secret. A secret is written <code className="font-mono">{"{{ secret('NAME') }}"}</code> in the file, never in a run input.
         </p>
       ) : null}
     </details>

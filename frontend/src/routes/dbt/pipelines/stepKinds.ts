@@ -50,7 +50,7 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   connection_not_permitted: "You are not allowed to use this connection.",
   host_not_allowed: "This address is not allowed. Steps cannot call internal hosts.",
   http_url_origin_templated: "Write the scheme, host and port of the address as they are. A variable is for the path and the query only.",
-  template_not_rendered_here: "A variable is not filled in here. A header takes only a secret; put the variable in the body or the path of the address.",
+  template_not_rendered_here: "A variable is filled in only in a text value of the step itself (the address path or query, the body, a selector). Inside a list or an object, such as headers, env or commands, only a secret is allowed.",
   script_disabled: "Container scripts are switched off for this workspace, or you lack the pipeline:script permission.",
   image_not_allowed: "This image is not on the workspace's list of allowed images.",
 };
