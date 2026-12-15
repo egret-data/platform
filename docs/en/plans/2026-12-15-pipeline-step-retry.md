@@ -37,7 +37,7 @@
   - wrap heavy commands as `systemd-run --user --scope -p MemoryMax=14G -p MemoryHigh=12G -- …`;
   - set `CARGO_BUILD_JOBS=8`;
   - only one bot builds Rust at a time (`pgrep -a rustc`);
-  - DB tests need `export DATABASE_URL=postgres://postgres:pg@127.0.0.1:56744/postgres`.
+  - DB tests need `export DATABASE_URL=postgres://egret:<pw>@localhost:55432/egret_test (container `lead-pg`)`.
 
 ## Review Focus
 
