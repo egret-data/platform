@@ -1,12 +1,12 @@
 /**
  * The `dbt.run_operation` step's params: pure helpers, no React.
  *
- * TODO(BE contract): the generated client has no `dbt.run_operation` step type and no `run_operations` on the
- * project policy yet. The rules and the messages below are the spec's "Shared format"
- * (docs/en/specs/2026-12-15-pipelines-step-run-operation-design.md), word for word. Drop the local types when `gen:api` has them.
+ * The rules and the messages below are the spec's "Shared format"
+ * (docs/en/specs/2026-12-15-pipelines-step-run-operation-design.md), word for word.
  */
+import { DbtStepType } from "@/api/generated/model/dbtStepType";
 
-export const RUN_OPERATION_TYPE: string = "dbt.run_operation";
+export const RUN_OPERATION_TYPE: DbtStepType = DbtStepType.dbtrun_operation;
 export const RUN_OPERATION_PERMISSION = "pipeline:run_operation";
 
 export const MACRO_RE = /^[a-z_][a-z0-9_]{0,63}$/;
@@ -29,7 +29,7 @@ export const MSG = {
   argLong: "an args string is at most 1024 characters",
   secret: "secret() cannot be used in a run_operation",
   argsBig: "args are over 16 KiB",
-  listMax: "a list has at most 100 items",
+  listMax: "an args list has at most 100 items",
 } as const;
 
 export type ArgKind = "string" | "integer" | "boolean" | "list" | "raw";

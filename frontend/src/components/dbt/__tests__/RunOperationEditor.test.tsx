@@ -186,6 +186,26 @@ describe("dbt run-operation: the macro and the allowlist", () => {
     expect(document.getElementById("f-macro-options")).toBeNull();
   });
 
+  it("warns about every macro when egret.yml declares no run_operations", async () => {
+    setup(DEV, FILE("      macro: iceberg_maintenance\n"), (s) => {
+      s.rg.policy = { source: "egret_yml", source_sha: null, loaded_at: null, effective: { version: 1 }, floor: {}, errors: [], overridden_by_floor: [] };
+    });
+    await userEvent.click(await within(await screen.findByTestId("step-list", undefined, LONG)).findByText("maintenance"));
+    const warning = await screen.findByTestId("macro-not-allowed", undefined, LONG);
+    expect(warning.textContent).toBe("macro is not listed in run_operations of egret.yml");
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(warning.className).toContain("text-highlight");
+    expect(document.getElementById("f-macro-options")).toBeNull();
+    await waitFor(() => expect(lastSpec()?.steps[0].params?.macro).toBe("iceberg_maintenance"), LONG);
+  });
+
+  it("warns about every macro when run_operations is an empty list", async () => {
+    setup(DEV, FILE("      macro: vacuum_logs\n"), (s) => { s.rg.policy = POLICY([]); });
+    await userEvent.click(await within(await screen.findByTestId("step-list", undefined, LONG)).findByText("maintenance"));
+    expect((await screen.findByTestId("macro-not-allowed", undefined, LONG)).textContent).toBe("macro is not listed in run_operations of egret.yml");
+    expect(document.getElementById("f-macro-options")).toBeNull();
+  });
+
   it("shows the server's words for a macro with a package prefix, uppercase, a dash or a template", async () => {
     await open("      macro: iceberg_maintenance\n");
     const plain = "macro must be a plain macro name: lowercase letters, digits and _ (no package prefix)";

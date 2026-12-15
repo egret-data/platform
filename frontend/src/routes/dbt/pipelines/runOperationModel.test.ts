@@ -51,7 +51,7 @@ describe("rowProblem", () => {
   });
   it("refuses a boolean other than true or false, and a list over 100 items", () => {
     expect(rowProblem(row("b", "boolean", "yes"), [])).toBe("an args value must be a string, an integer, a boolean or a list of those");
-    expect(rowProblem(row("l", "list", Array.from({ length: 101 }, (_, i) => `t${i}`).join("\n")), [])).toBe("a list has at most 100 items");
+    expect(rowProblem(row("l", "list", Array.from({ length: 101 }, (_, i) => `t${i}`).join("\n")), [])).toBe("an args list has at most 100 items");
     expect(rowProblem(row("l", "list", Array.from({ length: 100 }, (_, i) => `t${i}`).join("\n")), [])).toBeNull();
   });
   it("refuses a value the editor cannot draw (nested object, float, null, list in list)", () => {

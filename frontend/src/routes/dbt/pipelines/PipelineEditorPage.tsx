@@ -137,10 +137,8 @@ export default function PipelineEditorPage() {
   const pending = body !== settled || validate.isFetching;
   const step = spec?.steps[selected];
 
-  // TODO(BE contract): `run_operations` is not on the generated policy type yet; read it defensively.
   const policy = useDbtGetPolicy(ws, projectId, { query: { retry: false, staleTime: 60_000, enabled: step?.type === RUN_OPERATION_TYPE } });
-  const rawMacros = policy.data?.status === 200 ? (policy.data.data.effective as { run_operations?: unknown }).run_operations : undefined;
-  const allowedMacros = Array.isArray(rawMacros) && rawMacros.every((m) => typeof m === "string") ? (rawMacros as string[]) : null;
+  const allowedMacros = policy.data?.status === 200 ? policy.data.data.effective.run_operations ?? [] : null;
   const preview = useDebounced(step && takesSelector(step.type) ? { select: String(step.params?.select ?? ""), exclude: String(step.params?.exclude ?? "") } : null);
   const matches = useQuery({
     queryKey: ["dbt", "pipeline-selector", ws, projectId, preview],
