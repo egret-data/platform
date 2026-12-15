@@ -299,15 +299,19 @@ pub fn plan_with(
                 .get("timeout_s")
                 .and_then(Value::as_i64)
                 .unwrap_or(3600);
+            let mut planned = serde_json::json!({
+                "asset": asset, "partition": key, "timeout_s": timeout_s
+            });
+            if let Some(soft) = sp.get("soft_fail") {
+                planned["soft_fail"] = soft.clone();
+            }
             steps.push(PlannedStep {
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: format!("wait_asset {asset}"),
-                params: Some(serde_json::json!({
-                    "asset": asset, "partition": key, "timeout_s": timeout_s
-                })),
+                params: Some(planned),
             });
             continue;
         }

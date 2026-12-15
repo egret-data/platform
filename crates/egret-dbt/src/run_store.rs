@@ -1287,6 +1287,135 @@ impl RunRepo {
         Ok(())
     }
 
+    /// A RunStep attempt ends `skipped` (a `soft_fail` sensor whose own timeout fired).
+    pub async fn step_attempt_end_skipped(
+        &self,
+        run: Uuid,
+        idx: i32,
+        outputs: &serde_json::Value,
+        error: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status='skipped', outputs=$3, error=$4, \
+             finished_at=now() WHERE run_id=$1 AND idx=$2 AND status='running'",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(outputs)
+        .bind(error)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// A step of the legacy runner ends `skipped` (a `soft_fail` `wait_asset` timeout).
+    pub async fn step_finish_skipped(
+        &self,
+        run: Uuid,
+        idx: i32,
+        outputs: &serde_json::Value,
+        error: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status='skipped', outputs=$3, error=$4, \
+             finished_at=now() WHERE run_id=$1 AND idx=$2 AND status='running'",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(outputs)
+        .bind(error)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// The pinned pipeline spec of a run's release, when the run is a pipeline with one.
+    pub async fn pipeline_spec(&self, run: Uuid) -> Result<Option<DbtPipelineSpec>> {
+        let spec: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+            "SELECT rp.spec FROM dbt.job_runs r \
+               JOIN dbt.release_pipelines rp ON rp.release_id = r.release_id \
+                AND rp.project_id = r.project_id AND rp.name = r.pipeline_name \
+              WHERE r.id = $1 AND rp.errors = '[]'::jsonb",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(spec
+            .flatten()
+            .and_then(|v| serde_json::from_value::<DbtPipelineSpec>(v).ok()))
+    }
+
+    /// Marks queued steps of `run` named by `step_ids` as `skipped` with `error`.
+    pub async fn skip_steps(
+        &self,
+        run: Uuid,
+        step_ids: &[String],
+        error: &str,
+    ) -> Result<Vec<String>> {
+        if step_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar(
+            "UPDATE dbt.job_run_steps SET status='skipped', error=$3, finished_at=now() \
+             WHERE run_id=$1 AND step_id = ANY($2) AND status='queued' RETURNING step_id",
+        )
+        .bind(run)
+        .bind(step_ids.to_vec())
+        .bind(error)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The stored status of the step of `run` named `step_id`.
+    pub async fn step_status_by_id(&self, run: Uuid, step_id: &str) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT status FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2")
+            .bind(run)
+            .bind(step_id)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)
+            .map(Option::flatten)
+    }
+
+    /// The stored status of the step at `idx`.
+    pub async fn step_status_at(&self, run: Uuid, idx: i32) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT status FROM dbt.job_run_steps WHERE run_id=$1 AND idx=$2")
+            .bind(run)
+            .bind(idx)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)
+            .map(Option::flatten)
+    }
+
+    /// The pipeline `step_id` of the step at `idx`.
+    pub async fn step_id_at(&self, run: Uuid, idx: i32) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT step_id FROM dbt.job_run_steps WHERE run_id=$1 AND idx=$2")
+            .bind(run)
+            .bind(idx)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)
+            .map(Option::flatten)
+    }
+
+    /// Whether the step at `idx` has `on_failure: continue`.
+    pub async fn step_continue_on_failure(&self, run: Uuid, idx: i32) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT continue_on_failure FROM dbt.job_run_steps WHERE run_id=$1 AND idx=$2",
+        )
+        .bind(run)
+        .bind(idx)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+        .map(|v| v.unwrap_or(false))
+    }
+
     /// Engine runs still active whose execution ended more than `grace` ago: FinishRun did not
     /// settle them (a worker died, or a kill landed in the after phase). `(run, execution state)`.
     pub async fn engine_runs_orphaned(

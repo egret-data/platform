@@ -116,6 +116,14 @@ const HOOKSLOW: &str = "name: hookslow\nsteps:\n  - id: a\n    type: dbt.build\n
 const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
 const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3: a soft-fail wait, its dependents two levels deep, a diamond and an independent step.
+const SOFTCHAIN: &str = "name: softchain\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n  - id: deep\n    type: dbt.build\n    after: [dep]\n  - id: s\n    type: dbt.build\n  - id: x\n    type: dbt.build\n    after: [w, s]\n  - id: indep\n    type: dbt.build\n";
+/// G3 Task 3: a skipped dependent with `publish_assets`, and notify steps after a skipped wait.
+const SOFTPUB: &str = "name: softpub\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n    publish_assets: [mart.soft]\n  - id: ns\n    type: notify\n    after: [w]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: skipped ok\n      when: success\n  - id: nf\n    type: notify\n    after: [w]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n      when: failure\n";
+/// G3 Task 3: a sensor with one retry; `soft_fail` only applies to the last attempt.
+const SOFTWAIT: &str = "name: softwait\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: w\n    type: wait_asset\n    retry:\n      attempts: 1\n      delay_s: 1\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n";
+/// G3 Task 3: a soft-fail wait skipped, an independent step failing, so rerun from failed repeats it.
+const SOFTFAILERR: &str = "name: softfailerr\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n  - id: bad\n    type: dbt.build\n    params:\n      select: boom\n";
 
 /// A flow port that only remembers what it was told.
 #[derive(Default)]
@@ -222,7 +230,7 @@ impl Sim {
                 .await
                 .unwrap();
             match res.status.as_str() {
-                "success" => {}
+                "success" | "skipped" => {}
                 "cancelled" => {
                     cancelled = true;
                     break;
@@ -340,7 +348,8 @@ async fn world() -> (W, Arc<Rec>) {
             .replace("BROKEN_ADDR", &broken)
             .replace("GONE_ID", &gone.id.to_string())
     };
-    let (pingok, pingbad, pingdup) = (fill(PINGOK), fill(PINGBAD), fill(PINGDUP));
+    let (pingok, pingbad, pingdup, softpub) =
+        (fill(PINGOK), fill(PINGBAD), fill(PINGDUP), fill(SOFTPUB));
     // The registry of files is keyed by sha and shared by every test, and these files name
     // members that exist only in this world.
     let sha = tag.clone() + &"c".repeat(8);
@@ -376,6 +385,10 @@ async fn world() -> (W, Arc<Rec>) {
             ("hookempty.yml", HOOKEMPTY),
             ("hookbroken.yml", HOOKBROKEN),
             ("hookslow.yml", HOOKSLOW),
+            ("softchain.yml", SOFTCHAIN),
+            ("softpub.yml", &softpub),
+            ("softwait.yml", SOFTWAIT),
+            ("softfailerr.yml", SOFTFAILERR),
         ],
     );
     let (s, r) = fx
@@ -6157,4 +6170,474 @@ async fn a_script_step_calling_secret_needs_use_secrets() {
             || error_codes(&r).contains(&"script_disabled".to_string()),
         "{r}"
     );
+}
+
+// ── G3 Task 3: soft_fail and the skipped path ───────────────────────────────
+
+async fn set_spec_timeout(w: &W, pipeline: &str, step: &str, timeout_s: u64) {
+    let raw: Value = sqlx::query_scalar(
+        "SELECT spec FROM dbt.release_pipelines WHERE release_id=$1 AND name=$2",
+    )
+    .bind(w.release)
+    .bind(pipeline)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let mut spec = raw;
+    for s in spec["steps"].as_array_mut().unwrap() {
+        if s["id"] == step {
+            s["params"]["timeout_s"] = json!(timeout_s);
+        }
+    }
+    sqlx::query("UPDATE dbt.release_pipelines SET spec=$3 WHERE release_id=$1 AND name=$2")
+        .bind(w.release)
+        .bind(pipeline)
+        .bind(&spec)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn step_full(w: &W, run: Uuid, step: &str) -> (String, Option<String>, Option<Value>) {
+    sqlx::query_as(
+        "SELECT status, error, outputs FROM dbt.job_run_steps \
+          WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn set_step(w: &W, run: Uuid, step: &str, ty: &str, params: Value) {
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type=$3, params=$4 \
+          WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(step)
+    .bind(ty)
+    .bind(params)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+struct KindTimeout {
+    ty: egret_dbt_api::DbtStepType,
+    fail: Option<String>,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for KindTimeout {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        self.ty.kind()
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == self.ty
+    }
+    async fn run(&self, _: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        match &self.fail {
+            Some(w) => egret_dbt::step_exec::StepOutput::Failed(w.clone()),
+            None => egret_dbt::step_exec::StepOutput::TimedOutWith {
+                polls: 3,
+                waited_s: 60,
+            },
+        }
+    }
+}
+
+struct Hang;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for Hang {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        egret_dbt_api::DbtStepKind::Wait
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == egret_dbt_api::DbtStepType::WaitObject
+    }
+    async fn run(&self, _: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        egret_dbt::step_exec::StepOutput::Success(json!({}))
+    }
+}
+
+fn kinds_jobs(w: &W, exec: Arc<dyn egret_dbt::step_exec::StepExecutor>) -> egret_dbt::JobRunner {
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(exec);
+    w.fx.state.jobs.clone().with_step_registry(reg)
+}
+
+#[tokio::test]
+async fn soft_fail_timeout_skips_dependents_and_keeps_the_run_success_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "softchain", "w", 1).await;
+        let run = run_now(&w, w.staging, "softchain", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses: std::collections::HashMap<String, String> =
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id=$1",
+            )
+            .bind(run)
+            .fetch_all(&w.fx.db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        for id in ["w", "dep", "deep", "x"] {
+            assert_eq!(
+                statuses.get(id).map(String::as_str),
+                Some("skipped"),
+                "{id}: {statuses:?} engine={engine}"
+            );
+        }
+        for id in ["s", "indep"] {
+            assert_eq!(
+                statuses.get(id).map(String::as_str),
+                Some("success"),
+                "{id}: {statuses:?} engine={engine}"
+            );
+        }
+        let (st, err, out) = step_full(&w, run, "w").await;
+        assert_eq!(st, "skipped");
+        assert_eq!(err.as_deref(), Some("wait_timed_out"));
+        let out = out.expect("outputs");
+        assert_eq!(out["soft_failed"], true);
+        assert!(out["polls"].as_u64().is_some_and(|n| n >= 1), "{out}");
+        assert!(out["waited_s"].as_u64().is_some_and(|n| n >= 1), "{out}");
+        for id in ["dep", "deep", "x"] {
+            let (_, err, _) = step_full(&w, run, id).await;
+            assert_eq!(err.as_deref(), Some("upstream_skipped"), "{id}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_engine_sensor_soft_fails_only_on_boolean_true_own_timeout() {
+    let (w, _rec) = world().await;
+    let cases = [
+        (
+            egret_dbt_api::DbtStepType::WaitSql,
+            json!({"connection": "c", "catalog": "hive", "sql": "select 1", "interval_s": 30, "timeout_s": 3600}),
+        ),
+        (
+            egret_dbt_api::DbtStepType::WaitHttp,
+            json!({"url": "http://127.0.0.1:1/x", "interval_s": 30, "timeout_s": 3600}),
+        ),
+        (
+            egret_dbt_api::DbtStepType::WaitObject,
+            json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600}),
+        ),
+    ];
+    for (ty, base) in cases {
+        for (soft, expect) in [
+            (Some(json!(true)), "skipped"),
+            (Some(json!(false)), "timed_out"),
+            (None, "timed_out"),
+            (Some(json!("true")), "timed_out"),
+        ] {
+            let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+            let mut p = base.clone();
+            if let Some(s) = &soft {
+                p["soft_fail"] = s.clone();
+            }
+            set_step(&w, run, "a", ty.as_str(), p).await;
+            let jobs = kinds_jobs(&w, Arc::new(KindTimeout { ty, fail: None }));
+            let got = jobs
+                .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+                .await
+                .unwrap();
+            assert_eq!(got.status, expect, "{ty:?} soft={soft:?}");
+            let (st, err, out) = step_full(&w, run, "a").await;
+            assert_eq!(st, expect, "{ty:?} soft={soft:?}");
+            if expect == "skipped" {
+                assert_eq!(err.as_deref(), Some("wait_timed_out"));
+                let out = out.expect("outputs");
+                assert_eq!(out["soft_failed"], true);
+                assert_eq!(out["polls"], 3);
+                assert_eq!(out["waited_s"], 60);
+            } else {
+                assert_eq!(err, None, "{ty:?} soft={soft:?}");
+            }
+            let end = if expect == "skipped" {
+                ExecutionEnd::Success
+            } else {
+                ExecutionEnd::Failed
+            };
+            jobs.engine_finish(run, end, None).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn soft_fail_does_not_soften_a_probe_error() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600, "soft_fail": true}),
+    )
+    .await;
+    let jobs = kinds_jobs(
+        &w,
+        Arc::new(KindTimeout {
+            ty: egret_dbt_api::DbtStepType::WaitObject,
+            fail: Some("location_not_permitted".into()),
+        }),
+    );
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error");
+    assert_eq!(got.error.as_deref(), Some("location_not_permitted"));
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "error");
+    assert_eq!(err.as_deref(), Some("location_not_permitted"));
+    jobs.engine_finish(run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "error");
+}
+
+#[tokio::test]
+async fn cancel_while_an_engine_sensor_waits_with_soft_fail_is_cancelled() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600, "soft_fail": true}),
+    )
+    .await;
+    let jobs = kinds_jobs(&w, Arc::new(Hang));
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let task = tokio::spawn(async move { jobs.engine_step(&req).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(w.fx.state.jobs.cancel(run).await.unwrap());
+    let got = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancel ends the wait")
+        .unwrap();
+    assert_eq!(got.status, "cancelled");
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "cancelled");
+    assert_ne!(err.as_deref(), Some("wait_timed_out"));
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn cancel_while_a_wait_asset_with_soft_fail_is_cancelled() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "softchain", "").await;
+    wait_until("the wait_asset step to start", || async {
+        let (st, _, _) = step_full(&w, run, "w").await;
+        st == "running"
+    })
+    .await;
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, run).await, "cancelled");
+    let (st, err, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "cancelled");
+    assert_ne!(err.as_deref(), Some("wait_timed_out"));
+}
+
+#[tokio::test]
+async fn soft_fail_never_softens_the_run_budget_and_a_tie_is_the_steps_own() {
+    let (w, _rec) = world().await;
+    // Step timeout 7200, run budget 5: the run budget fires and is not softened.
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 7200, "soft_fail": true}),
+    )
+    .await;
+    let jobs = kinds_jobs(
+        &w,
+        Arc::new(KindTimeout {
+            ty: egret_dbt_api::DbtStepType::WaitObject,
+            fail: None,
+        }),
+    )
+    .with_max_timeout(Duration::from_secs(5));
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "timed_out");
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "timed_out");
+    assert_eq!(err, None);
+    jobs.engine_finish(run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "timed_out");
+
+    // Same 5 s budget and step timeout: the step's own timeout wins (tie), so it soft-skips.
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 5, "soft_fail": true}),
+    )
+    .await;
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "skipped");
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("wait_timed_out"));
+    jobs.engine_finish(run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn soft_failed_wait_publishes_nothing_and_notifies_by_when() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softpub", "w", 1).await;
+    let run = run_now(&w, w.staging, "softpub", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    wait_until("the notify step to settle", || async {
+        step_full(&w, run, "ns").await.0 == "success"
+    })
+    .await;
+    let statuses: std::collections::HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id=$1",
+        )
+        .bind(run)
+        .fetch_all(&w.fx.db.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(statuses.get("w").map(String::as_str), Some("skipped"));
+    assert_eq!(statuses.get("dep").map(String::as_str), Some("skipped"));
+    assert_eq!(statuses.get("ns").map(String::as_str), Some("success"));
+    assert_eq!(statuses.get("nf").map(String::as_str), Some("cancelled"));
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.asset_partitions WHERE environment_id=$1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 0, "a skipped step publishes nothing");
+    assert_eq!(
+        mail_for(w.fx.ws.0, "softpub"),
+        [(
+            w.ops.clone(),
+            "success".to_string(),
+            Some("skipped ok".to_string())
+        )]
+    );
+}
+
+#[tokio::test]
+async fn soft_fail_applies_only_on_the_last_retry_attempt() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softwait", "w", 1).await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let ex = execution_of(
+        &w,
+        w.staging,
+        "softwait",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    let started = port
+        .start_run(w.fx.ws.0, w.staging, "softwait", ex, None)
+        .await
+        .unwrap();
+    let RunStart::Started(run) = started else {
+        panic!("not started: {started:?}")
+    };
+    let req = |attempt: i32| egret_dbt_api::ports::StepRequest {
+        workspace: w.fx.ws.0,
+        environment: w.staging,
+        pipeline: "softwait".into(),
+        run,
+        step: "w".into(),
+        execution: ex,
+        attempt,
+        vars: Default::default(),
+    };
+    let first = port.run_step(&req(1)).await.unwrap();
+    assert_eq!(first.status, "timed_out", "attempt 1 is not softened");
+    let (st, _, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "timed_out");
+    let last = port.run_step(&req(2)).await.unwrap();
+    assert_eq!(last.status, "skipped", "the last attempt soft-skips");
+    assert_eq!(last.error.as_deref(), Some("wait_timed_out"));
+    assert_eq!(last.outputs["soft_failed"], true);
+    let (st, err, out) = step_full(&w, run, "w").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("wait_timed_out"));
+    assert_eq!(out.unwrap()["soft_failed"], true);
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn rerun_from_failed_repeats_a_skipped_step() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softfailerr", "w", 1).await;
+    let old = run_now(&w, w.staging, "softfailerr", "").await;
+    assert_eq!(finished(&w, old).await, "error");
+    let (st, _, _) = step_full(&w, old, "w").await;
+    assert_eq!(st, "skipped");
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{old}/rerun"),
+        json!({"from": "failed"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let new: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT step_id FROM dbt.job_run_steps WHERE run_id=$1 ORDER BY idx")
+            .bind(new)
+            .fetch_all(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(
+        ids.contains(&"w".to_string()),
+        "skipped step runs again: {ids:?}"
+    );
+    assert_eq!(finished(&w, new).await, "error");
 }

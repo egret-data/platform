@@ -238,13 +238,42 @@ pub struct StepCtx {
 }
 
 /// How one attempt ended.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum StepOutput {
     Success(Value),
     /// The step failed; the reason is one line and holds neither SQL, URL query nor secret.
     Failed(String),
     TimedOut,
+    /// A sensor's own timeout, with what it saw while waiting (for `soft_fail` outputs).
+    TimedOutWith {
+        polls: u64,
+        waited_s: u64,
+    },
     Cancelled,
+}
+
+impl PartialEq for StepOutput {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Success(a), Self::Success(b)) => a == b,
+            (Self::Failed(a), Self::Failed(b)) => a == b,
+            (Self::TimedOut, Self::TimedOut)
+            | (Self::TimedOut, Self::TimedOutWith { .. })
+            | (Self::TimedOutWith { .. }, Self::TimedOut) => true,
+            (
+                Self::TimedOutWith {
+                    polls: a,
+                    waited_s: b,
+                },
+                Self::TimedOutWith {
+                    polls: c,
+                    waited_s: d,
+                },
+            ) => a == c && b == d,
+            (Self::Cancelled, Self::Cancelled) => true,
+            _ => false,
+        }
+    }
 }
 
 #[async_trait]

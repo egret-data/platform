@@ -201,7 +201,8 @@ pub struct StepRequest {
 /// What one `RunStep` attempt came to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepResult {
-    /// `success`, `error`, `timed_out` or `cancelled`.
+    /// `success`, `error`, `timed_out`, `cancelled` or `skipped` (a `soft_fail` wait or a
+    /// dependent of one; the flow goes on).
     pub status: String,
     pub error: Option<String>,
     /// What `{{ outputs.<step> }}` reads in later tasks.

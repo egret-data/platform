@@ -21,7 +21,7 @@ use egret_dbt_api::ports::{
 };
 use egret_dbt_api::{
     DbtPipelineSpec, DbtPipelineStepDto, DbtPipelineTrigger, DbtRetryBackoff,
-    DbtRunPipelineRequest, DbtStepOnFailure,
+    DbtRunPipelineRequest, DbtStepOnFailure, DbtStepType,
 };
 use egret_metastore::Db;
 use uuid::Uuid;
@@ -75,17 +75,31 @@ fn flow_steps(spec: &DbtPipelineSpec) -> Vec<PipelineFlowStep> {
         .into_iter()
         .map(|i| {
             let s = &spec.steps[i];
+            // A soft-fail sensor enforces its own timeout and answers `skipped` (or `timed_out`
+            // on a retry's earlier attempt); the engine's task timeout must not race it and
+            // write `timed_out` first.
+            let timeout_s = if matches!(
+                s.step_type,
+                DbtStepType::WaitSql
+                    | DbtStepType::WaitHttp
+                    | DbtStepType::WaitObject
+                    | DbtStepType::WaitAsset
+            ) && crate::pipeline_soft_fail::requested(&s.params)
+            {
+                None
+            } else {
+                s.params
+                    .get("timeout_s")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok())
+            };
             PipelineFlowStep {
                 id: s.id.clone(),
                 step_type: serde_json::to_value(s.step_type)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .unwrap_or_default(),
-                timeout_s: s
-                    .params
-                    .get("timeout_s")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|v| u32::try_from(v).ok()),
+                timeout_s,
                 continue_on_failure: s.on_failure == DbtStepOnFailure::Continue,
                 retry: effective_retry(spec, s),
             }

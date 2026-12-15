@@ -64,7 +64,10 @@ where
     loop {
         let left = timeout.saturating_sub(started.elapsed());
         if left.is_zero() {
-            return StepOutput::TimedOut;
+            return StepOutput::TimedOutWith {
+                polls,
+                waited_s: started.elapsed().as_secs(),
+            };
         }
         polls += 1;
         match probe(left).await {

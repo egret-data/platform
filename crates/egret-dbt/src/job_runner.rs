@@ -1295,6 +1295,16 @@ impl JobRunner {
                     continue;
                 }
             }
+            if self
+                .repo
+                .step_status_at(plan.id, i as i32)
+                .await
+                .unwrap_or(None)
+                .as_deref()
+                == Some("skipped")
+            {
+                continue;
+            }
             if let Some((Some(t), Some(params))) = meta.get(i) {
                 if t == "wait_asset" {
                     let idx = i as i32;
@@ -1303,14 +1313,76 @@ impl JobRunner {
                         &self.repo, plan, params, deadline, ASSET_POLL,
                     )
                     .await;
-                    let step = match &end {
-                        Ok(()) => DbtRunStatus::Success,
-                        Err((s, _)) => *s,
-                    };
-                    let _ = self.repo.step_finish(plan.id, idx, step).await;
+                    if self.repo.cancel_requested(plan.id).await.unwrap_or(false) {
+                        let _ = self
+                            .repo
+                            .step_finish(plan.id, idx, DbtRunStatus::Cancelled)
+                            .await;
+                        return (DbtRunStatus::Cancelled, None);
+                    }
+                    let cont = self
+                        .repo
+                        .step_continue_on_failure(plan.id, idx)
+                        .await
+                        .unwrap_or(false);
                     match end {
-                        Ok(()) => continue,
-                        Err((s, why)) => return (s, why),
+                        crate::pipeline_assets::WaitEnd::Published => {
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::Success)
+                                .await;
+                            continue;
+                        }
+                        crate::pipeline_assets::WaitEnd::Cancelled => {
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::Cancelled)
+                                .await;
+                            return (DbtRunStatus::Cancelled, None);
+                        }
+                        crate::pipeline_assets::WaitEnd::Failed(why) => {
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::Error)
+                                .await;
+                            if cont {
+                                continue;
+                            }
+                            return (DbtRunStatus::Error, Some(why));
+                        }
+                        crate::pipeline_assets::WaitEnd::TimedOut {
+                            why,
+                            polls,
+                            waited_s,
+                            own,
+                        } => {
+                            if let Some(outputs) = crate::pipeline_soft_fail::soft_outputs(
+                                params, own, polls, waited_s,
+                            ) {
+                                let _ = self
+                                    .repo
+                                    .step_finish_skipped(
+                                        plan.id,
+                                        idx,
+                                        &outputs,
+                                        Some(crate::pipeline_soft_fail::WAIT_TIMED_OUT),
+                                    )
+                                    .await;
+                                if let Ok(Some(step_id)) = self.repo.step_id_at(plan.id, idx).await
+                                {
+                                    let _ = crate::pipeline_soft_fail::skip_dependents(
+                                        &self.repo, plan.id, &step_id,
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::TimedOut)
+                                .await;
+                            return (DbtRunStatus::TimedOut, Some(why));
+                        }
                     }
                 }
             }
@@ -1401,6 +1473,14 @@ impl JobRunner {
                             &plan.run_as_principal,
                             &redact_all(&line, &scrub2),
                         ));
+                    }
+                    if self
+                        .repo
+                        .step_continue_on_failure(plan.id, idx)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        continue;
                     }
                     return (DbtRunStatus::Error, Some(msg));
                 }

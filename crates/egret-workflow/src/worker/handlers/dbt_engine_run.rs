@@ -230,7 +230,9 @@ impl TaskHandler for RunStep {
         let res = port.run_step(&req).await;
         self.runs.lock().expect("runs").remove(&Self::key(task));
         Ok(match res {
-            Ok(r) if r.status == "success" => Outcome::succeeded_with(r.outputs),
+            Ok(r) if matches!(r.status.as_str(), "success" | "skipped") => {
+                Outcome::succeeded_with(r.outputs)
+            }
             Ok(r) => Outcome::failed_with(match r.error {
                 Some(e) => format!("step {step} ended {}: {e}", r.status),
                 None => format!("step {step} ended {}", r.status),
