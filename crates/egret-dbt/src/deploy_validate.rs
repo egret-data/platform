@@ -212,6 +212,8 @@ pub(crate) fn selector_ok(v: &str) -> bool {
 /// One step: `<command> [--select X] [--exclude Y] [--full-refresh] [--fail-fast]
 /// [--store-failures] [--threads N]`. The same allowlist spirit as `argv`: no free-form flags,
 /// so a job cannot reach `--profiles-dir`, `--target-path`, `--vars` or a macro `run-operation`.
+/// (A `dbt.run_operation` pipeline step is not written by hand: the planner builds its command
+/// with `run_operation::command`, and the pod re-checks it in `job.py`.)
 /// Returned normalised (single spaces).
 pub fn step(raw: &str) -> Result<String, Error> {
     let toks: Vec<&str> = raw.split_whitespace().collect();

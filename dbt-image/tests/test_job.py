@@ -161,6 +161,83 @@ class Vars(Base):
         self.assertEqual(self.step("source freshness --vars {}").returncode, 2)
 
 
+class RunOperation(Base):
+    """`run-operation <macro> [--args <json>]`: a plain macro name and one JSON argument."""
+
+    argv_of = Vars.argv_of
+
+    ARGS = '{"days":7,"dry":false,"tables":["a","b"],"t":"x\\u0020y"}'
+
+    def test_a_macro_and_one_json_argument_reach_dbt_as_separate_elements(self):
+        r = self.step(f"run-operation purge --args {self.ARGS}")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        argv = self.argv_of(r)
+        i = argv.index("run-operation")
+        self.assertEqual(argv[i:i + 4], ["run-operation", "purge", "--args", self.ARGS])
+        self.assertEqual(argv.count("--args"), 1)
+        # the profile flags come last, so a step cannot move them
+        tail = argv[argv.index(self.ARGS) + 1:]
+        self.assertEqual([t for t in tail if t.startswith("--")],
+                         ["--profiles-dir", "--project-dir", "--profile", "--target",
+                          "--log-format", "--no-use-colors"])
+
+    def test_a_macro_without_args_is_accepted(self):
+        r = self.step("run-operation purge")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        argv = self.argv_of(r)
+        i = argv.index("run-operation")
+        self.assertEqual(argv[i:i + 2], ["run-operation", "purge"])
+        self.assertNotIn("--args", argv)
+
+    def test_everything_else_is_refused_with_exit_2(self):
+        bad = [
+            "run-operation", "run-operation a.b", "run-operation pkg.m", "run-operation A",
+            "run-operation -x", "run-operation 1a", "run-operation " + "a" * 65,
+            "run-operation m --args", "run-operation m --args {}  --args {}",
+            "run-operation m --args {} --args {}", "run-operation m --args {} --select x",
+            "run-operation m --args {} extra", "run-operation m extra",
+            "run-operation m --select x", "run-operation m --vars {}",
+            "run-operation m --profiles-dir /x", "run-operation m --target prod",
+            "run-operation m --threads 4", "run-operation m --defer",
+            "run-operation m --args []", "run-operation m --args 1", "run-operation m --args null",
+            'run-operation m --args {"a":1.5}', 'run-operation m --args {"a":null}',
+            'run-operation m --args {"a":{"b":1}}', 'run-operation m --args {"a":[[1]]}',
+            'run-operation m --args {"a":[1.5]}', 'run-operation m --args {"a":[{}]}',
+            'run-operation m --args {"1a":1}', 'run-operation m --args {"a-b":1}',
+            'run-operation m --args {"a":"{{x}}"}', 'run-operation m --args {"a":"\\u0000"}',
+            'run-operation m --args {"a":"\\u000a"}', 'run-operation m --args {"a":1,"a":2}',
+            'run-operation m --args {"a":NaN}', 'run-operation m --args {"a":99999999999999999999}',
+            "run-operation m --args " + json.dumps({f"k{i}": 1 for i in range(33)}, separators=(",", ":")),
+            'run-operation m --args {"a":"' + "x" * 1025 + '"}',
+            "run-operation m --args {" + ",".join(f'"a":{i}' for i in range(1)) + "",
+            'run-operation m --args {"a":[' + ",".join(["1"] * 101) + "]}",
+            'run-operation m --args {"a":"b;rm"}x',
+            "run-operation m;rm", "run-operation m$(x)",
+        ]
+        for cmd in bad:
+            r = self.step(cmd)
+            self.assertEqual(r.returncode, 2, cmd[:80])
+            self.assertNotIn(b"ARGV", r.stdout, cmd[:80])
+
+    def test_a_refusal_does_not_echo_the_value(self):
+        r = self.step('run-operation m --args {"a":1.5,"sentinel_value":{}}')
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(b"sentinel_value", r.stdout + r.stderr)
+
+    def test_the_limits_themselves_are_accepted(self):
+        ok = [
+            "run-operation " + "a" * 64,
+            "run-operation _m --args " + json.dumps({f"k{i}": 1 for i in range(32)}, separators=(",", ":")),
+            'run-operation m --args {"a":"' + "x" * 1024 + '"}',
+            'run-operation m --args {"a":[' + ",".join(["1"] * 100) + "]}",
+            'run-operation m --args {"a":9223372036854775807}',
+            'run-operation m --args {}',
+        ]
+        for cmd in ok:
+            r = self.step(cmd)
+            self.assertEqual(r.returncode, 0, (cmd[:60], r.stdout[-200:]))
+
+
 class Steps(Base):
     def test_dbt_gets_no_token_in_env_files_or_output(self):
         r = self.step("build --select orders")
@@ -213,7 +290,7 @@ class Steps(Base):
                          ["docs", "generate", "--static"])
 
     def test_the_request_cannot_redirect_dbt(self):
-        for cmd in ("build --profiles-dir /x", "build --project-dir /x", "run-operation x",
+        for cmd in ("build --profiles-dir /x", "build --project-dir /x", "run-operation",
                     "build --vars {a:1}", "build --target-path /x", "build --select a;b",
                     "docs generate --static", "docs generate --select x", ""):
             r = self.step(cmd)

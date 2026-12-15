@@ -113,12 +113,71 @@ def _no_float(_):
     raise ValueError("not an integer")
 
 
+_MACRO = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
+_ARG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+MAX_OP_ARGS = 16384  # bytes of the one --args argument (`run_operation::MAX_ARGS_BYTES`)
+_I64 = 1 << 63
+
+
+def _pairs(pairs):
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _op_scalar(x, in_list):
+    if isinstance(x, bool):
+        return True
+    if type(x) is int:
+        return -_I64 <= x < _I64
+    if isinstance(x, str):
+        return (len(x) <= 1024 and "{" not in x and "}" not in x
+                and not any(ord(c) < 32 or ord(c) == 127 for c in x))
+    return False
+
+
+def args_value(v):
+    """The one `--args` argument of a run-operation (`run_operation::command`): a compact JSON
+    object of at most 32 plain names to strings, integers, booleans or lists (at most 100) of
+    those. One argv element for dbt, never a shell; whitespace is written \\uXXXX by the API."""
+    if not v.startswith("{") or len(v) > MAX_OP_ARGS or v != "".join(v.split()):
+        raise Refused("invalid value for --args")
+    try:
+        obj = json.loads(v, parse_float=_no_float, parse_constant=_no_float, object_pairs_hook=_pairs)
+    except (ValueError, RecursionError):
+        raise Refused("invalid value for --args")
+    if not isinstance(obj, dict) or len(obj) > 32:
+        raise Refused("invalid value for --args")
+    for k, x in obj.items():
+        if not _ARG_NAME.match(k):
+            raise Refused("invalid value for --args")
+        ok = (len(x) <= 100 and all(_op_scalar(i, True) for i in x)) if isinstance(x, list) \
+            else _op_scalar(x, False)
+        if not ok:
+            raise Refused("invalid value for --args")
+    return v
+
+
+def run_operation_args(toks):
+    """`run-operation <macro> [--args <json>]` and nothing else."""
+    if len(toks) < 2 or not _MACRO.match(toks[1]):
+        raise Refused("run-operation needs a plain macro name")
+    if len(toks) == 2:
+        return ["run-operation", toks[1]]
+    if len(toks) != 4 or toks[2] != "--args":
+        raise Refused("run-operation takes only --args <json>")
+    return ["run-operation", toks[1], "--args", args_value(toks[3])]
+
+
 def build_args(command, state):
     """The dbt arguments of a step, or Refused. Only what `deploy_validate::step` allows, plus the
     `--defer --state <state>` egret itself appends (and only with the staged directory)."""
     toks = command.split()
     if command.strip() == DOCS_STEP:
         return ["docs", "generate", "--static"]
+    if toks[:1] == ["run-operation"]:
+        return run_operation_args(toks)
     if toks[:2] == ["source", "freshness"]:
         cmd, rest = ["source", "freshness"], toks[2:]
     elif toks and toks[0] in COMMANDS:

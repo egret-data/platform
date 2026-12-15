@@ -486,7 +486,7 @@ fn render_params(
             }
             if run_op && k == "args" {
                 let msg = "secret() cannot be used in a run_operation";
-                let mut each = |name: &str, x: &mut Value| -> DbtResult<()> {
+                let each = |name: &str, x: &mut Value| -> DbtResult<()> {
                     if x.as_str()
                         .is_some_and(crate::pipeline_template::holds_secret_call)
                     {

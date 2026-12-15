@@ -719,6 +719,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A `run-operation` step reaches dbt as the macro and ONE `--args` element, however hostile
+    /// the value; the profile flags come after them, and no shell reads the command.
+    #[tokio::test]
+    async fn a_run_operation_reaches_dbt_as_separate_argv_elements_with_the_profile_flags_last() {
+        let root = std::env::temp_dir().join(format!("egret-proc-runop-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        std::fs::create_dir_all(root.join(&pod).join("work")).unwrap();
+        let script = root.join("fake-dbt");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec = ProcessJobExecutor::new(root.clone(), script.to_str().unwrap());
+        let engine = serde_json::json!({"host": "trino", "port": 8080, "http_scheme": "http",
+            "user": "svc", "catalog": "cat", "schema": "sch", "token": "SECRET-JWT",
+            "verify": true, "tls_cert": null});
+        let mut args = serde_json::Map::new();
+        args.insert(
+            "t".into(),
+            serde_json::json!("a b; rm -rf / $(x) --target prod\n--select *"),
+        );
+        args.insert("n".into(), serde_json::json!(7));
+        let command = crate::run_operation::command("purge", &args).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = exec
+            .run_step(&pod, 0, &command, &engine, Duration::from_secs(20), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut argv = Vec::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            if let Some(a) = l.strip_prefix("ARG:") {
+                argv.push(a.to_string());
+            }
+        }
+        let json = command.split_whitespace().nth(3).unwrap().to_string();
+        assert_eq!(&argv[..3], ["run-operation", "purge", "--args"], "{argv:?}");
+        assert_eq!(argv[3], json, "{argv:?}");
+        assert_eq!(
+            argv[4..].iter().filter(|a| a.starts_with("--")).count(),
+            4,
+            "{argv:?}"
+        );
+        assert_eq!(
+            argv.iter().filter(|a| *a == "--target").count(),
+            1,
+            "{argv:?}"
+        );
+        let i = argv.iter().position(|a| a == "--profiles-dir").unwrap();
+        assert!(i > 3, "the profile flags come after the step: {argv:?}");
+        assert_eq!(argv[argv.len() - 2..], ["--target", "dev"], "{argv:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// StarRocks (G7a, decision D1): dbt reads the JWT from a file. The profile names the file and
     /// never holds the token, the file is 0600 in a 0700 directory outside the checkout and the
     /// profile directory, the environment does not carry it, and a run for another adapter is
