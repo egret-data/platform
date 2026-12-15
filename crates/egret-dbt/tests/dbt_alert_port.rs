@@ -3,11 +3,16 @@
 
 mod common;
 
+use chrono::{DateTime, TimeZone, Utc};
+use chrono_tz::Asia::Bangkok;
 use common::{engine, Fixture};
-use egret_automation_api::{DbtAlertCondition, DbtAlertKind, DbtAlertScope, DbtAlertScopeKind};
+use egret_automation_api::{
+    DbtAlertCondition, DbtAlertDeadline, DbtAlertKind, DbtAlertScope, DbtAlertScopeKind,
+};
 use egret_dbt::DbtAlerts;
 use egret_dbt_api::{DbtAlertPort, DbtAlertPortError};
 use serde_json::json;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const A: &str = "model.shop.a";
@@ -72,11 +77,13 @@ async fn setup() -> Ctx {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO dbt.release_pipelines (release_id, project_id, name, path, blob_sha, source_yaml) \
-         VALUES ($1,$2,'nightly','p.yml','x','')",
+        "INSERT INTO dbt.release_pipelines \
+         (release_id, project_id, name, path, blob_sha, source_yaml, spec) \
+         VALUES ($1,$2,'nightly','p.yml','x','',$3)",
     )
     .bind(release)
     .bind(project)
+    .bind(json!({"name": "nightly", "triggers": [], "steps": []}))
     .execute(&fx.db.pool)
     .await
     .unwrap();
@@ -106,6 +113,7 @@ impl Ctx {
                 value: v.map(str::to_string),
             },
             threshold_pct: None,
+            deadline: None,
             send_resolved: true,
         }
     }
@@ -175,6 +183,72 @@ impl Ctx {
             .incidents
             .len()
     }
+
+    fn deadline_cond(&self, pipeline: &str, finish_by: &str, tz: &str) -> DbtAlertCondition {
+        let mut c = self.cond(
+            DbtAlertKind::DeadlineMissed,
+            DbtAlertScopeKind::Pipeline,
+            Some(pipeline),
+        );
+        c.deadline = Some(DbtAlertDeadline {
+            finish_by: finish_by.into(),
+            timezone: tz.into(),
+        });
+        c
+    }
+
+    async fn set_triggers(&self, pipeline: &str, triggers: Vec<serde_json::Value>) {
+        let spec = json!({"name": pipeline, "triggers": triggers, "steps": []});
+        sqlx::query(
+            "UPDATE dbt.release_pipelines SET spec = $1 \
+             WHERE project_id = $2 AND release_id = $3 AND name = $4",
+        )
+        .bind(spec)
+        .bind(self.project)
+        .bind(self.release)
+        .bind(pipeline)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn job_run(
+        &self,
+        pipeline: &str,
+        status: &str,
+        finished_at: Option<DateTime<Utc>>,
+        backfill_id: Option<Uuid>,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO dbt.job_runs \
+             (id, project_id, environment_id, pipeline_name, status, triggered_kind, \
+              queued_at, started_at, finished_at, backfill_id) \
+             VALUES ($1,$2,$3,$4,$5,'schedule',now(),now(),$6,$7)",
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(self.env)
+        .bind(pipeline)
+        .bind(status)
+        .bind(finished_at)
+        .bind(backfill_id)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+        id
+    }
+}
+
+fn bkk(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
+    Bangkok
+        .with_ymd_and_hms(y, mo, d, h, mi, 0)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
 }
 
 #[tokio::test]
@@ -425,4 +499,411 @@ async fn check_warns_about_scopes_missing_from_the_release_without_failing() {
         .await
         .unwrap()
         .is_empty());
+}
+
+// ── deadline_missed (G5 Task 3) ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn deadline_missed_is_zero_before_the_deadline() {
+    let c = setup().await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 5, 59))
+        .await
+        .unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[tokio::test]
+async fn deadline_missed_with_no_run_reports_the_exact_incident() {
+    let c = setup().await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    let incident = &got[0];
+    assert_eq!(incident.key, "nightly:2026-12-15");
+    assert_eq!(
+        incident.title,
+        "pipeline nightly did not finish by 06:00 (Asia/Bangkok) on 2026-12-15"
+    );
+    assert_eq!(incident.path, format!("/runs/{}", c.project));
+    assert_eq!(incident.since, Some(utc(2026, 12, 14, 23, 0)));
+}
+
+#[tokio::test]
+async fn deadline_missed_is_resolved_by_a_success_before_the_deadline() {
+    let c = setup().await;
+    c.job_run("nightly", "success", Some(bkk(2026, 12, 15, 5, 0)), None)
+        .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[tokio::test]
+async fn deadline_missed_a_late_success_resolves_it() {
+    let c = setup().await;
+    c.job_run("nightly", "success", Some(bkk(2026, 12, 15, 6, 30)), None)
+        .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 7, 0))
+        .await
+        .unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[tokio::test]
+async fn deadline_missed_ignores_a_backfill_success() {
+    let c = setup().await;
+    c.job_run(
+        "nightly",
+        "success",
+        Some(bkk(2026, 12, 15, 5, 0)),
+        Some(Uuid::new_v4()),
+    )
+    .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+}
+
+#[tokio::test]
+async fn deadline_missed_ignores_error_and_cancelled_runs() {
+    let c = setup().await;
+    c.job_run("nightly", "error", Some(bkk(2026, 12, 15, 5, 0)), None)
+        .await;
+    c.job_run("nightly", "cancelled", Some(bkk(2026, 12, 15, 5, 30)), None)
+        .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+}
+
+#[tokio::test]
+async fn deadline_missed_does_not_fire_for_a_paused_pipeline() {
+    let c = setup().await;
+    sqlx::query(
+        "INSERT INTO dbt.pipeline_env_state (environment_id, project_id, pipeline, paused) \
+         VALUES ($1,$2,'nightly',true)",
+    )
+    .bind(c.env)
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let now = bkk(2026, 12, 15, 6, 30);
+    let paused = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert!(paused.is_empty(), "{paused:?}");
+    // An explicit false row means running again.
+    sqlx::query(
+        "UPDATE dbt.pipeline_env_state SET paused = false \
+         WHERE environment_id = $1 AND pipeline = 'nightly'",
+    )
+    .bind(c.env)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let running = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert_eq!(running.len(), 1);
+}
+
+#[tokio::test]
+async fn deadline_missed_respects_the_schedule_weekday() {
+    let c = setup().await;
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "0 5 * * 1-5",
+            "timezone": "Asia/Bangkok"
+        })],
+    )
+    .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    // Saturday 2026-12-19: the weekday schedule does not fire today.
+    let saturday = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 19, 7, 0))
+        .await
+        .unwrap();
+    assert!(saturday.is_empty(), "{saturday:?}");
+    // Friday 2026-12-18: it does.
+    let friday = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 18, 7, 0))
+        .await
+        .unwrap();
+    assert_eq!(friday.len(), 1);
+}
+
+#[tokio::test]
+async fn deadline_missed_does_not_count_yesterdays_success() {
+    let c = setup().await;
+    // 23:50 on Dec 14 in Bangkok, before the local day start (17:00 UTC).
+    c.job_run("nightly", "success", Some(bkk(2026, 12, 14, 23, 50)), None)
+        .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].key, "nightly:2026-12-15");
+}
+
+#[tokio::test]
+async fn deadline_missed_uses_the_deadline_timezone_near_midnight() {
+    let c = setup().await;
+    let cond = c.deadline_cond("nightly", "00:15", "Asia/Bangkok");
+    // 00:30 on Dec 16 in Bangkok is 17:30 UTC on Dec 15.
+    let now = utc(2026, 12, 15, 17, 30);
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].key, "nightly:2026-12-16");
+    assert_eq!(
+        got[0].title,
+        "pipeline nightly did not finish by 00:15 (Asia/Bangkok) on 2026-12-16"
+    );
+    assert_eq!(got[0].since, Some(utc(2026, 12, 15, 17, 15)));
+}
+
+#[tokio::test]
+async fn deadline_missed_ignores_another_pipelines_success() {
+    let c = setup().await;
+    c.job_run("other", "success", Some(bkk(2026, 12, 15, 5, 0)), None)
+        .await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+}
+
+#[tokio::test]
+async fn deadline_missed_does_not_leak_to_another_workspace() {
+    let c = setup().await;
+    let other = Fixture::new().await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let e = c
+        .port
+        .deadline_missed_at(other.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, DbtAlertPortError::ProjectNotFound), "{e}");
+}
+
+#[tokio::test]
+async fn deadline_missed_is_zero_when_the_pipeline_is_not_in_the_pinned_release() {
+    let c = setup().await;
+    let cond = c.deadline_cond("ghost", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+fn captured_log() -> LogBuf {
+    static LOG: std::sync::OnceLock<LogBuf> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let buf = LogBuf::default();
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(buf.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        );
+        buf
+    })
+    .clone()
+}
+
+#[tokio::test]
+async fn deadline_missed_ignores_unparseable_schedule_and_warns() {
+    let log_buf = captured_log();
+    let c = setup().await;
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let now = bkk(2026, 12, 15, 6, 30);
+
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "not a cron",
+            "timezone": "Asia/Bangkok"
+        })],
+    )
+    .await;
+    let bad_cron = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert!(bad_cron.is_empty(), "{bad_cron:?}");
+
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "0 5 * * *",
+            "timezone": "Mars/Base"
+        })],
+    )
+    .await;
+    let bad_tz = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, now)
+        .await
+        .unwrap();
+    assert!(bad_tz.is_empty(), "{bad_tz:?}");
+
+    let log = String::from_utf8(log_buf.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("pipeline=nightly"), "{log}");
+    assert!(log.contains("not a cron"), "{log}");
+    assert!(log.contains("Mars/Base"), "{log}");
+}
+
+#[tokio::test]
+async fn deadline_missed_uses_only_the_pinned_releases_spec() {
+    let c = setup().await;
+    // The old release has a schedule that does not fire before the deadline. The
+    // environment is pinned to a newer release with no schedule triggers, so the
+    // pipeline is expected every day and the incident must be open.
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "0 7 * * *",
+            "timezone": "UTC"
+        })],
+    )
+    .await;
+    let newer: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
+         VALUES ($1,2,$2,'1.9','manual') RETURNING id",
+    )
+    .bind(c.project)
+    .bind("b".repeat(40))
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_pipelines \
+         (release_id, project_id, name, path, blob_sha, source_yaml, spec) \
+         VALUES ($1,$2,'nightly','p.yml','y','',$3)",
+    )
+    .bind(newer)
+    .bind(c.project)
+    .bind(json!({"name": "nightly", "triggers": [], "steps": []}))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(newer)
+        .bind(c.env)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+}
+
+#[tokio::test]
+async fn deadline_missed_does_not_count_a_success_in_another_environment() {
+    let c = setup().await;
+    let other_env: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.environments \
+         (project_id, name, deployment_type, git_ref, target_catalog, target_schema, \
+          dbt_version, run_as_principal, release_id) \
+         VALUES ($1,'staging','staging','','c','s','1.9','svc',$2) RETURNING id",
+    )
+    .bind(c.project)
+    .bind(c.release)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO dbt.job_runs \
+         (id, project_id, environment_id, pipeline_name, status, triggered_kind, \
+          queued_at, started_at, finished_at, backfill_id) \
+         VALUES ($1,$2,$3,'nightly','success','schedule',now(),now(),$4,$5)",
+    )
+    .bind(id)
+    .bind(c.project)
+    .bind(other_env)
+    .bind(Some(bkk(2026, 12, 15, 5, 30)))
+    .bind(None::<Uuid>)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
 }

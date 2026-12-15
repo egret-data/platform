@@ -470,11 +470,27 @@ pub fn validate_dbt_condition(c: &egret_automation_api::DbtAlertCondition) -> Re
         K::FreshnessError | K::FreshnessWarn => &[S::Project, S::Node, S::Tag][..],
         K::PipelineFailed => &[S::Project, S::Pipeline][..],
         K::BuildTimeAbove => &[S::Project][..],
+        K::DeadlineMissed => &[S::Pipeline][..],
     };
     if !allowed.contains(&c.scope.kind) {
         return Err(
             format!("scope {:?} does not fit this kind of alert", c.scope.kind).to_lowercase(),
         );
+    }
+    match c.kind {
+        K::DeadlineMissed => {
+            let Some(deadline) = &c.deadline else {
+                return Err("deadline is required for deadline_missed".into());
+            };
+            if egret_automation_api::parse_finish_by(&deadline.finish_by).is_none() {
+                return Err("deadline.finish_by must be a time from 00:01 to 23:59 (HH:MM)".into());
+            }
+            if deadline.timezone.parse::<chrono_tz::Tz>().is_err() {
+                return Err("deadline.timezone is not a known time zone".into());
+            }
+        }
+        _ if c.deadline.is_some() => return Err("deadline is only for deadline_missed".into()),
+        _ => {}
     }
     match (c.kind, c.threshold_pct) {
         (K::BuildTimeAbove, Some(p)) if (10..=1000).contains(&p) => Ok(()),
@@ -1178,5 +1194,183 @@ mod tests {
             err.to_string().contains("no_such_metric"),
             "expected the bad value to be named, got: {err}"
         );
+    }
+    // ── dbt_alert deadline_missed (G5 Task 1) ────────────────────────────
+
+    use egret_automation_api::{
+        DbtAlertCondition, DbtAlertDeadline, DbtAlertKind, DbtAlertScope, DbtAlertScopeKind,
+    };
+
+    fn deadline_cond(
+        kind: DbtAlertKind,
+        scope_kind: DbtAlertScopeKind,
+        scope_value: Option<&str>,
+        deadline: Option<DbtAlertDeadline>,
+    ) -> DbtAlertCondition {
+        DbtAlertCondition {
+            kind,
+            project_id: Uuid::new_v4(),
+            environment_id: Uuid::new_v4(),
+            scope: DbtAlertScope {
+                kind: scope_kind,
+                value: scope_value.map(str::to_string),
+            },
+            threshold_pct: None,
+            deadline,
+            send_resolved: true,
+        }
+    }
+
+    fn valid_deadline() -> DbtAlertDeadline {
+        DbtAlertDeadline {
+            finish_by: "06:00".into(),
+            timezone: "UTC".into(),
+        }
+    }
+
+    #[test]
+    fn deadline_missed_scope_deadline_and_threshold_are_checked() {
+        let c = deadline_cond(
+            DbtAlertKind::DeadlineMissed,
+            DbtAlertScopeKind::Project,
+            None,
+            Some(valid_deadline()),
+        );
+        assert_eq!(
+            validate_dbt_condition(&c).unwrap_err(),
+            "scope project does not fit this kind of alert"
+        );
+
+        let c = deadline_cond(
+            DbtAlertKind::DeadlineMissed,
+            DbtAlertScopeKind::Pipeline,
+            Some("daily_sales"),
+            None,
+        );
+        assert_eq!(
+            validate_dbt_condition(&c).unwrap_err(),
+            "deadline is required for deadline_missed"
+        );
+
+        let c = deadline_cond(
+            DbtAlertKind::PipelineFailed,
+            DbtAlertScopeKind::Pipeline,
+            Some("daily_sales"),
+            Some(valid_deadline()),
+        );
+        assert_eq!(
+            validate_dbt_condition(&c).unwrap_err(),
+            "deadline is only for deadline_missed"
+        );
+
+        let mut c = deadline_cond(
+            DbtAlertKind::DeadlineMissed,
+            DbtAlertScopeKind::Pipeline,
+            Some("daily_sales"),
+            Some(valid_deadline()),
+        );
+        assert_eq!(validate_dbt_condition(&c), Ok(()));
+        c.threshold_pct = Some(50);
+        assert_eq!(
+            validate_dbt_condition(&c).unwrap_err(),
+            "threshold_pct is only for build_time_above"
+        );
+    }
+
+    #[test]
+    fn deadline_finish_by_is_exactly_hh_mm_from_00_01_to_23_59() {
+        let with = |finish_by: &str| {
+            deadline_cond(
+                DbtAlertKind::DeadlineMissed,
+                DbtAlertScopeKind::Pipeline,
+                Some("daily_sales"),
+                Some(DbtAlertDeadline {
+                    finish_by: finish_by.into(),
+                    timezone: "UTC".into(),
+                }),
+            )
+        };
+        for bad in [
+            "6:00", "06:0", "06-00", "0600x", "24:00", "12:60", "00:00", "", "06:00:00", " 06:00",
+        ] {
+            assert_eq!(
+                validate_dbt_condition(&with(bad)).unwrap_err(),
+                "deadline.finish_by must be a time from 00:01 to 23:59 (HH:MM)",
+                "finish_by={bad:?}"
+            );
+        }
+        for good in ["00:01", "23:59", "06:00"] {
+            assert_eq!(validate_dbt_condition(&with(good)), Ok(()), "{good}");
+        }
+    }
+
+    #[test]
+    fn deadline_timezone_must_be_iana() {
+        let with = |timezone: &str| {
+            deadline_cond(
+                DbtAlertKind::DeadlineMissed,
+                DbtAlertScopeKind::Pipeline,
+                Some("daily_sales"),
+                Some(DbtAlertDeadline {
+                    finish_by: "06:00".into(),
+                    timezone: timezone.into(),
+                }),
+            )
+        };
+        for bad in ["Mars/Base", ""] {
+            assert_eq!(
+                validate_dbt_condition(&with(bad)).unwrap_err(),
+                "deadline.timezone is not a known time zone",
+                "timezone={bad:?}"
+            );
+        }
+        for good in ["Asia/Bangkok", "UTC"] {
+            assert_eq!(validate_dbt_condition(&with(good)), Ok(()), "{good}");
+        }
+    }
+
+    #[test]
+    fn an_old_dbt_condition_json_without_deadline_round_trips_without_the_key() {
+        let old = serde_json::json!({
+            "kind": "pipeline_failed",
+            "project_id": Uuid::new_v4(),
+            "environment_id": Uuid::new_v4(),
+            "scope": {"kind": "pipeline", "value": "daily_sales"},
+            "send_resolved": true,
+        });
+        let cond: DbtAlertCondition = serde_json::from_value(old).unwrap();
+        let back = serde_json::to_value(&cond).unwrap();
+        assert!(back.get("deadline").is_none(), "{back}");
+    }
+
+    #[test]
+    fn deadline_denies_unknown_fields() {
+        let err = serde_json::from_value::<DbtAlertDeadline>(serde_json::json!({
+            "finish_by": "06:00", "timezone": "UTC", "extra": 1
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("extra"), "{err}");
+    }
+
+    #[test]
+    fn parse_finish_by_accepts_only_five_char_hh_mm_from_00_01_to_23_59() {
+        use egret_automation_api::parse_finish_by;
+        for (text, want) in [
+            ("00:01", Some((0, 1))),
+            ("06:00", Some((6, 0))),
+            ("23:59", Some((23, 59))),
+            ("00:00", None),
+            ("6:00", None),
+            ("06:0", None),
+            ("24:00", None),
+            ("12:60", None),
+            ("", None),
+            ("06:00:00", None),
+            (" 06:00", None),
+            ("06:00 ", None),
+            ("0a:00", None),
+        ] {
+            assert_eq!(parse_finish_by(text), want, "{text:?}");
+        }
     }
 }

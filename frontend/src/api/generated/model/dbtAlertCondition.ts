@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtAlertDeadline } from './dbtAlertDeadline';
 import type { DbtAlertKind } from './dbtAlertKind';
 import type { DbtAlertScope } from './dbtAlertScope';
 
@@ -22,6 +23,7 @@ export interface DbtAlertCondition {
      * @nullable
      */
   threshold_pct?: number | null;
+  deadline?: null | DbtAlertDeadline;
   /** Send one "resolved" message when the open incidents drop to zero (default true). */
   send_resolved?: boolean;
 }

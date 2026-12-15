@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useMe } from "@/api/hooks";
 import { useScheduleMutations } from "@/api/alerts";
+import { TimezoneSelect } from "@/components/schedule/SchedulePicker";
 import type { DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
 import {
   ALERT_KINDS,
@@ -50,6 +51,14 @@ export function DbtAlertDialog({ ws, projectId, environmentId, preset, open, onO
   const emails = edited ?? (owner || me.data?.email || "");
   const set = (patch: Partial<DbtAlertDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const scopes = scopeKindsFor(draft.kind, !!preset.node);
+  const changeKind = (next: DbtAlertKind) => {
+    const nextScopes = scopeKindsFor(next, !!preset.node);
+    setDraft((d) => {
+      const scopeKind = nextScopes.includes(d.scopeKind) ? d.scopeKind : nextScopes[0];
+      const scopeValue = scopeKind === "node" ? (preset.node?.uniqueId ?? "") : scopeKind === "project" ? "" : d.scopeKind === scopeKind ? d.scopeValue : "";
+      return { ...d, kind: next, scopeKind, scopeValue };
+    });
+  };
   const scopeKind = scopes.includes(draft.scopeKind) ? draft.scopeKind : scopes[0];
   const view: DbtAlertDraft = { ...draft, scopeKind, scopeValue: scopeKind === "node" ? (preset.node?.uniqueId ?? "") : scopeKind === "project" ? "" : draft.scopeKind === scopeKind ? draft.scopeValue : "", emails };
   const problem = draftProblem(view);
@@ -82,7 +91,7 @@ export function DbtAlertDialog({ ws, projectId, environmentId, preset, open, onO
         <div className="space-y-4">
           <div className="space-y-1">
             <Label htmlFor="dbt-alert-kind">When</Label>
-            <Select value={draft.kind} onValueChange={(v) => set({ kind: v as DbtAlertKind })}>
+            <Select value={draft.kind} onValueChange={(v) => changeKind(v as DbtAlertKind)}>
               <SelectTrigger id="dbt-alert-kind">
                 <SelectValue />
               </SelectTrigger>
@@ -100,6 +109,18 @@ export function DbtAlertDialog({ ws, projectId, environmentId, preset, open, onO
               <Label htmlFor="dbt-alert-pct">Above this share of the 14-day median (%)</Label>
               <Input id="dbt-alert-pct" inputMode="numeric" className="w-28" value={draft.thresholdPct} onChange={(e) => set({ thresholdPct: e.target.value })} />
             </div>
+          ) : null}
+          {draft.kind === "deadline_missed" ? (
+            <>
+              <div className="space-y-1">
+                <Label htmlFor="dbt-alert-finish-by">Finish by</Label>
+                <Input id="dbt-alert-finish-by" type="time" className="w-36" value={draft.finishBy} onChange={(e) => set({ finishBy: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="dbt-alert-timezone">Time zone</Label>
+                <TimezoneSelect id="dbt-alert-timezone" value={draft.timezone} onChange={(timezone) => set({ timezone })} />
+              </div>
+            </>
           ) : null}
           <div className="space-y-1">
             <Label htmlFor="dbt-alert-scope">Watch</Label>
