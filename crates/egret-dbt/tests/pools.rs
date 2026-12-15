@@ -709,3 +709,60 @@ async fn only_dbt_run_read_sees_who_holds_and_who_waits() {
     assert_eq!(d["queue"][0]["run_id"], b.to_string(), "{d}");
     assert_eq!(d["queue"][0]["position"], 1, "{d}");
 }
+
+/// Many runs ask at once for a pool of `k` slots, each in its own transaction as `claim` does.
+/// The pool row is the lock: however they interleave, exactly `k` are admitted and `k` hold.
+#[tokio::test]
+async fn many_runs_asking_at_once_never_fill_more_slots_than_the_pool_has() {
+    let w = world().await;
+    assert_eq!(w.pool("lake", 3, 3).await.0, StatusCode::CREATED);
+    let pool: Uuid = sqlx::query_scalar("SELECT id FROM dbt.pools WHERE name = 'lake'")
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    for _round in 0..3 {
+        let mut runs = Vec::new();
+        for _ in 0..16 {
+            runs.push(w.queued(w.production, "etl").await);
+        }
+        let mut tasks = Vec::new();
+        for run in runs.clone() {
+            let db = w.fx.db.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut tx = db.pool.begin().await.unwrap();
+                let a = egret_dbt::pool_store::acquire_in(&mut tx, run)
+                    .await
+                    .unwrap();
+                if a == Admission::Granted {
+                    sqlx::query("UPDATE dbt.job_runs SET status = 'running' WHERE id = $1")
+                        .bind(run)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                }
+                // Hold the transaction open a moment so the others overlap with it.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                tx.commit().await.unwrap();
+                a
+            }));
+        }
+        let mut granted = 0;
+        for t in tasks {
+            if t.await.unwrap() == Admission::Granted {
+                granted += 1;
+            }
+        }
+        assert_eq!(granted, 3, "a pool of 3 slots admitted {granted}");
+        let held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM dbt.job_runs WHERE pool_id = $1 AND status = 'running'",
+        )
+        .bind(pool)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(held, 3);
+        for r in runs {
+            w.end(r, "success").await;
+        }
+    }
+}

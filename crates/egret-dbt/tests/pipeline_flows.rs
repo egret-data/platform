@@ -86,6 +86,9 @@ const TOLERANT: &str = "name: tolerant\ntriggers:\n  - kind: schedule\n    cron:
 /// `a` succeeds and `b` fails (`bust`): a rerun from the failed step keeps only `b`.
 const PARTIAL: &str = "name: partial\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: bust\n";
 const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \"0 2 * * *\"\n    timezone: UTC\n  - kind: schedule\n    cron: \"0 14 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
+/// Pipelines of the pool `lake`; `poolbad` fails its step.
+const POOLED: &str = "name: pooled\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
+const POOLBAD: &str = "name: poolbad\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
 /// again (a fast run could finish in between and make the second start legal).
@@ -335,6 +338,8 @@ async fn world() -> (W, Arc<Rec>) {
             ("twosteps.yml", TWOSTEPS),
             ("tolerant.yml", TOLERANT),
             ("manual.yml", MANUAL),
+            ("pooled.yml", POOLED),
+            ("poolbad.yml", POOLBAD),
             ("partial.yml", PARTIAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
@@ -2819,12 +2824,12 @@ use egret_dbt_api::ports::{DbtEngineRunPort as _, ExecutionEnd, RunStart, StepRe
 async fn engine_run(w: &W, env: Uuid, name: &str) -> (Uuid, Uuid) {
     let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
     let ex = execution_of(w, env, name, "egret.dbt.pipeline", Some("release")).await;
-    let RunStart::Started(run) = port
+    let started = port
         .start_run(w.fx.ws.0, env, name, ex, None)
         .await
-        .unwrap()
-    else {
-        panic!("not started")
+        .unwrap();
+    let RunStart::Started(run) = started else {
+        panic!("not started: {started:?}")
     };
     (run, ex)
 }
@@ -4490,4 +4495,226 @@ async fn a_secret_of_one_workspace_is_not_readable_from_another() {
             .as_deref(),
         Some("b-only")
     );
+}
+
+// ---- #1132 / #1139: the engine path takes and gives back the slot of a pool ----
+
+async fn lake(w: &W, slots: i32) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO dbt.pools (workspace_id, name, slots_production, slots_staging) \
+         VALUES ($1, 'lake', $2, $2) RETURNING id",
+    )
+    .bind(w.fx.ws.0)
+    .bind(slots)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Runs that hold a slot of the pool right now.
+async fn holders(w: &W, pool: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE pool_id = $1 AND status = 'running'",
+    )
+    .bind(pool)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn has_wait(w: &W, run: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM dbt.run_waits WHERE run_id = $1)")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn holds(w: &W, run: Uuid) -> bool {
+    sqlx::query_scalar("SELECT pool_id IS NOT NULL FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// Polls `cond` for up to 10 s.
+async fn until<F, Fut>(what: &str, mut cond: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..100 {
+        if cond().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+fn step_task(
+    jobs: egret_dbt::JobRunner,
+    req: StepRequest,
+) -> tokio::task::JoinHandle<egret_dbt_api::ports::StepResult> {
+    tokio::spawn(async move { jobs.engine_step(&req).await.unwrap() })
+}
+
+fn pooled_req(w: &W, run: Uuid, ex: Uuid, pipeline: &str) -> StepRequest {
+    let mut r = step_req(w, w.staging, run, ex, "a", 1);
+    r.pipeline = pipeline.into();
+    r
+}
+
+#[tokio::test]
+async fn an_engine_step_takes_the_slot_and_a_second_run_waits_for_it_then_gets_it() {
+    let (w, _rec) = world().await;
+    let pool = lake(&w, 1).await;
+    let (a, ea) = engine_run(&w, w.staging, "pooled").await;
+    let (b, eb) = engine_run(&w, w.staging, "pooled").await;
+    let jobs = w.fx.state.jobs.clone();
+    let got = jobs
+        .engine_step(&pooled_req(&w, a, ea, "pooled"))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert!(holds(&w, a).await, "the run keeps its slot until it ends");
+    // The second run asks while the first still holds the only slot.
+    let task = step_task(jobs.clone(), pooled_req(&w, b, eb, "pooled"));
+    until("b waits", || async { has_wait(&w, b).await }).await;
+    assert!(!holds(&w, b).await);
+    assert_eq!(holders(&w, pool).await, 1);
+    assert!(!task.is_finished());
+    // The first ends: the slot goes to the second, never two at once.
+    jobs.engine_finish(a, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(15), task)
+        .await
+        .expect("b gets the slot")
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert!(holds(&w, b).await && !has_wait(&w, b).await);
+    assert_eq!(holders(&w, pool).await, 1);
+}
+
+#[tokio::test]
+async fn a_run_cancelled_while_it_waits_leaves_the_queue_and_takes_no_slot() {
+    let (w, _rec) = world().await;
+    let pool = lake(&w, 1).await;
+    let (a, ea) = engine_run(&w, w.staging, "pooled").await;
+    let (b, eb) = engine_run(&w, w.staging, "pooled").await;
+    let jobs = w.fx.state.jobs.clone();
+    jobs.engine_step(&pooled_req(&w, a, ea, "pooled"))
+        .await
+        .unwrap();
+    let task = step_task(jobs.clone(), pooled_req(&w, b, eb, "pooled"));
+    until("b waits", || async { has_wait(&w, b).await }).await;
+    sqlx::query("UPDATE dbt.job_runs SET cancel_requested = true WHERE id = $1")
+        .bind(b)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(15), task)
+        .await
+        .expect("the wait ends")
+        .unwrap();
+    assert_eq!(got.status, "cancelled", "{got:?}");
+    assert!(!has_wait(&w, b).await, "no stale wait row");
+    assert!(!holds(&w, b).await);
+    assert_eq!(holders(&w, pool).await, 1, "only the first holds");
+}
+
+#[tokio::test]
+async fn a_run_that_waits_longer_than_its_budget_times_out_and_leaves_the_queue() {
+    let (w, _rec) = world().await;
+    let pool = lake(&w, 1).await;
+    let (a, ea) = engine_run(&w, w.staging, "pooled").await;
+    let (b, eb) = engine_run(&w, w.staging, "pooled").await;
+    let jobs = w.fx.state.jobs.clone();
+    jobs.engine_step(&pooled_req(&w, a, ea, "pooled"))
+        .await
+        .unwrap();
+    let short = jobs.clone().with_max_timeout(Duration::from_secs(1));
+    let got = short
+        .engine_step(&pooled_req(&w, b, eb, "pooled"))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "timed_out", "{got:?}");
+    assert!(got.error.unwrap().starts_with("pool_wait_timeout"));
+    assert!(!has_wait(&w, b).await && !holds(&w, b).await);
+    assert_eq!(holders(&w, pool).await, 1);
+}
+
+#[tokio::test]
+async fn a_failed_run_gives_its_slot_back_to_the_next_in_the_queue() {
+    let (w, _rec) = world().await;
+    let pool = lake(&w, 1).await;
+    let (a, ea) = engine_run(&w, w.staging, "poolbad").await;
+    let (b, eb) = engine_run(&w, w.staging, "pooled").await;
+    let jobs = w.fx.state.jobs.clone();
+    let got = jobs
+        .engine_step(&pooled_req(&w, a, ea, "poolbad"))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert!(holds(&w, a).await);
+    let task = step_task(jobs.clone(), pooled_req(&w, b, eb, "pooled"));
+    until("b waits", || async { has_wait(&w, b).await }).await;
+    jobs.engine_finish(a, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(holders(&w, pool).await, 0, "a failed run holds nothing");
+    let got = tokio::time::timeout(Duration::from_secs(15), task)
+        .await
+        .expect("b gets the slot")
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(holders(&w, pool).await, 1);
+}
+
+#[tokio::test]
+async fn five_engine_runs_for_two_slots_never_have_more_than_two_holders() {
+    let (w, _rec) = world().await;
+    let pool = lake(&w, 2).await;
+    let jobs = w.fx.state.jobs.clone();
+    let mut runs = Vec::new();
+    let mut tasks = Vec::new();
+    for _ in 0..5 {
+        let (r, e) = engine_run(&w, w.staging, "pooled").await;
+        tasks.push(step_task(jobs.clone(), pooled_req(&w, r, e, "pooled")));
+        runs.push(r);
+    }
+    let mut ended = 0;
+    let mut peak = 0;
+    for _ in 0..400 {
+        let h = holders(&w, pool).await;
+        peak = peak.max(h);
+        assert!(h <= 2, "{h} runs hold a pool of 2 slots");
+        // Whoever holds a slot and has done its step ends.
+        let held: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT r.id FROM dbt.job_runs r JOIN dbt.job_run_steps s ON s.run_id = r.id \
+              WHERE r.pool_id = $1 AND r.status = 'running' AND s.step_id = 'a' \
+                AND s.status = 'success'",
+        )
+        .bind(pool)
+        .fetch_all(&w.fx.db.pool)
+        .await
+        .unwrap();
+        for r in held {
+            jobs.engine_finish(r, ExecutionEnd::Success, None)
+                .await
+                .unwrap();
+            ended += 1;
+        }
+        if ended == 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(ended, 5, "every run got its turn");
+    assert_eq!(peak, 2, "and two ran together");
+    for t in tasks {
+        assert_eq!(t.await.unwrap().status, "success");
+    }
 }

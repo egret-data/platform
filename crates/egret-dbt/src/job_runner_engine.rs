@@ -48,8 +48,14 @@ impl JobRunner {
         let pools = crate::pool_store::PoolRepo::new(self.repo.db());
         let until = Instant::now() + budget;
         loop {
-            if pools.acquire(run).await? == crate::pool_store::Admission::Granted {
-                return Ok(PoolWait::Held);
+            match pools.acquire(run).await {
+                Ok(crate::pool_store::Admission::Granted) => return Ok(PoolWait::Held),
+                Ok(_) => {}
+                Err(e) => {
+                    // A failed ask leaves no wait row behind to hold a place in the queue.
+                    let _ = pools.forget(run).await;
+                    return Err(e);
+                }
             }
             if self.stopped(ws, run).await {
                 let _ = pools.forget(run).await;
