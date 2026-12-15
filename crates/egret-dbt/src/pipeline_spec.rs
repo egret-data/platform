@@ -132,8 +132,23 @@ pub fn has_comments(text: &str) -> bool {
     })
 }
 
+/// Where a value sits, so only real spec defaults are dropped and a `params.vars` entry that
+/// happens to be named `backoff`, `on_failure`, `on_overlap` or `delay_s` is kept.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefaultLocation {
+    Root,
+    Steps,
+    Step,
+    Retry,
+    Other,
+}
+
 /// Drops nulls, empty lists and default values so the printed file is the one a person writes.
 fn strip_defaults(v: &mut serde_norway::Value) {
+    strip_at(v, DefaultLocation::Root);
+}
+
+fn strip_at(v: &mut serde_norway::Value, at: DefaultLocation) {
     use serde_norway::Value as Y;
     match v {
         Y::Mapping(m) => {
@@ -143,9 +158,18 @@ fn strip_defaults(v: &mut serde_norway::Value) {
                     let k = k.as_str().unwrap_or("");
                     matches!(val, Y::Null)
                         || matches!(val, Y::Sequence(s) if s.is_empty())
-                        || (k == "on_overlap" && val.as_str() == Some("skip"))
-                        || (k == "on_failure" && val.as_str() == Some("stop"))
-                        || (k == "backoff" && val.as_str() == Some("constant"))
+                        || (at == DefaultLocation::Root
+                            && k == "on_overlap"
+                            && val.as_str() == Some("skip"))
+                        || (at == DefaultLocation::Step
+                            && k == "on_failure"
+                            && val.as_str() == Some("stop"))
+                        || (at == DefaultLocation::Retry
+                            && k == "backoff"
+                            && val.as_str() == Some("constant"))
+                        || (at == DefaultLocation::Retry
+                            && k == "delay_s"
+                            && val.as_u64() == Some(60))
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
@@ -154,14 +178,25 @@ fn strip_defaults(v: &mut serde_norway::Value) {
             }
             let keys: Vec<Y> = m.keys().cloned().collect();
             for k in keys {
+                let next = match (at, k.as_str().unwrap_or("")) {
+                    (DefaultLocation::Root, "steps") => DefaultLocation::Steps,
+                    (DefaultLocation::Root, "retry") => DefaultLocation::Retry,
+                    (DefaultLocation::Step, "retry") => DefaultLocation::Retry,
+                    _ => DefaultLocation::Other,
+                };
                 if let Some(child) = m.get_mut(&k) {
-                    strip_defaults(child);
+                    strip_at(child, next);
                 }
             }
         }
         Y::Sequence(s) => {
+            let next = if at == DefaultLocation::Steps {
+                DefaultLocation::Step
+            } else {
+                DefaultLocation::Other
+            };
             for c in s {
-                strip_defaults(c);
+                strip_at(c, next);
             }
         }
         _ => {}
@@ -1664,17 +1699,85 @@ steps:
     }
 
     #[test]
-    fn retry_round_trips_through_yaml() {
-        let mut s = good();
-        // delay_s defaults to 60 and may print; backoff: constant is a default and must not.
-        s.steps[0].retry = Some(retry(2, 60, DbtRetryBackoff::Constant, None));
-        let y = to_yaml(&s);
-        let back = parse_yaml(&y).ok().unwrap().spec;
+    fn a_param_named_backoff_survives_round_trip() {
+        let y = "name: p\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      vars:\n        backoff: constant\n";
+        let out = to_yaml(&parse_yaml(y).ok().unwrap().spec);
+        assert!(out.contains("backoff"), "{out}");
+    }
+
+    #[test]
+    fn default_named_params_inside_params_vars_survive_round_trip() {
+        let y = "\
+name: p
+steps:
+  - id: a
+    type: dbt.build
+    params:
+      vars:
+        backoff: constant
+        on_failure: stop
+        on_overlap: skip
+        delay_s: 60
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let out = to_yaml(&spec);
+        for key in ["backoff", "on_failure", "on_overlap", "delay_s"] {
+            assert!(out.contains(key), "{key} missing in:\n{out}");
+        }
+        let back = parse_yaml(&out).ok().unwrap().spec;
         assert_eq!(
             serde_json::to_value(&back).unwrap(),
-            serde_json::to_value(&s).unwrap()
+            serde_json::to_value(&spec).unwrap()
         );
-        assert!(y.contains("attempts: 2"), "{y}");
-        assert!(!y.contains("backoff"), "{y}");
+    }
+
+    #[test]
+    fn exponential_retry_round_trips_through_yaml() {
+        let y = "\
+name: exp_retry
+steps:
+  - id: a
+    type: dbt.build
+    retry:
+      attempts: 2
+      delay_s: 30
+      backoff: exponential
+      max_delay_s: 600
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let out = to_yaml(&spec);
+        assert!(out.contains("exponential"), "{out}");
+        assert!(out.contains("max_delay_s: 600"), "{out}");
+        let back = parse_yaml(&out).ok().unwrap().spec;
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+    }
+
+    #[test]
+    fn retry_round_trips_through_yaml() {
+        let y = "\
+name: retry_round_trip
+retry:
+  attempts: 2
+steps:
+  - id: a
+    type: dbt.build
+    retry:
+      attempts: 3
+";
+        let spec = parse_yaml(y).ok().unwrap().spec;
+        let out = to_yaml(&spec);
+        let back = parse_yaml(&out).ok().unwrap().spec;
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+        assert!(out.contains("attempts: 2"), "{out}");
+        assert!(out.contains("attempts: 3"), "{out}");
+        // defaults the user did not write are not printed
+        assert!(!out.contains("delay_s"), "{out}");
+        assert!(!out.contains("backoff"), "{out}");
     }
 }
