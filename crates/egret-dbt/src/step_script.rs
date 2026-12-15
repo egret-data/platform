@@ -593,6 +593,7 @@ mod tests {
             params: p,
             after: vec![],
             on_failure: Default::default(),
+            retry: None,
             publish_assets: vec![],
         };
         let bad = |p: Value| {
