@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtPipelineRetry } from './dbtPipelineRetry';
 import type { DbtPipelineStepDtoParams } from './dbtPipelineStepDtoParams';
 import type { DbtStepOnFailure } from './dbtStepOnFailure';
 import type { DbtStepType } from './dbtStepType';
@@ -26,6 +27,7 @@ export interface DbtPipelineStepDto {
   after?: string[];
   /** What to do when this step fails; the steps after it are `skipped` on `stop`. */
   on_failure?: DbtStepOnFailure;
+  retry?: null | DbtPipelineRetry;
   /** Assets this step publishes when it succeeds. */
   publish_assets?: string[];
 }

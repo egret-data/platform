@@ -9,6 +9,7 @@ import type { DbtPipelineInput } from './dbtPipelineInput';
 import type { DbtPipelineNotify } from './dbtPipelineNotify';
 import type { DbtPipelineOverlap } from './dbtPipelineOverlap';
 import type { DbtPipelinePartition } from './dbtPipelinePartition';
+import type { DbtPipelineRetry } from './dbtPipelineRetry';
 import type { DbtPipelineStepDto } from './dbtPipelineStepDto';
 import type { DbtPipelineTrigger } from './dbtPipelineTrigger';
 
@@ -28,6 +29,7 @@ export interface DbtPipelineSpec {
      */
   pool?: string | null;
   on_overlap?: DbtPipelineOverlap;
+  retry?: null | DbtPipelineRetry;
   notify?: null | DbtPipelineNotify;
   inputs?: DbtPipelineInput[];
   /** 1 to 30 steps. */
