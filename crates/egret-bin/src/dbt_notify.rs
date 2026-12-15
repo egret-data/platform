@@ -6,7 +6,7 @@ use egret_automation::deliver::slack::{self, SlackError};
 use egret_automation::deliver::slack_config::SlackConfigRepo;
 use egret_automation::deliver::smtp_config::SmtpConfigRepo;
 use egret_automation::deliver::webhook::{self, WebhookError};
-use egret_dbt::pipeline_notify::notify_code;
+use egret_dbt::pipeline_notify::{notify_code, StepDestination};
 use egret_dbt::{RunNotice, RunNotifier};
 use egret_dbt_api::{DbtNotifyKind, DbtNotifyTarget};
 use egret_egress::{EgressOptions, RequestSpec, Resolver, SsrfPolicy};
@@ -55,12 +55,12 @@ impl SlackSender for RealSlack {
 }
 
 /// The body a pipeline webhook notify step sends. Field names are a receiver contract.
-/// `step` is passed separately until `RunNotice` carries it (Task 3).
-pub fn pipeline_webhook_body(notice: &RunNotice, step: &str) -> Vec<u8> {
+/// A notice without a step (a job notification, never a pipeline step) writes an empty string.
+pub fn pipeline_webhook_body(notice: &RunNotice) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "event": "dbt.pipeline.finished",
         "pipeline": notice.job_name,
-        "step": step,
+        "step": notice.step.as_deref().unwrap_or(""),
         "run_id": notice.run_id,
         "status": notice.status,
         "message": notice.message,
@@ -78,6 +78,40 @@ fn webhook_error_code(e: WebhookError) -> &'static str {
 }
 
 impl DbtNotifier {
+    async fn send_email(
+        &self,
+        workspace: Uuid,
+        to: &str,
+        notice: &RunNotice,
+    ) -> Result<(), String> {
+        let unavailable = |_| notify_code::SMTP_UNAVAILABLE.to_string();
+        let config = self
+            .smtp
+            .get(workspace)
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(|| notify_code::SMTP_UNAVAILABLE.to_string())?;
+        let password = self
+            .smtp
+            .resolve_password(&config)
+            .await
+            .map_err(unavailable)?;
+        let to = [to.to_string()];
+        email::send(
+            &config,
+            password,
+            &EmailMessage {
+                to: &to,
+                subject: &subject(notice),
+                body: text(notice),
+                html: None,
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| notify_code::SEND_FAILED.to_string())
+    }
+
     pub async fn send_slack_step(
         &self,
         workspace: Uuid,
@@ -144,34 +178,7 @@ impl RunNotifier for DbtNotifier {
         notice: &RunNotice,
     ) -> Result<(), String> {
         match target.kind {
-            DbtNotifyKind::Email => {
-                let unavailable = |_| notify_code::SMTP_UNAVAILABLE.to_string();
-                let config = self
-                    .smtp
-                    .get(workspace)
-                    .await
-                    .map_err(unavailable)?
-                    .ok_or_else(|| notify_code::SMTP_UNAVAILABLE.to_string())?;
-                let password = self
-                    .smtp
-                    .resolve_password(&config)
-                    .await
-                    .map_err(unavailable)?;
-                let to = [target.target.clone()];
-                email::send(
-                    &config,
-                    password,
-                    &EmailMessage {
-                        to: &to,
-                        subject: &subject(notice),
-                        body: text(notice),
-                        html: None,
-                        attachments: Vec::new(),
-                    },
-                )
-                .await
-                .map_err(|_| notify_code::SEND_FAILED.to_string())
-            }
+            DbtNotifyKind::Email => self.send_email(workspace, &target.target, notice).await,
             DbtNotifyKind::Webhook => {
                 if !target.target.starts_with("https://") {
                     return Err("a webhook must be an https URL".into());
@@ -207,6 +214,25 @@ impl RunNotifier for DbtNotifier {
                     Err(format!("webhook returned {}", res.status().as_u16()))
                 }
             }
+        }
+    }
+
+    async fn send_step(
+        &self,
+        workspace: Uuid,
+        dest: &StepDestination,
+        notice: &RunNotice,
+    ) -> Result<(), String> {
+        match dest {
+            StepDestination::Email { address } => self.send_email(workspace, address, notice).await,
+            StepDestination::Slack { channel } => self
+                .send_slack_step(workspace, channel, &text(notice))
+                .await
+                .map_err(str::to_string),
+            StepDestination::Webhook { url, signing_key } => self
+                .send_webhook_step(url, signing_key.as_deref(), pipeline_webhook_body(notice))
+                .await
+                .map_err(str::to_string),
         }
     }
 }
@@ -354,6 +380,7 @@ mod tests {
             message: Some("daily_sales for 2026-12-15".into()),
             status: "success".into(),
             error: None,
+            step: Some("tell_pager".into()),
         }
     }
 
@@ -400,9 +427,16 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_webhook_body_writes_an_empty_step_when_the_notice_has_none() {
+        let mut n = notice();
+        n.step = None;
+        let v: Value = serde_json::from_slice(&pipeline_webhook_body(&n)).unwrap();
+        assert_eq!(v["step"], "");
+    }
+
+    #[test]
     fn pipeline_webhook_body_has_exactly_the_documented_keys() {
-        let v: Value =
-            serde_json::from_slice(&pipeline_webhook_body(&notice(), "tell_pager")).unwrap();
+        let v: Value = serde_json::from_slice(&pipeline_webhook_body(&notice())).unwrap();
         assert_eq!(
             v,
             json!({
@@ -423,7 +457,7 @@ mod tests {
         let policy = SsrfPolicy {
             allow_hosts: vec!["127.0.0.1".into()],
         };
-        let body = pipeline_webhook_body(&notice(), "tell_pager");
+        let body = pipeline_webhook_body(&notice());
         let key = "s3cr3t";
         deliver_body(
             &format!("http://{addr}/hook"),
@@ -638,5 +672,104 @@ mod tests {
             calls[0].2
         );
         assert!(!calls[0].2.contains("xoxb-secret"), "{}", calls[0].2);
+    }
+    #[tokio::test]
+    async fn send_step_slack_ok_uses_the_step_helper_and_the_notice_text() {
+        let ntc = notice();
+        let (n, calls) = notifier(
+            Some("xoxb-secret"),
+            Some(Ok(())),
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+        );
+        n.send_step(
+            Uuid::new_v4(),
+            &StepDestination::Slack {
+                channel: "#data-alerts".into(),
+            },
+            &ntc,
+        )
+        .await
+        .unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "xoxb-secret");
+        assert_eq!(calls[0].1, "#data-alerts");
+        assert!(
+            calls[0].2.contains("daily_sales for 2026-12-15"),
+            "{}",
+            calls[0].2
+        );
+        assert!(
+            calls[0].2.contains(&ntc.run_id.to_string()),
+            "{}",
+            calls[0].2
+        );
+        assert!(!calls[0].2.contains("xoxb-secret"), "{}", calls[0].2);
+    }
+
+    #[tokio::test]
+    async fn send_step_slack_without_a_token_is_slack_unavailable() {
+        let (n, calls) = notifier(
+            None,
+            Some(Ok(())),
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+        );
+        let err = n
+            .send_step(
+                Uuid::new_v4(),
+                &StepDestination::Slack {
+                    channel: "#ops".into(),
+                },
+                &notice(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, "slack_unavailable");
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_step_webhook_refuses_plain_http() {
+        let (n, _) = notifier(
+            None,
+            None,
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            vec!["127.0.0.1".into()],
+        );
+        let err = n
+            .send_step(
+                Uuid::new_v4(),
+                &StepDestination::Webhook {
+                    url: "http://127.0.0.1:1/hook".into(),
+                    signing_key: Some("PAGER_KEY".into()),
+                },
+                &notice(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, "host_not_allowed");
+    }
+
+    #[tokio::test]
+    async fn send_step_email_still_uses_the_existing_email_path() {
+        let (n, _) = notifier(
+            None,
+            None,
+            Arc::new(StaticDns("127.0.0.1:1".parse().unwrap())),
+            Vec::new(),
+        );
+        let err = n
+            .send_step(
+                Uuid::new_v4(),
+                &StepDestination::Email {
+                    address: "ops@example.test".into(),
+                },
+                &notice(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, "smtp_unavailable");
     }
 }
