@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,8 +10,8 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
-import { supportsDataDiff, supportsPreview } from "@/components/dbt/engineSupport";
-import { FakeDbtServer, PROJECT, WS, capabilitiesFor, type FakeCapabilities } from "./fakeDbtServer";
+import { supportsDataDiff, supportsPersonalSchema, supportsPreview, supportsWriteAuditPublish } from "@/components/dbt/engineSupport";
+import { FakeDbtServer, PROJECT, WS, type FakeCapabilities } from "./fakeDbtServer";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -106,16 +106,12 @@ describe("project capabilities drive the screens, not the engine's name", () => 
     expect(screen.queryByTestId("dbt-studio")).toBeNull();
   });
 
-  it("a StarRocks project hides the Studio and disables safe publish, each saying why, while CI data diff and preview stay supported", async () => {
+  it("a StarRocks project hides the Studio while the project page stays usable", async () => {
     renderAt(`/${PROJECT}`, { permissions: ALL, engineKind: "starrocks" });
     expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
     expect(screen.getByTestId("studio-unavailable")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "CI" })).toBeTruthy();
-    // The engine's own fixture, as the server derives it: only the session and safe publish are out.
-    const caps = capabilitiesFor("starrocks")!;
-    expect(supportsDataDiff(caps)).toBe(true);
-    expect(supportsPreview(caps)).toBe(true);
   });
 
   it("a StarRocks project disables the safe-publish switch with its reason", async () => {
@@ -156,5 +152,71 @@ describe("project capabilities drive the screens, not the engine's name", () => 
     renderAt(`/${PROJECT}`, { permissions: ALL, engineKind: "duckdb", projectCapabilities: TRINO_RANGER });
     expect(await screen.findByRole("link", { name: /Open Studio/ }, LONG)).toBeTruthy();
     expect(screen.queryByTestId("studio-unavailable")).toBeNull();
+  });
+});
+
+describe("data diff and preview controls follow the project's capabilities", () => {
+  const CR = `/changes/${PROJECT}/12`;
+  const CR_ALL = [...ALL, "dbt:ci:preview"];
+  const NO_DIFF_NO_PREVIEW: FakeCapabilities = { personal_schema: true, write_audit_publish: true, data_diff: false, preview: false };
+
+  it("a StarRocks project keeps the Preview tab and the data diff panel", async () => {
+    renderAt(`${CR}?tab=checks`, { permissions: CR_ALL, engineKind: "starrocks" }, (s) => {
+      s.seedChangeRequests();
+      s.seedDataDiff("ok");
+    });
+    expect(await screen.findByTestId("data-diff-model-orders_daily", undefined, LONG)).toBeTruthy();
+    cleanup();
+    renderAt(`${CR}?tab=preview`, { permissions: CR_ALL, engineKind: "starrocks" }, (s) => s.seedChangeRequests());
+    expect(await screen.findByRole("tab", { name: "Preview" }, LONG)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Show first rows" }, LONG)).toBeTruthy();
+  });
+
+  it("hides Preview and the data diff panel, and sends no diff request, when the flags say false", async () => {
+    renderAt(`${CR}?tab=preview`, { permissions: CR_ALL, engineKind: "trino", projectCapabilities: NO_DIFF_NO_PREVIEW }, (s) => {
+      s.seedChangeRequests();
+      s.seedDataDiff("ok");
+    });
+    expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
+    expect(screen.queryByTestId("cr-preview")).toBeNull();
+    cleanup();
+    renderAt(`${CR}?tab=checks`, { permissions: CR_ALL, engineKind: "trino", projectCapabilities: NO_DIFF_NO_PREVIEW }, (s) => {
+      s.seedChangeRequests();
+      s.seedDataDiff("ok");
+    });
+    await screen.findByTestId("ci-checks", undefined, LONG);
+    await waitFor(() => expect(screen.queryByTestId("data-diff")).toBeNull());
+    expect(server.calls.some((c) => c.path.endsWith("/data-diff"))).toBe(false);
+  });
+
+  it("hides the plan's data diff line when data_diff is false", async () => {
+    renderAt(`${CR}?tab=plan`, { permissions: ALL, engineKind: "trino", projectCapabilities: NO_DIFF_NO_PREVIEW }, (s) => {
+      s.seedChangeRequests();
+      s.seedDataDiff("rich");
+    });
+    await screen.findByTestId("plan-added", undefined, LONG);
+    expect(screen.queryByTestId("plan-data-diff")).toBeNull();
+  });
+
+  it("a missing flag or the string \"true\" fails closed", () => {
+    expect(supportsPersonalSchema(undefined)).toBe(false);
+    expect(supportsPersonalSchema({})).toBe(false);
+    expect(supportsPersonalSchema({ personal_schema: "true" as unknown as boolean })).toBe(false);
+    expect(supportsWriteAuditPublish({ write_audit_publish: "true" as unknown as boolean })).toBe(false);
+    expect(supportsDataDiff({ data_diff: "true" as unknown as boolean })).toBe(false);
+    expect(supportsPreview({ preview: "true" as unknown as boolean })).toBe(false);
+  });
+
+  it("renders a project whose capability values are missing or the string \"true\" as fail-closed", async () => {
+    const bad = { personal_schema: "true", write_audit_publish: "true" } as unknown as FakeCapabilities;
+    renderAt(`/${PROJECT}`, { permissions: ALL, engineKind: "trino", projectCapabilities: bad });
+    expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
+    expect(screen.getByTestId("studio-unavailable")).toBeTruthy();
+    cleanup();
+    renderAt(`/${PROJECT}?tab=environments`, { permissions: ALL, engineKind: "trino", projectCapabilities: bad }, (s) => s.environments.push(environment()));
+    const sw = await wapSwitch();
+    expect(sw.disabled).toBe(true);
   });
 });

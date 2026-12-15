@@ -286,6 +286,47 @@ describe("project form engine support", () => {
     expect(server.calls.find((c) => c.method === "PATCH")?.body).toMatchObject({ engine_database_id: "db2" });
   });
 
+  it("drops the probe's capability claim when another connection of the same kind is selected", async () => {
+    renderSettings({
+      permissions: dbt,
+      connections: [
+        { id: "db1", name: "Trino Ranger", engine: "trino", delegated: true },
+        { id: "db2", name: "Trino plain", engine: "trino", delegated: true },
+      ],
+      engineKind: "trino",
+    });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    const status = await screen.findByRole("status", undefined, LONG);
+    expect(status.textContent).toMatch(/Studio sessions: available/);
+    expect(screen.getByText("Each developer gets a personal schema inside it.")).toBeTruthy();
+    await pickEngine(/Trino plain/);
+    await waitFor(() => expect(screen.queryByTestId("engine-limits")).toBeNull());
+    expect(screen.getByText("The catalog dbt builds in.")).toBeTruthy();
+    expect(screen.queryByText(/personal schema inside/)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("after probing a Trino connection, selecting StarRocks does not reuse the probe's flags", async () => {
+    renderSettings({
+      permissions: dbt,
+      connections: [
+        { id: "db1", name: "Trino prod", engine: "trino", delegated: true },
+        { id: "db2", name: "StarRocks dev", engine: "starrocks", delegated: true },
+      ],
+      engineKind: "trino",
+    });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    const status = await screen.findByRole("status", undefined, LONG);
+    expect(status.textContent).toMatch(/Studio sessions: available/);
+    await pickEngine(/StarRocks dev/);
+    await waitFor(() => expect(screen.queryByTestId("engine-limits")).toBeNull());
+    expect(screen.getByText("The catalog dbt builds in.")).toBeTruthy();
+    expect(screen.queryByText(/personal schema inside/)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("shows the capability lines from test-connection for a StarRocks project", async () => {
     renderSettings({ permissions: dbt, connections, engineKind: "starrocks" });
     await screen.findByDisplayValue("shop", undefined, LONG);

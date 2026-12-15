@@ -10,7 +10,7 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
 import { useStudioSession } from "@/components/dbt/studio/session";
 import { StatePage } from "@/components/layout/StatePage";
-import { PERSONAL_SCHEMA_UNSUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
+import { dbtErrorMessage, PERSONAL_SCHEMA_UNSUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
 import { supportsPersonalSchema } from "@/components/dbt/engineSupport";
 
 /** The dbt Studio: waits for the session, then shows the IDE. Fills the page below the header. */
@@ -53,7 +53,14 @@ function StudioPageBody() {
   }, [session]);
 
   if (projectQ.isLoading) return <ListSkeleton rows={6} cols={3} />;
-  if (project && !studioSupported) {
+  if (projectQ.isError || !project) {
+    return (
+      <StatePage title="Could not load this project" link={{ to: `/explore/${ws}/dbt/${projectId}`, label: "Back to project" }}>
+        <p>{dbtErrorMessage(projectQ.error, "Could not load this project.")}</p>
+      </StatePage>
+    );
+  }
+  if (!studioSupported) {
     return (
       <StatePage title="Studio is not available for this project" link={{ to: `/explore/${ws}/dbt/${projectId}`, label: "Back to project" }}>
         <p>{PERSONAL_SCHEMA_UNSUPPORTED_TEXT}</p>

@@ -83,6 +83,28 @@ describe("dbt Studio", () => {
     expect(tokens).toContain("sm:h-[calc(100%+3rem)]");
   });
 
+  it("shows an error instead of checking the session forever when the project cannot be loaded", async () => {
+    server = new FakeDbtServer();
+    server.failAlways.set("GET ", { status: 500, body: { error: "database unavailable" } });
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${PROJECT}/studio`]}>
+            <Routes>
+              <Route path="/explore/:workspace/dbt/:projectId/studio" element={<StudioPage />} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Could not load this project" }, LONG)).toBeTruthy();
+    expect(screen.getByText("database unavailable")).toBeTruthy();
+    expect(screen.queryByText("Checking your session…")).toBeNull();
+    expect(server.calls.filter((c) => c.path.includes("/session"))).toHaveLength(0);
+  });
+
   it("shows the current branch and the protected flag in the status bar", async () => {
     renderStudio();
     const branch = await screen.findByTestId("dbt-status-branch", undefined, LONG);

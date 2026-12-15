@@ -72,7 +72,7 @@ export default function ProjectForm() {
   const [engineId, setEngineId] = useState("");
   const [devCatalog, setDevCatalog] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [probe, setProbe] = useState<DbtTestConnectionResponse | null>(null);
+  const [probe, setProbe] = useState<{ connectionId: string; response: DbtTestConnectionResponse } | null>(null);
 
   const [loaded, setLoaded] = useState<typeof project>(undefined);
   if (project && project !== loaded) {
@@ -178,7 +178,7 @@ export default function ProjectForm() {
     setProbe(null);
     try {
       const r = await test.mutateAsync({ workspace: ws, id: projectId });
-      if (r.status === 200) setProbe(r.data);
+      if (r.status === 200) setProbe({ connectionId: project?.engine_database_id ?? "", response: r.data });
     } catch (err) {
       setError(dbtErrorMessage(err, "Connection test failed."));
     }
@@ -189,11 +189,11 @@ export default function ProjectForm() {
   const hiddenConnections = connections.length - engines.length;
   const selectedConnection = connections.find((d) => d.id === engineId);
   // A probe describes the connection it ran against: its flags apply only while that connection is selected.
-  const probeMatches = probe !== null && selectedConnection !== undefined && probe.engine_kind === selectedConnection.engine;
+  const matchingProbe = probe !== null && selectedConnection !== undefined && probe.connectionId === selectedConnection.id ? probe.response : null;
   // Otherwise the project's own flags apply, and only while the project's engine is still the one selected.
   // With neither, what the adapter can do is unknown: the form shows no capability claim.
-  const capabilities = probeMatches
-    ? probe.capabilities
+  const capabilities = matchingProbe
+    ? matchingProbe.capabilities
     : project !== undefined && project.engine_database_id === engineId
       ? project.capabilities
       : undefined;
@@ -320,19 +320,19 @@ export default function ProjectForm() {
           </p>
         ) : null}
 
-        {probe ? (
+        {matchingProbe ? (
           <div className="rounded-md border p-3 text-sm" role="status">
-            <p>Git: {probe.git.ok ? "reachable" : `failed — ${probe.git.error ?? "unknown error"}`}</p>
-            <p>Engine: {probe.engine.ok ? "reachable" : `failed — ${probe.engine.error ?? "unknown error"}`}</p>
-            {probe.capabilities ? (
+            <p>Git: {matchingProbe.git.ok ? "reachable" : `failed — ${matchingProbe.git.error ?? "unknown error"}`}</p>
+            <p>Engine: {matchingProbe.engine.ok ? "reachable" : `failed — ${matchingProbe.engine.error ?? "unknown error"}`}</p>
+            {matchingProbe.capabilities ? (
               <>
-                <p>Studio sessions: {probe.capabilities.personal_schema ? "available" : "not available"}</p>
-                <p>Write-audit-publish: {probe.capabilities.write_audit_publish ? "available" : "not available"}</p>
-                <p>Data diff: {probe.capabilities.data_diff ? "available" : "not available"}</p>
-                <p>Preview: {probe.capabilities.preview ? "available" : "not available"}</p>
+                <p>Studio sessions: {matchingProbe.capabilities.personal_schema ? "available" : "not available"}</p>
+                <p>Write-audit-publish: {matchingProbe.capabilities.write_audit_publish ? "available" : "not available"}</p>
+                <p>Data diff: {matchingProbe.capabilities.data_diff ? "available" : "not available"}</p>
+                <p>Preview: {matchingProbe.capabilities.preview ? "available" : "not available"}</p>
               </>
             ) : (
-              <p>Personal schemas: {probe.personal_schema_supported ? "supported" : "not supported by this engine"}</p>
+              <p>Personal schemas: {matchingProbe.personal_schema_supported ? "supported" : "not supported by this engine"}</p>
             )}
           </div>
         ) : null}
