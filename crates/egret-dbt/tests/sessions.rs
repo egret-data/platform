@@ -218,6 +218,26 @@ async fn an_engine_that_cannot_enforce_a_personal_schema_is_refused() {
 }
 
 #[tokio::test]
+async fn a_starrocks_project_has_no_studio_session() {
+    let r = rig().await;
+    // CI, preview and data diff work on StarRocks; a personal schema does not.
+    sqlx::query(
+        "UPDATE query.databases SET engine = 'starrocks' WHERE id IN (\
+           SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(r.project)
+    .execute(&r.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, v) = r.start(&r.dev).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["code"], "personal_schema_unsupported");
+    assert_eq!(r.launcher.launches.load(Ordering::SeqCst), 0, "no pod");
+    let (s, _) = r.get(&r.dev).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "no session row was created");
+}
+
+#[tokio::test]
 async fn deleting_a_project_stops_its_pods_first() {
     let r = rig().await;
     r.start(&r.dev).await;

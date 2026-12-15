@@ -92541,6 +92541,7 @@
           "subdirectory",
           "engine_database_id",
           "engine_kind",
+          "capabilities",
           "dev_catalog",
           "dbt_version",
           "created_at",
@@ -92582,6 +92583,10 @@
           "engine_kind": {
             "$ref": "#/components/schemas/DbtEngineKind",
             "description": "Engine family of `engine_database_id` (`trino` or `starrocks`)."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/DbtAdapterCapabilities",
+            "description": "What the dbt adapter supports for this project's engine and connection profile, derived\nby the same function as `test-connection`."
           },
           "dev_catalog": {
             "type": "string",
@@ -94795,7 +94800,7 @@
           },
           "adapter_ready": {
             "type": "boolean",
-            "description": "The dbt adapter for this engine can be bound to projects yet. True for Trino; false for\nStarRocks until StarRocks projects can be created."
+            "description": "The dbt adapter for this engine can be bound to projects: Trino and StarRocks."
           },
           "capabilities": {
             "$ref": "#/components/schemas/DbtAdapterCapabilities",

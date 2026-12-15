@@ -20,10 +20,23 @@ export const WAP_EXPLAINER =
  * The Safe publish switch of one environment. The state is visible to everyone who sees the
  * environments; changing it needs `dbt:policy:manage`, so without it there is no switch at all.
  */
-export function WapSwitch({ ws, projectId, env, canChange }: { ws: string; projectId: string; env: DbtEnvironmentDto; canChange: boolean }) {
+export function WapSwitch({
+  ws,
+  projectId,
+  env,
+  canChange,
+  disabledReason,
+}: {
+  ws: string;
+  projectId: string;
+  env: DbtEnvironmentDto;
+  canChange: boolean;
+  disabledReason?: string;
+}) {
   const qc = useQueryClient();
   const set = useDbtSetWap();
   const enabled = env.wap?.enabled ?? false;
+  const reasonId = `wap-unavailable-${env.id}`;
 
   async function change(next: boolean) {
     try {
@@ -39,12 +52,23 @@ export function WapSwitch({ ws, projectId, env, canChange }: { ws: string; proje
     <div className="flex flex-col items-start gap-1">
       <div className="flex items-center gap-2">
         {canChange ? (
-          <Switch checked={enabled} disabled={set.isPending} onCheckedChange={(v) => void change(v)} aria-label={`Safe publish (write–audit–publish) for ${env.name}`} />
+          <Switch
+            checked={enabled}
+            disabled={set.isPending || !!disabledReason}
+            onCheckedChange={(v) => void change(v)}
+            aria-label={`Safe publish (write–audit–publish) for ${env.name}`}
+            aria-describedby={disabledReason ? reasonId : undefined}
+          />
         ) : null}
         <Badge variant={enabled ? "default" : "secondary"} data-testid={`wap-state-${env.name}`}>
           {wapLabel(env.wap)}
         </Badge>
       </div>
+      {disabledReason ? (
+        <span id={reasonId} className="text-xs text-muted-foreground" data-testid={`wap-unavailable-${env.name}`}>
+          {disabledReason}
+        </span>
+      ) : null}
       {enabled && !env.wap.adopted ? <span className="text-xs text-muted-foreground">The first deployment moves the existing tables.</span> : null}
     </div>
   );

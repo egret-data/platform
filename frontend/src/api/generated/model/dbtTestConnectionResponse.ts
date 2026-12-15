@@ -21,10 +21,7 @@ export interface DbtTestConnectionResponse {
   engine: DbtProbeResult;
   /** Engine family of the project's connection. */
   engine_kind: DbtEngineKind;
-  /**
-     * The dbt adapter for this engine can be bound to projects yet. True for Trino; false for
-     * StarRocks until StarRocks projects can be created.
-     */
+  /** The dbt adapter for this engine can be bound to projects: Trino and StarRocks. */
   adapter_ready: boolean;
   /**
      * What the dbt adapter supports for this project's engine and connection profile. These

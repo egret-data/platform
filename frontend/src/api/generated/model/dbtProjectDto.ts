@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtAdapterCapabilities } from './dbtAdapterCapabilities';
 import type { DbtEngineKind } from './dbtEngineKind';
 
 /**
@@ -28,6 +29,11 @@ export interface DbtProjectDto {
   engine_database_id: string;
   /** Engine family of `engine_database_id` (`trino` or `starrocks`). */
   engine_kind: DbtEngineKind;
+  /**
+     * What the dbt adapter supports for this project's engine and connection profile, derived
+     * by the same function as `test-connection`.
+     */
+  capabilities: DbtAdapterCapabilities;
   /** Catalog that holds each user's personal schema `dbt_<username>`. */
   dev_catalog: string;
   /** dbt-core minor the session image runs, e.g. `1.10`. */

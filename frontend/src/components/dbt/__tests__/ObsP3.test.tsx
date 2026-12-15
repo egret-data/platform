@@ -81,6 +81,8 @@ describe("Data diff in a change request", () => {
     expect(stg.textContent).toContain("amount: INT → DECIMAL(18,2)");
     expect(within(stg).getByText(/Rows were removed\. A column was removed\. A column changed type\./)).toBeTruthy();
     expect(within(stg).getByText("masked")).toBeTruthy();
+    const bmRow = within(stg).getByText("event_bitmap").closest("tr")!;
+    expect(within(bmRow).getByText("not compared")).toBeTruthy();
     expect(within(screen.getByTestId("data-diff-model-revenue")).getByText(/The key is not unique after the change/)).toBeTruthy();
     expect(within(screen.getByTestId("data-diff-model-orders_daily")).getByText("This model is new, so there is nothing to compare with.")).toBeTruthy();
   });

@@ -4,10 +4,11 @@ import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ScrollX } from "@/components/ui/scroll-cue";
-import { useDbtChangeRequestPlan, useDbtGetDataDiff } from "@/api/generated/dbt/dbt";
+import { useDbtChangeRequestPlan, useDbtGetDataDiff, useDbtGetProject } from "@/api/generated/dbt/dbt";
 import { dataDiffPlanLine } from "@/routes/dbt/changes/dataDiff";
 import type { DbtPlanDto } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { supportsDataDiff } from "@/components/dbt/engineSupport";
 import type { DbtCiState } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 
@@ -25,9 +26,12 @@ const Stat = ({ label, value, testId }: { label: string; value: number; testId: 
 function PlanDataDiff({ plan }: { plan: DbtPlanDto }) {
   const sum = plan.data_diff_summary;
   const { workspace: ws = "", projectId = "", n = "" } = useParams();
+  const projectQ = useDbtGetProject(ws, projectId, { query: { retry: false } });
+  const project = projectQ.data?.status === 200 ? projectQ.data.data : undefined;
+  const supported = supportsDataDiff(project?.capabilities);
   // The summary has no per-model warnings, so the "removed rows" part comes from the diff itself.
-  const q = useDbtGetDataDiff(ws, projectId, Number(n), { run: sum?.ci_run_id }, { query: { enabled: !!sum && sum.changed > 0, retry: false } });
-  if (!sum) return null;
+  const q = useDbtGetDataDiff(ws, projectId, Number(n), { run: sum?.ci_run_id }, { query: { enabled: supported && !!sum && sum.changed > 0, retry: false } });
+  if (!sum || !supported) return null;
   const d = q.data?.status === 200 ? q.data.data : null;
   const text = d ? dataDiffPlanLine(d) : `Data diff: ${sum.changed} ${sum.changed === 1 ? "model" : "models"} changed`;
   return (

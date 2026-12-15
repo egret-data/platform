@@ -430,6 +430,43 @@ async fn a_preview_read_follows_the_databases_http_scheme_and_defaults_to_https(
     assert_eq!(seen.0.lock().unwrap().sql, vec![sql.to_string()]);
 }
 
+/// The StarRocks statement gate is StarRocks-only: the Trino executor still sends the SQL it is
+/// given unchanged (a column named like a denied word is valid Trino).
+#[tokio::test]
+async fn trino_select_sends_a_statement_the_starrocks_gate_would_refuse() {
+    let r = rig(false).await;
+    let (port, seen) = fake_trino().await;
+    sqlx::query(
+        "UPDATE query.databases SET host = '127.0.0.1', port = $2, options = '{\"http_scheme\":\"http\"}'::jsonb \
+          WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+    )
+    .bind(r.pid)
+    .bind(port as i32)
+    .execute(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+    let (db, run_as): (Uuid, String) = sqlx::query_as(
+        "SELECT p.engine_database_id, e.run_as_principal FROM dbt.projects p \
+           JOIN dbt.environments e ON e.project_id = p.id WHERE p.id = $1 LIMIT 1",
+    )
+    .bind(r.pid)
+    .fetch_one(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+    let t = TrinoEngineSql::new(
+        egret_dbt::EngineDirectory::new(r.c.fx.db.clone()),
+        Arc::new(common::FakeTokens),
+    );
+    let schema = format!("ci_{}_1", &r.pid.simple().to_string()[..8]);
+    let sql = format!(
+        "SELECT * FROM \"analytics\".\"{schema}\".\"orders\" WHERE \"drop\" = 'files' LIMIT 3"
+    );
+    t.select(r.c.fx.ws.0, db, "analytics", &schema, &run_as, &sql, 2)
+        .await
+        .unwrap();
+    assert_eq!(seen.0.lock().unwrap().sql, vec![sql]);
+}
+
 #[tokio::test]
 async fn a_merged_change_request_loses_its_schema_then_its_grants_in_that_order() {
     let r = rig(false).await;
