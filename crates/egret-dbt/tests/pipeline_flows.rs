@@ -2995,6 +2995,57 @@ async fn run_step_runs_the_stamped_command_and_finish_settles_the_run() {
     assert_eq!(status(&w, run).await, "success");
 }
 
+/// Puts `run_operations` into the stored policy of the project, as a reload of `egret.yml` does.
+async fn set_allowed(w: &W, macros: serde_json::Value) {
+    let (_, p) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/policy", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    let mut doc = p["effective"].clone();
+    doc["run_operations"] = macros;
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+         ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+    )
+    .bind(w.project)
+    .bind(doc)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+/// QA M1: the engine path (`RunStep`) reads the allowlist again before the pod step, as the
+/// legacy runner does: a macro removed after the plan fails the step and the pod never sees it.
+#[tokio::test]
+async fn the_engine_path_refuses_a_macro_removed_from_the_allowlist_after_the_plan() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let (run, ex) = engine_run(&w, w.staging, "cleanup").await;
+    set_allowed(&w, json!([])).await;
+    let mut req = step_req(&w, w.staging, run, ex, "m", 1);
+    req.pipeline = "cleanup".into();
+    let res = port.run_step(&req).await.unwrap();
+    assert_eq!(res.status, "error", "{res:?}");
+    let why = res.error.clone().unwrap_or_default();
+    assert!(why.starts_with("macro_not_allowed"), "{why}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran the macro"
+    );
+    // Listed again: the same step reaches the pod.
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    req.attempt = 2;
+    let res = port.run_step(&req).await.unwrap();
+    assert_eq!(res.status, "success", "{res:?}");
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn a_killed_execution_ends_the_run_cancelled_and_a_failed_one_ends_it_error() {
     let (w, _rec) = world().await;

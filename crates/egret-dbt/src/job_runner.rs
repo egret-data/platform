@@ -999,6 +999,21 @@ impl JobRunner {
         let _ = self.tick().await;
     }
 
+    /// Why a `run-operation` command may not start now, or `None` when the command is not one or
+    /// its macro is listed. Both runners ask before the pod step. A policy that cannot be read
+    /// refuses: a doubt never allows a macro.
+    pub(crate) async fn macro_refusal(&self, plan: &RunPlanRow, command: &str) -> Option<String> {
+        let m = crate::run_operation::macro_of(command)?;
+        match crate::gate_ops::allowed_macros(&self.repo.db(), plan.project_id).await {
+            Ok(allowed) if allowed.iter().any(|a| a == m) => None,
+            Ok(_) => Some(format!(
+                "macro_not_allowed: {}",
+                crate::pipeline_spec::NOT_LISTED
+            )),
+            Err(_) => Some("macro_not_allowed: the project policy could not be read".to_string()),
+        }
+    }
+
     async fn drive(
         &self,
         exec: &Arc<dyn JobExecutor>,
@@ -1171,27 +1186,14 @@ impl JobRunner {
             }
             // A macro is run only while `egret.yml` lists it: the policy may have changed since the
             // plan. The list is read now; nothing starts when it cannot be read or does not list it.
-            if let Some(m) = crate::run_operation::macro_of(command) {
-                let why =
-                    match crate::gate_ops::allowed_macros(&self.repo.db(), plan.project_id).await {
-                        Ok(allowed) if allowed.iter().any(|a| a == m) => None,
-                        Ok(_) => Some(format!(
-                            "macro_not_allowed: {}",
-                            crate::pipeline_spec::NOT_LISTED
-                        )),
-                        Err(_) => Some(
-                            "macro_not_allowed: the project policy could not be read".to_string(),
-                        ),
-                    };
-                if let Some(why) = why {
-                    let idx = i as i32;
-                    let _ = self.repo.step_start(plan.id, idx).await;
-                    let _ = self
-                        .repo
-                        .step_finish(plan.id, idx, DbtRunStatus::Error)
-                        .await;
-                    return (DbtRunStatus::Error, Some(why));
-                }
+            if let Some(why) = self.macro_refusal(plan, command).await {
+                let idx = i as i32;
+                let _ = self.repo.step_start(plan.id, idx).await;
+                let _ = self
+                    .repo
+                    .step_finish(plan.id, idx, DbtRunStatus::Error)
+                    .await;
+                return (DbtRunStatus::Error, Some(why));
             }
             // The principal is checked and its token minted for this step only, so a principal
             // disabled in between fails the next step, and the token dies with the step.
