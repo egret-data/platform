@@ -23,11 +23,73 @@ use uuid::Uuid;
 use crate::ci_guard::{is_ci_schema_name, is_wap_schema_name};
 use crate::data_diff::Dialect;
 use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory, EngineIdentity};
-use crate::engine_sql::{has_statement_separator, plain, EngineSql, Selected, TrinoEngineSql};
+use crate::engine_sql::{
+    has_statement_separator, plain, scan_sql, DashDashMode, EngineSql, Selected, TrinoEngineSql,
+};
 use crate::wap_adopt::{WapSql, WapTarget};
 
 /// The internal catalog: `DROP … FORCE` is only spelled there.
 const INTERNAL_CATALOG: &str = "default_catalog";
+
+/// The error messages of the statement gate (spec `2026-12-15-pipelines-engine-sql-starrocks`).
+pub(crate) const NOT_A_READ: &str = "refusing a statement that is not a read";
+pub(crate) const STATEMENT_SEPARATOR: &str = "refusing a statement with a separator";
+pub(crate) const REACHES_OUTSIDE: &str = "refusing a statement that reaches outside the engine";
+
+/// Session settings egret applies before any user SQL: catalog and a fixed SQL mode (empty, so
+/// `PIPES_AS_CONCAT` and other user-chosen modes can never be set). `query_timeout` follows
+/// per phase/call. Set server-side so user SQL never needs `SET`.
+pub(crate) fn session_setup_statements(catalog: &str) -> Vec<String> {
+    vec![
+        format!("SET CATALOG {}", bt(catalog)),
+        "SET sql_mode = ''".to_string(),
+    ]
+}
+
+/// Measured on StarRocks 4.1.x / 4.2.0 with a SELECT-only account:
+/// - `SELECT ... INTO OUTFILE`, `FILES()`, `INSERT INTO FILES` need only SELECT on stock 4.1.6,
+///   and are gated on OPERATE by the patched FE (`4.2.0-egret.2`);
+/// - `\'` is an escaped quote in `'...'`, `"..."` is a string, `#` starts a comment;
+/// - `||` is logical OR, `INTO/**/OUTFILE` is two tokens, keywords are case-insensitive.
+///
+/// So the gate follows those lexer rules and fails closed on one statement that is not SELECT/WITH.
+pub(crate) fn is_read(sql: &str) -> Result<(), &'static str> {
+    let body = sql.trim_end();
+    let body = body.trim_end_matches(';');
+    let check = |mode: DashDashMode| -> Result<(), &'static str> {
+        let s = scan_sql(body.as_bytes(), mode, true).map_err(|_| NOT_A_READ)?;
+        if s.separator {
+            return Err(STATEMENT_SEPARATOR);
+        }
+        match s.first.as_deref() {
+            Some("select") | Some("with") => {}
+            _ => return Err(NOT_A_READ),
+        }
+        if s.denied.is_some() {
+            return Err(REACHES_OUTSIDE);
+        }
+        Ok(())
+    };
+    check(DashDashMode::Always)?;
+    check(DashDashMode::NeedsSpace)?;
+    // The existing separator rules stay authoritative (`#` as code on 4.1.3, trailing `;`).
+    if has_statement_separator(sql) {
+        return Err(STATEMENT_SEPARATOR);
+    }
+    Ok(())
+}
+
+/// The WAP housekeeping statements egret builds (`wap_adopt.rs`): create schema, rename a table
+/// into the release schema, publish a `SECURITY DEFINER` view. Nothing else goes through
+/// [`WapSql::execute`] on StarRocks.
+fn is_wap_housekeeping(sql: &str) -> bool {
+    let s = sql.trim();
+    (s.starts_with("CREATE SCHEMA IF NOT EXISTS \"") && s.ends_with('"'))
+        || (s.starts_with("ALTER TABLE \"") && s.ends_with('"') && s.contains("\" RENAME TO \""))
+        || (s.starts_with("CREATE OR REPLACE VIEW \"")
+            && s.ends_with('"')
+            && s.contains("\" SECURITY DEFINER AS SELECT * FROM \""))
+}
 
 /// `` `name` `` with backticks doubled.
 pub(crate) fn bt(ident: &str) -> String {
@@ -350,12 +412,11 @@ impl MySession {
         let mut conn = mysql_async::Conn::new(opts)
             .await
             .map_err(|e| format!("engine unreachable: {}", short(&e.to_string(), token)))?;
-        if let Err(e) = conn
-            .query_drop(format!("SET CATALOG {}", bt(catalog)))
-            .await
-        {
-            let _ = conn.disconnect().await;
-            return Err(short(&e.to_string(), token));
+        for stmt in session_setup_statements(catalog) {
+            if let Err(e) = conn.query_drop(stmt).await {
+                let _ = conn.disconnect().await;
+                return Err(short(&e.to_string(), token));
+            }
         }
         Ok(Self {
             conn,
@@ -449,9 +510,9 @@ impl StarRocksEngineSql {
         token: &str,
     ) -> Result<Selected, String> {
         let fail = |e: mysql_async::Error| short(&e.to_string(), token);
-        conn.query_drop(format!("SET CATALOG {}", bt(catalog)))
-            .await
-            .map_err(fail)?;
+        for stmt in session_setup_statements(catalog) {
+            conn.query_drop(stmt).await.map_err(fail)?;
+        }
         // The server ends a statement at the same time the caller stops waiting for it.
         conn.query_drop(format!("SET query_timeout = {}", query_timeout_secs(limit)))
             .await
@@ -575,10 +636,7 @@ impl EngineSql for StarRocksEngineSql {
         if !is_ci_schema_name(schema) || !plain(catalog) {
             return Err("refusing to read a schema egret did not name".into());
         }
-        if has_statement_separator(sql) {
-            // StarRocks runs every statement of one submission.
-            return Err("refusing a statement with a separator".into());
-        }
+        is_read(sql).map_err(String::from)?;
         self.run(
             (workspace, database),
             catalog,
@@ -598,7 +656,7 @@ impl WapSql for StarRocksEngineSql {
     }
 
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
-        if !plain(&t.catalog) || has_statement_separator(sql) {
+        if !plain(&t.catalog) || has_statement_separator(sql) || !is_wap_housekeeping(sql) {
             return Err("refusing a statement egret did not build".into());
         }
         self.run(
@@ -1039,7 +1097,285 @@ mod tests {
                 .unwrap_err();
             assert_eq!(e, "the run-as principal cannot be used", "{ok}");
             let e = sql.execute(&target, ok).await.unwrap_err();
-            assert_eq!(e, "the run-as principal cannot be used", "{ok}");
+            assert_eq!(e, "refusing a statement egret did not build", "{ok}");
+        }
+    }
+
+    #[test]
+    fn the_statement_gate_reads_one_select_or_with_and_refuses_anything_else() {
+        for ok in [
+            "SELECT 1",
+            "select * from t limit 3",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "/* c */ SELECT 1",
+            "SELECT 1;",
+            "SELECT 1;;",
+            "SELECT 1;   ",
+            "SeLeCt 1;",
+            "/* c */ SeLeCt 1",
+            "SELECT 'a;b'",
+            "SELECT 1 /* ; */",
+            "SELECT 'drop table'",
+            "SELECT `into` FROM t",
+            "SELECT `files` FROM t",
+            "SELECT load_date, set_id, selection, dropbox, updated, created_at, task_id FROM t WHERE name = 'set'",
+            "SeLeCt \"set\", \"outfile\" FROM t",
+            "SELECT `a``b` FROM t",
+            "SELECT 1 -- ; drop table t\n",
+            "SELECT 1 /* drop table files outfile */",
+            "SELECT 1 # comment with drop table\n",
+            "# leading comment\nSELECT 1",
+            "select 'a\\';b'",
+        ] {
+            assert_eq!(is_read(ok), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            "INSERT INTO t SELECT 1",
+            "DROP TABLE t",
+            "SET query_timeout = 1",
+            "KILL 1",
+            "SHOW TABLES",
+            "",
+            "   ",
+            "-- only a comment\n",
+            "/* only a comment */",
+            "(SELECT 1)",
+            "/* c */\nDROP TABLE t",
+            "/* */ insert into t values (1)",
+            "\nDROP TABLE t",
+            "UPDATE t SET x = 1",
+            "DELETE FROM t",
+            "CREATE TABLE t (x INT)",
+            "ALTER TABLE t ADD COLUMN x INT",
+            "GRANT SELECT ON t TO u",
+            "REVOKE SELECT ON t FROM u",
+            "EXECUTE AS root WITH NO REVERT",
+            "ADMIN SET FRONTEND CONFIG ('x'='1')",
+            "CACHE SELECT * FROM t",
+            "INSTALL PLUGIN FROM '/tmp/x.zip'",
+            "LOAD LABEL d.l (DATA INFILE('x') INTO TABLE t) WITH BROKER",
+            "BROKER LOAD d.l",
+            "SUBMIT TASK t AS SELECT 1",
+            "EXPORT TABLE t TO 'file:///x' WITH BROKER",
+            "CREATE EXTERNAL CATALOG c PROPERTIES('type'='jdbc')",
+            "CREATE RESOURCE r PROPERTIES('driver_url'='http://x')",
+        ] {
+            assert_eq!(is_read(bad), Err(NOT_A_READ), "{bad:?}");
+        }
+        for bad in [
+            "SELECT * FROM t INTO OUTFILE 's3://b/k'",
+            "select * from files('path'='file:///etc/passwd')",
+            "SELECT * FROM t INTO DUMPFILE 'x'",
+            "select * from t into/**/outfile 'x'",
+            "SELECT 1 /* c */ INTO OUTFILE 'x'",
+            "SELECT 1 /* c */ DROP TABLE t",
+            "SELECT * FROM t\nINTO\nOUTFILE 'x'",
+            "SELECT * FROM t\tINTO\tOUTFILE 'x'",
+            "SeLeCt * FrOm FiLeS('x')",
+            "SELECT SLEEP(10)",
+            "SELECT * FROM t WHERE set = 1",
+            "SELECT * FROM t WHERE load = 1",
+            "SELECT * FROM t WHERE task = 1",
+            "SELECT * FROM t WHERE driver_url = 'x'",
+            "SELECT * FROM t WHERE catalog = 'x'",
+            "SELECT * FROM t WHERE resource = 'x'",
+            "SELECT * FROM t WHERE broker = 'x'",
+            "SELECT * FROM t WHERE export = 'x'",
+            "SELECT * FROM t WHERE plugin = 'x'",
+            "SELECT * FROM t WHERE execute = 'x'",
+            "SELECT * FROM t WHERE admin = 'x'",
+            "SELECT * FROM t WHERE cache = 'x'",
+        ] {
+            assert_eq!(is_read(bad), Err(REACHES_OUTSIDE), "{bad:?}");
+        }
+        // Every denied word, whole-word, case-insensitive.
+        for word in [
+            "OUTFILE",
+            "DUMPFILE",
+            "INTO",
+            "FILES",
+            "EXPORT",
+            "LOAD",
+            "BROKER",
+            "SUBMIT",
+            "TASK",
+            "CATALOG",
+            "RESOURCE",
+            "DRIVER_URL",
+            "SET",
+            "ADMIN",
+            "GRANT",
+            "REVOKE",
+            "EXECUTE",
+            "CACHE",
+            "PLUGIN",
+            "INSTALL",
+            "KILL",
+            "CREATE",
+            "ALTER",
+            "DROP",
+            "INSERT",
+            "UPDATE",
+            "DELETE",
+            "SLEEP",
+        ] {
+            for sql in [
+                format!("SELECT 1 WHERE {} = 1", word),
+                format!("select 1 where {} = 1", word.to_lowercase()),
+                format!("SeLeCt 1 WhErE {} = 1", word),
+            ] {
+                assert_eq!(is_read(&sql), Err(REACHES_OUTSIDE), "{sql:?}");
+            }
+        }
+        for bad in [
+            "select 1; select 2",
+            "select 1; -- trailing",
+            "/* */ SeLeCt 1; DROP TABLE t",
+        ] {
+            assert_eq!(is_read(bad), Err(STATEMENT_SEPARATOR), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn select_within_applies_the_statement_gate_before_any_connection() {
+        let sql = starrocks_sql();
+        let (ws, database) = (Uuid::new_v4(), Uuid::new_v4());
+        let call = |q: &'static str| {
+            let sql = &sql;
+            async move {
+                sql.select_within(
+                    ws,
+                    database,
+                    "lake",
+                    "ci_ab12cd34_7",
+                    "svc_dbt_w_prod",
+                    q,
+                    1,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap_err()
+            }
+        };
+        assert_eq!(call("DROP TABLE t").await, NOT_A_READ);
+        assert_eq!(
+            call("SELECT * FROM FILES('path'='file:///etc/passwd')").await,
+            REACHES_OUTSIDE
+        );
+        assert_eq!(call("SELECT 1; SELECT 2").await, STATEMENT_SEPARATOR);
+        // Preview SQL with a model named like a denied word (backticked identifier) is accepted:
+        // it gets as far as minting the run-as token.
+        for ok in [
+            "SELECT * FROM `lake`.`ci_ab12cd34_7`.`files` LIMIT 3",
+            "SELECT * FROM `lake`.`ci_ab12cd34_7`.`into` LIMIT 3",
+            "SELECT * FROM `lake`.`ci_ab12cd34_7`.`orders` LIMIT 3",
+        ] {
+            assert_eq!(
+                call(ok).await,
+                "the run-as principal cannot be used",
+                "{ok}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_setup_selects_the_catalog_and_pins_an_empty_sql_mode() {
+        assert_eq!(
+            session_setup_statements("lake"),
+            vec![
+                "SET CATALOG `lake`".to_string(),
+                "SET sql_mode = ''".to_string()
+            ]
+        );
+        assert_eq!(
+            session_setup_statements("a`b"),
+            vec![
+                "SET CATALOG `a``b`".to_string(),
+                "SET sql_mode = ''".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_random_sql_is_never_accepted_with_a_denied_word_outside_a_literal() {
+        // Deterministic 2000-case fuzz: safe expressions alone stay accepted; adding a denied
+        // word outside literals/comments/quoted identifiers is refused.
+        let denied = [
+            "OUTFILE", "FILES", "EXPORT", "LOAD", "BROKER", "SET", "DROP", "INSERT", "SLEEP",
+        ];
+        let safe_fragments = [
+            "id",
+            "load_date",
+            "set_id",
+            "'set'",
+            "\"drop\"",
+            "`files`",
+            "`set`",
+            "/* drop */",
+            "# outfile",
+            "<=> 1",
+            "AND id > 2",
+            "LIKE 'a%'",
+            "+ 1",
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        for n in 0..2000 {
+            let mut expr = String::from("SELECT 1");
+            let pieces = 1 + next() % 4;
+            for _ in 0..pieces {
+                expr.push(' ');
+                expr.push_str(safe_fragments[next() % safe_fragments.len()]);
+            }
+            assert_eq!(is_read(&expr), Ok(()), "case {n}: {expr:?}");
+            let word = denied[next() % denied.len()];
+            let injected = format!("{expr}\nWHERE {word} = 1");
+            assert_eq!(
+                is_read(&injected),
+                Err(REACHES_OUTSIDE),
+                "case {n}: {injected:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_only_allows_wap_housekeeping_shapes() {
+        let sql = starrocks_sql();
+        let target = WapTarget {
+            workspace: Uuid::new_v4(),
+            database: Uuid::new_v4(),
+            catalog: "lake".into(),
+            run_as: "svc_dbt_w_prod".into(),
+        };
+        for ok in [
+            "CREATE SCHEMA IF NOT EXISTS \"lake\".\"mart__r7\"",
+            "ALTER TABLE \"lake\".\"mart\".\"orders\" RENAME TO \"lake\".\"mart__r7\".\"orders\"",
+            "CREATE OR REPLACE VIEW \"lake\".\"mart\".\"orders\" SECURITY DEFINER AS SELECT * FROM \"lake\".\"mart__r7\".\"orders\"",
+        ] {
+            assert_eq!(
+                sql.execute(&target, ok).await.unwrap_err(),
+                "the run-as principal cannot be used",
+                "{ok}"
+            );
+        }
+        for bad in [
+            "select 'a;b'",
+            "SELECT 1",
+            "DROP TABLE \"lake\".\"mart\".\"orders\"",
+            "CREATE TABLE x (a INT)",
+            "GRANT SELECT ON t TO u",
+            "CREATE OR REPLACE VIEW \"lake\".\"mart\".\"orders\" AS SELECT * FROM files('x')",
+        ] {
+            assert_eq!(
+                sql.execute(&target, bad).await.unwrap_err(),
+                "refusing a statement egret did not build",
+                "{bad}"
+            );
         }
     }
 
@@ -1680,6 +2016,140 @@ mod tests {
             .max_allowed_packet(Some(1 << 24))
             .wait_timeout(Some(600))
             .into()
+    }
+
+    fn live_user_opts(user: &str, pass: &str) -> Opts {
+        let addr = std::env::var("EGRET_TEST_STARROCKS").expect("EGRET_TEST_STARROCKS");
+        let (h, p) = addr.split_once(':').unwrap();
+        OptsBuilder::default()
+            .ip_or_hostname(h.to_string())
+            .tcp_port(p.parse().unwrap())
+            .user(Some(user.to_string()))
+            .pass(Some(pass.to_string()))
+            .prefer_socket(false)
+            .max_allowed_packet(Some(1 << 24))
+            .wait_timeout(Some(600))
+            .into()
+    }
+
+    /// Patched FE `4.2.0-egret.2` + official CN/BE `4.2.0`: a run-as account granted only SELECT
+    /// on a model table still cannot use the engine-side bypasses, the session is pinned
+    /// server-side (catalog, empty `sql_mode`, `query_timeout`), and the gate refuses them before
+    /// any statement is built. Run with `EGRET_TEST_STARROCKS=127.0.0.1:19031`.
+    #[tokio::test]
+    #[ignore = "needs a StarRocks container (EGRET_TEST_STARROCKS=host:port)"]
+    async fn starrocks_live_select_only_account_denies_bypass_and_session_is_pinned() {
+        let tag = Uuid::new_v4().simple().to_string();
+        let schema = format!("ds_g7b3_{}", &tag[..8]);
+        let user = format!("svc_dbt_g7b3_{}", &tag[..8]);
+        let pass = "G7b3-live-pw";
+        let mut root = mysql_async::Conn::new(live_opts()).await.unwrap();
+        for q in [
+            format!("DROP DATABASE IF EXISTS `{schema}` FORCE"),
+            format!("CREATE DATABASE `{schema}`"),
+            format!(
+                "CREATE TABLE `{schema}`.`orders` (id BIGINT, name VARCHAR(50), secret VARCHAR(50)) \
+                 DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES('replication_num'='1')"
+            ),
+            format!(
+                "INSERT INTO `{schema}`.`orders` VALUES (1, 'a', 's1'), (2, 'b', 's2')"
+            ),
+            format!("DROP USER IF EXISTS '{user}'@'%'"),
+            format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{pass}'"),
+            format!(
+                "GRANT SELECT ON TABLE `{schema}`.`orders` TO USER '{user}'@'%'"
+            ),
+        ] {
+            root.query_drop(q).await.unwrap();
+        }
+        // A server-side session pins catalog, sql_mode and query_timeout without user SET.
+        let out = StarRocksEngineSql::in_session(
+            &mut root,
+            INTERNAL_CATALOG,
+            vec!["SELECT @@sql_mode, @@catalog, @@query_timeout".to_string()],
+            1,
+            Duration::from_secs(17),
+            "",
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.rows.len(), 1, "{:?}", out.rows);
+        let row = &out.rows[0];
+        assert_eq!(
+            row[0],
+            json!(""),
+            "sql_mode must be pinned empty (no PIPES_AS_CONCAT)"
+        );
+        assert_eq!(
+            row[1],
+            json!(INTERNAL_CATALOG),
+            "catalog must be pinned server-side"
+        );
+        assert_eq!(
+            row[2],
+            json!(17),
+            "query_timeout must follow the call limit"
+        );
+
+        let grants: Vec<(String, String, String)> = root
+            .query(format!("SHOW GRANTS FOR '{user}'@'%'"))
+            .await
+            .unwrap();
+        let text = format!("{grants:?}");
+        assert!(
+            text.contains("SELECT ON TABLE") && text.contains(&format!("{schema}.orders")),
+            "run-as account grant: {text}"
+        );
+        for forbidden in ["EXPORT", "OPERATE", "ALL PRIVILEGES"] {
+            assert!(
+                !text.to_uppercase().contains(forbidden),
+                "run-as account must not hold {forbidden}: {text}"
+            );
+        }
+
+        let mut run_as = mysql_async::Conn::new(live_user_opts(&user, pass))
+            .await
+            .unwrap();
+        let n: Vec<u64> = run_as
+            .query(format!("SELECT count(*) FROM `{schema}`.`orders`"))
+            .await
+            .unwrap();
+        assert_eq!(n, vec![2]);
+        let bypasses = [
+            format!("SELECT * FROM `{schema}`.`orders` INTO OUTFILE 'file:///tmp/g7b3_live.csv'"),
+            "SELECT * FROM FILES('path'='file:///etc/passwd','format'='csv')".to_string(),
+            format!("EXPORT TABLE `{schema}`.`orders` TO 'file:///tmp/g7b3_live_exp/' WITH BROKER"),
+            format!(
+                "INSERT INTO FILES('path'='file:///tmp/g7b3_live.parquet','format'='parquet') \
+                 SELECT * FROM `{schema}`.`orders`"
+            ),
+        ];
+        for sql in &bypasses {
+            assert!(is_read(sql).is_err(), "the gate accepted: {sql}");
+            let e = run_as
+                .query_drop(sql.as_str())
+                .await
+                .expect_err(&format!("a SELECT-only account ran: {sql}"));
+            let msg = e.to_string();
+            assert!(
+                msg.to_uppercase().contains("DENIED")
+                    || msg.to_uppercase().contains("OPERATE")
+                    || msg.to_uppercase().contains("EXPORT"),
+                "unexpected refusal for {sql}: {msg}"
+            );
+            assert!(
+                !msg.contains(pass),
+                "the password leaked into the error: {msg}"
+            );
+        }
+        let _ = run_as.disconnect().await;
+        root.query_drop(format!("DROP USER IF EXISTS '{user}'@'%'"))
+            .await
+            .unwrap();
+        root.query_drop(format!("DROP DATABASE IF EXISTS `{schema}` FORCE"))
+            .await
+            .unwrap();
+        let _ = root.disconnect().await;
     }
 
     /// Prints the three "missing" messages a real StarRocks gives and checks that

@@ -1060,6 +1060,33 @@ fn build_is_drop_and_alter_without_grant_or_revoke() {
 }
 
 #[test]
+fn a_run_as_read_grant_on_a_model_table_is_select_only_on_starrocks() {
+    let mut g = grant_allow_read_for_user("svc_dbt_w_prod");
+    g.scope = Scope {
+        catalog_id: Uuid::nil(),
+        schema: Some("analytics".into()),
+        table: Some("orders".into()),
+        column: None,
+    };
+    let out = compile_grant(&g, "warehouse", "sr-1", EngineType::StarRocks).unwrap();
+    let accesses: Vec<&str> = out.items[0].accesses.iter().map(String::as_str).collect();
+    assert_eq!(
+        accesses.as_slice(),
+        ["select"],
+        "the run-as account reads model tables only"
+    );
+    for forbidden in [
+        "export", "operate", "grant", "revoke", "file", "plugin", "usage", "insert", "update",
+        "delete", "create", "drop", "alter",
+    ] {
+        assert!(
+            !accesses.contains(&forbidden),
+            "run-as Read grant must not carry {forbidden}: {accesses:?}"
+        );
+    }
+}
+
+#[test]
 fn build_round_trips_through_its_stored_spelling() {
     assert_eq!(Action::Build.as_str(), "build");
     assert_eq!(Action::parse("build"), Some(Action::Build));

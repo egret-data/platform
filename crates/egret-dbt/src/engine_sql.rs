@@ -161,7 +161,7 @@ impl TrinoEngineSql {
 
 /// How the scanner reads `--`.
 #[derive(Clone, Copy)]
-enum DashDashMode {
+pub(crate) enum DashDashMode {
     /// Every `--` starts a comment that runs to CR or LF. Measured on StarRocks 4.1.3
     /// (`mysql -c`): `SELECT 1 AS a --x AND nonexistent_col` returns `a=1`, so no
     /// whitespace is needed after the dashes (see `egret-dataapi/src/lifecycle.rs`).
@@ -200,82 +200,189 @@ pub(crate) fn has_statement_separator(sql: &str) -> bool {
         || scan_for_separator(sql.as_bytes(), DashDashMode::NeedsSpace)
 }
 
-fn scan_for_separator(bytes: &[u8], mode: DashDashMode) -> bool {
-    let mut i = 0;
+/// Words a StarRocks read may not contain outside string literals, quoted identifiers and
+/// comments: every one of them changes where data goes or what the session does.
+pub(crate) const DENIED_WORDS: &[&str] = &[
+    "outfile",
+    "dumpfile",
+    "into",
+    "files",
+    "export",
+    "load",
+    "broker",
+    "submit",
+    "task",
+    "catalog",
+    "resource",
+    "driver_url",
+    "set",
+    "admin",
+    "grant",
+    "revoke",
+    "execute",
+    "cache",
+    "plugin",
+    "install",
+    "kill",
+    "create",
+    "alter",
+    "drop",
+    "insert",
+    "update",
+    "delete",
+    "sleep",
+];
+
+/// What one pass of the SQL scanner saw.
+pub(crate) struct SqlScan {
+    /// The first word outside literals, identifiers and comments, lower-cased.
+    pub first: Option<String>,
+    /// The first word from [`DENIED_WORDS`] found outside them.
+    pub denied: Option<&'static str>,
+    pub separator: bool,
+}
+
+/// One lexer for the separator check and the statement gate, following StarRocks's rules:
+/// `\` escapes inside `'...'` and `"..."` (both are strings), doubling escapes a quote; backticks
+/// are identifiers with doubling only; `--` per `mode`; `#` is a comment when `hash_is_comment`;
+/// `/* ... */` comments are skipped. Unclosed input is an error (fail closed).
+pub(crate) fn scan_sql(
+    bytes: &[u8],
+    mode: DashDashMode,
+    hash_is_comment: bool,
+) -> Result<SqlScan, ()> {
+    let mut i = 0usize;
+    let mut first: Option<String> = None;
+    let mut denied: Option<&'static str> = None;
+    let mut separator = false;
+    let mark_non_word = |first: &mut Option<String>| {
+        if first.is_none() {
+            *first = Some(String::new());
+        }
+    };
     while i < bytes.len() {
-        match bytes[i] {
-            b'\'' | b'"' => {
-                let quote = bytes[i];
+        let c = bytes[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'#' && hash_is_comment {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
                 i += 1;
-                let mut closed = false;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        if i + 1 >= bytes.len() {
-                            return true;
-                        }
+            }
+            continue;
+        }
+        if c == b'-' && starts_line_comment(bytes, i, mode) {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(());
+            }
+            continue;
+        }
+        if c == b'\'' || c == b'"' {
+            let quote = c;
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    if i + 1 >= bytes.len() {
+                        return Err(());
+                    }
+                    i += 2;
+                } else if bytes[i] == quote {
+                    if i + 1 < bytes.len() && bytes[i + 1] == quote {
                         i += 2;
-                    } else if bytes[i] == quote {
-                        if i + 1 < bytes.len() && bytes[i + 1] == quote {
-                            i += 2;
-                        } else {
-                            i += 1;
-                            closed = true;
-                            break;
-                        }
                     } else {
                         i += 1;
-                    }
-                }
-                if !closed {
-                    return true;
-                }
-            }
-            b'`' => {
-                i += 1;
-                let mut closed = false;
-                while i < bytes.len() {
-                    if bytes[i] == b'`' {
-                        if i + 1 < bytes.len() && bytes[i + 1] == b'`' {
-                            i += 2;
-                        } else {
-                            i += 1;
-                            closed = true;
-                            break;
-                        }
-                    } else {
-                        i += 1;
-                    }
-                }
-                if !closed {
-                    return true;
-                }
-            }
-            b'-' if starts_line_comment(bytes, i, mode) => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                let mut closed = false;
-                while i + 1 < bytes.len() {
-                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        i += 2;
                         closed = true;
                         break;
                     }
+                } else {
                     i += 1;
                 }
-                if !closed {
-                    return true;
+            }
+            if !closed {
+                return Err(());
+            }
+            mark_non_word(&mut first);
+            continue;
+        }
+        if c == b'`' {
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'`' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
                 }
             }
-            b';' => return true,
-            _ => i += 1,
+            if !closed {
+                return Err(());
+            }
+            mark_non_word(&mut first);
+            continue;
         }
+        if c == b';' {
+            separator = true;
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == b'_' {
+            let st = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &bytes[st..i];
+            if first.is_none() {
+                first = Some(String::from_utf8_lossy(word).to_ascii_lowercase());
+            }
+            if denied.is_none() {
+                denied = DENIED_WORDS
+                    .iter()
+                    .find(|w| word.eq_ignore_ascii_case(w.as_bytes()))
+                    .copied();
+            }
+            continue;
+        }
+        mark_non_word(&mut first);
+        i += 1;
     }
-    false
+    Ok(SqlScan {
+        first,
+        denied,
+        separator,
+    })
+}
+
+fn scan_for_separator(bytes: &[u8], mode: DashDashMode) -> bool {
+    match scan_sql(bytes, mode, false) {
+        Ok(s) => s.separator,
+        Err(()) => true,
+    }
 }
 
 /// Whether an engine error says that the database, table or catalog it was asked about is not

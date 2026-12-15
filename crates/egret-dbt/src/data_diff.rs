@@ -147,7 +147,14 @@ const FUNCTIONS: &[&str] = &[
 /// one of those columns; without, any plain name that is not a keyword counts as a column.
 pub fn filter_columns(f: &str, known: Option<&HashSet<String>>) -> Option<Vec<String>> {
     let f = f.trim();
-    if f.is_empty() || f.len() > 500 || f.contains(';') || f.contains("--") || f.contains("/*") {
+    if f.is_empty()
+        || f.len() > 500
+        || f.contains(';')
+        || f.contains("--")
+        || f.contains("/*")
+        || f.contains('\\')
+        || f.contains('#')
+    {
         return None;
     }
     let b = f.as_bytes();
@@ -1174,6 +1181,34 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_refuses_backslash_and_hash_everywhere() {
+        let known: HashSet<String> = ["name", "id", "email", "load_date", "set_id"]
+            .map(String::from)
+            .into();
+        let ok = |f: &str| filter_columns(f, Some(&known));
+        // StarRocks reads `\'` as an escaped quote, so the allowlist must refuse every `\` byte
+        // and every `#`, even inside a string literal.
+        for bad in [
+            r"name = 'a\' or id = 2 or name = ' or exists(select 1 from d.t) # ' or name = 'x'",
+            r"name = 'a\\' or id = 2",
+            r"name LIKE '%\_%'",
+            r"name = 'x' # or id = 1",
+            r"# comment",
+            r"name = 'hash#inside'",
+        ] {
+            assert!(ok(bad).is_none(), "{bad}");
+            assert!(!safe_filter(bad), "{bad}");
+        }
+        // Ordinary filters and names that only contain a denied word stay allowed.
+        assert_eq!(ok("name = 'set'"), Some(vec!["name".into()]));
+        assert_eq!(
+            ok("load_date >= set_id"),
+            Some(vec!["load_date".into(), "set_id".into()])
+        );
+        assert_eq!(ok("email LIKE 'a%'"), Some(vec!["email".into()]));
+    }
+
+    #[test]
     fn the_dialect_follows_the_engine_of_the_connection() {
         assert_eq!(Dialect::from_engine("trino"), Some(Dialect::Trino));
         assert_eq!(Dialect::from_engine("starrocks"), Some(Dialect::StarRocks));
@@ -1486,6 +1521,45 @@ mod tests {
             }
         );
         assert_eq!(counts(&out.models), (1, 1, 2));
+    }
+
+    #[tokio::test]
+    async fn a_hostile_filter_is_refused_before_any_engine_read() {
+        let hostile =
+            r"name = 'a\' or id = 2 or name = ' or exists(select 1 from d.t) # ' or name = 'x'";
+        let head = manifest("ci_x", json!({"egret": {"diff": {"filter": hostile}}}));
+        let base = manifest("analytics", json!({}));
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.orders".to_string()];
+        for dialect in [Dialect::StarRocks, Dialect::Trino] {
+            let i = Input {
+                dialect,
+                workspace: Uuid::nil(),
+                database: Uuid::nil(),
+                catalog: "dbt_prod",
+                ci_schema: "ci_x",
+                run_as: "svc",
+                policy: &policy,
+                head: &head,
+                base: &base,
+                built: &built,
+            };
+            let sql = Fake {
+                seen: Default::default(),
+            };
+            let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+            let o = out.models.iter().find(|m| m.name == "orders").unwrap();
+            assert_eq!(
+                o.skip_reason,
+                Some(DbtDataDiffSkipReason::Error),
+                "{dialect:?}"
+            );
+            assert!(o.filter.is_none(), "{dialect:?}");
+            assert!(
+                sql.seen.lock().unwrap().is_empty(),
+                "the hostile filter reached the engine on {dialect:?}"
+            );
+        }
     }
 
     #[tokio::test]
