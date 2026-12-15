@@ -56,6 +56,7 @@ pub mod pipeline_wait;
 mod policy;
 mod review_api;
 mod review_store;
+pub mod run_operation;
 pub mod step_exec;
 pub mod step_http;
 pub mod step_issues;
