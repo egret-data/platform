@@ -124,7 +124,7 @@ export interface EngineDto {
      */
   securityUpgradeFeImage?: string | null;
   /**
-     * The release (e.g. `4.1.8`) that blocks the FE image swap: set when
+     * The release (e.g. `4.2.1`) that blocks the FE image swap: set when
      * `unpatchedImage` is a reason but the engine already runs a release newer
      * than the default FE, which cannot be downgraded. Absent otherwise. The
      * security upgrade action
