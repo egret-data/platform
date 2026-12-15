@@ -716,10 +716,12 @@ async fn only_dbt_run_read_sees_who_holds_and_who_waits() {
 async fn many_runs_asking_at_once_never_fill_more_slots_than_the_pool_has() {
     let w = world().await;
     assert_eq!(w.pool("lake", 3, 3).await.0, StatusCode::CREATED);
-    let pool: Uuid = sqlx::query_scalar("SELECT id FROM dbt.pools WHERE name = 'lake'")
-        .fetch_one(&w.fx.db.pool)
-        .await
-        .unwrap();
+    let pool: Uuid =
+        sqlx::query_scalar("SELECT id FROM dbt.pools WHERE workspace_id = $1 AND name = 'lake'")
+            .bind(w.fx.ws.0)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
     for _round in 0..3 {
         let mut runs = Vec::new();
         for _ in 0..16 {
@@ -764,5 +766,45 @@ async fn many_runs_asking_at_once_never_fill_more_slots_than_the_pool_has() {
         for r in runs {
             w.end(r, "success").await;
         }
+    }
+}
+
+/// Two changes at once: the pool row is the lock, so the second waits and its `before` is what
+/// the first wrote (the audit never says both replaced the same slots).
+#[tokio::test]
+async fn two_changes_at_once_each_see_the_other_as_their_before() {
+    let w = world().await;
+    assert_eq!(w.pool("lake", 1, 1).await.0, StatusCode::CREATED);
+    let mut prev = 1;
+    for round in 0..30 {
+        let (a, b) = (10 + round * 2, 11 + round * 2);
+        let ch = |n: i32| {
+            let repo = w.repo();
+            let ws = w.fx.ws.0;
+            async move {
+                let req = egret_dbt_api::DbtUpdatePoolRequest {
+                    description: None,
+                    slots: Some(egret_dbt_api::DbtPoolSlots {
+                        production: n,
+                        staging: n,
+                    }),
+                };
+                repo.update(ws, "lake", &req).await.unwrap().unwrap().0
+            }
+        };
+        let (ba, bb) = tokio::join!(ch(a), ch(b));
+        let (ba, bb) = (ba.slots.production, bb.slots.production);
+        let ok = (ba == prev && bb == a) || (bb == prev && ba == b);
+        assert!(
+            ok,
+            "round {round}: before {ba} and {bb}, pool was {prev}, wrote {a} and {b}"
+        );
+        prev = sqlx::query_scalar(
+            "SELECT slots_production FROM dbt.pools WHERE workspace_id = $1 AND name = 'lake'",
+        )
+        .bind(w.fx.ws.0)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
     }
 }
