@@ -817,3 +817,93 @@ async fn deadline_missed_ignores_unparseable_schedule_and_warns() {
     assert!(log.contains("not a cron"), "{log}");
     assert!(log.contains("Mars/Base"), "{log}");
 }
+
+#[tokio::test]
+async fn deadline_missed_uses_only_the_pinned_releases_spec() {
+    let c = setup().await;
+    // The old release has a schedule that does not fire before the deadline. The
+    // environment is pinned to a newer release with no schedule triggers, so the
+    // pipeline is expected every day and the incident must be open.
+    c.set_triggers(
+        "nightly",
+        vec![json!({
+            "kind": "schedule",
+            "cron": "0 7 * * *",
+            "timezone": "UTC"
+        })],
+    )
+    .await;
+    let newer: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
+         VALUES ($1,2,$2,'1.9','manual') RETURNING id",
+    )
+    .bind(c.project)
+    .bind("b".repeat(40))
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_pipelines \
+         (release_id, project_id, name, path, blob_sha, source_yaml, spec) \
+         VALUES ($1,$2,'nightly','p.yml','y','',$3)",
+    )
+    .bind(newer)
+    .bind(c.project)
+    .bind(json!({"name": "nightly", "triggers": [], "steps": []}))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(newer)
+        .bind(c.env)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+}
+
+#[tokio::test]
+async fn deadline_missed_does_not_count_a_success_in_another_environment() {
+    let c = setup().await;
+    let other_env: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.environments \
+         (project_id, name, deployment_type, git_ref, target_catalog, target_schema, \
+          dbt_version, run_as_principal, release_id) \
+         VALUES ($1,'staging','staging','','c','s','1.9','svc',$2) RETURNING id",
+    )
+    .bind(c.project)
+    .bind(c.release)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO dbt.job_runs \
+         (id, project_id, environment_id, pipeline_name, status, triggered_kind, \
+          queued_at, started_at, finished_at, backfill_id) \
+         VALUES ($1,$2,$3,'nightly','success','schedule',now(),now(),$4,$5)",
+    )
+    .bind(id)
+    .bind(c.project)
+    .bind(other_env)
+    .bind(Some(bkk(2026, 12, 15, 5, 30)))
+    .bind(None::<Uuid>)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let cond = c.deadline_cond("nightly", "06:00", "Asia/Bangkok");
+    let got = c
+        .port
+        .deadline_missed_at(c.fx.ws.0, &cond, bkk(2026, 12, 15, 6, 30))
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+}
