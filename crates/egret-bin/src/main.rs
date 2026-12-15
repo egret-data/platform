@@ -4291,7 +4291,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // `dbt.job_executor`: `none` leaves job runs at 501; `process` (dev/demo, no isolation)
         // runs dbt as a child process; `kubernetes` runs one ephemeral pod per run.
         jobs: egret_dbt::JobRunner::new(
-            egret_dbt::RunRepo::new(db.clone()),
+            egret_dbt::RunRepo::new(db.clone()).with_secrets(workspace_secrets.clone()),
             dbt_exec.clone(),
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),

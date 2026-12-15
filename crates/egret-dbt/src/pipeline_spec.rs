@@ -239,6 +239,8 @@ fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
 /// The pure checks of the params of a type that runs: what the editor's schema says, and what
 /// is cheap to refuse before a run. The host is vetted separately, where DNS is allowed.
 fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
+    // Said after the params above, with its own code (`bad` holds `errors` until its last use).
+    let mut origin_templated: Option<String> = None;
     let mut bad = |path: &str, why: &str| {
         errors.push(step_issue(
             i,
@@ -278,13 +280,16 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             }
             match s.params.get("url").and_then(Value::as_str) {
                 None => bad("url", "url is required"),
-                Some(u) if u.contains("{{") => {
-                    bad("url", "the url cannot hold a template or a secret")
+                Some(u) if crate::pipeline_template::holds_secret_call(u) => {
+                    bad("url", "the url cannot hold a secret")
                 }
-                Some(u) if !(u.starts_with("http://") || u.starts_with("https://")) => {
+                Some(u) if crate::pipeline_template::url_origin(u).is_none() => {
                     bad("url", "the url must be http or https")
                 }
-                Some(_) => {}
+                // A template is for the path and the query: where the request goes is written.
+                Some(u) => {
+                    origin_templated = crate::pipeline_template::check_url_origin(u, None).err();
+                }
             }
             match s.params.get("expect") {
                 None | Some(Value::Null) => {}
@@ -333,6 +338,73 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             }
         }
         _ => {}
+    }
+    if let Some(m) = origin_templated {
+        errors.push(step_issue(
+            i,
+            s,
+            "params.url",
+            code::HTTP_URL_ORIGIN_TEMPLATED,
+            m,
+        ));
+    }
+}
+
+/// Every string of the step's params is a valid template for this file.
+fn check_templates(
+    errors: &mut Vec<DbtPipelineIssue>,
+    spec: &DbtPipelineSpec,
+    i: usize,
+    s: &DbtPipelineStepDto,
+) {
+    let inputs: Vec<&str> = spec.inputs.iter().map(|x| x.name.as_str()).collect();
+    let steps: Vec<&str> = spec.steps.iter().map(|x| x.id.as_str()).collect();
+    let ctx = crate::pipeline_template::CheckCtx {
+        partitioned: spec.partition.is_some(),
+        inputs: &inputs,
+        steps: &steps,
+    };
+    // Only a string that is a param of the step itself is rendered when the run is planned: one
+    // inside an object or a list (`headers`) goes out as written, so a variable there would be
+    // sent as text. `secret()` is not a variable and is opened by the step.
+    fn walk(
+        v: &Value,
+        path: String,
+        nested: bool,
+        ctx: &crate::pipeline_template::CheckCtx<'_>,
+        out: &mut Vec<(String, &'static str, String)>,
+    ) {
+        match v {
+            Value::String(t) if t.contains("{{") => {
+                if let Err(m) = crate::pipeline_template::check(t, ctx) {
+                    out.push((path, code::PARAM_INVALID, m));
+                } else if nested && crate::pipeline_template::holds_variable(t) {
+                    out.push((
+                        path,
+                        code::TEMPLATE_NOT_RENDERED_HERE,
+                        "a variable is rendered in a text param of the step, not inside a list or an object such as `headers`; only `secret()` is allowed here".into(),
+                    ));
+                }
+            }
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .for_each(|(n, x)| walk(x, format!("{path}[{n}]"), true, ctx, out)),
+            Value::Object(m) => m
+                .iter()
+                .for_each(|(k, x)| walk(x, format!("{path}.{k}"), true, ctx, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    match s.params.as_object() {
+        Some(m) => m
+            .iter()
+            .for_each(|(k, x)| walk(x, format!("params.{k}"), false, &ctx, &mut found)),
+        None => walk(&s.params, "params".into(), true, &ctx, &mut found),
+    }
+    for (path, c, m) in found {
+        errors.push(step_issue(i, s, &path, c, m));
     }
 }
 
@@ -399,6 +471,19 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 code::TIMEZONE_INVALID,
                 format!("`{}` is not an IANA time zone", p.timezone),
             ));
+        }
+        if let Some(v) = &p.partition_var {
+            let shape = v.len() <= 63
+                && v.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && v.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !shape || spec.inputs.iter().any(|i| &i.name == v) {
+                errors.push(issue(
+                    "partition.partition_var",
+                    code::PARAM_INVALID,
+                    "partition_var starts with a lowercase letter, has up to 63 lowercase letters, digits or underscores, and is not the name of an input",
+                ));
+            }
         }
     }
     if spec.triggers.len() > MAX_TRIGGERS {
@@ -495,6 +580,7 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 ));
             }
         }
+        check_templates(&mut errors, spec, i, s);
         if is_dbt(s.step_type) {
             if s.params.get("full_refresh").and_then(Value::as_bool) == Some(true) {
                 errors.push(step_issue(

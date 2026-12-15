@@ -281,6 +281,8 @@ impl PodWapBuilder {
             target_schema: j.release_schema(&j.schema),
             dbt_version: c.dbt_version,
             env_vars: c.env_vars,
+            secret_env: serde_json::json!({}),
+            secret_values: Default::default(),
             run_as_principal: j.run_as.clone(),
             engine_database_id: j.database,
             repo_url: c.repo_url,

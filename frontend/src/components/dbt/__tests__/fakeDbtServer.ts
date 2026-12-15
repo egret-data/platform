@@ -269,6 +269,8 @@ export class FakeDbtServer {
   inUseSecrets = new Set<string>();
   /** The caller has dbt:manage but not the bind right: create and delete answer 403 git_secret_bind_forbidden. */
   bindForbidden = false;
+  /** Names of the workspace secrets the environment form can pick (`GET /api/control-plane/secrets`). */
+  workspaceSecrets: string[] = [];
   manifestIndex: typeof MANIFEST_INDEX = MANIFEST_INDEX;
   private nextId = 1;
   runtimeDbtVersion: string | null;
@@ -821,6 +823,12 @@ export class FakeDbtServer {
         const r = need("dbt:environment:set_run_as");
         if (r) return r;
       }
+      const bound = Object.entries((b.secret_env ?? {}) as Record<string, string>);
+      if (bound.length) {
+        if (this.bindForbidden) return err(403, "secret_bind_forbidden", "forbidden");
+        const missing = bound.filter(([, n]) => !this.workspaceSecrets.includes(n)).map(([k]) => k);
+        if (missing.length) return { status: 422, body: { error: "a workspace secret named in secret_env does not exist", code: "secret_not_found", details: { variables: missing } } };
+      }
       for (const k of Object.keys(b.env_vars ?? {})) {
         if (/_(TOKEN|SECRET|PASSWORD)$/i.test(k) || /^EGRET_/i.test(k)) return err(400, "invalid_input", `environment variable ${k} looks like a secret`);
       }
@@ -839,6 +847,7 @@ export class FakeDbtServer {
           target_schema: b.target_schema,
           dbt_version: b.dbt_version ?? "1.9.4",
           env_vars: b.env_vars ?? {},
+          secret_env: b.secret_env ?? {},
           run_as: b.run_as ?? { principal: `svc_dbt_acme_${b.name}` },
           job_count: 0,
           state: null,
@@ -854,7 +863,7 @@ export class FakeDbtServer {
       if (method === "PATCH") {
         const cur = this.environments[i];
         const next: Record<string, any> = { ...cur };
-        for (const k of ["name", "deployment_type", "target_catalog", "target_schema", "dbt_version", "env_vars", "run_as", "git_ref"]) {
+        for (const k of ["name", "deployment_type", "target_catalog", "target_schema", "dbt_version", "env_vars", "secret_env", "run_as", "git_ref"]) {
           if (b[k] !== undefined && b[k] !== null) next[k] = b[k];
         }
         if (typeof b.engine_runtime === "boolean") next.engine_runtime = b.engine_runtime;
@@ -1069,6 +1078,9 @@ export class FakeDbtServer {
       if (pr) return pr;
     }
     if (path === `/api/ws/${WS}/dbt/runs` && method === "GET") return this.wsRuns.list(query, this.permissions);
+    if (path === "/api/control-plane/secrets" && method === "GET") {
+      return { status: 200, body: this.workspaceSecrets.map((name, i) => ({ id: `sec${i}`, name, description: null, created_at: "2026-12-01T00:00:00Z", used_by: 0, type: "generic", keys: ["value"] })) };
+    }
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {
       if (!this.permissions.includes("dbt:develop")) return err(403, "forbidden", "You need the dbt:develop permission.");
       return { status: 200, body: this.gitSecrets };

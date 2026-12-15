@@ -90,6 +90,8 @@ export function validateSpec(spec: Spec, engineKinds = false) {
       else if (!Number.isInteger(p.timeout_s) || (p.timeout_s as number) < 1 || (p.timeout_s as number) > max) errors.push(issue(`steps[${i}].params.timeout_s`, "limit_exceeded", `timeout_s is 1 to ${max}`, { step_id: s.id }));
       if (!engineKinds) errors.push(issue(`steps[${i}].type`, "kind_not_supported", `\`${s.type}\` cannot run in this build`, { step_id: s.id }));
     }
+    // A template that does not render is `param_invalid` at the param's own path.
+    for (const [k, v] of Object.entries(p)) if (engineKinds && typeof v === "string" && /\{\{[^}]*$/.test(v)) errors.push(issue(`steps[${i}].params.${k}`, "param_invalid", `\`${k}\` has a template that is not closed`, { step_id: s.id }));
     if (s.type === "sql.query" || s.type === "wait.sql") {
       if (typeof p.catalog !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(p.catalog)) errors.push(issue(`steps[${i}].params.catalog`, "param_invalid", "`catalog` is letters, digits, `_` or `-`, at most 128", { step_id: s.id }));
       if (typeof p.sql === "string" && (p.sql.includes("{{") || p.sql.includes("{%"))) errors.push(issue(`steps[${i}].params.sql`, "param_invalid", "`sql` is sent as written: templating is not supported", { step_id: s.id }));

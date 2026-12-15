@@ -8,6 +8,7 @@
 import type { DbtDeploymentType } from './dbtDeploymentType';
 import type { DbtRunAs } from './dbtRunAs';
 import type { DbtUpdateEnvironmentRequestEnvVars } from './dbtUpdateEnvironmentRequestEnvVars';
+import type { DbtUpdateEnvironmentRequestSecretEnv } from './dbtUpdateEnvironmentRequestSecretEnv';
 
 /**
  * Every field is optional; absent fields are left unchanged. `env_vars` replaces the whole map.
@@ -31,6 +32,11 @@ export interface DbtUpdateEnvironmentRequest {
   dbt_version?: string | null;
   /** @nullable */
   env_vars?: DbtUpdateEnvironmentRequestEnvVars;
+  /**
+     * Replaces the whole map, like `env_vars`; `{}` clears it. Same rules as on create.
+     * @nullable
+     */
+  secret_env?: DbtUpdateEnvironmentRequestSecretEnv;
   run_as?: null | DbtRunAs;
   /**
      * Switch the scheduled pipelines of this environment to the Workflows engine (or back).

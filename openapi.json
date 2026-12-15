@@ -45467,7 +45467,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace. While the environment has secrets attached (`secret_env`), every update needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -47996,7 +47996,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -48464,7 +48464,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -85100,6 +85100,19 @@
               "type": "string"
             }
           },
+          "secret_env": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Variable name (`^[A-Z][A-Z0-9_]{0,63}$`, no `DBT_ENV_SECRET_` prefix) to the name of an\nexisting workspace secret; at most 20. Needs the right to bind secrets (`secret:use`).\nAn unknown secret is 422 `secret_not_found`.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "run_as": {
             "oneOf": [
               {
@@ -87124,6 +87137,16 @@
           "env_vars": {
             "type": "object",
             "description": "Non-secret variables, name to value. Secrets do not belong here (see `env_vars` rules).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "secret_env": {
+            "type": "object",
+            "description": "Secret environment (G16): variable name to the NAME of a workspace secret. Runs get the\nvalue as `DBT_ENV_SECRET_<NAME>`. Only the secret's\nname is returned here, never its value; the value is not in a log, an error or an audit event.",
             "additionalProperties": {
               "type": "string"
             },
@@ -90858,6 +90881,13 @@
           "start": {
             "type": "string",
             "format": "date"
+          },
+          "partition_var": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The dbt variable that carries the partition key (`YYYY-MM-DD`) to every dbt step:\n`var('<partition_var>')`. `^[a-z][a-z0-9_]{0,62}$`; default `egret_partition`. It may not\nbe the name of an `inputs` entry."
           }
         }
       },
@@ -94367,6 +94397,19 @@
               "object",
               "null"
             ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "secret_env": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Replaces the whole map, like `env_vars`; `{}` clears it. Same rules as on create.",
             "additionalProperties": {
               "type": "string"
             },
