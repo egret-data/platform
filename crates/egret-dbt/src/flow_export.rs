@@ -230,6 +230,7 @@ pub fn map_flow(source: &str, flow_id: &str, connections: &HashMap<Uuid, String>
         triggers: if enabled { triggers } else { vec![] },
         pool: None,
         on_overlap: Default::default(),
+        retry: None,
         notify: None,
         inputs: vec![],
         steps,
@@ -419,6 +420,7 @@ fn map_tasks(cx: &mut Cx, v: Option<&Value>) -> Vec<DbtPipelineStepDto> {
             } else {
                 DbtStepOnFailure::Stop
             },
+            retry: None,
             publish_assets: vec![],
         });
     }
