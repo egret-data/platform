@@ -42,6 +42,41 @@ fn param_invalid(step: &str, key: &str, msg: String) -> DbtHttpError {
     )
 }
 
+/// 422 `macro_not_allowed`: a step of the plan runs a macro `egret.yml` does not list. The body
+/// names the step and the rule, never an argument.
+fn macro_not_allowed(step: &str) -> DbtHttpError {
+    DbtHttpError::design(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "macro_not_allowed",
+        "a macro of the pipeline is not allowed",
+        serde_json::json!({"step_id": step, "path": "params.macro", "message": pipeline_spec::NOT_LISTED}),
+    )
+}
+
+/// The first step of `plan` that runs a macro `allowed` does not list.
+pub fn unlisted_macro<'a>(plan: &'a Plan, allowed: &[String]) -> Option<&'a PlannedStep> {
+    plan.steps.iter().find(|s| {
+        crate::run_operation::macro_of(&s.command).is_some_and(|m| !allowed.iter().any(|a| a == m))
+    })
+}
+
+/// Refuses a plan with a macro the project's `egret.yml` does not list (the policy is read now,
+/// from the database; a plan with no `run-operation` step reads nothing).
+pub async fn allow_macros(db: &Db, project: Uuid, plan: &Plan) -> DbtResult<()> {
+    if !plan
+        .steps
+        .iter()
+        .any(|s| crate::run_operation::macro_of(&s.command).is_some())
+    {
+        return Ok(());
+    }
+    let allowed = crate::gate_ops::allowed_macros(db, project).await?;
+    match unlisted_macro(plan, &allowed) {
+        Some(s) => refuse(macro_not_allowed(&s.step_id)),
+        None => Ok(()),
+    }
+}
+
 fn origin_templated(step: &str, msg: String) -> DbtHttpError {
     DbtHttpError::design(
         axum::http::StatusCode::UNPROCESSABLE_ENTITY,

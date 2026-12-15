@@ -197,6 +197,15 @@ async fn validate_pipeline(
             .await,
         );
         more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
+        if spec
+            .steps
+            .iter()
+            .any(|s| s.step_type == egret_dbt_api::DbtStepType::DbtRunOperation)
+        {
+            // The list of the project, from its stored policy (the base commit's `egret.yml`).
+            let allowed = crate::gate_ops::allowed_macros(&st.projects.db(), id).await?;
+            more.extend(pipeline_spec::check_allowlist(&spec, &allowed));
+        }
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);
@@ -608,6 +617,7 @@ async fn run_pipeline(
         _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
     };
     let plan = crate::pipeline_run::plan(spec, &req, pin.env.deployment_type, chrono::Utc::now())?;
+    crate::pipeline_run::allow_macros(&st.projects.db(), id, &plan).await?;
     if !st.jobs.enabled() {
         return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
@@ -990,6 +1000,7 @@ async fn rerun_run(
     };
     let mut plan =
         crate::pipeline_run::plan(spec, &request, pin.env.deployment_type, chrono::Utc::now())?;
+    crate::pipeline_run::allow_macros(&st.projects.db(), id, &plan).await?;
     if from_failed {
         let done = runs.succeeded_steps(run).await?;
         plan.steps.retain(|s| !done.contains(&s.step_id));

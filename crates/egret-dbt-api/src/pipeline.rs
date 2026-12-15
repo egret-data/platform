@@ -54,6 +54,9 @@ pub mod issue_codes {
     pub const SCRIPT_DISABLED: &str = "script_disabled";
     /// R1.5: the image of a `script.container` step is not on the workspace's allowlist.
     pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
+    /// A `dbt.run_operation` step names a macro the project's `egret.yml` does not list under
+    /// `run_operations`. `path` is `params.macro`.
+    pub const MACRO_NOT_ALLOWED: &str = "macro_not_allowed";
     /// R1.5: a non-dbt step states no `params.timeout_s`.
     pub const TIMEOUT_REQUIRED: &str = "timeout_required";
     /// R1.5 (G16): a step param holds a `{{ ... }}` template that cannot be rendered: bad syntax,

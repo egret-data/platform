@@ -352,6 +352,20 @@ impl ScheduledPipelines {
             Ok(p) => p,
             Err(_) => return skip("the pipeline cannot run as written"),
         };
+        // The list in `egret.yml` is read now: a macro removed since the release is not run.
+        match crate::pipeline_run::allow_macros(&self.db, project, &plan).await {
+            Ok(()) => {}
+            Err(egret_core::http::ApiError::Domain(_)) => {
+                return skip(
+                    "macro_not_allowed: a macro of the pipeline is not listed in egret.yml",
+                )
+            }
+            Err(_) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "reading the policy"
+                )))
+            }
+        }
         Ok(Ok(Prepared {
             project,
             spec,

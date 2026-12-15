@@ -1,0 +1,189 @@
+//! G8 T5: what `validate` says about a `dbt.run_operation` step depends on the `run_operations`
+//! list of the project's stored `egret.yml` policy.
+
+mod common;
+use axum::http::StatusCode;
+use common::{engine, Fixture, User};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+const SENTINEL: &str = "SENTINEL-do-not-log";
+
+async fn project(fx: &Fixture, admin: &User, name: &str) -> Uuid {
+    let eng = engine(fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = fx
+        .send_json(
+            "POST",
+            "/projects",
+            Some(admin),
+            true,
+            &json!({"name": name, "repo_url": format!("https://git.example.test:1/acme/{name}.git"),
+                    "engine_database_id": eng, "dev_catalog": format!("dev_{name}")})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    p["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// Stores the list as a reload of `egret.yml` would (the effective policy with the list set).
+async fn allow(fx: &Fixture, admin: &User, pid: Uuid, macros: &[&str], errors: Value) {
+    let (s, p) = fx
+        .send_json(
+            "GET",
+            &format!("/projects/{pid}/policy"),
+            Some(admin),
+            false,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut doc = p["effective"].clone();
+    doc["run_operations"] = json!(macros);
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc, errors) VALUES ($1, $2, $3) \
+         ON CONFLICT (project_id) DO UPDATE SET doc = $2, errors = $3, loaded_at = now()",
+    )
+    .bind(pid)
+    .bind(doc)
+    .bind(errors)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+}
+
+fn yaml(macros: &[&str]) -> String {
+    let mut y = String::from("name: cleanup\nsteps:\n");
+    for (i, m) in macros.iter().enumerate() {
+        y.push_str(&format!(
+            "  - id: s{i}\n    type: dbt.run_operation\n    params:\n      macro: \"{m}\"\n      args:\n        note: {SENTINEL}\n        days: 7\n"
+        ));
+    }
+    y
+}
+
+async fn validate(fx: &Fixture, pid: Uuid, who: &User, body: &str) -> (StatusCode, Value) {
+    fx.send_json(
+        "POST",
+        &format!("/projects/{pid}/pipelines/validate"),
+        Some(who),
+        true,
+        &json!({ "yaml": body }).to_string(),
+    )
+    .await
+}
+
+fn issues(b: &Value) -> Vec<(String, String, String)> {
+    b["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["code"].as_str().unwrap().to_string(),
+                e["path"].as_str().unwrap().to_string(),
+                e["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn validate_refuses_a_macro_the_project_policy_does_not_list() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let pid = project(&fx, &admin, "shop").await;
+    let one = yaml(&["iceberg_maintenance"]);
+
+    // no stored policy: nothing is allowed
+    let (s, b) = validate(&fx, pid, &admin, &one).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["valid"], false, "{b}");
+    assert_eq!(
+        issues(&b),
+        [(
+            "macro_not_allowed".to_string(),
+            "steps[0].params.macro".to_string(),
+            "macro is not listed in run_operations of egret.yml".to_string()
+        )],
+        "{b}"
+    );
+    assert!(!b.to_string().contains(SENTINEL), "{b}");
+
+    // a list with other names, or this one written differently, does not help
+    for listed in [
+        vec![],
+        vec!["other"],
+        vec!["Iceberg_Maintenance"],
+        vec!["iceberg_maintenance "],
+        vec!["iceberg"],
+    ] {
+        allow(&fx, &admin, pid, &listed, json!([])).await;
+        let (_, b) = validate(&fx, pid, &admin, &one).await;
+        assert_eq!(b["valid"], false, "{listed:?} {b}");
+        assert_eq!(issues(&b)[0].0, "macro_not_allowed", "{listed:?} {b}");
+    }
+
+    // the list of another project does not help this one
+    let other = project(&fx, &admin, "other").await;
+    allow(&fx, &admin, other, &["iceberg_maintenance"], json!([])).await;
+    let (_, b) = validate(&fx, pid, &admin, &one).await;
+    assert_eq!(b["valid"], false, "{b}");
+    let (_, b) = validate(&fx, other, &admin, &one).await;
+    assert_eq!(b["valid"], true, "{b}");
+
+    // listed (and a later bad file recorded as errors keeps the last valid list)
+    allow(
+        &fx,
+        &admin,
+        pid,
+        &["x", "iceberg_maintenance"],
+        json!([{"line": 1, "column": 1, "message": "a later file is bad"}]),
+    )
+    .await;
+    let (_, b) = validate(&fx, pid, &admin, &one).await;
+    assert_eq!(b["valid"], true, "{b}");
+    assert!(issues(&b).is_empty(), "{b}");
+}
+
+#[tokio::test]
+async fn validate_names_each_unlisted_step_and_leaves_other_steps_alone() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let pid = project(&fx, &admin, "shop").await;
+    allow(&fx, &admin, pid, &["good_one"], json!([])).await;
+    let y = format!(
+        "{}  - id: b\n    type: dbt.build\n",
+        yaml(&["good_one", "bad_one", "bad_one"])
+    );
+    let (s, b) = validate(&fx, pid, &admin, &y).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let paths: Vec<String> = issues(&b).into_iter().map(|i| i.1).collect();
+    assert_eq!(
+        paths,
+        ["steps[1].params.macro", "steps[2].params.macro"],
+        "{b}"
+    );
+    // a file with no run_operation step never reads the list
+    let (_, b) = validate(
+        &fx,
+        pid,
+        &admin,
+        "name: p\nsteps:\n  - id: a\n    type: dbt.build\n",
+    )
+    .await;
+    assert_eq!(b["valid"], true, "{b}");
+}
+
+#[tokio::test]
+async fn a_shape_error_is_reported_once_and_not_as_an_allowlist_miss() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let pid = project(&fx, &admin, "shop").await;
+    let (_, b) = validate(&fx, pid, &admin, &yaml(&["pkg.purge"])).await;
+    let codes: Vec<String> = issues(&b).into_iter().map(|i| i.0).collect();
+    assert_eq!(codes, ["param_invalid"], "{b}");
+}

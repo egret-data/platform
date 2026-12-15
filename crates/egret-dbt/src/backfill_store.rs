@@ -906,13 +906,21 @@ async fn advance_one(runner: &crate::job_runner::JobRunner, id: Uuid) -> DbtResu
             vars: None,
             confirm: Some(b.pipeline.clone()),
         };
-        let plan = match crate::pipeline_run::plan_with(
+        let planned = match crate::pipeline_run::plan_with(
             &spec,
             &req,
             kind,
             Utc::now(),
             b.select_override.as_deref(),
         ) {
+            // The list in `egret.yml` is read now: a macro removed since the backfill was
+            // created cancels the partition like a plan that no longer works.
+            Ok(p) => crate::pipeline_run::allow_macros(db, b.project_id, &p)
+                .await
+                .map(|()| p),
+            Err(e) => Err(e),
+        };
+        let plan = match planned {
             Ok(p) => p,
             Err(_) => {
                 sqlx::query(

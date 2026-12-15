@@ -291,6 +291,33 @@ fn is_run_operation_arg(path: &str) -> bool {
 const MACRO_SHAPE: &str =
     "macro must be a plain macro name: lowercase letters, digits and _ (no package prefix)";
 
+/// The findings about the macros of `dbt.run_operation` steps against the project's allowlist
+/// (`run_operations` of `egret.yml`). Apart from `check` because the list comes from the policy.
+/// A macro that is not a plain name is `check`'s finding; here it is skipped. The name is compared
+/// as written: no case folding, no trimming.
+pub fn check_allowlist(spec: &DbtPipelineSpec, allowed: &[String]) -> Vec<DbtPipelineIssue> {
+    spec.steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.step_type == DbtStepType::DbtRunOperation)
+        .filter_map(|(i, s)| {
+            let m = s.params.get("macro")?.as_str()?;
+            (crate::run_operation::macro_ok(m) && !allowed.iter().any(|a| a == m)).then(|| {
+                step_issue(
+                    i,
+                    s,
+                    "params.macro",
+                    code::MACRO_NOT_ALLOWED,
+                    NOT_LISTED.to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The message of `macro_not_allowed`, on validate and on a refused plan.
+pub const NOT_LISTED: &str = "macro is not listed in run_operations of egret.yml";
+
 /// The pure checks of a `dbt.run_operation` step (the rules are `crate::run_operation`). The
 /// allowlist of `egret.yml` is checked apart, where the policy is known. No message holds a value.
 fn check_run_operation(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
@@ -1622,6 +1649,78 @@ steps:
         assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
         let e = &c.errors[0];
         (e.code.as_str(), e.path.as_str(), e.message.as_str())
+    }
+
+    fn allow(params: serde_json::Value, listed: &[&str]) -> Vec<DbtPipelineIssue> {
+        let mut s = good();
+        s.steps = vec![engine_step(DbtStepType::DbtRunOperation, params)];
+        let listed: Vec<String> = listed.iter().map(|m| m.to_string()).collect();
+        check_allowlist(&s, &listed)
+    }
+
+    #[test]
+    fn a_run_operation_macro_must_be_listed_in_egret_yml() {
+        assert!(allow(json!({"macro": "purge"}), &["purge"]).is_empty());
+        assert!(allow(json!({"macro": "purge"}), &["a", "purge", "b"]).is_empty());
+        let e = allow(json!({"macro": "purge", "args": {"n": 1}}), &[]);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(
+            (
+                e[0].code.as_str(),
+                e[0].path.as_str(),
+                e[0].message.as_str()
+            ),
+            (
+                "macro_not_allowed",
+                "steps[0].params.macro",
+                "macro is not listed in run_operations of egret.yml"
+            )
+        );
+        assert_eq!(e[0].step_id.as_deref(), Some("q"));
+        // the exact name, nothing looser
+        for listed in [
+            &["Purge"][..],
+            &["purge "],
+            &["purg"],
+            &["purge2"],
+            &["pkg.purge"],
+            &[""],
+        ] {
+            assert_eq!(
+                allow(json!({"macro": "purge"}), listed).len(),
+                1,
+                "{listed:?}"
+            );
+        }
+        // a name the shape check refuses is its own finding, not a second one here
+        for m in [
+            json!("Purge"),
+            json!("a.b"),
+            json!(3),
+            json!(null),
+            json!("{{ x }}"),
+        ] {
+            assert!(allow(json!({ "macro": m }), &["purge"]).is_empty());
+        }
+        assert!(allow(json!({}), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_allowlist_check_only_looks_at_run_operation_steps_and_names_each_one() {
+        let mut s = good();
+        s.steps = vec![
+            engine_step(DbtStepType::DbtRunOperation, json!({"macro": "ok_one"})),
+            engine_step(DbtStepType::DbtRunOperation, json!({"macro": "bad_one"})),
+            engine_step(DbtStepType::DbtRunOperation, json!({"macro": "bad_one"})),
+            engine_step(DbtStepType::DbtRun, json!({"macro": "bad_one"})),
+        ];
+        let e = check_allowlist(&s, &["ok_one".to_string()]);
+        let paths: Vec<&str> = e.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["steps[1].params.macro", "steps[2].params.macro"],
+            "{e:?}"
+        );
     }
 
     #[test]

@@ -103,6 +103,12 @@ pub fn encode_args(args: &Map<String, Value>) -> Result<String, String> {
     Ok(out)
 }
 
+/// The macro of a planned `run-operation <macro> ...` command, `None` for any other command.
+pub fn macro_of(command: &str) -> Option<&str> {
+    let mut w = command.split_whitespace();
+    (w.next()? == "run-operation").then(|| w.next()).flatten()
+}
+
 /// `run-operation <macro> [--args <json>]`. The caller has checked the macro and the args.
 pub fn command(name: &str, args: &Map<String, Value>) -> Result<String, String> {
     if !macro_ok(name) {
@@ -119,6 +125,21 @@ pub fn command(name: &str, args: &Map<String, Value>) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_macro_of_a_command_is_its_second_word_and_only_for_run_operation() {
+        use super::macro_of;
+        assert_eq!(macro_of("run-operation purge"), Some("purge"));
+        assert_eq!(
+            macro_of("run-operation purge --args {\"a\":1}"),
+            Some("purge")
+        );
+        assert_eq!(macro_of("run-operation"), None);
+        assert_eq!(macro_of(""), None);
+        assert_eq!(macro_of("build --select purge"), None);
+        assert_eq!(macro_of("run purge"), None);
+        assert_eq!(macro_of("run-operations purge"), None);
+    }
+
     use super::*;
     use serde_json::json;
 

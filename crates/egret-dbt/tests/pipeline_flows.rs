@@ -89,6 +89,7 @@ const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \
 /// Pipelines of the pool `lake`; `poolbad` fails its step.
 const POOLED: &str = "name: pooled\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const POOLBAD: &str = "name: poolbad\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n";
+const CLEANUP: &str = "name: cleanup\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
 /// again (a fast run could finish in between and make the second start legal).
@@ -340,6 +341,7 @@ async fn world() -> (W, Arc<Rec>) {
             ("manual.yml", MANUAL),
             ("pooled.yml", POOLED),
             ("poolbad.yml", POOLBAD),
+            ("cleanup.yml", CLEANUP),
             ("partial.yml", PARTIAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
@@ -520,6 +522,73 @@ async fn the_reconciler_makes_a_flow_per_scheduled_pipeline_and_pause_reaches_it
         StatusCode::OK
     );
     assert!(rec.last(w.staging, "nightly").unwrap().enabled);
+}
+
+/// G8 T5: a scheduled fire reads the list of `egret.yml` as it is now: a macro that is not
+/// listed (never, or no longer) starts no run and no pod step.
+#[tokio::test]
+async fn a_scheduled_run_operation_runs_only_while_egret_yml_lists_its_macro() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let ws = w.fx.ws.0;
+    let fire = execution_of(
+        &w,
+        w.staging,
+        "cleanup",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap()
+    };
+    let allow = |macros: serde_json::Value| async {
+        let (_, p) =
+            w.fx.send_json(
+                "GET",
+                &format!("/projects/{}/policy", w.project),
+                Some(&w.admin),
+                false,
+                "",
+            )
+            .await;
+        let mut doc = p["effective"].clone();
+        doc["run_operations"] = macros;
+        sqlx::query(
+            "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+             ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+        )
+        .bind(w.project)
+        .bind(doc)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    };
+    let before = runs().await;
+    for listed in [json!([]), json!(["other"]), json!(["Iceberg_Maintenance"])] {
+        allow(listed.clone()).await;
+        let out = port
+            .start_scheduled(ws, w.staging, "cleanup", fire)
+            .await
+            .unwrap();
+        let ScheduledStart::NotRunnable(why) = out else {
+            panic!("{listed}: {out:?}")
+        };
+        assert!(why.starts_with("macro_not_allowed"), "{why}");
+    }
+    assert_eq!(runs().await, before, "no run was made");
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+    allow(json!(["iceberg_maintenance"])).await;
+    let out = port
+        .start_scheduled(ws, w.staging, "cleanup", fire)
+        .await
+        .unwrap();
+    assert!(matches!(out, ScheduledStart::Queued(_)), "{out:?}");
+    assert_eq!(runs().await, before + 1);
 }
 
 #[tokio::test]

@@ -54,6 +54,26 @@ pub(crate) async fn floor_of(st: &DbtState, ws: Uuid) -> DbtResult<DbtPolicyFloo
         .unwrap_or_else(policy::default_floor))
 }
 
+/// The macros the project's stored policy lets a pipeline run (`run_operations` of `egret.yml`
+/// at the base commit): none when the project has no stored policy or its document cannot be
+/// read, so a doubt never allows a macro. The project id comes from a row of the caller's
+/// workspace; the floor does not touch this list. A database error is an error, not "none".
+pub(crate) async fn allowed_macros(
+    db: &egret_metastore::Db,
+    project: Uuid,
+) -> egret_core::Result<Vec<String>> {
+    let doc: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT doc FROM dbt.project_policy WHERE project_id = $1")
+            .bind(project)
+            .fetch_optional(&db.pool)
+            .await
+            .map_err(|e| egret_core::Error::Internal(e.into()))?;
+    Ok(doc
+        .and_then(|d| serde_json::from_value::<DbtProjectPolicyDoc>(d).ok())
+        .map(|d| d.run_operations)
+        .unwrap_or_default())
+}
+
 /// The policy in force for a project, from the database only.
 pub(crate) async fn policy_state(st: &DbtState, ws: Uuid, project: Uuid) -> DbtResult<PolicyState> {
     let floor = floor_of(st, ws).await?;
