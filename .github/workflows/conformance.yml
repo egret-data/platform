@@ -13,9 +13,14 @@ permissions:
 
 jobs:
   conformance:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-conformance') }}
+    # Fork PRs never reach the self-hosted runner: the repository is public, so only branches of
+    # this repository may run here (same guard as ci.yml).
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (contains(github.event.pull_request.labels.*.name, 'run-conformance') &&
+           github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, egret-local]
-    timeout-minutes: 240
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +29,8 @@ jobs:
             set: cosmos-trino
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Run conformance harness
         run: tests/conformance/run.sh "${{ matrix.project }}"
       - name: Upload markdown report
