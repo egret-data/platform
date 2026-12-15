@@ -236,6 +236,14 @@ pub fn plan_with(
         let mut sp = step.params.clone();
         if let Some(m) = sp.as_object_mut() {
             for (k, v) in m.iter_mut() {
+                // The text of a statement is never rendered: a value pasted into it is SQL, not a
+                // value. `sql` goes to the engine as the file wrote it (a `{{` in it is refused
+                // by the validator and again by the executor), so no run value can change it.
+                if k == "sql"
+                    && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
+                {
+                    continue;
+                }
                 let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
                     continue;
                 };

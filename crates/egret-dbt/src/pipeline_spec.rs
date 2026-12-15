@@ -1010,7 +1010,7 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
             "properties": {
                 "connection": {"type": "string", "minLength": 1},
                 "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
-                    "description": "done when it returns a row"},
+                    "description": "One statement, written as it runs: `{{ }}` is refused, nothing is substituted into it. Done when it returns a row."},
                 "interval_s": {"type": "integer", "minimum": 30},
                 "timeout_s": timeout
             },

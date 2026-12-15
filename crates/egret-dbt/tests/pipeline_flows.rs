@@ -4969,6 +4969,57 @@ async fn the_sql_executor_refuses_params_the_validator_would_have_refused() {
     assert!(sql.calls.lock().unwrap().is_empty());
 }
 
+/// #1213: a run value (`vars`) never reaches the text of a `sql.query` statement. The file is
+/// planned the way a run is (the validator is skipped on purpose: it refuses `{{` in `sql`, and
+/// this is the second lock), the planned step goes through the real executor, and the engine
+/// sees either nothing or the text exactly as the file wrote it.
+#[tokio::test]
+async fn a_run_value_is_never_pasted_into_the_text_of_a_sql_query_statement() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: sql.query\n    \
+         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let sql = Arc::new(FakeSql::default());
+    // The first value carries a second statement; the second carries no `;`, so the executor's
+    // own one-statement check would not catch it: only the text staying as written does.
+    for payload in ["'; drop table t; --", "1 or 1=1"] {
+        let plan = egret_dbt::pipeline_run::plan(
+            &spec,
+            &egret_dbt_api::DbtRunPipelineRequest {
+                vars: Some(json!({"x": payload})),
+                ..Default::default()
+            },
+            egret_dbt_api::DbtDeploymentType::Staging,
+            chrono::Utc::now(),
+        )
+        .ok()
+        .unwrap();
+        let planned = plan.steps[0].params.clone().unwrap();
+        assert!(
+            !planned.to_string().contains(payload),
+            "the plan holds the value: {planned}"
+        );
+        let (status, err) = run_sql_with(&w, planned, sql.clone()).await;
+        assert_eq!(status, "error", "{payload}");
+        assert_eq!(err.as_deref(), Some("the step's parameters are not valid"));
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine: {:?}",
+        sql.calls.lock().unwrap()
+    );
+}
+
 #[tokio::test]
 async fn an_engine_reason_that_quotes_the_statement_is_cut_before_it_is_stored() {
     let (w, _rec) = world().await;
