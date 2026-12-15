@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client";
-import type { DbtPipelineIssue, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
+import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
 import { defaultParams, engineIssueText, engineSummary } from "./stepKinds";
 
 /** Pure helpers of the pipeline editor: no React, no network. */
@@ -74,6 +74,14 @@ export function setParam(spec: DbtPipelineSpec, index: number, key: string, valu
   return setStep(spec, index, { params });
 }
 
+/** A step's retry override; `undefined` removes the key so the pipeline default applies again. */
+export function setStepRetry(step: DbtPipelineStepDto, retry: DbtPipelineRetry | undefined): DbtPipelineStepDto {
+  const next = { ...step };
+  if (retry === undefined) delete next.retry;
+  else next.retry = retry;
+  return next;
+}
+
 /** Removing a step also drops it from the `after` of the others, so no step waits for a ghost. */
 export function removeStep(spec: DbtPipelineSpec, index: number): DbtPipelineSpec {
   const gone = spec.steps[index];
@@ -115,6 +123,7 @@ function readable(message: string | null | undefined): message is string {
  */
 export function issueText(issue: DbtPipelineIssue): string {
   if (issue.code === "yaml_syntax") return YAML_TEXT;
+  if (issue.code === "retry_invalid" && issue.message) return issue.message.replace(/`/g, "");
   const own = engineIssueText(issue);
   if (own) return own;
   return readable(issue.message) ? issue.message : ISSUE_FALLBACK;
