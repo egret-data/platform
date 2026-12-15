@@ -511,8 +511,8 @@ impl CedarPdp {
             .map_err(|e| egret_core::Error::Internal(anyhow::anyhow!(e)))?,
             _ => Vec::new(),
         };
-        let ents = entities::build_entities(subject, resource, &object_tags);
-        let (p, a, r) = entities::request_uids(subject, action, resource);
+        let ents = entities::build_entities(subject, resource, &object_tags)?;
+        let (p, a, r) = entities::request_uids(subject, action, resource)?;
         // Feed the admin-graph `forbid` its exemption flag: true iff the subject
         // holds a platform-scoped ALLOW grant on the `platform_admin` role. Computed
         // from the grants already loaded above — no extra query.

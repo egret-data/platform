@@ -539,6 +539,7 @@ function DatabaseConnDialog({
   // keeps working, and the endpoints on it silently stop being gated.
   const [governed, setGoverned] = useState(editConn?.governed ?? false);
   const [secretSel, setSecretSel] = useState<SecretSelection>({});
+  const [secretInvalid, setSecretInvalid] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function resetToConn(conn: DatabaseConn | null) {
@@ -554,6 +555,7 @@ function DatabaseConnDialog({
     setDelegated(conn?.delegated ?? false);
     setGoverned(conn?.governed ?? false);
     setSecretSel({});
+    setSecretInvalid(false);
     setError(null);
     createMutation.reset();
     updateMutation.reset();
@@ -606,6 +608,7 @@ function DatabaseConnDialog({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (secretInvalid) return;
     setError(null);
 
     const options = {
@@ -829,6 +832,7 @@ function DatabaseConnDialog({
               value={secretSel}
               hasExisting={!!editConn?.has_secret}
               onChange={setSecretSel}
+              onInvalidChange={setSecretInvalid}
             />
 
             {error && (
@@ -849,7 +853,7 @@ function DatabaseConnDialog({
             {!isPending && missingHint && (
               <span className="self-center text-xs text-muted-foreground">{missingHint}</span>
             )}
-            <Button type="submit" disabled={isPending || missing.length > 0}>
+            <Button type="submit" disabled={isPending || missing.length > 0 || secretInvalid}>
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
               {isEdit ? "Save changes" : "Add connection"}
             </Button>

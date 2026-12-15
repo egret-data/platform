@@ -44,8 +44,52 @@ describe("LegacyWorkflowsRedirect", () => {
       "/explore/acme/workflows?x=1#top",
       "/explore/acme/settings/pipelines/legacy-workflows?x=1#top",
     ],
+    // Regression cases: trailing/repeated slashes are dropped at the join. These already passed
+    // the previous redirect; they guard the normalisation, not the encoded-path fix below.
+    ["/explore/acme/workflows/", "/explore/acme/settings/pipelines/legacy-workflows"],
+    [
+      "/explore/acme/settings/advanced/workflow-engine/",
+      "/explore/acme/settings/pipelines/legacy-workflows",
+    ],
+    [
+      "/explore/acme/settings/advanced/workflow-engine//flows",
+      "/explore/acme/settings/pipelines/legacy-workflows/flows",
+    ],
+    [
+      "/explore/acme/workflows//executions/abc?state=FAILED#logs",
+      "/explore/acme/settings/pipelines/legacy-workflows/executions/abc?state=FAILED#logs",
+    ],
+    // The router matches paths case-insensitively, so the old-base comparison must too while
+    // still slicing the raw pathname so its remaining segments keep their encoding.
+    [
+      "/explore/acme/Settings/Advanced/Workflow-Engine/flows/f-1/edit?tab=logs#h",
+      "/explore/acme/settings/pipelines/legacy-workflows/flows/f-1/edit?tab=logs#h",
+    ],
+    [
+      "/explore/acme/Settings/Advanced/Workflow-Engine?x=1#top",
+      "/explore/acme/settings/pipelines/legacy-workflows?x=1#top",
+    ],
+    [
+      "/explore/acme/Workflows/flows/f-1?x=1#top",
+      "/explore/acme/settings/pipelines/legacy-workflows/flows/f-1?x=1#top",
+    ],
+    // Percent-encoded path segments stay path segments, and query/hash survive verbatim.
+    [
+      "/explore/acme/workflows/flows/f%20one/triggers?tab=triggers#hook",
+      "/explore/acme/settings/pipelines/legacy-workflows/flows/f%20one/triggers?tab=triggers#hook",
+    ],
+    [
+      "/explore/acme/settings/advanced/workflow-engine/flows/a%3Fb%23c%25/edit?x=a%2Bb&y=%23#sec%20tion",
+      "/explore/acme/settings/pipelines/legacy-workflows/flows/a%3Fb%23c%25/edit?x=a%2Bb&y=%23#sec%20tion",
+    ],
   ])("maps %s to %s", async (from, want) => {
     renderAt(from);
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(want));
+  });
+
+  it("renders the new base without redirecting again (no loop)", async () => {
+    const path = "/explore/acme/settings/pipelines/legacy-workflows/flows?x=1#top";
+    renderAt(path);
+    expect(screen.getByTestId("where").textContent).toBe(path);
   });
 });

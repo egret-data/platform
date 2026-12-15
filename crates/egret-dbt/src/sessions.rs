@@ -56,6 +56,9 @@ pub struct SessionManager {
     client: reqwest::Client,
     /// The CA pods and egret's client certificates come from, when `dbt.pod.tls` is on.
     ca: OnceLock<Arc<crate::tls::DbtCa>>,
+    /// Test hook: poison the pod cell the next `start` creates, before the watcher reads it.
+    #[cfg(test)]
+    poison_pod_cell: std::sync::atomic::AtomicBool,
 }
 
 /// After a failed lazy adopt, the same session is not tried again for this long: its requests
@@ -132,8 +135,41 @@ pub fn schema_base(email: &str) -> String {
     format!("dbt_{}", if clean.is_empty() { "user" } else { clean })
 }
 
+/// Lock `m`, recovering its contents if a previous holder panicked (the lock is poisoned).
+///
+/// Recovery is safe for every mutex this guards here. `runtimes` is a cache of owned `Runtime`
+/// handles (`get`/`insert`/`remove` only); `adopting` is a map of per-session slots whose worst
+/// stale state is an extra entry that the next `retain` drops; `pod_cell` is an
+/// `Option<pod_ref>` used by the start watcher to stop a pod. Each mutation is a single
+/// infallible map/cell operation with no user code or `.await` while the lock is held, so a
+/// panic mid-critical-section leaves either the old or the new state, never a half-updated
+/// value: a stale cache entry is overwritten or removed on the next access, a leftover pod
+/// ref is exactly what the watcher must stop, and a missing one means there is no pod to stop.
+/// Continuing therefore keeps live sessions usable instead of poisoning the whole manager.
 fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
+
+/// Poison `mutex` by panicking while holding it, without printing the deliberate panic.
+#[cfg(test)]
+fn poison_while_holding<T: Send>(mutex: &Mutex<T>, message: &'static str) {
+    let _serial = PANIC_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let poisoned = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let _guard = mutex.lock().unwrap();
+                panic!("{message}");
+            })
+            .join()
+    });
+    std::panic::set_hook(previous);
+    assert!(poisoned.is_err());
+    assert!(mutex.is_poisoned());
 }
 
 impl SessionManager {
@@ -159,6 +195,8 @@ impl SessionManager {
             audit: OnceLock::new(),
             client: crate::proxy::http_client(),
             ca: OnceLock::new(),
+            #[cfg(test)]
+            poison_pod_cell: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -390,6 +428,13 @@ impl SessionManager {
         // The pod may exist before its reference is recorded; the cell lets the watcher below
         // stop it if the start task panics in that window.
         let pod_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        #[cfg(test)]
+        if self
+            .poison_pod_cell
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            poison_while_holding(&pod_cell, "poison pod_cell");
+        }
         let work = {
             let (this, cell) = (Arc::clone(&this), Arc::clone(&pod_cell));
             tokio::spawn(async move { this.bring_up(rec, volume_key, req, cell).await })
@@ -1025,18 +1070,391 @@ mod tests {
         };
         manager.runtimes.lock().unwrap().insert(id, runtime);
 
-        // Poison the mutex by panicking while holding its lock.
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = manager.runtimes.lock().unwrap();
-            panic!("poison runtimes");
-        }));
-        assert!(poisoned.is_err());
-        assert!(manager.runtimes.is_poisoned());
+        poison_while_holding(&manager.runtimes, "poison runtimes");
 
         let got = manager
             .runtime(id)
             .expect("poisoned cache must still be readable");
         assert_eq!(got.endpoint, "http://127.0.0.1:9000");
+    }
+
+    struct AdoptingLauncher {
+        result: std::result::Result<crate::launcher::Adopted, String>,
+        adopts: std::sync::atomic::AtomicUsize,
+        gate: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    #[async_trait::async_trait]
+    impl DbtSessionLauncher for AdoptingLauncher {
+        async fn launch(
+            &self,
+            _spec: &LaunchSpec,
+        ) -> std::result::Result<crate::launcher::Launched, String> {
+            Err("not used in this test".into())
+        }
+
+        async fn stop(&self, _pod_ref: &str) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn survives_restart(&self) -> bool {
+            true
+        }
+
+        async fn adopt(
+            &self,
+            _pod_ref: &str,
+        ) -> std::result::Result<crate::launcher::Adopted, String> {
+            self.adopts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                gate.notified().await;
+            }
+            self.result.clone()
+        }
+    }
+
+    struct LaunchedLauncher {
+        stopped: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl DbtSessionLauncher for LaunchedLauncher {
+        async fn launch(
+            &self,
+            spec: &LaunchSpec,
+        ) -> std::result::Result<crate::launcher::Launched, String> {
+            Ok(crate::launcher::Launched {
+                endpoint: "http://127.0.0.1:9000".into(),
+                git_endpoint: "http://127.0.0.1:9001".into(),
+                pod_ref: format!("pod-{}", spec.session_id),
+                volume_ref: format!("vol-{}", spec.volume_key),
+                tls: None,
+            })
+        }
+
+        async fn stop(&self, pod_ref: &str) -> std::result::Result<(), String> {
+            self.stopped.lock().unwrap().push(pod_ref.to_string());
+            Ok(())
+        }
+
+        fn survives_restart(&self) -> bool {
+            false
+        }
+    }
+
+    struct PanickingProvisioner;
+
+    #[async_trait::async_trait]
+    impl PersonalSchemaProvisioner for PanickingProvisioner {
+        async fn provision(&self, _req: &ProvisionRequest) -> std::result::Result<(), String> {
+            panic!("provisioner exploded");
+        }
+    }
+
+    fn test_manager(launcher: Arc<dyn DbtSessionLauncher>) -> Arc<SessionManager> {
+        let db = egret_metastore::Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test")
+            .expect("lazy db");
+        SessionManager::new(
+            SessionRepo::new(db),
+            launcher,
+            Arc::new(ExternallyGrantedProvisioner),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+    }
+
+    /// A manager whose database calls fail fast instead of retrying for the pool timeout.
+    fn test_manager_with_fast_db(launcher: Arc<dyn DbtSessionLauncher>) -> Arc<SessionManager> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(1))
+            .connect_lazy("postgres://egret:egret@127.0.0.1:1/egret_test")
+            .expect("lazy db");
+        SessionManager::new(
+            SessionRepo::new(egret_metastore::Db { pool }),
+            launcher,
+            Arc::new(ExternallyGrantedProvisioner),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        )
+    }
+
+    fn adopted(pod: &str) -> crate::launcher::Adopted {
+        crate::launcher::Adopted {
+            endpoint: format!("http://{pod}:9000"),
+            bearer: "bearer".into(),
+            git_endpoint: "http://127.0.0.1:9001".into(),
+            git_bearer: "git-bearer".into(),
+            tls: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_adopting_lock_still_adopts_and_caches_runtime() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let launcher = Arc::new(AdoptingLauncher {
+                result: Ok(adopted("pod-1")),
+                adopts: Default::default(),
+                gate: None,
+            });
+            let manager = test_manager(launcher.clone());
+            let id = Uuid::new_v4();
+
+            poison_while_holding(&manager.adopting, "poison adopting");
+
+            let got = manager
+                .runtime_or_adopt(id, Some("pod-1"))
+                .await
+                .expect("poisoned adopting map must not break adoption");
+            assert_eq!(got.endpoint, "http://pod-1:9000");
+            assert_eq!(got.bearer, "bearer");
+            assert_eq!(got.pod_ref, "pod-1");
+            assert!(manager.runtime(id).is_some());
+            assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            let again = manager
+                .runtime_or_adopt(id, Some("pod-1"))
+                .await
+                .expect("cached runtime");
+            assert_eq!(again.endpoint, "http://pod-1:9000");
+            assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await
+        .expect("poisoned adopting lock test hung");
+    }
+
+    #[tokio::test]
+    async fn poisoned_adopting_lock_propagates_adopt_failure_and_backs_off() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let launcher = Arc::new(AdoptingLauncher {
+                result: Err("pod is gone".into()),
+                adopts: Default::default(),
+                gate: None,
+            });
+            let manager = test_manager(launcher.clone());
+            let id = Uuid::new_v4();
+
+            poison_while_holding(&manager.adopting, "poison adopting");
+
+            assert!(manager.runtime_or_adopt(id, Some("pod-1")).await.is_none());
+            assert!(manager.runtime(id).is_none());
+            assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            // The failed adopt is remembered in its slot even though the map was poisoned:
+            // the next call answers None without asking the launcher again.
+            assert!(manager.runtime_or_adopt(id, Some("pod-1")).await.is_none());
+            assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await
+        .expect("poisoned adopting failure test hung");
+    }
+
+    #[tokio::test]
+    async fn poisoned_pod_cell_lock_still_records_the_launched_pod_in_bring_up() {
+        let launcher = Arc::new(LaunchedLauncher {
+            stopped: Mutex::new(Vec::new()),
+        });
+        let manager = test_manager_with_fast_db(launcher.clone());
+        let id = Uuid::new_v4();
+        let now = chrono::Utc::now();
+        let rec = SessionRecord {
+            user_id: Uuid::new_v4(),
+            pod_ref: None,
+            dto: DbtSessionDto {
+                id,
+                project_id: Uuid::new_v4(),
+                state: S::Starting,
+                branch: None,
+                personal_schema: Some("dbt_user_abcdef".into()),
+                dbt_version: None,
+                error: None,
+                warning: None,
+                started_at: now,
+                last_activity_at: now,
+                git: None,
+                defer: None,
+            },
+        };
+        let req = ProvisionRequest {
+            workspace_id: Uuid::new_v4(),
+            user_id: rec.user_id,
+            engine_database_id: Uuid::new_v4(),
+            catalog: "catalog".into(),
+            schema: "dbt_user_abcdef".into(),
+        };
+        let pod_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some("old-pod".into())));
+        poison_while_holding(&pod_cell, "poison pod_cell");
+
+        manager
+            .bring_up(rec, "ws-project-user".into(), req, Arc::clone(&pod_cell))
+            .await;
+
+        // bring_up overwrote the poisoned cell with the newly launched pod, then failed to
+        // record it in the (unavailable) database and stopped it.
+        let pod = pod_cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(pod.as_deref(), Some(format!("pod-{id}").as_str()));
+        assert_eq!(*launcher.stopped.lock().unwrap(), vec![format!("pod-{id}")]);
+    }
+
+    #[tokio::test]
+    async fn start_watcher_recovers_from_a_poisoned_pod_cell_and_stops_the_pod() {
+        let url = egret_test_db::url()
+            .await
+            .expect("test database (DATABASE_URL)");
+        let db = egret_metastore::Db::connect(&url, 5)
+            .await
+            .expect("connect");
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner = egret_auth::users::UserRepo::new(db.clone())
+            .insert_local(&format!("poison-owner-{tag}@egret.test"), "Owner", "x")
+            .await
+            .expect("owner");
+        let ws = egret_workspace::workspaces::WorkspaceRepo::new(db.clone())
+            .create(&format!("poison{tag}"), "poison", owner)
+            .await
+            .expect("ws")
+            .id;
+        let email = format!("poison-user-{tag}@egret.test");
+        let user = egret_auth::users::UserRepo::new(db.clone())
+            .insert_local(&email, "User", "x")
+            .await
+            .expect("user");
+        let database_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+             VALUES ($1, 'trino', '127.0.0.1', 8080, $2) RETURNING id",
+        )
+        .bind(format!("poison-db-{tag}"))
+        .bind(ws.0)
+        .fetch_one(&db.pool)
+        .await
+        .expect("database row");
+        let project = crate::store::ProjectRepo::new(db.clone())
+            .insert(
+                ws.0,
+                user.0,
+                &crate::store::NewProject {
+                    name: "Poison".into(),
+                    repo_url: "https://git.example.test/poison.git".into(),
+                    default_branch: "main".into(),
+                    subdirectory: String::new(),
+                    git_secret_id: None,
+                    engine_database_id: database_id,
+                    dev_catalog: "dbt_dev".into(),
+                    dbt_version: "1.10".into(),
+                },
+            )
+            .await
+            .expect("project");
+
+        let launcher = Arc::new(LaunchedLauncher {
+            stopped: Mutex::new(Vec::new()),
+        });
+        let manager = SessionManager::new(
+            SessionRepo::new(db.clone()),
+            launcher.clone(),
+            Arc::new(PanickingProvisioner),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+        );
+        manager
+            .poison_pod_cell
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let started = manager
+            .start(ws.0, &project, user.0, &email)
+            .await
+            .expect("start the session");
+        assert_eq!(started.state, S::Starting);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state: String =
+                    sqlx::query_scalar("SELECT state FROM dbt.sessions WHERE id=$1")
+                        .bind(started.id)
+                        .fetch_one(&db.pool)
+                        .await
+                        .expect("session row");
+                if state == "failed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the start watcher must settle the session after bring_up panicked");
+
+        assert_eq!(
+            *launcher.stopped.lock().unwrap(),
+            vec![format!("pod-{}", started.id)]
+        );
+        let error: Option<String> =
+            sqlx::query_scalar("SELECT error FROM dbt.sessions WHERE id=$1")
+                .bind(started.id)
+                .fetch_one(&db.pool)
+                .await
+                .expect("session error");
+        assert_eq!(
+            error.as_deref(),
+            Some("internal error while starting the session")
+        );
+    }
+
+    #[tokio::test]
+    async fn poisoned_adopting_lock_serialises_concurrent_requests_for_one_slot() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let launcher = Arc::new(AdoptingLauncher {
+                result: Ok(adopted("pod-1")),
+                adopts: Default::default(),
+                gate: Some(Arc::clone(&gate)),
+            });
+            let manager = test_manager(launcher.clone());
+            let id = Uuid::new_v4();
+            poison_while_holding(&manager.adopting, "poison adopting");
+
+            let first = {
+                let manager = Arc::clone(&manager);
+                tokio::spawn(async move { manager.runtime_or_adopt(id, Some("pod-1")).await })
+            };
+            while launcher.adopts.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            let second = {
+                let manager = Arc::clone(&manager);
+                tokio::spawn(async move { manager.runtime_or_adopt(id, Some("pod-1")).await })
+            };
+            let mut both_waiting = false;
+            for _ in 0..100 {
+                let count = manager
+                    .adopting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&id)
+                    .map(Arc::strong_count)
+                    .unwrap_or(0);
+                if count >= 3 {
+                    both_waiting = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(both_waiting, "both requests must wait on the same slot");
+            assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+            gate.notify_one();
+            let a = first
+                .await
+                .expect("first task")
+                .expect("first request adopts the pod");
+            let b = second
+                .await
+                .expect("second task")
+                .expect("second request reuses the adopted runtime");
+            assert_eq!(a.endpoint, "http://pod-1:9000");
+            assert_eq!(b.endpoint, "http://pod-1:9000");
+            assert_eq!(launcher.adopts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await
+        .expect("poisoned adopting serialisation test hung");
     }
 
     #[test]

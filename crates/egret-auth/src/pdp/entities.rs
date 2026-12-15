@@ -13,18 +13,27 @@ use crate::grants::Grant;
 /// Map a role_id -> role name (resolved once per request from the DB by the caller).
 pub type RoleNames = HashMap<uuid::Uuid, String>;
 
-fn user_uid(s: &Subject) -> EntityUid {
-    format!("Egret::User::\"{}\"", s.user_id.0)
-        .parse()
-        .expect("user uid")
+/// Parse a Cedar entity uid built from ids/kinds; a malformed one (e.g. an object
+/// kind containing a quote) is a typed `Internal` error, never a panic.
+fn parse_uid(raw: String) -> Result<EntityUid> {
+    raw.parse()
+        .map_err(|e| Error::Internal(anyhow::anyhow!("invalid entity uid {raw}: {e}")))
 }
-fn resource_uid(r: &Resource) -> EntityUid {
+
+fn user_uid(s: &Subject) -> Result<EntityUid> {
+    parse_uid(format!("Egret::User::\"{}\"", s.user_id.0))
+}
+fn platform_uid() -> Result<EntityUid> {
+    parse_uid("Egret::Platform::\"root\"".to_string())
+}
+fn workspace_uid(id: uuid::Uuid) -> Result<EntityUid> {
+    parse_uid(format!("Egret::Workspace::\"{id}\""))
+}
+fn resource_uid(r: &Resource) -> Result<EntityUid> {
     match r {
-        Resource::Platform => "Egret::Platform::\"root\"".parse().unwrap(),
-        Resource::Workspace(w) => format!("Egret::Workspace::\"{}\"", w.0).parse().unwrap(),
-        Resource::Object(o) => format!("Egret::Object::\"{}:{}\"", o.kind, o.id)
-            .parse()
-            .unwrap(),
+        Resource::Platform => platform_uid(),
+        Resource::Workspace(w) => workspace_uid(w.0),
+        Resource::Object(o) => parse_uid(format!("Egret::Object::\"{}:{}\"", o.kind, o.id)),
     }
 }
 fn scope_uid(
@@ -69,31 +78,32 @@ fn scope_uid(
 /// decision; they become the Object entity's `tags` Set attribute so a
 /// classification `forbid` policy can gate on `resource.tags.contains("<key>")`.
 /// For non-Object resources the slice is ignored (pass `&[]`).
-pub fn build_entities(subject: &Subject, resource: &Resource, object_tags: &[String]) -> Entities {
+pub fn build_entities(
+    subject: &Subject,
+    resource: &Resource,
+    object_tags: &[String],
+) -> Result<Entities> {
     let mut es: Vec<Entity> = Vec::new();
-    let groups: std::collections::HashSet<EntityUid> = subject
+    let groups = subject
         .group_ids
         .iter()
-        .map(|g| format!("Egret::Group::\"{}\"", g.0).parse().unwrap())
-        .collect();
-    es.push(Entity::new_no_attrs(user_uid(subject), groups));
+        .map(|g| parse_uid(format!("Egret::Group::\"{}\"", g.0)))
+        .collect::<Result<std::collections::HashSet<EntityUid>>>()?;
+    es.push(Entity::new_no_attrs(user_uid(subject)?, groups));
     // Platform is the root of the resource hierarchy.
-    let platform: EntityUid = "Egret::Platform::\"root\"".parse().unwrap();
+    let platform = platform_uid()?;
     es.push(Entity::new_no_attrs(platform.clone(), Default::default()));
     match resource {
         Resource::Platform => {}
         Resource::Workspace(w) => {
-            let ws: EntityUid = format!("Egret::Workspace::\"{}\"", w.0).parse().unwrap();
             es.push(Entity::new_no_attrs(
-                ws,
+                workspace_uid(w.0)?,
                 std::iter::once(platform).collect(),
             ));
         }
         Resource::Object(o) => {
             // Workspace in Platform.
-            let ws: EntityUid = format!("Egret::Workspace::\"{}\"", o.workspace_id.0)
-                .parse()
-                .unwrap();
+            let ws = workspace_uid(o.workspace_id.0)?;
             es.push(Entity::new_no_attrs(
                 ws.clone(),
                 std::iter::once(platform).collect(),
@@ -101,8 +111,7 @@ pub fn build_entities(subject: &Subject, resource: &Resource, object_tags: &[Str
             // The object's parent is its folder (if any), else the workspace.
             let object_parent: EntityUid = match o.folder_id {
                 Some(fid) => {
-                    let folder: EntityUid =
-                        format!("Egret::Object::\"folder:{fid}\"").parse().unwrap();
+                    let folder = parse_uid(format!("Egret::Object::\"folder:{fid}\""))?;
                     // Folder in Workspace.
                     es.push(Entity::new_no_attrs(
                         folder.clone(),
@@ -115,9 +124,7 @@ pub fn build_entities(subject: &Subject, resource: &Resource, object_tags: &[Str
             // Object in (folder | workspace), carrying its classification tag keys
             // as a `tags` Set attribute so a classification `forbid` can gate on
             // `resource.tags.contains("<key>")`.
-            let obj: EntityUid = format!("Egret::Object::\"{}:{}\"", o.kind, o.id)
-                .parse()
-                .unwrap();
+            let obj = resource_uid(resource)?;
             let mut attrs = HashMap::new();
             attrs.insert(
                 "tags".to_string(),
@@ -130,11 +137,12 @@ pub fn build_entities(subject: &Subject, resource: &Resource, object_tags: &[Str
             );
             es.push(
                 Entity::new(obj, attrs, std::iter::once(object_parent).collect())
-                    .expect("object entity"),
+                    .map_err(|e| Error::Internal(anyhow::anyhow!("object entity: {e}")))?,
             );
         }
     }
-    Entities::from_entities(es, None).expect("entities build")
+    Entities::from_entities(es, None)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("entities build: {e}")))
 }
 
 /// Whether `grants` make the subject a platform admin: a platform-scoped
@@ -152,30 +160,56 @@ pub fn holds_platform_admin(grants: &[Grant], role_names: &RoleNames) -> bool {
 
 /// One template-linked policy per grant, binding ?principal (the granted
 /// principal) and ?resource (the grant's scope). Returns the augmented policy set.
+///
+/// A grant whose `role_id` is absent from `role_names` (no compiled template:
+/// e.g. a role created after the PDP's template set was built, or inconsistent
+/// data) is handled **fail-closed**:
+/// - `allow`: skipped with a `warn!` — it grants nothing (the safe direction);
+/// - `deny` (any non-`allow` effect): the template to link does not exist, so the
+///   deny cannot be enforced; dropping it would silently widen access. The whole
+///   decision is refused with `Error::Internal` (and an `error!` log) instead,
+///   until the template set catches up (the next `RolesChanged` reload).
 pub fn link_grants(
     mut policies: PolicySet,
     subject: &Subject,
     grants: &[Grant],
     role_names: &RoleNames,
 ) -> Result<PolicySet> {
+    let principal = user_uid(subject)?;
     for (i, g) in grants.iter().enumerate() {
-        // `role_names` is the known-role set; skip grants whose role_id has no
-        // compiled template (e.g. a role created after the PDP was built).
         if !role_names.contains_key(&g.role_id) {
-            continue;
+            if g.effect == "allow" {
+                tracing::warn!(
+                    role_id = %g.role_id, scope_type = %g.scope_type,
+                    "allow grant references a role with no compiled template; skipped (grants nothing)"
+                );
+                continue;
+            }
+            tracing::error!(
+                role_id = %g.role_id, scope_type = %g.scope_type, effect = %g.effect,
+                "deny grant references a role with no compiled template; refusing the decision (fail-closed)"
+            );
+            return Err(Error::Internal(anyhow::anyhow!(
+                "deny grant {i} references unknown role {}; refusing decision (fail-closed)",
+                g.role_id
+            )));
         }
         // Templates are keyed by role_id (UUID), matching `CedarPdp::build`, so a
         // workspace role sharing a platform role's name links its OWN template.
         // A deny grant links the `forbid` counterpart (`role-deny:{id}`) so Cedar's
         // forbid-beats-permit yields deny-wins.
         let template_id: PolicyId = if g.effect == "deny" {
-            format!("role-deny:{}", g.role_id).parse().unwrap()
+            format!("role-deny:{}", g.role_id)
         } else {
-            format!("role:{}", g.role_id).parse().unwrap()
-        };
-        let link_id: PolicyId = format!("grant-{i}").parse().unwrap();
+            format!("role:{}", g.role_id)
+        }
+        .parse()
+        .map_err(|e| Error::Internal(anyhow::anyhow!("template id for grant {i}: {e}")))?;
+        let link_id: PolicyId = format!("grant-{i}")
+            .parse()
+            .map_err(|e| Error::Internal(anyhow::anyhow!("link id for grant {i}: {e}")))?;
         let mut vals = HashMap::new();
-        vals.insert(SlotId::principal(), user_uid(subject));
+        vals.insert(SlotId::principal(), principal.clone());
         vals.insert(
             SlotId::resource(),
             scope_uid(&g.scope_type, g.scope_id, g.object_type.as_deref())?,
@@ -191,14 +225,12 @@ pub fn request_uids(
     subject: &Subject,
     action: &str,
     resource: &Resource,
-) -> (EntityUid, EntityUid, EntityUid) {
-    (
-        user_uid(subject),
-        format!("Egret::Action::\"{action}\"")
-            .parse()
-            .expect("action uid"),
-        resource_uid(resource),
-    )
+) -> Result<(EntityUid, EntityUid, EntityUid)> {
+    Ok((
+        user_uid(subject)?,
+        parse_uid(format!("Egret::Action::\"{action}\""))?,
+        resource_uid(resource)?,
+    ))
 }
 
 #[cfg(test)]
@@ -270,16 +302,16 @@ mod tests {
         let ps = link_grants(ps, &subject, &grants, &names).expect("link grants");
 
         let resource = Resource::Workspace(ws);
-        let entities = build_entities(&subject, &resource, &[]);
-        let (p, a, r) = request_uids(&subject, "dashboard:read", &resource);
+        let entities = build_entities(&subject, &resource, &[]).unwrap();
+        let (p, a, r) = request_uids(&subject, "dashboard:read", &resource).unwrap();
         let req = Request::new(p, a, r, Context::empty(), None).unwrap();
         let resp = Authorizer::new().is_authorized(&req, &ps, &entities);
         assert_eq!(resp.decision(), Decision::Allow);
 
         // A different workspace is denied.
         let other = Resource::Workspace(WorkspaceId::new());
-        let entities2 = build_entities(&subject, &other, &[]);
-        let (p2, a2, r2) = request_uids(&subject, "dashboard:read", &other);
+        let entities2 = build_entities(&subject, &other, &[]).unwrap();
+        let (p2, a2, r2) = request_uids(&subject, "dashboard:read", &other).unwrap();
         let req2 = Request::new(p2, a2, r2, Context::empty(), None).unwrap();
         assert_eq!(
             Authorizer::new()
@@ -305,8 +337,8 @@ mod tests {
     }
 
     fn decide(ps: &PolicySet, subject: &Subject, resource: &Resource) -> Decision {
-        let entities = build_entities(subject, resource, &[]);
-        let (p, a, r) = request_uids(subject, "dashboard:read", resource);
+        let entities = build_entities(subject, resource, &[]).unwrap();
+        let (p, a, r) = request_uids(subject, "dashboard:read", resource).unwrap();
         let req = Request::new(p, a, r, Context::empty(), None).unwrap();
         Authorizer::new()
             .is_authorized(&req, ps, &entities)
@@ -375,8 +407,8 @@ mod tests {
         let decide_ctx =
             |ps: &PolicySet, tags: &[String], roles: &[&str], is_admin: bool| -> Decision {
                 let resource = object("dashboard", d1, None, ws);
-                let entities = build_entities(&subject, &resource, tags);
-                let (p, a, r) = request_uids(&subject, "dashboard:read", &resource);
+                let entities = build_entities(&subject, &resource, tags).unwrap();
+                let (p, a, r) = request_uids(&subject, "dashboard:read", &resource).unwrap();
                 let ctx = Context::from_json_value(
                     serde_json::json!({ "is_platform_admin": is_admin, "roles": roles }),
                     None,
@@ -501,8 +533,8 @@ mod tests {
         let confidential = vec!["confidential".to_string()];
         let decide_ctx = |roles: &[&str], groups: &[uuid::Uuid], is_admin: bool| -> Decision {
             let resource = object("dashboard", d1, None, ws);
-            let entities = build_entities(&subject, &resource, &confidential);
-            let (p, a, r) = request_uids(&subject, "dashboard:read", &resource);
+            let entities = build_entities(&subject, &resource, &confidential).unwrap();
+            let (p, a, r) = request_uids(&subject, "dashboard:read", &resource).unwrap();
             let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
             let ctx = Context::from_json_value(
                 serde_json::json!({ "is_platform_admin": is_admin, "roles": roles, "groups": groups }),
@@ -579,8 +611,8 @@ mod tests {
         // No classification forbid added (both-empty ⇒ load_inner skips) → the
         // tagged object is allowed by the underlying permit.
         let resource = object("dashboard", d1, None, ws);
-        let entities = build_entities(&subject, &resource, &["confidential".to_string()]);
-        let (p, a, r) = request_uids(&subject, "dashboard:read", &resource);
+        let entities = build_entities(&subject, &resource, &["confidential".to_string()]).unwrap();
+        let (p, a, r) = request_uids(&subject, "dashboard:read", &resource).unwrap();
         let req = Request::new(p, a, r, Context::empty(), None).unwrap();
         assert_eq!(
             Authorizer::new()
@@ -764,5 +796,100 @@ mod tests {
             Decision::Deny,
             "item grant must NOT authorize a sibling in the same folder"
         );
+    }
+
+    /// Fixtures for the missing-role tests: a permit + deny template pair for a
+    /// known role, mirroring what `CedarPdp::build` registers.
+    fn known_role_ps() -> (PolicySet, uuid::Uuid, RoleNames) {
+        let role_id = uuid::Uuid::new_v4();
+        let perms = ["dashboard:read".to_string()];
+        let mut ps = PolicySet::new();
+        ps.add_template(
+            Template::parse(
+                Some(format!("role:{role_id}").parse().unwrap()),
+                template_for_role("ws_viewer", "workspace", &perms),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        ps.add_template(
+            Template::parse(
+                Some(format!("role-deny:{role_id}").parse().unwrap()),
+                crate::pdp::templates::deny_template_for_role("ws_viewer", "workspace", &perms),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let names: RoleNames = std::iter::once((role_id, "ws_viewer".to_string())).collect();
+        (ps, role_id, names)
+    }
+
+    fn ws_grant(role_id: uuid::Uuid, ws: WorkspaceId, effect: &str) -> Grant {
+        Grant {
+            role_id,
+            scope_type: "workspace".into(),
+            scope_id: Some(ws.0),
+            object_type: None,
+            effect: effect.into(),
+        }
+    }
+
+    /// S3 (#1205): a deny grant whose role has no template cannot be enforced, so
+    /// `link_grants` refuses (fail-closed) rather than silently dropping it.
+    #[test]
+    fn deny_grant_with_missing_role_is_refused() {
+        let (ps, role_id, names) = known_role_ps();
+        let ws = WorkspaceId::new();
+        let subject = Subject {
+            impersonator: None,
+            user_id: UserId::new(),
+            group_ids: vec![],
+        };
+        let ghost = uuid::Uuid::new_v4();
+        // Deny alongside a valid allow: the whole link is still refused.
+        let grants = vec![ws_grant(role_id, ws, "allow"), ws_grant(ghost, ws, "deny")];
+        let err = link_grants(ps, &subject, &grants, &names).unwrap_err();
+        assert!(matches!(err, Error::Internal(_)), "got {err:?}");
+        assert!(err.to_string().contains(&ghost.to_string()));
+    }
+
+    /// An allow grant with a missing role is skipped: it grants nothing, and the
+    /// other (known) grants still link.
+    #[test]
+    fn allow_grant_with_missing_role_is_skipped_and_grants_nothing() {
+        let (ps, role_id, names) = known_role_ps();
+        let ws = WorkspaceId::new();
+        let other_ws = WorkspaceId::new();
+        let subject = Subject {
+            impersonator: None,
+            user_id: UserId::new(),
+            group_ids: vec![],
+        };
+        let grants = vec![
+            ws_grant(uuid::Uuid::new_v4(), other_ws, "allow"),
+            ws_grant(role_id, ws, "allow"),
+        ];
+        let ps = link_grants(ps, &subject, &grants, &names).expect("link");
+        assert_eq!(
+            decide(&ps, &subject, &Resource::Workspace(ws)),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide(&ps, &subject, &Resource::Workspace(other_ws)),
+            Decision::Deny
+        );
+    }
+
+    /// A malformed object kind (quote) is a typed error, not a panic.
+    #[test]
+    fn malformed_object_kind_is_an_error_not_a_panic() {
+        let subject = Subject {
+            impersonator: None,
+            user_id: UserId::new(),
+            group_ids: vec![],
+        };
+        let r = object("da\"sh", uuid::Uuid::new_v4(), None, WorkspaceId::new());
+        assert!(build_entities(&subject, &r, &[]).is_err());
+        assert!(request_uids(&subject, "dashboard:read", &r).is_err());
     }
 }

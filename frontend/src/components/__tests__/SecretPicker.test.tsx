@@ -27,10 +27,12 @@ function Harness({
   hasExisting,
   initialValue,
   onEmit,
+  onInvalidChange,
 }: {
   hasExisting?: boolean;
   initialValue?: SecretSelection;
   onEmit: (v: SecretSelection) => void;
+  onInvalidChange?: (invalid: boolean) => void;
 }) {
   const [val, setVal] = useState<SecretSelection>(initialValue ?? {});
   return (
@@ -43,6 +45,7 @@ function Harness({
           setVal(v);
           onEmit(v);
         }}
+        onInvalidChange={onInvalidChange}
       />
     </form>
   );
@@ -134,10 +137,14 @@ describe("SecretPicker and system secrets (KI-207)", () => {
 describe("SecretPicker loading and error states", () => {
   it("shows a skeleton while secrets load with the labelled trigger kept mounted and disabled", () => {
     secretsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false, error: null });
-    render(<Harness onEmit={vi.fn()} />);
+    const onEmit = vi.fn();
+    const onInvalid = vi.fn();
+    render(<Harness onEmit={onEmit} onInvalidChange={onInvalid} />);
     expect(screen.getByTestId("list-skeleton")).toBeTruthy();
     const trigger = screen.getByLabelText("Secret");
     expect(trigger).toBeDisabled();
+    expect(onEmit).not.toHaveBeenCalled();
+    expect(onInvalid).not.toHaveBeenCalledWith(true);
   });
 
   it("shows the load error inline with Retry and still offers a new secret", async () => {
@@ -149,11 +156,15 @@ describe("SecretPicker loading and error states", () => {
       error: new Error("secrets unavailable"),
       refetch,
     });
-    render(<Harness onEmit={vi.fn()} />);
+    const onEmit = vi.fn();
+    const onInvalid = vi.fn();
+    render(<Harness onEmit={onEmit} onInvalidChange={onInvalid} />);
     expect(screen.getByRole("alert")).toHaveTextContent("secrets unavailable");
     const values = Array.from(document.querySelectorAll("option")).map((o) => o.value);
     expect(values).not.toContain("sec-1");
     expect(values).toContain("__new__");
+    expect(onEmit).not.toHaveBeenCalled();
+    expect(onInvalid).not.toHaveBeenCalledWith(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledTimes(1);
@@ -182,8 +193,133 @@ describe("SecretPicker loading and error states", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
     const options = Array.from(document.querySelectorAll("option"));
     expect(options.map((o) => o.textContent)).toContain("Keep current secret");
+    expect(onEmit).not.toHaveBeenCalled();
 
     selectOption("__keep__");
     expect(onEmit).toHaveBeenLastCalledWith({});
+  });
+});
+
+describe("SecretPicker stale and fallback selection", () => {
+  it("shows the selected-secret fallback with its id while secrets load", () => {
+    secretsMock.mockReturnValue({ data: undefined, isLoading: true, isError: false, error: null });
+    const onEmit = vi.fn();
+    render(<Harness initialValue={{ secret_id: "sec-9" }} onEmit={onEmit} />);
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("Selected secret: sec-9");
+    expect(trigger).toBeDisabled();
+    const values = Array.from(document.querySelectorAll("option")).map((o) => o.value);
+    expect(values).toContain("sec-9");
+    expect(onEmit).not.toHaveBeenCalled();
+  });
+
+  it("shows the selected-secret fallback with its id when the list fails to load", () => {
+    secretsMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("secrets unavailable"),
+      refetch: vi.fn(),
+    });
+    const onEmit = vi.fn();
+    render(<Harness initialValue={{ secret_id: "sec-9" }} onEmit={onEmit} />);
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("Selected secret: sec-9");
+    const values = Array.from(document.querySelectorAll("option")).map((o) => o.value);
+    expect(values).toContain("sec-9");
+    expect(screen.queryByText(/no longer exists/i)).not.toBeInTheDocument();
+    expect(onEmit).not.toHaveBeenCalled();
+  });
+
+  it("shows a loaded secret that is in the list as a normal selection", () => {
+    const onEmit = vi.fn();
+    render(<Harness initialValue={{ secret_id: "sec-2" }} onEmit={onEmit} />);
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("staging-secret");
+    expect(trigger).not.toHaveTextContent(/Selected secret/i);
+    expect(trigger).not.toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText(/no longer exists/i)).not.toBeInTheDocument();
+    expect(onEmit).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a missing secret as selected after load, shows a message, and clears it", async () => {
+    const onEmit = vi.fn();
+    const onInvalid = vi.fn();
+    render(
+      <Harness initialValue={{ secret_id: "sec-gone" }} onEmit={onEmit} onInvalidChange={onInvalid} />,
+    );
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).not.toHaveTextContent(/Selected secret/i);
+    expect(trigger).toHaveTextContent("Select a secret");
+    expect(trigger).toHaveAttribute("aria-invalid", "true");
+    expect(trigger).toHaveAttribute("aria-describedby", "secret-picker-error");
+    expect(screen.getByText("This secret no longer exists — pick another")).toBeInTheDocument();
+    const options = Array.from(document.querySelectorAll("option"));
+    expect(options.map((o) => o.value)).not.toContain("sec-gone");
+    expect(options.map((o) => o.textContent)).not.toContain("Selected secret");
+    await waitFor(() => expect(onInvalid).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(onEmit).toHaveBeenCalledWith({}));
+    // The field stays in its error state after the stale id is cleared.
+    expect(screen.getByText(/no longer exists/i)).toBeInTheDocument();
+
+    selectOption("sec-1");
+    await waitFor(() => expect(screen.queryByText(/no longer exists/i)).not.toBeInTheDocument());
+    await waitFor(() => expect(onInvalid).toHaveBeenLastCalledWith(false));
+    expect(onEmit).toHaveBeenLastCalledWith({ secret_id: "sec-1" });
+  });
+
+  it("treats a selected system-managed secret as gone after load", async () => {
+    secretsMock.mockReturnValue({
+      data: [
+        { id: "sec-1", name: "prod-secret", used_by: 1, system_managed: false },
+        { id: "sys-1", name: "engine-internal-x", used_by: 0, system_managed: true },
+      ],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    const onEmit = vi.fn();
+    render(<Harness initialValue={{ secret_id: "sys-1" }} onEmit={onEmit} />);
+    expect(screen.getByRole("combobox")).not.toHaveTextContent(/Selected secret/i);
+    expect(screen.getByText(/no longer exists/i)).toBeInTheDocument();
+    await waitFor(() => expect(onEmit).toHaveBeenCalledWith({}));
+  });
+
+  it("keeps the selected id when the query has no data yet but is not loading or errored", () => {
+    secretsMock.mockReturnValue({ data: undefined, isLoading: false, isError: false, error: null });
+    const onEmit = vi.fn();
+    const onInvalid = vi.fn();
+    render(
+      <Harness initialValue={{ secret_id: "sec-9" }} onEmit={onEmit} onInvalidChange={onInvalid} />,
+    );
+    expect(screen.queryByText(/no longer exists/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Secret")).not.toHaveAttribute("aria-invalid", "true");
+    expect(onEmit).not.toHaveBeenCalled();
+    expect(onInvalid).not.toHaveBeenCalledWith(true);
+  });
+
+  it("reports a stale secret in edit mode and clears the error when another is picked", async () => {
+    const onEmit = vi.fn();
+    const onInvalid = vi.fn();
+    render(
+      <Harness
+        hasExisting
+        initialValue={{ secret_id: "sec-gone" }}
+        onEmit={onEmit}
+        onInvalidChange={onInvalid}
+      />,
+    );
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).toHaveTextContent("Select a secret");
+    expect(trigger).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(/no longer exists/i)).toBeInTheDocument();
+    expect(Array.from(document.querySelectorAll("option")).map((o) => o.value)).toContain("__keep__");
+    await waitFor(() => expect(onInvalid).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(onEmit).toHaveBeenCalledWith({}));
+
+    selectOption("sec-1");
+    await waitFor(() => expect(onInvalid).toHaveBeenLastCalledWith(false));
+    expect(onEmit).toHaveBeenLastCalledWith({ secret_id: "sec-1" });
+    expect(screen.queryByText(/no longer exists/i)).not.toBeInTheDocument();
   });
 });
