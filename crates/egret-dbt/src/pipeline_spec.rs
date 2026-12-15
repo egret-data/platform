@@ -923,12 +923,8 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                     format!("a notify message is at most {MAX_NOTIFY_MESSAGE} characters"),
                 ));
             }
-            let ch = s
-                .params
-                .get("channel")
-                .and_then(Value::as_str)
-                .is_some_and(|c| !c.trim().is_empty());
-            if !ch {
+            let raw_channel = s.params.get("channel").and_then(Value::as_str);
+            if raw_channel.is_none_or(|c| c.trim().is_empty()) {
                 errors.push(step_issue(
                     i,
                     s,
@@ -936,20 +932,155 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                     code::LIMIT_EXCEEDED,
                     "a notify step needs a channel".into(),
                 ));
-            } else if s.params.get("channel").and_then(Value::as_str) == Some("email")
-                && !s
-                    .params
-                    .get("to")
+            }
+            let channel = raw_channel.filter(|c| matches!(*c, "email" | "slack" | "webhook"));
+            if raw_channel.is_some_and(|c| !c.trim().is_empty()) && channel.is_none() {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.channel",
+                    code::PARAM_INVALID,
+                    "channel is one of email, slack, webhook".into(),
+                ));
+            }
+            if let Some(ch) = channel {
+                let refused: &[&str] = match ch {
+                    "webhook" => &["to"],
+                    _ => &["url", "secret"],
+                };
+                for key in refused {
+                    if s.params.get(*key).is_some() {
+                        errors.push(step_issue(
+                            i,
+                            s,
+                            &format!("params.{key}"),
+                            code::PARAM_INVALID,
+                            format!("`{key}` is not a parameter of a {ch} notify step"),
+                        ));
+                    }
+                }
+            }
+            match s.params.get("when") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(w))
+                    if matches!(w.as_str(), "failure" | "success" | "always") => {}
+                Some(_) => errors.push(step_issue(
+                    i,
+                    s,
+                    "params.when",
+                    code::PARAM_INVALID,
+                    "when is one of failure, success, always".into(),
+                )),
+            }
+            if let Some(ch) = channel {
+                match ch {
+                    "email" => {
+                        if !s
+                            .params
+                            .get("to")
+                            .and_then(Value::as_str)
+                            .is_some_and(crate::pipeline_notify::valid_recipient)
+                        {
+                            errors.push(step_issue(
+                                i,
+                                s,
+                                "params.to",
+                                code::LIMIT_EXCEEDED,
+                                "an email notify step needs `to`: an email address or the id of a workspace member"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "slack" => {
+                        if !s
+                            .params
+                            .get("to")
+                            .and_then(Value::as_str)
+                            .is_some_and(crate::pipeline_notify::slack_channel_ok)
+                        {
+                            errors.push(step_issue(
+                                i,
+                                s,
+                                "params.to",
+                                code::PARAM_INVALID,
+                                "a slack notify step needs `to`: a channel such as #data-alerts, or a channel id"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "webhook" => {
+                        match s
+                            .params
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .filter(|u| !u.trim().is_empty())
+                        {
+                            None => errors.push(step_issue(
+                                i,
+                                s,
+                                "params.url",
+                                code::PARAM_INVALID,
+                                "a webhook notify step needs `url`: an https address".into(),
+                            )),
+                            Some(url) => {
+                                if let Some((c, m)) =
+                                    crate::pipeline_notify::webhook_url_base_problem(url)
+                                {
+                                    errors.push(step_issue(i, s, "params.url", c, m.into()));
+                                }
+                            }
+                        }
+                        match s.params.get("secret") {
+                            None | Some(Value::Null) => {}
+                            Some(Value::String(secret)) => {
+                                if !crate::pipeline_notify::secret_name_ok(secret) {
+                                    errors.push(step_issue(
+                                        i,
+                                        s,
+                                        "params.secret",
+                                        code::PARAM_INVALID,
+                                        "secret is the name of a workspace secret".into(),
+                                    ));
+                                }
+                            }
+                            Some(_) => errors.push(step_issue(
+                                i,
+                                s,
+                                "params.secret",
+                                code::PARAM_INVALID,
+                                "secret is the name of a workspace secret".into(),
+                            )),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for key in ["to", "url", "secret"] {
+                if s.params
+                    .get(key)
                     .and_then(Value::as_str)
-                    .is_some_and(crate::pipeline_notify::valid_recipient)
+                    .is_some_and(|v| v.contains("{{"))
+                {
+                    errors.push(step_issue(
+                        i,
+                        s,
+                        &format!("params.{key}"),
+                        code::PARAM_INVALID,
+                        "write where the message goes as it is: no variable or secret here".into(),
+                    ));
+                }
+            }
+            if s.params
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(crate::pipeline_template::holds_secret_call)
             {
                 errors.push(step_issue(
                     i,
                     s,
-                    "params.to",
-                    code::LIMIT_EXCEEDED,
-                    "an email notify step needs `to`: an email address or the id of a workspace member"
-                        .into(),
+                    "params.message",
+                    code::PARAM_INVALID,
+                    "a notify message cannot hold a secret".into(),
                 ));
             }
         }
@@ -1273,12 +1404,15 @@ pub fn step_types() -> DbtStepTypeList {
                 "type": "object",
                 "required": ["channel"],
                 "properties": {
-                    "channel": {"type": "string", "minLength": 1,
-                                "description": "`email` is the only channel the runner delivers on; any other value is refused when a run starts (`kind_not_supported`)"},
+                    "channel": {"enum": ["email", "slack", "webhook"]},
                     "to": {"type": "string",
-                           "description": "with `email`: an address, or the id of a user who is a member of the workspace"},
-                    "message": {"type": "string"},
-                    "when": {"enum": ["failure", "always"], "default": "failure"}
+                           "description": "email: an address, or the id of a user who is a member of the workspace; slack: a channel, #name or its id"},
+                    "url": {"type": "string", "maxLength": 2048,
+                            "description": "webhook: an https address, written as it is (no variable, no secret)"},
+                    "secret": {"type": "string", "maxLength": 128,
+                               "description": "webhook: the name of a workspace secret that signs the body (X-Egret-Signature); the author needs workflow:use_secrets"},
+                    "message": {"type": "string", "maxLength": 2000},
+                    "when": {"enum": ["failure", "success", "always"], "default": "failure"}
                 },
                 "additionalProperties": false
             }),
@@ -1573,6 +1707,10 @@ steps:
         s.steps[0].params = json!({"message": "hi"});
         assert_eq!(codes_of(&check(&s, None)), [code::LIMIT_EXCEEDED]);
         s.steps[0].params = json!({"channel": "data-alerts"});
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.channel");
+        s.steps[0].params = json!({"channel": "slack", "to": "#ops"});
         assert!(check(&s, None).errors.is_empty());
     }
 
@@ -1629,6 +1767,257 @@ steps:
         let c = check(&s, None);
         assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
         assert_eq!(c.errors[0].path, "steps[0].params.message");
+    }
+
+    fn notify_issues(params: serde_json::Value) -> Checked {
+        let mut s = good();
+        s.inputs.push(DbtPipelineInput {
+            name: "ch".into(),
+            input_type: DbtInputType::String,
+            default: None,
+        });
+        s.steps = vec![DbtPipelineStepDto {
+            step_type: DbtStepType::Notify,
+            params,
+            ..step("n", &[])
+        }];
+        check(&s, None)
+    }
+
+    fn assert_issue(c: &Checked, path: &str, expected_code: &str, message: &str) {
+        assert!(
+            c.errors
+                .iter()
+                .any(|e| e.path == path && e.code == expected_code && e.message == message),
+            "expected {path} {expected_code} {message:?}; got {:?}",
+            c.errors
+                .iter()
+                .map(|e| (&e.path, &e.code, &e.message))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn notify_channel_must_be_one_of_the_three() {
+        let c = notify_issues(json!({}));
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        assert_eq!(c.errors[0].path, "steps[0].params.channel");
+        assert_eq!(c.errors[0].message, "a notify step needs a channel");
+        let c = notify_issues(json!({"channel": "  "}));
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        assert_eq!(c.errors[0].message, "a notify step needs a channel");
+        for ch in ["teams", "data-alerts", "Slack"] {
+            let c = notify_issues(json!({"channel": ch}));
+            assert_eq!(codes_of(&c), [code::PARAM_INVALID], "{ch}");
+            assert_eq!(c.errors[0].path, "steps[0].params.channel");
+            assert_eq!(
+                c.errors[0].message,
+                "channel is one of email, slack, webhook"
+            );
+        }
+    }
+
+    #[test]
+    fn notify_when_is_failure_success_or_always() {
+        let c = notify_issues(json!({"channel": "email", "to": "ops@x.test", "when": "sometimes"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.when");
+        assert_eq!(
+            c.errors[0].message,
+            "when is one of failure, success, always"
+        );
+        for when in ["failure", "success", "always"] {
+            let c = notify_issues(json!({"channel": "email", "to": "ops@x.test", "when": when}));
+            assert!(c.errors.is_empty(), "{when}: {:?}", codes_of(&c));
+        }
+    }
+
+    #[test]
+    fn email_to_is_still_checked() {
+        let c = notify_issues(json!({"channel": "email"}));
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        assert_eq!(c.errors[0].path, "steps[0].params.to");
+        assert_eq!(
+            c.errors[0].message,
+            "an email notify step needs `to`: an email address or the id of a workspace member"
+        );
+        let c = notify_issues(json!({"channel": "email", "to": "ops@x.test", "when": "always"}));
+        assert!(c.errors.is_empty());
+    }
+
+    #[test]
+    fn slack_to_grammar_is_enforced() {
+        let msg = "a slack notify step needs `to`: a channel such as #data-alerts, or a channel id";
+        let c = notify_issues(json!({"channel": "slack"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.to");
+        assert_eq!(c.errors[0].message, msg);
+        let long = format!("#{}", "a".repeat(81));
+        for to in ["", "#", "#Data", "#a b", &long, "@user", "a/b"] {
+            let c = notify_issues(json!({"channel": "slack", "to": to}));
+            assert_eq!(codes_of(&c), [code::PARAM_INVALID], "{to:?}");
+            assert_issue(&c, "steps[0].params.to", code::PARAM_INVALID, msg);
+        }
+        for to in ["#data-alerts", "data-alerts", "C0123ABCD9", " #ops "] {
+            let c = notify_issues(json!({"channel": "slack", "to": to}));
+            assert!(c.errors.is_empty(), "{to:?}: {:?}", codes_of(&c));
+        }
+    }
+
+    #[test]
+    fn webhook_url_and_secret_are_checked() {
+        let c = notify_issues(json!({"channel": "webhook"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.url");
+        assert_eq!(
+            c.errors[0].message,
+            "a webhook notify step needs `url`: an https address"
+        );
+
+        for url in ["http://hooks.example.com", "ftp://x", "https://"] {
+            let c = notify_issues(json!({"channel": "webhook", "url": url}));
+            assert_eq!(codes_of(&c), [code::PARAM_INVALID], "{url}");
+            assert_issue(
+                &c,
+                "steps[0].params.url",
+                code::PARAM_INVALID,
+                "the url of a webhook must be https",
+            );
+        }
+        let c = notify_issues(json!({"channel": "webhook", "url": "https://u:p@h.test/"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.url");
+        assert_eq!(
+            c.errors[0].message,
+            "the url cannot hold a user name or password"
+        );
+
+        let prefix = "https://h.test/";
+        let too_long = format!("{prefix}{}", "a".repeat(2049 - prefix.len()));
+        assert_eq!(too_long.chars().count(), 2049);
+        let c = notify_issues(json!({"channel": "webhook", "url": too_long}));
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        assert_eq!(c.errors[0].path, "steps[0].params.url");
+        assert_eq!(c.errors[0].message, "the url is at most 2048 characters");
+
+        let c = notify_issues(
+            json!({"channel": "webhook", "url": "https://hooks.example.com/x?y=1", "secret": "PAGER_KEY", "when": "success"}),
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+
+        let msg = "secret is the name of a workspace secret";
+        for secret in ["", "a b", "{{x}}", &"a".repeat(129), "it's"] {
+            let c = notify_issues(
+                json!({"channel": "webhook", "url": "https://h.test/x", "secret": secret}),
+            );
+            assert_issue(&c, "steps[0].params.secret", code::PARAM_INVALID, msg);
+        }
+        let c = notify_issues(
+            json!({"channel": "webhook", "url": "https://h.test/x", "secret": "PAGER_KEY"}),
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn notify_destination_params_cannot_hold_a_template() {
+        let msg = "write where the message goes as it is: no variable or secret here";
+        for (params, key) in [
+            (json!({"channel": "slack", "to": "{{ params.ch }}"}), "to"),
+            (
+                json!({"channel": "webhook", "url": "https://h.test/{{ params.ch }}"}),
+                "url",
+            ),
+            (
+                json!({"channel": "webhook", "url": "https://h.test/x", "secret": "{{ params.ch }}"}),
+                "secret",
+            ),
+        ] {
+            let c = notify_issues(params);
+            assert_issue(
+                &c,
+                &format!("steps[0].params.{key}"),
+                code::PARAM_INVALID,
+                msg,
+            );
+        }
+        let c =
+            notify_issues(json!({"channel": "webhook", "url": "https://h.test/{{ secret('K') }}"}));
+        assert_issue(&c, "steps[0].params.url", code::PARAM_INVALID, msg);
+    }
+
+    #[test]
+    fn notify_message_cannot_hold_a_secret_call() {
+        let c = notify_issues(
+            json!({"channel": "email", "to": "ops@x.test", "message": "token {{ secret('K') }}"}),
+        );
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.message");
+        assert_eq!(c.errors[0].message, "a notify message cannot hold a secret");
+        let c = notify_issues(
+            json!({"channel": "email", "to": "ops@x.test", "message": "for {{ ds }}"}),
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn notify_cross_channel_keys_are_refused() {
+        let c = notify_issues(json!({"channel": "slack", "to": "#ops", "url": "https://h.test/x"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.url");
+        assert_eq!(
+            c.errors[0].message,
+            "`url` is not a parameter of a slack notify step"
+        );
+
+        let c =
+            notify_issues(json!({"channel": "email", "to": "ops@x.test", "secret": "PAGER_KEY"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.secret");
+        assert_eq!(
+            c.errors[0].message,
+            "`secret` is not a parameter of a email notify step"
+        );
+
+        let c = notify_issues(
+            json!({"channel": "webhook", "url": "https://h.test/x", "to": "ops@x.test"}),
+        );
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.to");
+        assert_eq!(
+            c.errors[0].message,
+            "`to` is not a parameter of a webhook notify step"
+        );
+
+        let c = notify_issues(json!({"channel": "slack", "to": "#ops", "secret": "PAGER_KEY"}));
+        assert_eq!(codes_of(&c), [code::PARAM_INVALID]);
+        assert_eq!(c.errors[0].path, "steps[0].params.secret");
+        assert_eq!(
+            c.errors[0].message,
+            "`secret` is not a parameter of a slack notify step"
+        );
+    }
+
+    #[test]
+    fn mixed_slack_and_webhook_steps_count_towards_the_limit() {
+        let mut s = good();
+        s.steps = (0..6)
+            .map(|i| {
+                let params = if i % 2 == 0 {
+                    json!({"channel": "slack", "to": "#ops"})
+                } else {
+                    json!({"channel": "webhook", "url": "https://h.test/x"})
+                };
+                DbtPipelineStepDto {
+                    id: format!("n{i}"),
+                    step_type: DbtStepType::Notify,
+                    params,
+                    ..step(&format!("n{i}"), &[])
+                }
+            })
+            .collect();
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        assert_eq!(c.errors[0].path, "steps");
     }
 
     fn engine_step(t: DbtStepType, params: serde_json::Value) -> DbtPipelineStepDto {
@@ -2253,6 +2642,25 @@ steps:
         };
         assert!(by("dbt.build").enabled && by("dbt.build").requires.is_empty());
         assert!(by("notify").enabled && by("wait_asset").enabled);
+        assert_eq!(
+            by("notify").params_schema,
+            json!({
+                "type": "object",
+                "required": ["channel"],
+                "properties": {
+                    "channel": {"enum": ["email", "slack", "webhook"]},
+                    "to": {"type": "string",
+                           "description": "email: an address, or the id of a user who is a member of the workspace; slack: a channel, #name or its id"},
+                    "url": {"type": "string", "maxLength": 2048,
+                            "description": "webhook: an https address, written as it is (no variable, no secret)"},
+                    "secret": {"type": "string", "maxLength": 128,
+                               "description": "webhook: the name of a workspace secret that signs the body (X-Egret-Signature); the author needs workflow:use_secrets"},
+                    "message": {"type": "string", "maxLength": 2000},
+                    "when": {"enum": ["failure", "success", "always"], "default": "failure"}
+                },
+                "additionalProperties": false
+            })
+        );
         for n in [
             "http.request",
             "wait.time",

@@ -47,7 +47,8 @@ pub mod issue_codes {
     pub const CONNECTION_UNKNOWN: &str = "connection_unknown";
     /// R1.5: the author of the file may not use the connection the step names.
     pub const CONNECTION_NOT_PERMITTED: &str = "connection_not_permitted";
-    /// R1.5: the host of an `http.request` / `wait.http` step is refused by the egress guard.
+    /// R1.5: the host of an `http.request` / `wait.http` step or a `notify` webhook is refused by
+    /// the egress guard.
     pub const HOST_NOT_ALLOWED: &str = "host_not_allowed";
     /// R1.5: `script.container` is off for the workspace (`workflow_containers`) or the author
     /// lacks `pipeline:script`.
@@ -79,8 +80,11 @@ pub mod issue_codes {
     /// such as `headers`, which the run does not render. Only `secret()` is allowed there. `path`
     /// points at the entry (`steps[0].params.headers.X-Region`).
     pub const TEMPLATE_NOT_RENDERED_HERE: &str = "template_not_rendered_here";
-    /// R1.5: the step calls `secret()` and the author of the file lacks `workflow:use_secrets`.
+    /// R1.5: the step calls `secret()`, or a `notify` webhook names a signing secret, and the
+    /// author of the file lacks `workflow:use_secrets`.
     pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
+    /// Warning: a `notify` step on `slack` and the workspace has no Slack app.
+    pub const SLACK_NOT_CONFIGURED: &str = "slack_not_configured";
 }
 
 // ── Shared ──────────────────────────────────────────────────────────────────
@@ -493,7 +497,8 @@ pub struct DbtPipelineRetry {
 /// One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,
 /// pass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt
 /// var `partition_date`), `wait_asset` `{asset, partition? "same"|"previous" (default "same"),
-/// timeout_s 60..172800}`, `notify` `{channel, message?, when? "failure"|"always"}`.
+/// timeout_s 60..172800}`, `notify` `{channel "email"|"slack"|"webhook", to? (email, slack),
+/// url? and secret? (webhook), message?, when? "failure"|"success"|"always"}`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtPipelineStepDto {
     /// `^[a-z][a-z0-9_]{0,40}$`, unique in the pipeline.
