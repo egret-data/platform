@@ -331,6 +331,9 @@ pub struct JobRunner {
     max_concurrent: i64,
     /// Where a finished run's notifications go; none means they are not sent.
     notifier: Option<Arc<dyn RunNotifier>>,
+    /// Who may still use secrets and where their values are: a webhook `notify` step with a
+    /// `secret` is refused (`secret_not_permitted`) without it.
+    notify_access: Option<crate::pipeline_notify::NotifyAccess>,
     /// What the write-audit-publish phase machine runs on; none leaves WAP deployments waiting.
     wap: Option<WapWiring>,
     /// Days of node history kept (`dbt.history_retention_days`).
@@ -369,6 +372,8 @@ pub struct RunNotice {
     pub status: String,
     /// The run's one-line error, already scrubbed of secrets.
     pub error: Option<String>,
+    /// The `notify` step that sends this (`None` for a job's notification).
+    pub step: Option<String>,
 }
 
 /// Delivers a job's notifications (email, webhook). The binary implements it with the
@@ -382,6 +387,28 @@ pub trait RunNotifier: Send + Sync {
         target: &egret_dbt_api::DbtNotifyTarget,
         notice: &RunNotice,
     ) -> std::result::Result<(), String>;
+
+    /// Delivers what one pipeline `notify` step says to its destination. `Err` is one of the
+    /// `notify_code`s (anything else is logged as `send_failed`) and must hold no address, URL,
+    /// channel, token or answer of the other side. The default sends email through `send` and
+    /// refuses the other channels, so a notifier that knows only email stays correct.
+    async fn send_step(
+        &self,
+        workspace: Uuid,
+        dest: &crate::pipeline_notify::StepDestination,
+        notice: &RunNotice,
+    ) -> std::result::Result<(), String> {
+        match dest {
+            crate::pipeline_notify::StepDestination::Email { address } => {
+                let target = egret_dbt_api::DbtNotifyTarget {
+                    kind: egret_dbt_api::DbtNotifyKind::Email,
+                    target: address.clone(),
+                };
+                self.send(workspace, &target, notice).await
+            }
+            _ => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
+        }
+    }
 }
 
 /// How often a `wait_asset` step looks for its asset.
@@ -515,6 +542,7 @@ impl JobRunner {
             limits: Limits::default(),
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             notifier: None,
+            notify_access: None,
             wap: None,
             history_days: crate::history_store::DEFAULT_RETENTION_DAYS,
             engine_flows: Default::default(),
@@ -535,6 +563,17 @@ impl JobRunner {
 
     pub fn with_notifier(mut self, notifier: Arc<dyn RunNotifier>) -> Self {
         self.notifier = Some(notifier);
+        self
+    }
+
+    /// The access check and the secret vault a webhook `notify` step's `secret` goes through.
+    /// Without them such a step fails with `secret_not_permitted`.
+    pub fn with_notify_access(
+        mut self,
+        access: Arc<dyn crate::step_exec::StepAccess>,
+        secrets: Arc<dyn crate::step_exec::StepSecrets>,
+    ) -> Self {
+        self.notify_access = Some((access, secrets));
         self
     }
 
@@ -825,6 +864,7 @@ impl JobRunner {
             message: None,
             status: crate::run_store::status_str(status).to_string(),
             error: error.map(str::to_string),
+            step: None,
         };
         for t in targets {
             let sent = match tokio::time::timeout(
@@ -850,8 +890,9 @@ impl JobRunner {
     }
 
     /// Settle the `notify` steps of a pipeline run that just ended (see `pipeline_notify`). A step
-    /// that sends is `success`, one that cannot is `error` (and audited, kind only: the address is
-    /// personal data); a step that does not apply stays `cancelled`. Never changes the run.
+    /// that sends is `success`, one that cannot is `error` with a fixed code in `error` (and is
+    /// audited, kind only: an address, a channel and a URL are not for the audit); a step that does
+    /// not apply stays `cancelled`. Never changes the run.
     async fn notify_steps(
         &self,
         notifier: &Arc<dyn RunNotifier>,
@@ -859,14 +900,19 @@ impl JobRunner {
         status: DbtRunStatus,
         error: Option<&str>,
     ) {
+        use crate::pipeline_notify::{destination_key, notify_code, signing_key, StepDestination};
         let Ok(meta) = self.repo.step_meta(plan.id).await else {
             return;
         };
         let Ok(Some(name)) = self.repo.pipeline_name(plan.id).await else {
             return;
         };
-        // One mail per person per run, however many notify steps name them.
-        let mut told: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let ids = self.repo.step_ids(plan.id).await.unwrap_or_default();
+        // One message per destination per run, however many notify steps name it. An email
+        // is remembered when it is chosen; a Slack channel or a webhook with the result of the
+        // step that tried it, so a later step reports what really happened.
+        let mut told: std::collections::HashMap<String, std::result::Result<(), &'static str>> =
+            std::collections::HashMap::new();
         for (idx, (t, params)) in meta.iter().enumerate() {
             let (Some(t), Some(params)) = (t, params) else {
                 continue;
@@ -881,21 +927,103 @@ impl JobRunner {
             if !crate::pipeline_notify::should_send(when, status) {
                 continue;
             }
-            let to = params
-                .get("to")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let sent = match self.repo.recipient_email(plan.workspace_id, to).await {
-                Ok(Some(address)) if !told.insert(address.to_lowercase()) => {
-                    // Already told by an earlier step of this run: that step's mail covers it.
-                    let _ = self.repo.step_notified(plan.id, idx as i32, true).await;
-                    continue;
-                }
-                Ok(Some(address)) => {
-                    let target = egret_dbt_api::DbtNotifyTarget {
-                        kind: egret_dbt_api::DbtNotifyKind::Email,
-                        target: address,
+            let text = |key: &str| {
+                params
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or_default()
+            };
+            let (kind, channel) = match text("channel") {
+                "slack" => ("slack", "slack"),
+                "webhook" => ("webhook", "webhook"),
+                _ => ("email", "email"),
+            };
+            let step_id = ids.get(idx).cloned().flatten();
+            let deadline = tokio::time::Instant::now() + NOTIFY_TIMEOUT;
+            let prepared: std::result::Result<StepDestination, &'static str> = match channel {
+                "slack" | "webhook" => {
+                    let base = if channel == "slack" {
+                        match text("to") {
+                            "" => Err(notify_code::SEND_FAILED),
+                            to => Ok(StepDestination::Slack {
+                                channel: to.to_string(),
+                            }),
+                        }
+                    } else {
+                        // The url is compared and sent as the author wrote it (not trimmed).
+                        match params.get("url").and_then(|v| v.as_str()) {
+                            Some(url) if !url.is_empty() => Ok(StepDestination::Webhook {
+                                url: url.to_string(),
+                                signing_key: None,
+                            }),
+                            _ => Err(notify_code::SEND_FAILED),
+                        }
                     };
+                    match base {
+                        Err(code) => Err(code),
+                        Ok(base) => {
+                            if let Some(earlier) = told.get(&destination_key(&base)) {
+                                let _ =
+                                    self.repo.step_notified(plan.id, idx as i32, *earlier).await;
+                                continue;
+                            }
+                            match (base, text("secret")) {
+                                (StepDestination::Webhook { url, .. }, secret)
+                                    if !secret.is_empty() =>
+                                {
+                                    let ctx = crate::step_exec::StepCtx {
+                                        workspace: plan.workspace_id,
+                                        environment: plan.environment_id,
+                                        release: plan.release_id,
+                                        run: plan.id,
+                                        step_id: step_id.clone().unwrap_or_default(),
+                                        attempt: 1,
+                                        principal: plan.run_as_principal.clone(),
+                                        params: params.clone(),
+                                        timeout: NOTIFY_TIMEOUT,
+                                    };
+                                    match tokio::time::timeout_at(
+                                        deadline,
+                                        signing_key(self.notify_access.as_ref(), &ctx, secret),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(key)) => Ok(StepDestination::Webhook {
+                                            url,
+                                            signing_key: Some(key),
+                                        }),
+                                        Ok(Err(code)) => Err(code),
+                                        Err(_) => Err(notify_code::SEND_FAILED),
+                                    }
+                                }
+                                (other, _) => Ok(other),
+                            }
+                        }
+                    }
+                }
+                _ => match self
+                    .repo
+                    .recipient_email(plan.workspace_id, text("to"))
+                    .await
+                {
+                    Ok(Some(address)) => {
+                        let dest = StepDestination::Email { address };
+                        if told.insert(destination_key(&dest), Ok(())).is_some() {
+                            // Already told by an earlier step of this run: that step's mail covers it.
+                            let _ = self.repo.step_notified(plan.id, idx as i32, Ok(())).await;
+                            continue;
+                        }
+                        Ok(dest)
+                    }
+                    Ok(None) => Err(notify_code::INVALID_RECIPIENT),
+                    Err(_) => Err(notify_code::SEND_FAILED),
+                },
+            };
+            let key = prepared.as_ref().ok().map(destination_key);
+            let sent: std::result::Result<(), &'static str> = match prepared {
+                Err(code) => Err(code),
+                Ok(dest) => {
                     let notice = RunNotice {
                         run_id: plan.id,
                         job_id: None,
@@ -907,37 +1035,40 @@ impl JobRunner {
                             .map(str::to_string),
                         status: crate::run_store::status_str(status).to_string(),
                         error: error.map(str::to_string),
+                        step: step_id.clone(),
                     };
-                    match tokio::time::timeout(
-                        NOTIFY_TIMEOUT,
-                        notifier.send(plan.workspace_id, &target, &notice),
+                    match tokio::time::timeout_at(
+                        deadline,
+                        notifier.send_step(plan.workspace_id, &dest, &notice),
                     )
                     .await
                     {
-                        Ok(r) => r,
-                        Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(why)) => Err(notify_code::of(&why)),
+                        Err(_) => Err(notify_code::SEND_FAILED),
                     }
                 }
-                Ok(None) => Err(crate::pipeline_notify::notify_code::INVALID_RECIPIENT.to_string()),
-                Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
             };
-            let ok = sent.is_ok();
-            let _ = self.repo.step_notified(plan.id, idx as i32, ok).await;
+            if channel != "email" {
+                if let Some(key) = key {
+                    told.insert(key, sent);
+                }
+            }
+            let _ = self.repo.step_notified(plan.id, idx as i32, sent).await;
             match sent {
                 Ok(()) => self.system_audit(
                     Some(plan.workspace_id),
                     "dbt.run.notify",
                     plan.id,
-                    json!({"pipeline": name, "kind": "email", "status": crate::run_store::status_str(status)}),
+                    json!({"pipeline": name, "kind": kind, "status": crate::run_store::status_str(status)}),
                 ),
                 Err(why) => {
-                    let why = crate::pipeline_notify::notify_code::of(&why);
-                    tracing::warn!(run = %plan.id, error = why, "dbt pipeline notification failed");
+                    tracing::warn!(run = %plan.id, kind, error = why, "dbt pipeline notification failed");
                     self.system_audit(
                         Some(plan.workspace_id),
                         "dbt.run.notify_failed",
                         plan.id,
-                        json!({"pipeline": name, "kind": "email", "error": why}),
+                        json!({"pipeline": name, "kind": kind, "error": why}),
                     );
                 }
             }

@@ -402,6 +402,45 @@ pub static MAIL: std::sync::Mutex<Vec<Mail>> = std::sync::Mutex::new(Vec::new())
 /// `(workspace, to, status, name, message)`.
 pub type Mail = (Uuid, String, String, String, Option<String>);
 
+/// Every Slack or webhook notification a mounted runner sent:
+/// `(workspace, debug of the destination, destination_key, status, step, had a signing key)`.
+#[allow(dead_code)]
+pub static STEP_SENT: std::sync::Mutex<Vec<StepSent>> = std::sync::Mutex::new(Vec::new());
+pub type StepSent = (Uuid, String, String, String, Option<String>, bool);
+
+/// Workspaces whose runs may not use secrets (`StepAccess` says no).
+#[allow(dead_code)]
+pub static SECRETS_DENIED: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
+/// How many times a notify step read a secret value, per workspace.
+#[allow(dead_code)]
+pub static SECRET_READS: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
+
+struct FakeNotifyAccess;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepAccess for FakeNotifyAccess {
+    async fn may_use_secrets(&self, ctx: &egret_dbt::step_exec::StepCtx) -> bool {
+        !SECRETS_DENIED.lock().unwrap().contains(&ctx.workspace)
+    }
+}
+
+/// A secret named `missing…` has no value, one named `empty…` an empty one; any other is `s3cr3t`.
+struct FakeNotifySecrets;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepSecrets for FakeNotifySecrets {
+    async fn value(&self, workspace: Uuid, name: &str) -> Option<String> {
+        SECRET_READS.lock().unwrap().push(workspace);
+        if name.starts_with("missing") {
+            None
+        } else if name.starts_with("empty") {
+            Some(String::new())
+        } else {
+            Some("s3cr3t".into())
+        }
+    }
+}
+
 struct MailRecorder;
 
 #[async_trait::async_trait]
@@ -422,6 +461,51 @@ impl egret_dbt::RunNotifier for MailRecorder {
         if target.target.contains("broken") {
             // What a real SMTP server says: it names the address. None of it may reach a log.
             return Err(format!("550 mailbox unavailable for {}", target.target));
+        }
+        Ok(())
+    }
+
+    async fn send_step(
+        &self,
+        workspace: Uuid,
+        dest: &egret_dbt::pipeline_notify::StepDestination,
+        notice: &egret_dbt::RunNotice,
+    ) -> Result<(), String> {
+        use egret_dbt::pipeline_notify::{destination_key, StepDestination};
+        let key = destination_key(dest);
+        let email = matches!(dest, StepDestination::Email { .. });
+        if email {
+            // The old path, byte for byte: through `send`.
+            let StepDestination::Email { address } = dest else {
+                unreachable!()
+            };
+            let target = egret_dbt_api::DbtNotifyTarget {
+                kind: egret_dbt_api::DbtNotifyKind::Email,
+                target: address.clone(),
+            };
+            return self.send(workspace, &target, notice).await;
+        }
+        let signed = matches!(
+            dest,
+            StepDestination::Webhook {
+                signing_key: Some(_),
+                ..
+            }
+        );
+        STEP_SENT.lock().unwrap().push((
+            workspace,
+            format!("{dest:?}"),
+            key.clone(),
+            notice.status.clone(),
+            notice.step.clone(),
+            signed,
+        ));
+        if key.contains("slow") {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+        if key.contains("broken") {
+            // What a receiver says: it names the address. None of it may reach a log or the audit.
+            return Err(format!("receiver said no to {key}"));
         }
         Ok(())
     }
@@ -489,7 +573,8 @@ fn mount(
             audit_tx.clone(),
         )
         .for_workspace(ws)
-        .with_notifier(Arc::new(MailRecorder)),
+        .with_notifier(Arc::new(MailRecorder))
+        .with_notify_access(Arc::new(FakeNotifyAccess), Arc::new(FakeNotifySecrets)),
         flows,
         pipeline_flows,
         legacy_flows: None,

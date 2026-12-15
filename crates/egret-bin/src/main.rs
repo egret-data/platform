@@ -4332,6 +4332,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             }
             reg
         })
+        .with_notify_access(
+            std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
+                pdp: pdp.clone(),
+                db: db.clone(),
+            }),
+            std::sync::Arc::new(workspace_secrets.clone()),
+        )
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
                 db.clone(),

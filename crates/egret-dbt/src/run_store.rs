@@ -949,19 +949,36 @@ impl RunRepo {
         .map_err(internal)
     }
 
-    /// A `notify` step was tried at the end of its run.
-    pub async fn step_notified(&self, run: Uuid, idx: i32, ok: bool) -> Result<()> {
+    /// A `notify` step was tried at the end of its run: `success`, or `error` with the fixed code
+    /// of why (never an address, a URL or what a receiver said).
+    pub async fn step_notified(
+        &self,
+        run: Uuid,
+        idx: i32,
+        outcome: std::result::Result<(), &str>,
+    ) -> Result<()> {
         sqlx::query(
-            "UPDATE dbt.job_run_steps SET status = $3, started_at = COALESCE(started_at, now()), \
-                    finished_at = now() WHERE run_id = $1 AND idx = $2",
+            "UPDATE dbt.job_run_steps SET status = $3, error = $4, \
+                    started_at = COALESCE(started_at, now()), finished_at = now() \
+              WHERE run_id = $1 AND idx = $2",
         )
         .bind(run)
         .bind(idx)
-        .bind(if ok { "success" } else { "error" })
+        .bind(if outcome.is_ok() { "success" } else { "error" })
+        .bind(outcome.err())
         .execute(&self.db.pool)
         .await
         .map_err(internal)?;
         Ok(())
+    }
+
+    /// The step ids of a run, in order (`None` for a row that has none).
+    pub async fn step_ids(&self, run: Uuid) -> Result<Vec<Option<String>>> {
+        sqlx::query_scalar("SELECT step_id FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx")
+            .bind(run)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
     }
 
     /// Whether this partition of the asset is published in the environment by a run that is still

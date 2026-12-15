@@ -15,6 +15,12 @@ pub mod notify_code {
     pub const INVALID_RECIPIENT: &str = "invalid_recipient";
     pub const SMTP_UNAVAILABLE: &str = "smtp_unavailable";
     pub const SEND_FAILED: &str = "send_failed";
+    pub const SLACK_UNAVAILABLE: &str = "slack_unavailable";
+    pub const SLACK_REJECTED: &str = "slack_rejected";
+    pub const HOST_NOT_ALLOWED: &str = "host_not_allowed";
+    pub const WEBHOOK_STATUS: &str = "webhook_status";
+    pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
+    pub const SECRET_NOT_FOUND: &str = "secret_not_found";
 
     /// The fixed code for whatever a notifier answered: its own code if it gave one, else
     /// `send_failed`.
@@ -22,8 +28,90 @@ pub mod notify_code {
         match why {
             INVALID_RECIPIENT => INVALID_RECIPIENT,
             SMTP_UNAVAILABLE => SMTP_UNAVAILABLE,
+            SLACK_UNAVAILABLE => SLACK_UNAVAILABLE,
+            SLACK_REJECTED => SLACK_REJECTED,
+            HOST_NOT_ALLOWED => HOST_NOT_ALLOWED,
+            WEBHOOK_STATUS => WEBHOOK_STATUS,
+            SECRET_NOT_PERMITTED => SECRET_NOT_PERMITTED,
+            SECRET_NOT_FOUND => SECRET_NOT_FOUND,
             _ => SEND_FAILED,
         }
+    }
+}
+
+/// Where one `notify` step sends. It holds what must not be logged (an address, a channel, a
+/// URL whose path may be a credential, a signing key), so `Debug` is written by hand and prints
+/// none of it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum StepDestination {
+    Email {
+        address: String,
+    },
+    Slack {
+        channel: String,
+    },
+    Webhook {
+        url: String,
+        signing_key: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for StepDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Email { .. } => f
+                .debug_struct("Email")
+                .field("address", &"<redacted>")
+                .finish(),
+            Self::Slack { .. } => f
+                .debug_struct("Slack")
+                .field("channel", &"<redacted>")
+                .finish(),
+            Self::Webhook { signing_key, .. } => f
+                .debug_struct("Webhook")
+                .field("url", &"<redacted>")
+                .field("signing_key", &signing_key.as_ref().map(|_| "<redacted>"))
+                .finish(),
+        }
+    }
+}
+
+/// What makes two destinations the same one for "told once per run": an address (any case), a
+/// Slack channel (any case, `#` or not) or the exact webhook URL. The signing key is not part of it.
+pub fn destination_key(d: &StepDestination) -> String {
+    match d {
+        StepDestination::Email { address } => format!("email:{}", address.trim().to_lowercase()),
+        StepDestination::Slack { channel } => format!(
+            "slack:{}",
+            channel.trim().trim_start_matches('#').to_lowercase()
+        ),
+        StepDestination::Webhook { url, .. } => format!("webhook:{url}"),
+    }
+}
+
+/// The runner's way to open a webhook's signing secret: who may use it, and the vault.
+pub type NotifyAccess = (
+    std::sync::Arc<dyn crate::step_exec::StepAccess>,
+    std::sync::Arc<dyn crate::step_exec::StepSecrets>,
+);
+
+/// The value of the workspace secret that signs a webhook step, or the code of why not.
+/// `workflow:use_secrets` is asked again here, at send time, and **before** the vault is
+/// opened; a runner with no access checker refuses. The value goes to the caller and nowhere else.
+pub async fn signing_key(
+    access: Option<&NotifyAccess>,
+    ctx: &crate::step_exec::StepCtx,
+    name: &str,
+) -> Result<String, &'static str> {
+    let Some((access, secrets)) = access else {
+        return Err(notify_code::SECRET_NOT_PERMITTED);
+    };
+    if !access.may_use_secrets(ctx).await {
+        return Err(notify_code::SECRET_NOT_PERMITTED);
+    }
+    match secrets.value(ctx.workspace, name).await {
+        Some(v) if !v.is_empty() => Ok(v),
+        _ => Err(notify_code::SECRET_NOT_FOUND),
     }
 }
 
@@ -330,6 +418,222 @@ mod tests {
                     "write where the message goes as it is: no variable or secret here"
                 )),
                 "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_of_a_destination_prints_no_url_channel_address_or_key() {
+        let hook = StepDestination::Webhook {
+            url: "https://h.test/T0K3N".into(),
+            signing_key: Some("s3cr3t".into()),
+        };
+        let shown = format!("{hook:?}");
+        assert!(
+            !shown.contains("s3cr3t") && !shown.contains("T0K3N") && !shown.contains("h.test"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("Webhook") && shown.contains("<redacted>"),
+            "{shown}"
+        );
+        let plain = format!(
+            "{:?}",
+            StepDestination::Webhook {
+                url: "https://h.test/T0K3N".into(),
+                signing_key: None
+            }
+        );
+        assert!(
+            plain.contains("None") && !plain.contains("T0K3N"),
+            "{plain}"
+        );
+        let slack = format!(
+            "{:?}",
+            StepDestination::Slack {
+                channel: "#secret-room".into()
+            }
+        );
+        assert!(
+            slack.contains("Slack") && !slack.contains("secret-room"),
+            "{slack}"
+        );
+        let mail = format!(
+            "{:?}",
+            StepDestination::Email {
+                address: "ops@acme.test".into()
+            }
+        );
+        assert!(
+            mail.contains("Email") && !mail.contains("ops@acme.test"),
+            "{mail}"
+        );
+        // The pretty form is the same.
+        assert!(!format!("{hook:#?}").contains("T0K3N"));
+    }
+
+    #[test]
+    fn destinations_dedupe_by_their_key() {
+        let slack = |c: &str| destination_key(&StepDestination::Slack { channel: c.into() });
+        assert_eq!(slack("#Ops"), slack("ops"));
+        assert_eq!(slack("#Ops"), "slack:ops");
+        assert_ne!(slack("#ops"), slack("#ops2"));
+        let hook = |u: &str, k: Option<&str>| {
+            destination_key(&StepDestination::Webhook {
+                url: u.into(),
+                signing_key: k.map(Into::into),
+            })
+        };
+        assert_eq!(hook("https://h.test/a", None), "webhook:https://h.test/a");
+        assert_ne!(
+            hook("https://h.test/a", None),
+            hook("https://h.test/b", None)
+        );
+        // A URL is compared as written: the path is case-sensitive.
+        assert_ne!(
+            hook("https://h.test/A", None),
+            hook("https://h.test/a", None)
+        );
+        // The signing key is not part of it, and never shows.
+        assert_eq!(
+            hook("https://h.test/a", Some("k")),
+            hook("https://h.test/a", None)
+        );
+        assert_eq!(
+            destination_key(&StepDestination::Email {
+                address: "Ops@Acme.Test".into()
+            }),
+            "email:ops@acme.test"
+        );
+        // The three kinds never collide.
+        assert_ne!(
+            slack("x"),
+            destination_key(&StepDestination::Email {
+                address: "x".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_code_passes_through_and_anything_else_is_send_failed() {
+        for code in [
+            "invalid_recipient",
+            "smtp_unavailable",
+            "slack_unavailable",
+            "slack_rejected",
+            "host_not_allowed",
+            "webhook_status",
+            "secret_not_permitted",
+            "secret_not_found",
+            "send_failed",
+        ] {
+            assert_eq!(notify_code::of(code), code);
+        }
+        for other in [
+            "Slack said channel_not_found",
+            "https://h.test/T0K3N",
+            "",
+            "webhook_status: 500",
+            "timed out",
+        ] {
+            assert_eq!(notify_code::of(other), "send_failed", "{other}");
+        }
+    }
+
+    mod signing {
+        use super::super::*;
+        use crate::step_exec::{StepAccess, StepCtx, StepSecrets};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        struct Access(bool);
+        #[async_trait::async_trait]
+        impl StepAccess for Access {
+            async fn may_use_secrets(&self, _ctx: &StepCtx) -> bool {
+                self.0
+            }
+        }
+        #[derive(Default)]
+        struct Secrets {
+            value: Option<String>,
+            calls: AtomicU32,
+        }
+        #[async_trait::async_trait]
+        impl StepSecrets for Secrets {
+            async fn value(&self, _workspace: Uuid, _name: &str) -> Option<String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.value.clone()
+            }
+        }
+        fn ctx() -> StepCtx {
+            StepCtx {
+                workspace: Uuid::nil(),
+                environment: Uuid::nil(),
+                run: Uuid::nil(),
+                step_id: "n".into(),
+                attempt: 1,
+                principal: "svc:x".into(),
+                release: None,
+                params: serde_json::json!({}),
+                timeout: std::time::Duration::from_secs(1),
+            }
+        }
+        fn wiring(allow: bool, value: Option<&str>) -> (NotifyAccess, Arc<Secrets>) {
+            let secrets = Arc::new(Secrets {
+                value: value.map(Into::into),
+                ..Default::default()
+            });
+            ((Arc::new(Access(allow)), secrets.clone()), secrets)
+        }
+
+        #[tokio::test]
+        async fn the_key_is_read_only_after_access_says_yes() {
+            let (w, secrets) = wiring(true, Some("s3cr3t"));
+            assert_eq!(
+                signing_key(Some(&w), &ctx(), "K").await,
+                Ok("s3cr3t".to_string())
+            );
+            assert_eq!(secrets.calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_refusal_never_reads_the_secret() {
+            let (w, secrets) = wiring(false, Some("s3cr3t"));
+            assert_eq!(
+                signing_key(Some(&w), &ctx(), "K").await,
+                Err("secret_not_permitted")
+            );
+            assert_eq!(
+                secrets.calls.load(Ordering::SeqCst),
+                0,
+                "the vault was opened for a refused step"
+            );
+        }
+
+        #[tokio::test]
+        async fn no_wiring_is_a_refusal_not_a_pass() {
+            assert_eq!(
+                signing_key(None, &ctx(), "K").await,
+                Err("secret_not_permitted")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_missing_secret_is_secret_not_found() {
+            let (w, secrets) = wiring(true, None);
+            assert_eq!(
+                signing_key(Some(&w), &ctx(), "K").await,
+                Err("secret_not_found")
+            );
+            assert_eq!(secrets.calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn an_empty_secret_is_not_a_key() {
+            let (w, _) = wiring(true, Some(""));
+            assert_eq!(
+                signing_key(Some(&w), &ctx(), "K").await,
+                Err("secret_not_found")
             );
         }
     }

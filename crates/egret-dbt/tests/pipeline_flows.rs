@@ -104,6 +104,15 @@ const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - 
 const PINGBAD: &str = "name: pingbad\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: BROKEN_ADDR\n  - id: m\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: GONE_ID\n";
 const PINGDUP: &str = "name: pingdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_UPPER\n      when: always\n  - id: g\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: again\n      when: always\n";
 const PINGOUT: &str = "name: pingout\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: outsider@example.test\n";
+const SLACKFAIL: &str = "name: slackfail\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      message: it broke\n  - id: s\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      when: success\n  - id: al\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: C0123ABCD\n      when: always\n";
+const SLACKOK: &str = "name: slackok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n  - id: s\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      when: success\n      message: all good\n";
+const SLACKDUP: &str = "name: slackdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: a1\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      when: always\n  - id: a2\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: ops\n      when: always\n  - id: a3\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#other'\n      when: always\n";
+const HOOKFAIL: &str = "name: hookfail\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      message: it broke\n  - id: hs\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://other.example.test/hook\n      secret: hooksecret\n";
+const HOOKDUP: &str = "name: hookdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h1\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      when: always\n  - id: h2\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      when: always\n  - id: h3\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook2\n      when: always\n";
+const HOOKMISSING: &str = "name: hookmissing\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      secret: missing-key\n      when: always\n";
+const HOOKEMPTY: &str = "name: hookempty\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      secret: empty-key\n      when: always\n";
+const HOOKBROKEN: &str = "name: hookbroken\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/broken\n      when: always\n  - id: s\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#broken-chan'\n      when: always\n  - id: h2\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/broken\n      when: always\n";
+const HOOKSLOW: &str = "name: hookslow\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/slow\n      when: always\n";
 const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
 const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
@@ -358,6 +367,15 @@ async fn world() -> (W, Arc<Rec>) {
             ("pingbad.yml", &pingbad),
             ("pingdup.yml", &pingdup),
             ("pingout.yml", PINGOUT),
+            ("slackfail.yml", SLACKFAIL),
+            ("slackok.yml", SLACKOK),
+            ("slackdup.yml", SLACKDUP),
+            ("hookfail.yml", HOOKFAIL),
+            ("hookdup.yml", HOOKDUP),
+            ("hookmissing.yml", HOOKMISSING),
+            ("hookempty.yml", HOOKEMPTY),
+            ("hookbroken.yml", HOOKBROKEN),
+            ("hookslow.yml", HOOKSLOW),
         ],
     );
     let (s, r) = fx
@@ -1180,6 +1198,258 @@ async fn a_failed_notification_leaves_a_code_in_the_log_and_never_the_address() 
         !audit.contains(&w.broken) && !audit.contains("550 mailbox"),
         "{audit}"
     );
+}
+
+/// What `notify_steps` sent over Slack or a webhook for this workspace, oldest first.
+fn step_sent(ws: Uuid) -> Vec<common::StepSent> {
+    common::STEP_SENT
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.0 == ws)
+        .cloned()
+        .collect()
+}
+
+async fn step_rows(w: &W, run: Uuid) -> Vec<(String, String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT step_id, status, error FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+    )
+    .bind(run)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until every notify step (all but the first, `a`) has left `cancelled`, or `n` of them
+/// are meant to stay: bounded polling on the settled rows.
+async fn notes_settled(w: &W, run: Uuid, stays: usize) {
+    wait_until("the notify steps to settle", || async {
+        step_rows(w, run)
+            .await
+            .iter()
+            .skip(1)
+            .filter(|s| s.1 == "cancelled")
+            .count()
+            == stays
+    })
+    .await;
+    // The settle loop writes row by row; give the last audit and log a moment.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+fn row(r: &[(String, String, Option<String>)], id: &str) -> (String, Option<String>) {
+    let x = r
+        .iter()
+        .find(|s| s.0 == id)
+        .unwrap_or_else(|| panic!("{id} in {r:?}"));
+    (x.1.clone(), x.2.clone())
+}
+
+/// A Slack step tells its channel once when the run ends, by `when`: `failure` (the default) on
+/// a failed run, `success` not; and what it sends reaches the notifier as a Slack destination.
+#[tokio::test]
+async fn a_slack_notify_step_posts_when_the_run_ends() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "slackfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    notes_settled(&w, run, 1).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "f"), ("success".into(), None));
+    assert_eq!(row(&rows, "s"), ("cancelled".into(), None));
+    assert_eq!(row(&rows, "al"), ("success".into(), None));
+    let sent = step_sent(w.fx.ws.0);
+    let keys: Vec<_> = sent.iter().map(|m| m.2.clone()).collect();
+    assert_eq!(keys, ["slack:ops", "slack:c0123abcd"], "{sent:?}");
+    assert_eq!(sent[0].3, "error");
+    assert_eq!(sent[0].4.as_deref(), Some("f"));
+    assert!(!sent[0].5, "a Slack message has no signing key");
+    assert_eq!(
+        status(&w, run).await,
+        "error",
+        "a notification never changes the run"
+    );
+}
+
+/// On a good run `success` sends and `failure` does not.
+#[tokio::test]
+async fn a_slack_success_step_posts_only_when_the_run_succeeds() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "slackok", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 1).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "f"), ("cancelled".into(), None));
+    assert_eq!(row(&rows, "s"), ("success".into(), None));
+    let sent = step_sent(w.fx.ws.0);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].3, "success");
+}
+
+/// `#ops` and `ops` are one channel: one message, and both steps report it sent.
+#[tokio::test]
+async fn a_slack_channel_named_by_several_steps_is_told_once_with_or_without_the_hash() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "slackdup", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    for id in ["a1", "a2", "a3"] {
+        assert_eq!(row(&rows, id), ("success".into(), None), "{rows:?}");
+    }
+    let keys: Vec<_> = step_sent(w.fx.ws.0).iter().map(|m| m.2.clone()).collect();
+    assert_eq!(keys, ["slack:ops", "slack:other"]);
+}
+
+/// A webhook with a secret is signed with its value when the run may use secrets; the one without a
+/// secret is not.
+#[tokio::test]
+async fn a_webhook_notify_step_is_signed_when_it_names_a_secret() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "h"), ("success".into(), None));
+    assert_eq!(row(&rows, "hs"), ("success".into(), None));
+    let sent = step_sent(w.fx.ws.0);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(!sent[0].5 && sent[1].5, "{sent:?}");
+    // The step row holds the secret's name, never a value.
+    let params: Value = sqlx::query_scalar(
+        "SELECT params FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'hs'",
+    )
+    .bind(run)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(params["secret"], "hooksecret");
+    assert!(!params.to_string().contains("s3cr3t"));
+}
+
+/// Without the right to use secrets the step fails with a code, the vault is never read, nothing
+/// is sent, and the run keeps its result.
+#[tokio::test]
+async fn a_webhook_secret_is_never_read_when_the_run_may_not_use_secrets() {
+    let (w, _rec) = world().await;
+    common::SECRETS_DENIED.lock().unwrap().push(w.fx.ws.0);
+    let run = run_now(&w, w.staging, "hookfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "h"), ("success".into(), None));
+    assert_eq!(
+        row(&rows, "hs"),
+        ("error".into(), Some("secret_not_permitted".into()))
+    );
+    assert!(
+        !common::SECRET_READS.lock().unwrap().contains(&w.fx.ws.0),
+        "the secret was read for a run that may not use it"
+    );
+    assert_eq!(step_sent(w.fx.ws.0).len(), 1, "only the unsigned one");
+    assert_eq!(status(&w, run).await, "error");
+}
+
+/// A secret with no value, or an empty one, is `secret_not_found`: an unsigned body is never sent
+/// in its place.
+#[tokio::test]
+async fn a_missing_or_empty_secret_fails_the_step_and_sends_nothing() {
+    for (name, id) in [("hookmissing", 0), ("hookempty", 1)] {
+        let (w, _rec) = world().await;
+        let run = run_now(&w, w.staging, name, "").await;
+        assert_eq!(finished(&w, run).await, "success", "{id}");
+        notes_settled(&w, run, 0).await;
+        let rows = step_rows(&w, run).await;
+        assert_eq!(
+            row(&rows, "h"),
+            ("error".into(), Some("secret_not_found".into())),
+            "{name}"
+        );
+        assert!(step_sent(w.fx.ws.0).is_empty(), "{name}");
+        assert_eq!(status(&w, run).await, "success");
+    }
+}
+
+/// The same URL is posted once per run; another URL is another message.
+#[tokio::test]
+async fn a_webhook_url_named_by_several_steps_is_posted_once() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookdup", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    for id in ["h1", "h2", "h3"] {
+        assert_eq!(row(&rows, id), ("success".into(), None), "{rows:?}");
+    }
+    let keys: Vec<_> = step_sent(w.fx.ws.0).iter().map(|m| m.2.clone()).collect();
+    assert_eq!(
+        keys,
+        [
+            "webhook:https://git.example.test/hook",
+            "webhook:https://git.example.test/hook2"
+        ]
+    );
+}
+
+/// A receiver that refuses, and says the URL, leaves `send_failed`: the code in the step row, the
+/// log and the audit; never the URL, the channel or the receiver's words. A duplicate of a
+/// refused destination reports the same failure, not a success nobody got.
+#[tokio::test]
+async fn a_refused_webhook_leaves_a_code_and_never_the_url_or_the_channel() {
+    let buf = captured_log();
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookbroken", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    for id in ["h", "s", "h2"] {
+        assert_eq!(
+            row(&rows, id),
+            ("error".into(), Some("send_failed".into())),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(
+        step_sent(w.fx.ws.0).len(),
+        2,
+        "the duplicate is not sent again"
+    );
+    let log = without_uuids(&String::from_utf8(buf.0.lock().unwrap().clone()).unwrap());
+    assert!(log.contains("send_failed"), "{log}");
+    let events = w.fx.drain_audit().await;
+    let audit = notify_failed_details(events);
+    assert!(
+        audit.contains("send_failed") && audit.contains("webhook") && audit.contains("slack"),
+        "{audit}"
+    );
+    for secret in ["example.test/broken", "broken-chan", "receiver said"] {
+        assert!(!log.contains(secret), "{secret} in the log: {log}");
+        assert!(!audit.contains(secret), "{secret} in the audit: {audit}");
+    }
+    assert_eq!(status(&w, run).await, "success");
+}
+
+/// A destination that never answers is given up on after `NOTIFY_TIMEOUT`: `send_failed`, run
+/// unchanged.
+#[tokio::test]
+async fn a_webhook_that_never_answers_fails_the_step_after_the_timeout() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookslow", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    let t = std::time::Instant::now();
+    for _ in 0..400 {
+        if row(&step_rows(&w, run).await, "h").0 != "cancelled" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let rows = step_rows(&w, run).await;
+    assert_eq!(
+        row(&rows, "h"),
+        ("error".into(), Some("send_failed".into()))
+    );
+    assert!(t.elapsed() >= Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(status(&w, run).await, "success");
 }
 
 /// One mail per person per run, however many steps name them and in whatever case.
