@@ -140,6 +140,16 @@ describe("dbt run-operation: the step in the editor", () => {
     expect(step.params).toEqual({ macro: "vacuum_logs" });
   });
 
+  it("keeps the arg values in min-width-0 controls inside the panel", async () => {
+    await open("      macro: iceberg_maintenance\n      args: {retention_days: 7, tables: [orders, customers], day: '{{ partition }}'}\n");
+    const rows = screen.getAllByTestId("arg-row");
+    expect(rows.every((row) => row.className.includes("min-w-0"))).toBe(true);
+    const value = screen.getByLabelText("Arg tables value") as HTMLTextAreaElement;
+    expect(value.className).toContain("min-w-0");
+    expect(value.className).toContain("w-full");
+    expect(rows[0].querySelector("div.flex")?.className).toContain("min-w-0");
+  });
+
   it("a type change keeps what still fits", async () => {
     await open("      macro: vacuum_logs\n      args: {n: 5}\n");
     await userEvent.click(screen.getByRole("combobox", { name: "Arg n type" }));
@@ -157,7 +167,11 @@ describe("dbt run-operation: the macro and the allowlist", () => {
     const box = screen.getByLabelText("Macro");
     expect(Array.from(document.querySelectorAll("#f-macro-options option")).map((o) => (o as HTMLOptionElement).value)).toEqual(["iceberg_maintenance", "vacuum_logs"]);
     fireEvent.change(box, { target: { value: "drop_everything" } });
-    expect(screen.getByTestId("macro-not-allowed").textContent).toBe("macro is not listed in run_operations of egret.yml");
+    const warning = screen.getByTestId("macro-not-allowed");
+    expect(warning.textContent).toBe("macro is not listed in run_operations of egret.yml");
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(warning.className).toContain("text-highlight");
+    expect(warning.className).toContain("bg-highlight/10");
     // The server says the same with its code; the line is there once.
     await waitFor(() => expect(screen.getAllByText("macro is not listed in run_operations of egret.yml")).toHaveLength(1), LONG);
     await waitFor(() => expect(lastSpec()?.steps[0].params?.macro).toBe("drop_everything"), LONG);
