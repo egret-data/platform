@@ -1,0 +1,22 @@
+# Scenario for basic_cosmos_dag (jaffle_shop on Trino).
+# Run on both sides: seed jaffle_shop, then run the DAG / pipeline once.
+name: basic_cosmos_dag
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: seed_jaffle_shop
+    action: seed
+    project: jaffle_shop
+    seeds:
+      - raw_customers
+      - raw_orders
+      - raw_payments
+  - id: run_once
+    action: run
+    target: basic_cosmos_dag
+    runs: 1
+    full_refresh: true
+compare:
+  # Row order is not part of the checksum. jaffle_shop has no timestamp, random or env-derived
+  # columns in its models or seeds, so every column is deterministic.
+  ignore_columns: []
