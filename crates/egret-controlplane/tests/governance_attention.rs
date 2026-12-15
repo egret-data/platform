@@ -1427,7 +1427,7 @@ async fn a_boot_pass_refusal_names_and_links_the_two_rules() {
     let eng: Uuid = sqlx::query_scalar(
         "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, status, authz_service_id) \
          VALUES ($1, 'starrocks', 'egret', \
-         '{\"starrocksConfig\":{\"feImage\":\"ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4\"}}'::jsonb, \
+         '{\"starrocksConfig\":{\"feImage\":\"ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2\"}}'::jsonb, \
          'running', $2) RETURNING id",
     )
     .bind("k_sr_eng")

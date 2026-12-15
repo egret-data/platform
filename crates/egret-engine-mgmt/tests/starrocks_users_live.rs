@@ -1,6 +1,6 @@
 //! Engine-gated: the StarRocks user sync against a real FE (package D,
 //! Task 12). Self-skips unless `EGRET_TEST_STARROCKS_URL` (egret's
-//! `4.1.7-egret.4` allin1 image; root has no password) is set, so it reports
+//! `4.2.0-egret.2` allin1 image; root has no password) is set, so it reports
 //! `ok` while asserting nothing: the DURATION tells a pass from a skip.
 //!
 //! The store is the test database (`DATABASE_URL`, through `egret-test-db`);
@@ -110,8 +110,8 @@ async fn state(ddl: MysqlDdlRunner) -> EngineMgmtState {
 async fn seed_engine(st: &EngineMgmtState) -> Engine {
     let spec = serde_json::json!({
         "starrocksConfig": {
-            "feImage": "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4",
-            "cnImage": "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4",
+            "feImage": "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2",
+            "cnImage": "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2",
             "feReplicas": 1,
             "cnReplicas": 1,
             "delegation": { "mode": "impersonate" },

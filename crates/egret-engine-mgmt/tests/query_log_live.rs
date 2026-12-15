@@ -1,8 +1,8 @@
 //! Engine-gated: the Query log's setup and its list read against real
 //! StarRocks FEs (package A, Task 5). Self-skips unless
-//! `EGRET_TEST_STARROCKS_URL` (egret's `4.1.7-egret.4` image, which ships the
+//! `EGRET_TEST_STARROCKS_URL` (egret's `4.2.0-egret.2` image, which ships the
 //! AuditLoader) or `EGRET_TEST_STARROCKS_OFFICIAL_URL` (the official
-//! `starrocks/allin1-ubuntu:4.1.7`, which does not) is set, so it reports `ok`
+//! `starrocks/allin1-ubuntu:4.2.0`, which does not) is set, so it reports `ok`
 //! while asserting nothing: the DURATION is what tells a pass from a skip. The
 //! egret.4 test takes minutes (a plugin refresh and two batch intervals).
 //!
@@ -35,9 +35,9 @@ use mysql_async::prelude::Queryable;
 use uuid::Uuid;
 
 /// An image `egret_perm::is_patched_starrocks_fe` accepts: the setup installs.
-const EGRET_4_FE_IMAGE: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4";
+const EGRET_4_FE_IMAGE: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2";
 /// The official image the second container runs: the setup does not install.
-const OFFICIAL_IMAGE: &str = "starrocks/allin1-ubuntu:4.1.7";
+const OFFICIAL_IMAGE: &str = "starrocks/allin1-ubuntu:4.2.0";
 
 /// The second user (runs a statement as itself) and the third (runs one as
 /// the second through `EXECUTE AS`). Made by this suite, on its own FE.

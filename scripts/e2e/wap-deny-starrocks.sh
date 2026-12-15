@@ -2,8 +2,8 @@
 # Reproduce the §17.3 deny test for write-audit-publish release schemas on a real StarRocks.
 #
 # NOT run in CI. Needs: docker, a Postgres test DB, the egret server (serves the Ranger policy
-# the FE polls at :8080/ranger), `ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4` and
-# `starrocks/be-ubuntu:4.1.7`.
+# the FE polls at :8080/ranger), `ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2` and
+# `starrocks/be-ubuntu:4.2.0`.
 #
 # Steps (each is one command; the run-as user is `wap_run`, the other user `wap_other`):
 #   1. docker network create egret-wap; start the fork FE (query 9030, ranger-starrocks-security.xml
