@@ -1103,6 +1103,29 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
     }
 }
 
+/// `params` of `dbt.run_operation`; the rules are those of `crate::run_operation`.
+fn run_operation_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["macro"],
+        "properties": {
+            "macro": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,63}$",
+                "description": "a project macro, listed in `run_operations` of egret.yml; no package prefix, no template"},
+            "args": {"type": "object", "maxProperties": 32,
+                "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
+                "additionalProperties": {"oneOf": [
+                    {"type": "string", "maxLength": 1024, "description": "no { or }, no control character; may use {{ var }}"},
+                    {"type": "integer"},
+                    {"type": "boolean"},
+                    {"type": "array", "maxItems": 100, "items": {"oneOf": [
+                        {"type": "string", "maxLength": 1024}, {"type": "integer"}, {"type": "boolean"}]}}
+                ]},
+                "description": "at most 16 KiB once encoded; no nested object, no float, no null; secret() is refused"}
+        },
+        "additionalProperties": false
+    })
+}
+
 /// The step types, with the JSON Schema of each `params`. `enabled` says whether this build runs
 /// the type; the R1.5 types are declared before they run, so a file naming one is refused with
 /// `kind_not_supported` rather than as an unknown value.
@@ -1157,6 +1180,11 @@ pub fn step_types() -> DbtStepTypeList {
     ] {
         items.push(entry(t, l, engine_kind_schema(t)));
     }
+    items.push(entry(
+        DbtStepType::DbtRunOperation,
+        "dbt run-operation",
+        run_operation_schema(),
+    ));
     DbtStepTypeList { items }
 }
 
@@ -1437,7 +1465,7 @@ steps:
     #[test]
     fn step_types_cover_every_type_once() {
         let l = step_types();
-        assert_eq!(l.items.len(), 14);
+        assert_eq!(l.items.len(), 15);
         let all: BTreeSet<String> = l
             .items
             .iter()
@@ -1449,7 +1477,8 @@ steps:
                     .to_string()
             })
             .collect();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 15);
+        assert!(all.contains("dbt.run_operation"));
         assert!(all.contains("wait_asset") && all.contains("dbt.source_freshness"));
     }
 

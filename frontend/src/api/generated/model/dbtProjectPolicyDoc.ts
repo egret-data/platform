@@ -23,4 +23,9 @@ export interface DbtProjectPolicyDoc {
   project_owners: string[];
   protected_paths: string[];
   design_gate: DbtDesignGatePolicy;
+  /**
+     * Macros a `dbt.run_operation` step may run (`run_operations:` in `egret.yml`). Empty when
+     * the file has none: every such step is refused.
+     */
+  run_operations?: string[];
 }

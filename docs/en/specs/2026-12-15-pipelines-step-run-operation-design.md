@@ -94,6 +94,10 @@ Absent key = empty list = every `dbt.run_operation` is refused.
 - `DbtProjectPolicyDoc`: new `run_operations: string[]` (default `[]`, required in responses).
 - New pipeline issue code `macro_not_allowed` (validate/save, field path `params.macro`); new error
   code `macro_not_allowed` (422) from run now / backfill when the plan refuses.
+- `GET .../projects/{id}/policy` stays on `dbt:cr:read` (unchanged). Every role that holds
+  `dbt:develop` (`ws_editor`, `ws_admin`) also holds `dbt:cr:read` (migration 0267), so the macro
+  list reaches everyone who can author; `ws_viewer` has neither and cannot author. The FE shows
+  free text, without the list, when the policy call answers 403.
 - Permission catalog: `pipeline:run_operation` (no new route).
 - No new route. Frontend: add `dbt.run_operation` to the step palette and build the form from
   `params_schema`; read `policy.run_operations` to offer the macro list and to show

@@ -114,7 +114,8 @@ fn command_of(t: DbtStepType) -> Option<&'static str> {
         DbtStepType::DbtSeed => "seed",
         DbtStepType::DbtSnapshot => "snapshot",
         DbtStepType::DbtSourceFreshness => "source freshness",
-        DbtStepType::WaitAsset | DbtStepType::Notify => return None,
+        // Planned from `run_operation::command` (T2); refused until then.
+        DbtStepType::WaitAsset | DbtStepType::Notify | DbtStepType::DbtRunOperation => return None,
         // The engine kinds are refused as `kind_not_supported` until an executor exists.
         DbtStepType::SqlQuery
         | DbtStepType::HttpRequest

@@ -68,6 +68,7 @@ pub fn default_policy() -> DbtProjectPolicyDoc {
             status: "approved".into(),
             require: "changed".into(),
         },
+        run_operations: vec![],
     }
 }
 

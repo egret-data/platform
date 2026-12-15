@@ -317,6 +317,9 @@ pub enum DbtStepType {
     /// R1.5: run commands in a container image the workspace allows.
     #[serde(rename = "script.container")]
     ScriptContainer,
+    /// R1.5: run an allowlisted dbt macro (`dbt run-operation`) in the job pod.
+    #[serde(rename = "dbt.run_operation")]
+    DbtRunOperation,
 }
 
 /// What a step does, for grouping in the editor.
@@ -364,6 +367,7 @@ impl DbtStepType {
             Self::WaitSql => "wait.sql",
             Self::WaitHttp => "wait.http",
             Self::ScriptContainer => "script.container",
+            Self::DbtRunOperation => "dbt.run_operation",
         }
     }
 
@@ -371,7 +375,7 @@ impl DbtStepType {
         Self::ALL.iter().copied().find(|t| t.as_str() == s)
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::DbtBuild,
         Self::DbtRun,
         Self::DbtTest,
@@ -386,6 +390,7 @@ impl DbtStepType {
         Self::WaitSql,
         Self::WaitHttp,
         Self::ScriptContainer,
+        Self::DbtRunOperation,
     ];
 
     pub fn kind(self) -> DbtStepKind {
@@ -395,7 +400,8 @@ impl DbtStepType {
             | Self::DbtTest
             | Self::DbtSeed
             | Self::DbtSnapshot
-            | Self::DbtSourceFreshness => DbtStepKind::Dbt,
+            | Self::DbtSourceFreshness
+            | Self::DbtRunOperation => DbtStepKind::Dbt,
             Self::WaitAsset => DbtStepKind::Asset,
             Self::Notify => DbtStepKind::Notify,
             Self::SqlQuery => DbtStepKind::Sql,
