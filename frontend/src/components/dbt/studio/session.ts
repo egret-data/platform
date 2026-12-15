@@ -59,10 +59,11 @@ export type SessionPhase =
   | { kind: "unavailable"; error: unknown }
   | { kind: "session"; session: DbtSessionDto };
 
-export function useStudioSession(ws: string, id: string) {
+export function useStudioSession(ws: string, id: string, opts: { enabled?: boolean } = {}) {
   const qc = useQueryClient();
   const q = useDbtGetSession(ws, id, {
     query: {
+      enabled: opts.enabled ?? true,
       retry: false,
       refetchInterval: (query) => {
         const env = query.state.data;

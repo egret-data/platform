@@ -13,10 +13,13 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import {
   getDbtListEnvironmentsQueryKey,
   useDbtDeleteEnvironment,
+  useDbtGetProject,
   useDbtListEnvironments,
   useDbtListReleases,
 } from "@/api/generated/dbt/dbt";
 import type { DbtEnvironmentDto } from "@/api/generated/model";
+import { WAP_UNSUPPORTED_ENGINE_TEXT } from "@/components/dbt/dbtErrors";
+import { supportsWriteAuditPublish } from "@/components/dbt/engineSupport";
 import { useAuth } from "@/auth/useAuth";
 import { principalUrl } from "@/routes/governance/people/peopleUrl";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -44,6 +47,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
   const qc = useQueryClient();
   const { data: envelope, isLoading, isError, error } = useDbtListEnvironments(ws, projectId, { query: { retry: false } });
   const envs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
+  const projectQ = useDbtGetProject(ws, projectId, { query: { retry: false } });
+  const project = projectQ.data?.status === 200 ? projectQ.data.data : undefined;
+  const wapUnavailableReason = project && !supportsWriteAuditPublish(project) ? WAP_UNSUPPORTED_ENGINE_TEXT : undefined;
   const [editing, setEditing] = useState<DbtEnvironmentDto | "new" | null>(null);
   const [policyFor, setPolicyFor] = useState<DbtEnvironmentDto | null>(null);
   const [accessFor, setAccessFor] = useState<DbtEnvironmentDto | null>(null);
@@ -180,7 +186,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                     <span className="mt-1 block text-xs text-muted-foreground">{policySummary(e.promotion_policy, envs)}</span>
                   </TableCell>
                   <TableCell className="align-top">
-                    <WapSwitch ws={ws} projectId={projectId} env={e} canChange={canPolicy} />
+                    <WapSwitch ws={ws} projectId={projectId} env={e} canChange={canPolicy} disabledReason={wapUnavailableReason} />
                   </TableCell>
                   <TableCell className={`${WIDE} align-top`}>{state}</TableCell>
                   {actions ? (

@@ -15,6 +15,8 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { DeployTabPanel } from "@/routes/dbt/ProjectDeployTabs";
 import { activeProjectTab, visibleProjectTabs } from "@/routes/dbt/projectTabs";
+import { PERSONAL_SCHEMA_UNSUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
+import { supportsPersonalSchema } from "@/components/dbt/engineSupport";
 
 /**
  * A project's read-only page. `dbt:read` sees this and nothing more; the
@@ -57,6 +59,7 @@ export default function ProjectPage() {
     );
   }
 
+  const studioAvailable = supportsPersonalSchema(project);
   const mono = (v: string) => <span className="font-mono text-xs">{v}</span>;
   const rows: [string, ReactNode][] = [
     ["Repository", mono(project.repo_url)],
@@ -86,6 +89,11 @@ export default function ProjectPage() {
             </div>
           ))}
         </dl>
+        {!studioAvailable ? (
+          <p className="mt-6 text-sm text-muted-foreground" data-testid="studio-unavailable">
+            Studio sessions are not available for this project&apos;s engine. {PERSONAL_SCHEMA_UNSUPPORTED_TEXT} CI, preview and data diff are still available.
+          </p>
+        ) : null}
         {!can("dbt:develop") ? (
           <p className="mt-6 text-sm text-muted-foreground">
             You can view this project. Developing in it needs the dbt:develop permission.
@@ -108,7 +116,7 @@ export default function ProjectPage() {
                 </Link>
               </Button>
             ) : null}
-            {can("dbt:develop") ? (
+            {can("dbt:develop") && studioAvailable ? (
               <Button asChild size="sm">
                 <Link to="studio">
                   <TerminalSquare className="mr-1 h-4 w-4" /> Open Studio

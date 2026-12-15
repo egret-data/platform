@@ -26,7 +26,8 @@ import { useDatabases } from "@/api/databases";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
 import { GitSecretActions } from "@/routes/dbt/GitSecretActions";
-import { dbtErrorKind, dbtErrorMessage, GIT_HOST_CHANGE_FORBIDDEN, GIT_SECRET_FORBIDDEN, GIT_SECRET_LOCKED } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, GIT_HOST_CHANGE_FORBIDDEN, GIT_SECRET_FORBIDDEN, GIT_SECRET_LOCKED, PERSONAL_SCHEMA_UNSUPPORTED_TEXT, WAP_UNSUPPORTED_ENGINE_TEXT } from "@/components/dbt/dbtErrors";
+import { engineLabel, isDbtSupportedEngine, supportsPersonalSchema, supportsWriteAuditPublish } from "@/components/dbt/engineSupport";
 
 const NO_SECRET = "__none__";
 
@@ -183,7 +184,17 @@ export default function ProjectForm() {
     }
   }
 
-  const engines = databases.data ?? [];
+  const connections = databases.data ?? [];
+  const engines = connections.filter((d) => isDbtSupportedEngine(d.engine));
+  const hiddenConnections = connections.length - engines.length;
+  const selectedConnection = connections.find((d) => d.id === engineId);
+  const selectedEngineKind = selectedConnection?.engine ?? (project && project.engine_database_id === engineId ? project.engine_kind : undefined);
+  const probeMatches = probe && selectedEngineKind !== undefined && probe.engine_kind === selectedEngineKind;
+  const capabilitySource = probeMatches
+    ? { engine_kind: probe.engine_kind, capabilities: probe.capabilities }
+    : { engine_kind: selectedEngineKind };
+  const studioSupported = supportsPersonalSchema(capabilitySource);
+  const wapSupported = supportsWriteAuditPublish(capabilitySource);
   const secretList = secrets.data?.status === 200 ? secrets.data.data : [];
 
   return (
@@ -272,24 +283,49 @@ export default function ProjectForm() {
               <SelectContent>
                 {engines.map((d) => (
                   <SelectItem key={d.id} value={d.id}>
-                    {d.name} · {d.engine}
+                    {d.name} · {engineLabel(d.engine)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {hiddenConnections > 0 ? (
+              <p className="text-xs text-muted-foreground">Only Trino and StarRocks connections can be bound to a dbt project.</p>
+            ) : null}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="dbt-catalog">Dev catalog</Label>
             <Input id="dbt-catalog" value={devCatalog} onChange={(e) => setDevCatalog(e.target.value)} placeholder="dev" required />
-            <p className="text-xs text-muted-foreground">Each developer gets a personal schema inside it.</p>
+            <p className="text-xs text-muted-foreground">
+              {studioSupported ? "Each developer gets a personal schema inside it." : "The catalog CI and previews build in."}
+            </p>
           </div>
         </div>
+
+        {!studioSupported || !wapSupported ? (
+          <p role="note" data-testid="engine-limits" className="text-xs text-muted-foreground">
+            {[
+              studioSupported ? null : `Studio sessions: ${PERSONAL_SCHEMA_UNSUPPORTED_TEXT}`,
+              wapSupported ? null : WAP_UNSUPPORTED_ENGINE_TEXT,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          </p>
+        ) : null}
 
         {probe ? (
           <div className="rounded-md border p-3 text-sm" role="status">
             <p>Git: {probe.git.ok ? "reachable" : `failed — ${probe.git.error ?? "unknown error"}`}</p>
             <p>Engine: {probe.engine.ok ? "reachable" : `failed — ${probe.engine.error ?? "unknown error"}`}</p>
-            <p>Personal schemas: {probe.personal_schema_supported ? "supported" : "not supported by this engine"}</p>
+            {probe.capabilities ? (
+              <>
+                <p>Studio sessions: {probe.capabilities.personal_schema ? "available" : "not available"}</p>
+                <p>Write-audit-publish: {probe.capabilities.write_audit_publish ? "available" : "not available"}</p>
+                <p>Data diff: {probe.capabilities.data_diff ? "available" : "not available"}</p>
+                <p>Preview: {probe.capabilities.preview ? "available" : "not available"}</p>
+              </>
+            ) : (
+              <p>Personal schemas: {probe.personal_schema_supported ? "supported" : "not supported by this engine"}</p>
+            )}
           </div>
         ) : null}
 

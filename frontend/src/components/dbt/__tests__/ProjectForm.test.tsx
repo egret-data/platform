@@ -238,6 +238,103 @@ describe("deleting a project", () => {
   });
 });
 
+describe("project form engine support", () => {
+  const dbt = ["dbt:read", "dbt:manage", "dbt:develop"];
+  const connections = [
+    { id: "db1", name: "Trino prod", engine: "trino", delegated: true },
+    { id: "db2", name: "StarRocks dev", engine: "starrocks", delegated: true },
+    { id: "db3", name: "Postgres app", engine: "postgres", delegated: true },
+  ];
+  const pickEngine = async (name: RegExp) => {
+    await userEvent.click(screen.getByRole("combobox", { name: "Engine" }));
+    await userEvent.click(await screen.findByRole("option", { name }));
+  };
+
+  it("offers Trino and StarRocks connections with their engine label and leaves other engines out with the reason", async () => {
+    renderSettings({ permissions: dbt, connections });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await userEvent.click(screen.getByRole("combobox", { name: "Engine" }));
+    expect(await screen.findByRole("option", { name: "Trino prod · Trino" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "StarRocks dev · StarRocks" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Postgres app/ })).toBeNull();
+    expect(screen.getByText(/Only Trino and StarRocks connections/)).toBeTruthy();
+  });
+
+  it("explains on a StarRocks connection that Studio sessions and safe publish are not available yet, and clears it back on Trino", async () => {
+    renderSettings({ permissions: dbt, connections });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await pickEngine(/StarRocks dev/);
+    const note = await screen.findByTestId("engine-limits");
+    expect(note.textContent).toMatch(/Studio sessions/);
+    expect(note.textContent).toMatch(/personal schema/);
+    expect(note.textContent).toMatch(/Write-audit-publish \(safe publish\) is not available on StarRocks projects/);
+    await pickEngine(/Trino prod/);
+    await waitFor(() => expect(screen.queryByTestId("engine-limits")).toBeNull());
+  });
+
+  it("sends the selected StarRocks connection as engine_database_id when switching a project from Trino", async () => {
+    renderSettings({ permissions: dbt, connections });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await pickEngine(/StarRocks dev/);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.calls.some((c) => c.method === "PATCH")).toBe(true), LONG);
+    expect(server.calls.find((c) => c.method === "PATCH")?.body).toMatchObject({ engine_database_id: "db2" });
+  });
+
+  it("shows the capability lines from test-connection for a StarRocks project", async () => {
+    renderSettings({ permissions: dbt, connections, engineKind: "starrocks" });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    const status = await screen.findByRole("status", undefined, LONG);
+    expect(status.textContent).toMatch(/Studio sessions: not available/);
+    expect(status.textContent).toMatch(/Write-audit-publish: not available/);
+    expect(status.textContent).toMatch(/Data diff: available/);
+    expect(status.textContent).toMatch(/Preview: available/);
+  });
+
+  it("keeps today's behaviour when test-connection comes without capabilities (old server)", async () => {
+    renderSettings({ permissions: dbt, connections, engineKind: "trino", omitTestCapabilities: true });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    const status = await screen.findByRole("status", undefined, LONG);
+    expect(status.textContent).toMatch(/Personal schemas: supported/);
+  });
+
+  it("shows the server's 400 message inline when the chosen connection's engine is not supported", async () => {
+    renderSettings({ permissions: dbt });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    server.failNext.set("PATCH ", { status: 400, body: { error: "engine_database_id: dbt supports Trino and StarRocks, not postgres", code: "invalid_input" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe("engine_database_id: dbt supports Trino and StarRocks, not postgres");
+  });
+
+  it("shows the 422 personal_schema_unsupported message inline for a Trino connection without Ranger", async () => {
+    renderSettings({ permissions: dbt });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    server.failNext.set("PATCH ", { status: 422, body: { error: "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile", code: "personal_schema_unsupported" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe("This engine cannot give you a personal schema. Choose a Trino engine that Ranger controls.");
+  });
+
+  it("shows the 422 wap_unsupported_engine message inline when the engine changes on a project with safe publish on", async () => {
+    renderSettings({ permissions: dbt });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    server.failNext.set("PATCH ", { status: 422, body: { error: "write-audit-publish is not available on this project's engine: it cannot rename a table into another schema", code: "wap_unsupported_engine" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe("Write-audit-publish (safe publish) is not available on StarRocks projects: StarRocks cannot move a table into another schema.");
+  });
+
+  it("offers StarRocks connections on the new project form and notes the limits once selected", async () => {
+    renderSettings({ permissions: dbt, connections }, null, "new");
+    expect(await screen.findByLabelText(/Repository/i, undefined, LONG)).toBeTruthy();
+    await pickEngine(/StarRocks dev/);
+    expect(await screen.findByTestId("engine-limits")).toBeTruthy();
+  });
+});
+
 describe("new project form", () => {
   it("names what is missing beside the disabled Create button", async () => {
     renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] }, null, "new");

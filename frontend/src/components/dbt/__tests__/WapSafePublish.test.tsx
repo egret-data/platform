@@ -126,6 +126,33 @@ describe("Safe publish (WAP) on the Environments tab", () => {
   });
 });
 
+describe("Safe publish (WAP) on StarRocks", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.engineKind = "starrocks";
+    s.environments.push(env({ release_id: "rel1" }));
+  };
+
+  it("disables the switch and says why, and sends nothing when clicked", async () => {
+    open(`${PROJECT}?tab=environments`, POLICY, seed);
+    const sw = (await screen.findByRole("switch", { name: /Safe publish/ }, LONG)) as HTMLButtonElement;
+    expect(sw.disabled).toBe(true);
+    expect(await screen.findByText(/Write-audit-publish \(safe publish\) is not available on StarRocks projects/, undefined, LONG)).toBeTruthy();
+    await userEvent.click(sw);
+    expect(sent("PUT", "/environments/env1/wap")).toHaveLength(0);
+  });
+
+  it("uses the API capability flag over the engine name", async () => {
+    open(`${PROJECT}?tab=environments`, POLICY, (s) => {
+      s.engineKind = "trino";
+      s.projectCapabilities = { personal_schema: true, write_audit_publish: false, data_diff: true, preview: true };
+      s.environments.push(env({ release_id: "rel1" }));
+    });
+    const sw = (await screen.findByRole("switch", { name: /Safe publish/ }, LONG)) as HTMLButtonElement;
+    expect(sw.disabled).toBe(true);
+    expect(await screen.findByText(/not available on StarRocks projects/, undefined, LONG)).toBeTruthy();
+  });
+});
+
 describe("Deploying into a safe-publish environment", () => {
   const seed = (s: FakeDbtServer) => {
     s.environments.push(env({ release_id: "rel1", wap: { enabled: true, adopted: false } }));

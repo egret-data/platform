@@ -100,9 +100,13 @@ function ModelDiff({ m, onPreviewRows }: { m: DbtDataDiffModel; onPreviewRows?: 
                   <td className="py-1 text-muted-foreground" colSpan={2}>
                     masked
                   </td>
+                ) : c.changed_rows == null ? (
+                  <td className="py-1 text-muted-foreground" colSpan={2}>
+                    not compared
+                  </td>
                 ) : (
                   <>
-                    <td className="py-1 pr-3">{c.changed_rows == null ? "–" : fmt(c.changed_rows)}</td>
+                    <td className="py-1 pr-3">{fmt(c.changed_rows)}</td>
                     <td className="py-1">{c.changed_pct == null ? "–" : `${c.changed_pct.toFixed(1)}%`}</td>
                   </>
                 )}

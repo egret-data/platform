@@ -184,6 +184,8 @@ export const KIND_NOT_SUPPORTED_TEXT = "This kind of run cannot be rerun from he
 export const ENGINE_RUNTIME_REQUIRED_TEXT = "This pipeline has steps that run only on the Workflows engine, and this environment does not use it yet. Switch the Workflows engine on in the environment's settings, then run again.";
 export const DBT_NOT_CONFIGURED_MESSAGE = "dbt Studio is not switched on for this server. An administrator needs to configure the part that runs dbt sessions.";
 export const SESSION_TLS_FAILED_MESSAGE = "Could not make a secure connection to the dbt session. Reopen the session; if it still fails, ask an administrator to check the secure connection between Egret and the dbt session.";
+export const PERSONAL_SCHEMA_UNSUPPORTED_TEXT = "This engine cannot give you a personal schema. Choose a Trino engine that Ranger controls.";
+export const WAP_UNSUPPORTED_ENGINE_TEXT = "Write-audit-publish (safe publish) is not available on StarRocks projects: StarRocks cannot move a table into another schema.";
 
 /** Retrying cannot help while the server has no dbt runner: the screen hides the retry button for it. */
 export function isDbtNotConfigured(error: unknown): boolean {
@@ -238,7 +240,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "repo_host_blocked":
       return "This repository address points to an internal network, which dbt Studio does not allow. Use the repository's public HTTPS or SSH address.";
     case "personal_schema_unsupported":
-      return "This engine cannot give you a personal schema. Choose a Trino engine that Ranger controls.";
+      return PERSONAL_SCHEMA_UNSUPPORTED_TEXT;
     case "not_implemented":
       return "This part of dbt Studio is not available on this server yet.";
     case "dbt_not_configured":
@@ -364,7 +366,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "wap_catalog_mismatch":
       return "The environment's catalog is not attached to the engine under that name. Safe publish needs the same catalog name on every engine.";
     case "wap_unsupported_engine":
-      return "Write-audit-publish (safe publish) is not available on StarRocks projects: StarRocks cannot move a table into another schema.";
+      return WAP_UNSUPPORTED_ENGINE_TEXT;
     case "release_data_gone":
       return "The data of this release was already removed (only the active release and the 2 before it are kept), so you can't roll back to it. Deploy it again instead.";
     case "wap_adoption_required":

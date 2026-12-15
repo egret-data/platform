@@ -61,6 +61,14 @@ export interface FakeOptions {
   /** Lineage nodes carry `original_file_path` (the server fills it from P1a-4 on). */
   lineagePaths?: boolean;
   warning?: string | null;
+  /** Engine family the project runs on (`trino` or `starrocks`); `null` omits `engine_kind`, like an old server. */
+  engineKind?: string | null;
+  /** Capabilities the project carries; omitted unless set. */
+  projectCapabilities?: { personal_schema?: boolean; write_audit_publish?: boolean; data_diff?: boolean; preview?: boolean } | null;
+  /** Connections `GET /ws/{ws}/databases` returns. */
+  connections?: { id: string; name: string; engine: string; delegated?: boolean }[];
+  /** Omit `capabilities` from the test-connection response, like an old server. */
+  omitTestCapabilities?: boolean;
 }
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
@@ -261,6 +269,10 @@ export class FakeDbtServer {
   statusHidesProtection: boolean;
   lineagePaths: boolean;
   lintMode: "ok" | "501" | "409" | "400";
+  engineKind: string | null;
+  projectCapabilities: { personal_schema?: boolean; write_audit_publish?: boolean; data_diff?: boolean; preview?: boolean } | null;
+  connections: { id: string; name: string; engine: string; delegated?: boolean }[];
+  omitTestCapabilities: boolean;
   gitSecrets = [
     { id: "sec1", name: "github-pat", kind: "token" },
     { id: "sec2", name: "deploy-key", kind: "deploy_key" },
@@ -302,6 +314,10 @@ export class FakeDbtServer {
     this.lineagePaths = opts.lineagePaths ?? false;
     this.lintMode = opts.lintMode ?? "ok";
     this.warning = opts.warning ?? null;
+    this.engineKind = opts.engineKind === undefined ? "trino" : opts.engineKind;
+    this.projectCapabilities = opts.projectCapabilities ?? null;
+    this.connections = opts.connections ?? [{ id: "db1", name: "Trino dev", engine: "trino", delegated: true }];
+    this.omitTestCapabilities = opts.omitTestCapabilities ?? false;
   }
 
   /** An outside edit of a file (someone else pushed): makes the next save a 409. */
@@ -362,6 +378,8 @@ export class FakeDbtServer {
       subdirectory: "",
       git_secret_id: this.attachedSecret,
       engine_database_id: "db1",
+      ...(this.engineKind ? { engine_kind: this.engineKind } : {}),
+      ...(this.projectCapabilities ? { capabilities: this.projectCapabilities } : {}),
       dev_catalog: "dev",
       dbt_version: "1.9",
       created_by: "alice",
@@ -736,7 +754,7 @@ export class FakeDbtServer {
     return {
       ci_run_id: run.id, head_sha: run.head_sha, status: "passed", baseline: { release_id: "rel1", release_label: "r1" }, compared: 6, changed: 2, skipped: 1,
       models: [
-        m({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "changed", rows: rows(1204331, 1204390), keys: { added: 61, removed: 2, changed: 340, unchanged: 1203928, duplicate_after: 0 }, columns_removed: ["customer_id"], type_changes: [{ column: "amount", before: "INT", after: "DECIMAL(18,2)" }], columns: [{ name: "status", changed_rows: 340, changed_pct: 0.03, masked: false }, { name: "email", changed_rows: null, changed_pct: null, masked: true }], warnings: ["rows_removed", "column_removed", "type_changed"] }),
+        m({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "changed", rows: rows(1204331, 1204390), keys: { added: 61, removed: 2, changed: 340, unchanged: 1203928, duplicate_after: 0 }, columns_removed: ["customer_id"], type_changes: [{ column: "amount", before: "INT", after: "DECIMAL(18,2)" }], columns: [{ name: "status", changed_rows: 340, changed_pct: 0.03, masked: false }, { name: "event_bitmap", changed_rows: null, changed_pct: null, masked: false }, { name: "email", changed_rows: null, changed_pct: null, masked: true }], warnings: ["rows_removed", "column_removed", "type_changed"] }),
         m({ unique_id: "model.shop.revenue", name: "revenue", result: "changed", rows: rows(900, 900), keys: { added: 0, removed: 0, changed: 12, unchanged: 888, duplicate_after: 3 }, columns: [{ name: "total", changed_rows: 12, changed_pct: 1.33, masked: false }], warnings: ["duplicate_keys"] }),
         m({ unique_id: "model.shop.orders_weekly", name: "orders_weekly", result: "unchanged", rows: rows(52, 52), keys: { added: 0, removed: 0, changed: 0, unchanged: 52, duplicate_after: 0 } }),
         m({ unique_id: "model.shop.orders_daily", name: "orders_daily", result: "skipped", skip_reason: "new_model", rows: rows(null, 410), primary_key: null }),
@@ -1072,7 +1090,25 @@ export class FakeDbtServer {
       const items = this.people.filter((p) => p.kind === query.get("kind") && `${p.label} ${p.detail ?? ""}`.toLowerCase().includes(q));
       return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
+    if (path === `/api/ws/${WS}/databases` && method === "GET") return { status: 200, body: this.connections };
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
+    if (path === `/api/ws/${WS}/dbt/projects` && method === "POST") {
+      if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");
+      return {
+        status: 201,
+        body: {
+          ...this.project(),
+          id: "p2",
+          name: String(b.name ?? "new"),
+          repo_url: String(b.repo_url ?? this.repoUrl),
+          default_branch: String(b.default_branch ?? this.defaultBranch),
+          subdirectory: String(b.subdirectory ?? ""),
+          git_secret_id: b.git_secret_id ?? null,
+          engine_database_id: String(b.engine_database_id ?? "db1"),
+          dev_catalog: String(b.dev_catalog ?? "dev"),
+        },
+      };
+    }
     if (path.startsWith(`/api/ws/${WS}/dbt/pools`)) {
       const pr = this.pools.handle(method, path.slice(`/api/ws/${WS}/dbt`.length), b, this.permissions);
       if (pr) return pr;
@@ -1149,6 +1185,24 @@ export class FakeDbtServer {
     const cr = this.cr(method, rel, query, b);
     if (cr) return cr;
 
+    if (rel === "/test-connection" && method === "POST") {
+      const kind = this.engineKind ?? "trino";
+      const caps = this.projectCapabilities ?? (kind === "starrocks"
+        ? { personal_schema: false, write_audit_publish: false, data_diff: true, preview: true }
+        : { personal_schema: true, write_audit_publish: true, data_diff: true, preview: true });
+      return {
+        status: 200,
+        body: {
+          git: { ok: true, error: null },
+          remote_default_branch: null,
+          engine: { ok: true, error: null },
+          engine_kind: kind,
+          adapter_ready: kind === "trino" || kind === "starrocks",
+          ...(this.omitTestCapabilities ? {} : { capabilities: caps }),
+          personal_schema_supported: !!caps.personal_schema,
+        },
+      };
+    }
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
     if (rel === "" && method === "PATCH") {
       const remote = (u: string) => { const x = new URL(u); return `${x.protocol}//${x.host}`; };

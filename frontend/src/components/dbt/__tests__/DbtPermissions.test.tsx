@@ -136,6 +136,49 @@ describe("dbt permissions", () => {
     });
   });
 
+  describe("StarRocks projects", () => {
+    it("hides Open Studio, says why, and keeps Settings and the CI tab", async () => {
+      renderAt(`/${PROJECT}`, { permissions: [...ALL, "dbt:cr:read"], engineKind: "starrocks" });
+      expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
+      expect(screen.getByTestId("studio-unavailable").textContent).toMatch(/personal schema/);
+      expect(screen.getByRole("link", { name: /Settings/ })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "CI" })).toBeTruthy();
+    });
+
+    it("a read-only user sees no Settings and no Studio", async () => {
+      renderAt(`/${PROJECT}`, { permissions: READ, engineKind: "starrocks" });
+      expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: /Settings/ })).toBeNull();
+      expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
+    });
+
+    it("lets API capability flags win over the engine name", async () => {
+      renderAt(`/${PROJECT}`, {
+        permissions: ALL,
+        engineKind: "trino",
+        projectCapabilities: { personal_schema: false, write_audit_publish: true, data_diff: true, preview: true },
+      });
+      expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
+      expect(screen.getByTestId("studio-unavailable")).toBeTruthy();
+    });
+
+    it("keeps today's behaviour when the project carries no engine capabilities (old server)", async () => {
+      renderAt(`/${PROJECT}`, { permissions: DEVELOP, engineKind: null });
+      expect(await screen.findByRole("link", { name: /Open Studio/ }, LONG)).toBeTruthy();
+      expect(screen.queryByTestId("studio-unavailable")).toBeNull();
+    });
+
+    it("refuses /studio by URL with the personal-schema text and makes no session request", async () => {
+      renderAt(`/${PROJECT}/studio`, { permissions: DEVELOP, engineKind: "starrocks" });
+      expect(await screen.findByText(/personal schema/, undefined, LONG)).toBeTruthy();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(sessionCalls()).toHaveLength(0);
+      expect(screen.queryByTestId("dbt-studio")).toBeNull();
+    });
+  });
+
   describe("feature `dbt` switched off", () => {
     // Until /me/workspaces answers every feature counts as on (no flash of Forbidden); the
     // server's own gate is the real one. Once it has answered, no dbt screen is left.
