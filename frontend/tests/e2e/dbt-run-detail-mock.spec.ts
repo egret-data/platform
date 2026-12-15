@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
+import { skippedRunDto } from "../../src/components/dbt/__tests__/fakePipelineRuns";
 
 /**
  * The pipeline run detail in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
@@ -76,6 +77,20 @@ test.describe("dbt pipeline run detail on the mock API", () => {
         await page.screenshot({ path: `${SHOTS}/run-waiting-${theme}-${width}.png`, fullPage: true });
       });
     }
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`skipped run: ${theme}`, async ({ page }) => {
+      const server = fresh();
+      server.runs.unshift(skippedRunDto() as never);
+      await mockApi(page, server);
+      await go(page, `runs/${PROJECT}/r-skipped`, theme);
+      await expect(page.getByTestId("steps-skipped")).toHaveText("2 steps skipped");
+      const steps = page.getByRole("region", { name: "Steps" });
+      await expect(steps.getByText("Skipped").first()).toBeVisible();
+      expect(await noHScroll(page)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/run-skipped-${theme}.png`, fullPage: true });
+    });
   }
 
   test("rerun from the failed model opens the new run", async ({ page }) => {

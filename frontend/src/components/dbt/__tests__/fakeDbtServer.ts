@@ -302,6 +302,8 @@ export class FakeDbtServer {
   bindForbidden = false;
   /** Names of the workspace secrets the environment form can pick (`GET /api/control-plane/secrets`). */
   workspaceSecrets: string[] = [];
+  /** Storage connections the platform list answers with; `null` answers 403, like a caller without `storage:read`. */
+  storageConnections: string[] | null = null;
   manifestIndex: typeof MANIFEST_INDEX = MANIFEST_INDEX;
   private nextId = 1;
   runtimeDbtVersion: string | null;
@@ -1139,6 +1141,15 @@ export class FakeDbtServer {
       if (pr) return pr;
     }
     if (path === `/api/ws/${WS}/dbt/runs` && method === "GET") return this.wsRuns.list(query, this.permissions);
+    if (path === "/api/control-plane/storage" && method === "GET") {
+      if (this.storageConnections === null) return err(403, "forbidden", "You need the storage:read permission.");
+      return {
+        status: 200,
+        body: this.storageConnections.map((name, i) => ({
+          id: `stor${i}`, name, provider: "s3", region: "us-east-1", bucket: `bucket-${name}`, access_key: "AK", path_style: true, created_at: "2026-12-01T00:00:00Z",
+        })),
+      };
+    }
     if (path === "/api/control-plane/secrets" && method === "GET") {
       return { status: 200, body: this.workspaceSecrets.map((name, i) => ({ id: `sec${i}`, name, description: null, created_at: "2026-12-01T00:00:00Z", used_by: 0, type: "generic", keys: ["value"] })) };
     }

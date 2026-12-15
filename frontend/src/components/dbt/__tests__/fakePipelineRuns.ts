@@ -48,6 +48,17 @@ export function pipelineRunDtos(): Record<string, unknown>[] {
   ];
 }
 
+/** A successful run whose first step was skipped (soft_fail) and whose dependent step was skipped too. */
+export function skippedRunDto(): Record<string, unknown> {
+  return base("r-skipped", "success", {
+    pipeline: "daily_sales", finished_at: ago(20), trigger: { kind: "schedule" },
+    steps: [
+      { index: 0, command: "wait.object", status: "skipped", step_id: "landing_ready", step_type: "wait.object", label: "Wait for landing_ready", kind: "wait", attempts: 1 },
+      { index: 1, command: "build --select tag:staging", status: "skipped", step_id: "stage", step_type: "dbt.build", label: "Build staging", kind: "dbt", attempts: 0 },
+    ],
+  });
+}
+
 /** A failed run with steps of the R1.5 kinds: the second step needed three attempts. */
 export function engineRunDto(): Record<string, unknown> {
   return base("r-engine", "error", {

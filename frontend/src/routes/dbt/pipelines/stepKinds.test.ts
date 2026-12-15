@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
-import { newStep, issueText, setNotifyChannel, stepSummary } from "./editorModel";
+import { newStep, issueText, setNotifyChannel, setParam, stepSummary } from "./editorModel";
 import {
   defaultParams, disabledText, rendersTemplates, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
 } from "./stepKinds";
@@ -59,7 +59,7 @@ describe("step kinds", () => {
   it("draws wait.http from its schema: headers as a map, json_path as text, and leaves json_equals (no type) out", () => {
     const f = schemaFields(schema("wait.http"));
     expect(f.map((x) => [x.key, x.kind, x.required])).toEqual([
-      ["url", "string", true], ["interval_s", "integer", true], ["headers", "map", false], ["expect", "ints", false], ["json_path", "string", false], ["timeout_s", "integer", true],
+      ["url", "string", true], ["interval_s", "integer", true], ["headers", "map", false], ["expect", "ints", false], ["json_path", "string", false], ["soft_fail", "boolean", false], ["timeout_s", "integer", true],
     ]);
     expect(f.find((x) => x.key === "interval_s")).toMatchObject({ min: 30, max: 86400 });
   });
@@ -113,6 +113,40 @@ describe("step kinds", () => {
     expect(engineSummary("http.request", { url: "https://x", timeout_s: 60 })).toBe("GET https://x · up to 1 min");
     expect(engineSummary("wait.time", { until: "06:30" })).toBe("until 06:30");
     expect(engineSummary("script.container", {})).toBe("no image yet");
+    expect(engineSummary("wait.object", { location: "raw-landing", key: "orders/{{ ds }}/_SUCCESS", timeout_s: 14400 })).toBe("raw-landing / orders/{{ ds }}/_SUCCESS · up to 4 h");
+    expect(engineSummary("wait.object", {})).toBe("no location yet / no key yet");
+    expect(engineSummary("wait.object", { location: "lake", key: "a".repeat(200) })).toContain("…");
+  });
+
+  it("draws wait.object from its schema, with soft_fail as a checkbox and the time limit last", () => {
+    const f = schemaFields(schema("wait.object"));
+    expect(f.map((x) => [x.key, x.kind, x.required])).toEqual([
+      ["location", "string", true], ["key", "text", true], ["interval_s", "integer", true],
+      ["min_size_bytes", "integer", false], ["soft_fail", "boolean", false], ["timeout_s", "integer", true],
+    ]);
+    expect(f.find((x) => x.key === "soft_fail")).toMatchObject({ label: "Skip the rest if this times out", default: false });
+    expect(f.find((x) => x.key === "location")).toMatchObject({ label: "Storage location" });
+    expect(f.find((x) => x.key === "key")).toMatchObject({ label: "Object key or prefix (ends with /)" });
+    expect(f.find((x) => x.key === "min_size_bytes")).toMatchObject({ label: "Minimum size (bytes)", min: 1, max: 1099511627776 });
+    expect(timeoutBounds(schema("wait.object"))).toEqual({ max: 172800, default: 3600 });
+  });
+
+  it("gives a sentence for the wait.object codes, not a raw code", () => {
+    for (const c of ["location_unknown", "location_not_permitted", "key_invalid"]) {
+      const t = engineIssueText(issue(c, "steps[0].params.location"));
+      expect(t, c).toBeTruthy();
+      expect(t, c).not.toContain("_");
+    }
+    expect(issueText(issue("param_invalid", "steps[0].params.key", "`key` is required"))).toBe("key is required");
+  });
+
+  it("starts a new wait.object with the check interval and the schema time limit, and writes soft_fail only when true", () => {
+    const step = newStep("wait.object" as never, [], schema("wait.object"));
+    expect(step.params).toEqual({ interval_s: 60, timeout_s: 3600 });
+    expect(step.id).toBe("wait_object");
+    expect(setParam({ name: "p", steps: [step] }, 0, "soft_fail", true).steps[0].params).toEqual({ interval_s: 60, timeout_s: 3600, soft_fail: true });
+    expect(setParam({ name: "p", steps: [step] }, 0, "soft_fail", undefined).steps[0].params).toEqual({ interval_s: 60, timeout_s: 3600 });
+    expect(setParam({ name: "p", steps: [step] }, 0, "soft_fail", false).steps[0].params).toEqual({ interval_s: 60, timeout_s: 3600 });
   });
 
   it("starts a new notify step on email and drops channel keys when switching", () => {

@@ -18,6 +18,7 @@ export const STEP_LABEL: Record<string, string> = {
   "wait.time": "Wait for a time",
   "wait.sql": "Wait for SQL",
   "wait.http": "Wait for HTTP",
+  "wait.object": "Wait for a file",
   "script.container": "Container script",
 };
 
@@ -69,7 +70,14 @@ export function uniqueStepId(type: DbtStepType | string, steps: DbtPipelineStepD
 export function newStep(type: DbtStepType, steps: DbtPipelineStepDto[], schema?: unknown): DbtPipelineStepDto {
   const last = steps[steps.length - 1];
   // A type of R1.5 starts with the defaults of its `params_schema` (the time limit), so it is valid on that field.
-  const params: Record<string, unknown> = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "email" } : defaultParams(schema);
+  const params: Record<string, unknown> =
+    type === "wait_asset"
+      ? { asset: "", timeout_s: 3600 }
+      : type === "notify"
+        ? { channel: "email" }
+        : type === "wait.object"
+          ? { interval_s: 60, ...defaultParams(schema) }
+          : defaultParams(schema);
   return { id: uniqueStepId(type, steps), type, params, ...(last ? { after: [last.id] } : {}) };
 }
 
@@ -95,7 +103,7 @@ export function setStep(spec: DbtPipelineSpec, index: number, patch: Partial<Dbt
 
 export function setParam(spec: DbtPipelineSpec, index: number, key: string, value: unknown): DbtPipelineSpec {
   const params = { ...(spec.steps[index]?.params ?? {}) };
-  if (value === "" || value === undefined) delete params[key];
+  if (value === "" || value === undefined || (key === "soft_fail" && value === false)) delete params[key];
   else params[key] = value;
   return setStep(spec, index, { params });
 }

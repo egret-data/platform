@@ -13,7 +13,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { engineRunDto } from "./fakePipelineRuns";
+import { engineRunDto, skippedRunDto } from "./fakePipelineRuns";
 import { FIXED_NOW } from "./fakeWorkspaceRuns";
 
 const LONG = { timeout: 6000 };
@@ -71,8 +71,8 @@ describe("Type picker", () => {
     expect(sql.getAttribute("aria-disabled")).toBe("true");
     expect(sql.textContent).toContain("Not available on this server yet");
     expect(within(listbox).getByRole("option", { name: "dbt build" }).getAttribute("aria-disabled")).toBeNull();
-    // 8 old types plus the 6 new ones are all there.
-    expect(within(listbox).getAllByRole("option")).toHaveLength(14);
+    // 8 old types plus the 7 new ones are all there.
+    expect(within(listbox).getAllByRole("option")).toHaveLength(15);
   });
 
   it("adds a SQL step with the time limit already at its default and a form drawn from the schema", async () => {
@@ -97,6 +97,80 @@ describe("Type picker", () => {
     expect(screen.getByLabelText(/^Headers/).tagName).toBe("TEXTAREA");
     expect(screen.getByLabelText(/Json path/)).toBeTruthy();
     expect(screen.queryByLabelText(/Json equals/i)).toBeNull();
+  });
+
+  it("offers soft_fail on a wait_asset step and writes it only when ticked", async () => {
+    setup(EDIT, DEV);
+    await screen.findByTestId("step-list", undefined, LONG);
+    await user().click(within(screen.getByTestId("step-list")).getByText("wait_raw_orders"));
+    const soft = screen.getByRole("checkbox", { name: "Skip the rest if this times out" });
+    expect(soft.getAttribute("aria-checked")).toBe("false");
+    await user().click(soft);
+    await waitFor(() => expect(lastSpec().steps[0].params.soft_fail).toBe(true), LONG);
+    await user().click(soft);
+    await waitFor(() => expect(lastSpec().steps[0].params).not.toHaveProperty("soft_fail"), LONG);
+  });
+
+  it("draws a wait.object step: storage location picker, defaults, key and the soft_fail checkbox", async () => {
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = ["raw-landing", "lake"]; });
+    await openPicker();
+    await user().click(await screen.findByRole("option", { name: /Wait for a file/ }));
+    expect((await screen.findByLabelText(/Time limit/) as HTMLInputElement).value).toBe("3600");
+    expect((screen.getByLabelText("Check every (seconds)") as HTMLInputElement).value).toBe("60");
+    const loc = screen.getByLabelText("Storage location");
+    expect(loc.getAttribute("role")).toBe("combobox");
+    await user().click(loc);
+    await user().click(await screen.findByRole("option", { name: "raw-landing" }));
+    fireEvent.change(screen.getByLabelText(/Object key or prefix/), { target: { value: "orders/{{ ds }}/_SUCCESS" } });
+    await waitFor(() => expect(lastSpec().steps.at(-1)!.params).toMatchObject({ location: "raw-landing", key: "orders/{{ ds }}/_SUCCESS", interval_s: 60, timeout_s: 3600 }), LONG);
+    expect(lastSpec().steps.at(-1)!.params).not.toHaveProperty("soft_fail");
+    const soft = screen.getByRole("checkbox", { name: "Skip the rest if this times out" });
+    await user().click(soft);
+    await waitFor(() => expect(lastSpec().steps.at(-1)!.params.soft_fail).toBe(true), LONG);
+    await user().click(soft);
+    await waitFor(() => expect(lastSpec().steps.at(-1)!.params).not.toHaveProperty("soft_fail"), LONG);
+    // The summary shows the location and the key, and the whole key stays in the field.
+    expect(within(screen.getByTestId("step-list")).getByText(/raw-landing \/ orders\/\{\{ ds \}\}\/_SUCCESS/)).toBeTruthy();
+    expect((screen.getByLabelText(/Object key or prefix/) as HTMLInputElement).value).toBe("orders/{{ ds }}/_SUCCESS");
+  });
+
+  it("hides the minimum size box for a prefix key", async () => {
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = ["lake"]; });
+    await openPicker();
+    await user().click(await screen.findByRole("option", { name: /Wait for a file/ }));
+    expect(await screen.findByLabelText(/Minimum size/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Object key or prefix/), { target: { value: "landing/ready/" } });
+    expect(screen.queryByLabelText(/Minimum size/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Object key or prefix/), { target: { value: "landing/ready/_SUCCESS" } });
+    expect(screen.getByLabelText(/Minimum size/)).toBeTruthy();
+  });
+
+  it("falls back to free text when the storage list is refused", async () => {
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = null; });
+    await openPicker();
+    await user().click(await screen.findByRole("option", { name: /Wait for a file/ }));
+    const box = (await screen.findByLabelText("Storage location")) as HTMLInputElement;
+    expect(box.tagName).toBe("INPUT");
+    fireEvent.change(box, { target: { value: "typed-location" } });
+    await waitFor(() => expect(lastSpec().steps.at(-1)!.params.location).toBe("typed-location"), LONG);
+  });
+
+  it("keeps a stored location that is no longer in the list, and flags it", async () => {
+    const YAML = "name: daily_sales\nsteps:\n  - id: ready\n    type: wait.object\n    params:\n      location: old-bucket\n      key: done/_SUCCESS\n      interval_s: 60\n      timeout_s: 3600\n";
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = ["raw-landing"]; s.pipelines.setYaml(YAML); });
+    await screen.findByTestId("step-list", undefined, LONG);
+    const flagged = await screen.findByTestId("location-missing", undefined, LONG);
+    expect(flagged.textContent).toContain("old-bucket");
+    expect(screen.getByLabelText("Storage location").textContent).toContain("old-bucket");
+    await waitFor(() => expect(lastSpec().steps[0].params.location).toBe("old-bucket"), LONG);
+  });
+
+  it("shows the server's interval issue at the field for a loaded wait.object", async () => {
+    const YAML = "name: daily_sales\nsteps:\n  - id: ready\n    type: wait.object\n    params:\n      location: raw-landing\n      key: done/_SUCCESS\n      interval_s: 29\n      timeout_s: 3600\n";
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = ["raw-landing"]; s.pipelines.setYaml(YAML); });
+    const err = await screen.findByTestId("interval_s-error", undefined, LONG);
+    expect(err.textContent).toContain("interval_s is 30 to 86400");
+    expect(err.textContent).not.toContain("`");
   });
 
   it("blocks a time limit above the maximum and keeps the last good value", async () => {
@@ -182,6 +256,16 @@ describe("Run detail", () => {
     const attempts = within(list).getAllByTestId("step-attempts");
     expect(attempts).toHaveLength(1);
     expect(attempts[0].textContent).toBe("Attempt 3");
+  });
+
+  it("shows a skipped step as Skipped with a neutral tone and does not mark the run failed", async () => {
+    setup(`${PROJECT}/runs/r-skipped`, ["dbt:read", "dbt:run:read"], (s) => s.runs.unshift(skippedRunDto() as never));
+    const list = await screen.findByRole("region", { name: "Steps" }, LONG);
+    const badges = within(list).getAllByText("Skipped");
+    expect(badges).toHaveLength(2);
+    for (const badge of badges) expect(badge.getAttribute("data-status-tone")).toBe("neutral");
+    expect(screen.getByTestId("steps-skipped").textContent).toBe("2 steps skipped");
+    expect(screen.queryByTestId("run-failed")).toBeNull();
   });
 });
 

@@ -535,6 +535,18 @@ function StepForm({
         <>
           {text("asset", "Asset", "The step starts when this asset is ready.", "e.g. raw_orders")}
           <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="f-soft-fail"
+                checked={p.soft_fail === true}
+                disabled={locked}
+                onCheckedChange={(on) => onChange(setParam(spec, index, "soft_fail", on === true ? true : undefined))}
+              />
+              <Label htmlFor="f-soft-fail">Skip the rest if this times out</Label>
+            </div>
+            {field("soft_fail") ? <p className="text-xs text-destructive">{issueText(field("soft_fail")!)}</p> : null}
+          </div>
         </>
       ) : null}
       {rendersTemplates(s.type) ? <TemplateHelp type={s.type} /> : null}

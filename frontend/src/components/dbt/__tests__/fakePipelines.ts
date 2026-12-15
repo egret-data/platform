@@ -96,6 +96,22 @@ export function validateSpec(spec: Spec, engineKinds = false) {
       if (typeof p.catalog !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(p.catalog)) errors.push(issue(`steps[${i}].params.catalog`, "param_invalid", "`catalog` is letters, digits, `_` or `-`, at most 128", { step_id: s.id }));
       if (typeof p.sql === "string" && (p.sql.includes("{{") || p.sql.includes("{%"))) errors.push(issue(`steps[${i}].params.sql`, "param_invalid", "`sql` is sent as written: templating is not supported", { step_id: s.id }));
     }
+    if (s.type === "wait.object") {
+      if (typeof p.location !== "string" || !p.location.trim()) errors.push(issue(`steps[${i}].params.location`, "param_invalid", "location is the name of a storage connection", { step_id: s.id }));
+      else if (p.location.includes("{{")) errors.push(issue(`steps[${i}].params.location`, "param_invalid", "location is written as it is: no variable or secret here", { step_id: s.id }));
+      if (typeof p.key !== "string" || !p.key.trim()) errors.push(issue(`steps[${i}].params.key`, "param_invalid", "key is required", { step_id: s.id }));
+      else if (p.key.length > 1024) errors.push(issue(`steps[${i}].params.key`, "limit_exceeded", "key is at most 1024 characters", { step_id: s.id }));
+      else if (/(^|\/)\.\.(\/|$)|\/\/|\\/.test(p.key)) errors.push(issue(`steps[${i}].params.key`, "key_invalid", "key is a plain object key: no .. or empty segment, no backslash", { step_id: s.id }));
+      if (p.min_size_bytes !== undefined) {
+        if (!Number.isInteger(p.min_size_bytes) || p.min_size_bytes < 1 || p.min_size_bytes > 1099511627776) errors.push(issue(`steps[${i}].params.min_size_bytes`, "param_invalid", "min_size_bytes is 1 to 1099511627776", { step_id: s.id }));
+        else if (typeof p.key === "string" && p.key.endsWith("/")) errors.push(issue(`steps[${i}].params.min_size_bytes`, "param_invalid", "min_size_bytes needs an object key, not a prefix", { step_id: s.id }));
+      }
+      if (!Number.isInteger(p.interval_s) || p.interval_s < 30 || p.interval_s > 86400) errors.push(issue(`steps[${i}].params.interval_s`, "param_invalid", "interval_s is 30 to 86400", { step_id: s.id }));
+      else if (Number.isInteger(p.timeout_s) && p.interval_s > p.timeout_s) errors.push(issue(`steps[${i}].params.interval_s`, "param_invalid", "interval_s is longer than timeout_s", { step_id: s.id }));
+    }
+    if (["wait.sql", "wait.http", "wait.object"].includes(s.type) || s.type === "wait_asset") {
+      if (p.soft_fail !== undefined && typeof p.soft_fail !== "boolean") errors.push(issue(`steps[${i}].params.soft_fail`, "param_invalid", "soft_fail is true or false", { step_id: s.id }));
+    }
     if (s.type === "notify" && !p.channel) errors.push(issue(`steps[${i}].params.channel`, "channel_required", "Choose where to send the message.", { step_id: s.id }));
   });
   // A cycle: a step that can reach itself through `after`.
@@ -136,6 +152,7 @@ function fromYaml(text: string): { spec: Spec } | { error: any } {
 const toYaml = (spec: Spec) => stringify(spec, { lineWidth: 0 });
 
 const TIMEOUT = (def: number, max: number) => ({ type: "integer", minimum: 1, maximum: max, default: def });
+const SOFT_FAIL = { type: "boolean", default: false, description: "when the wait times out, skip this step and the steps after it instead of failing the run" };
 /** The six R1.5 types, with the `params_schema` the server sends (crates/egret-dbt/src/pipeline_spec.rs). */
 export const ENGINE_TYPES = [
   { type: "sql.query", label: "SQL query", kind: "sql", requires: ["connection"], params_schema: { type: "object", required: ["connection", "catalog", "sql", "timeout_s"], additionalProperties: false, properties: {
@@ -152,19 +169,25 @@ export const ENGINE_TYPES = [
   { type: "wait.sql", label: "Wait for SQL", kind: "wait", requires: ["connection"], params_schema: { type: "object", required: ["connection", "catalog", "sql", "interval_s", "timeout_s"], additionalProperties: false, properties: {
     connection: { type: "string", minLength: 1, maxLength: 128 }, catalog: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" },
     sql: { type: "string", minLength: 1, maxLength: 20000, description: "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept." },
-    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800), soft_fail: SOFT_FAIL } } },
   { type: "wait.http", label: "Wait for HTTP", kind: "wait", requires: [], params_schema: { type: "object", required: ["url", "interval_s", "timeout_s"], additionalProperties: false, properties: {
     url: { type: "string", minLength: 1, description: "http or https; no template or secret in the URL" },
     headers: { type: "object", additionalProperties: { type: "string" }, description: "values may call secret('NAME'); the author needs workflow:use_secrets" },
     expect: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 }, description: "statuses that count as yes; default any 2xx" },
     json_path: { type: "string", maxLength: 200, description: "names and [n] indexes joined by dots, read from a JSON body of at most 256 KiB" },
     json_equals: { description: "the value json_path must hold; without it json_path must be there and not null, false, 0 or empty" },
-    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800) } } },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" }, timeout_s: TIMEOUT(3600, 172800), soft_fail: SOFT_FAIL } } },
+  { type: "wait.object", label: "Wait for a file", kind: "wait", requires: ["engine_runtime", "storage_access"], params_schema: { type: "object", required: ["location", "key", "interval_s", "timeout_s"], additionalProperties: false, properties: {
+    location: { type: "string", minLength: 1, maxLength: 128, description: "name of a storage connection of the workspace" },
+    key: { type: "string", minLength: 1, maxLength: 1024, description: "an object key under the connection's prefix; a key ending in / is a prefix and is done when anything lies under it. May use run variables such as {{ ds }}" },
+    min_size_bytes: { type: "integer", minimum: 1, maximum: 1099511627776, description: "objects only: done when the object is at least this large" },
+    interval_s: { type: "integer", minimum: 30, maximum: 86400, description: "seconds between two probes; at most timeout_s" },
+    timeout_s: TIMEOUT(3600, 172800), soft_fail: SOFT_FAIL } } },
   { type: "script.container", label: "Container script", kind: "script", requires: ["container"], params_schema: { type: "object", required: ["image", "commands", "timeout_s"], additionalProperties: false, properties: {
     image: { type: "string", minLength: 1, description: "must be on the workspace's image allowlist" }, commands: { type: "array", minItems: 1, items: { type: "string" } },
     env: { type: "object", additionalProperties: { type: "string" }, description: "values may be `{{ secret('NAME') }}`" }, timeout_s: TIMEOUT(600, 3600) } } },
 ];
-const TIMEOUT_MAX: Record<string, number> = { "sql.query": 3600, "http.request": 600, "wait.time": 172800, "wait.sql": 172800, "wait.http": 172800, "script.container": 3600 };
+const TIMEOUT_MAX: Record<string, number> = { "sql.query": 3600, "http.request": 600, "wait.time": 172800, "wait.sql": 172800, "wait.http": 172800, "wait.object": 172800, "script.container": 3600 };
 
 export class FakePipelines {
   /** True: the R1.5 types are runnable (`enabled`); false (today's server): listed but `kind_not_supported`. */
@@ -184,7 +207,7 @@ export class FakePipelines {
       return { status: 200, body: { items: [
         dbt("dbt.build", "dbt build"), dbt("dbt.run", "dbt run"), dbt("dbt.test", "dbt test"), dbt("dbt.seed", "dbt seed"), dbt("dbt.snapshot", "dbt snapshot"),
         dbt("dbt.source_freshness", "Source freshness"),
-        { type: "wait_asset", label: "Wait for asset", kind: "asset", requires: [], enabled: true, params_schema: { type: "object" } },
+        { type: "wait_asset", label: "Wait for asset", kind: "asset", requires: [], enabled: true, params_schema: { type: "object", properties: { soft_fail: SOFT_FAIL } } },
         { type: "notify", label: "Notify", kind: "notify", requires: [], enabled: true, params_schema: {
           type: "object",
           required: ["channel"],

@@ -26,7 +26,7 @@ import { kindOfType } from "@/routes/dbt/pipelines/stepKinds";
 import { FailedBanner, InputsList, ModelsTable, WaitingNote } from "@/routes/dbt/runs/PipelineRunParts";
 import { isPipelineRun, stepTitle } from "@/routes/dbt/runs/runDetailModel";
 import { dayLabel, triggeredByText } from "@/routes/dbt/runs/runsModel";
-import { RUN_STATUS_LABEL, RUN_STATUS_TONE, triggerText, isActiveRun, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
+import { RUN_STATUS_LABEL, RUN_STATUS_TONE, isActiveRun, isActiveStep, stepStatusLabel, stepStatusTone, triggerText, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
 
 /**
  * One job run (`dbt:run:read`): its steps, the log of the step you open, its artifacts, and
@@ -190,9 +190,13 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
   const [chosen, setChosen] = useState<number | null | undefined>(undefined);
   const open = chosen === undefined ? defaultOpenStep(run.steps, run.status) : chosen;
   if (run.steps.length === 0) return <p className="text-sm text-muted-foreground">This run has no steps yet.</p>;
+  const skipped = run.steps.filter((s) => s.status === "skipped").length;
   return (
     <section aria-label="Steps" className="space-y-2">
-      <h2 className="text-sm font-semibold">Steps</h2>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <h2 className="text-sm font-semibold">Steps</h2>
+        {skipped > 0 ? <span className="text-sm text-muted-foreground" data-testid="steps-skipped">{skipped === 1 ? "1 step skipped" : `${skipped} steps skipped`}</span> : null}
+      </div>
       <ol className="space-y-2">
         {run.steps.map((s) => {
           const isOpen = open === s.index;
@@ -210,7 +214,7 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
                 <code className="min-w-0 flex-1 break-all font-mono text-xs">{stepTitle(s)}</code>
                 {s.kind ?? kindOfType(s.step_type) ? <KindBadge kind={(s.kind ?? kindOfType(s.step_type))!} /> : null}
                 {(s.attempts ?? 1) > 1 ? <span className="shrink-0 text-xs text-muted-foreground" data-testid="step-attempts">Attempt {s.attempts}</span> : null}
-                <StatusBadge tone={RUN_STATUS_TONE[s.status]}>{RUN_STATUS_LABEL[s.status]}</StatusBadge>
+                <StatusBadge tone={stepStatusTone(s.status)}>{stepStatusLabel(s.status)}</StatusBadge>
               </button>
               {isOpen ? (
                 <div id={`run-step-${s.index}`} className="flex h-64 flex-col border-t">
@@ -226,7 +230,7 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
 }
 
 function StepLog({ ws, projectId, runId, step }: { ws: string; projectId: string; runId: string; step: DbtRunStepDto }) {
-  const running = isActiveRun(step.status);
+  const running = isActiveStep(step.status);
   const { lines, error } = useRunStepLogs(ws, projectId, runId, step.index, running);
   return <LogLines lines={lines} error={error} running={running} />;
 }
