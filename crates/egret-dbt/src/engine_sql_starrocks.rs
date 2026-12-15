@@ -185,6 +185,196 @@ fn short(msg: &str, token: &str) -> String {
     m.lines().next().unwrap_or("").chars().take(300).collect()
 }
 
+/// What the schema drop needs from a connection: run one statement, and be closed. A trait so the
+/// drop (one login, a deadline, a clean close on every path) is tested without a server.
+#[async_trait::async_trait]
+pub(crate) trait Session: Send {
+    /// Runs `sql`; the rows of its result, at most `max_rows`. The error is already scrubbed.
+    async fn exec(&mut self, sql: &str, max_rows: usize) -> Result<Selected, String>;
+    /// Ends the session on purpose (a session that is dropped is closed too).
+    async fn close(self)
+    where
+        Self: Sized;
+}
+
+const TIMED_OUT: &str = "the engine did not finish the statement in time";
+/// More tables than this and the schema is not one egret made.
+const MAX_DROP_TABLES: usize = 100_000;
+/// The longest a schema drop may take, whatever it holds.
+const DROP_CAP: Duration = Duration::from_secs(600);
+
+/// `SET query_timeout` takes whole seconds, and 0 would mean "no limit" to the server.
+pub(crate) fn query_timeout_secs(left: Duration) -> u64 {
+    left.as_secs().max(1)
+}
+
+/// `limit`, plus a second per 20 statements, never above [`DROP_CAP`].
+pub(crate) fn drop_budget(limit: Duration, statements: usize) -> Duration {
+    (limit + Duration::from_secs((statements / 20) as u64)).min(DROP_CAP.max(limit))
+}
+
+/// Runs `statements` as one phase: the server is told how long is left, and every statement is
+/// given only that long. Nothing starts once the deadline has passed.
+async fn phase<S: Session>(
+    sess: &mut S,
+    deadline: tokio::time::Instant,
+    token: &str,
+    statements: Vec<String>,
+    max_rows: usize,
+) -> Result<Selected, String> {
+    let mut last = Selected::default();
+    let set = |left: Duration| format!("SET query_timeout = {}", query_timeout_secs(left));
+    let left_now = || deadline.saturating_duration_since(tokio::time::Instant::now());
+    let left = left_now();
+    if left.is_zero() {
+        return Err(TIMED_OUT.into());
+    }
+    tokio::time::timeout(left, sess.exec(&set(left), 0))
+        .await
+        .map_err(|_| TIMED_OUT.to_string())?
+        .map_err(|e| short(&e, token))?;
+    for sql in statements {
+        let left = left_now();
+        if left.is_zero() {
+            return Err(TIMED_OUT.into());
+        }
+        last = tokio::time::timeout(left, sess.exec(&sql, max_rows))
+            .await
+            .map_err(|_| TIMED_OUT.to_string())?
+            .map_err(|e| short(&e, token))?;
+    }
+    Ok(last)
+}
+
+/// Empties `schema` of `catalog` by table kind and drops it, on the one session `open` gives:
+/// list the tables, list the materialized views, then the drops. The session is closed on every
+/// path (an error, the deadline, the caller giving up). `limit` bounds the two lists; the drops
+/// get [`drop_budget`].
+pub(crate) async fn drop_database_on<S, F, Fut>(
+    open: F,
+    catalog: &str,
+    schema: &str,
+    limit: Duration,
+    token: &str,
+) -> Result<(), String>
+where
+    S: Session,
+    F: Fn(Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<S, String>>,
+{
+    if limit < Duration::from_secs(1) {
+        return Err(TIMED_OUT.into());
+    }
+    let start = tokio::time::Instant::now();
+    let mut sess = tokio::time::timeout(limit, open(limit))
+        .await
+        .map_err(|_| TIMED_OUT.to_string())??;
+    let r = async {
+        let list = format!(
+            "SELECT table_name, table_type FROM information_schema.tables \
+             WHERE table_schema = '{schema}'"
+        );
+        let listed = phase(
+            &mut sess,
+            start + limit,
+            token,
+            vec![list],
+            MAX_DROP_TABLES + 1,
+        )
+        .await?;
+        if listed.rows.len() > MAX_DROP_TABLES {
+            return Err(format!(
+                "refusing to drop a schema with more than {MAX_DROP_TABLES} tables"
+            ));
+        }
+        let tables: Vec<(String, String)> = listed
+            .rows
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.first()?.as_str()?.to_string(),
+                    r.get(1)?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        // `default_catalog` always has the view, so an error there is a real failure: a
+        // materialized view mistaken for a table would fail the drop later with a worse message.
+        // An external catalog has no such view of its own: no list is no materialized view, and
+        // that is logged rather than hidden.
+        let mvs = match phase(
+            &mut sess,
+            start + limit,
+            token,
+            vec![format!(
+                "SELECT table_name FROM information_schema.materialized_views \
+                 WHERE table_schema = '{schema}'"
+            )],
+            MAX_DROP_TABLES,
+        )
+        .await
+        {
+            Ok(r) => r
+                .rows
+                .iter()
+                .filter_map(|x| x.first().and_then(Value::as_str).map(str::to_string))
+                .collect::<std::collections::HashSet<_>>(),
+            Err(e) if catalog == INTERNAL_CATALOG || e == TIMED_OUT => return Err(e),
+            Err(e) => {
+                tracing::warn!(
+                    catalog,
+                    schema,
+                    "no materialized view list for an external catalog: {e}"
+                );
+                Default::default()
+            }
+        };
+        let statements = drop_schema_statements(catalog, schema, &mark_materialized(tables, &mvs));
+        let deadline = start + drop_budget(limit, statements.len());
+        phase(&mut sess, deadline, token, statements, 0)
+            .await
+            .map(|_| ())
+    }
+    .await;
+    sess.close().await;
+    r
+}
+
+/// The real connection: the MySQL protocol to a StarRocks FE.
+struct MySession {
+    conn: mysql_async::Conn,
+    token: String,
+}
+
+impl MySession {
+    async fn open(opts: Opts, catalog: &str, token: &str) -> Result<Self, String> {
+        let mut conn = mysql_async::Conn::new(opts)
+            .await
+            .map_err(|e| format!("engine unreachable: {}", short(&e.to_string(), token)))?;
+        if let Err(e) = conn
+            .query_drop(format!("SET CATALOG {}", bt(catalog)))
+            .await
+        {
+            let _ = conn.disconnect().await;
+            return Err(short(&e.to_string(), token));
+        }
+        Ok(Self {
+            conn,
+            token: token.to_string(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Session for MySession {
+    async fn exec(&mut self, sql: &str, max_rows: usize) -> Result<Selected, String> {
+        StarRocksEngineSql::query(&mut self.conn, sql, max_rows, &self.token).await
+    }
+
+    async fn close(self) {
+        let _ = self.conn.disconnect().await;
+    }
+}
+
 /// StarRocks over its MySQL port.
 pub struct StarRocksEngineSql {
     engines: EngineDirectory,
@@ -206,10 +396,11 @@ impl StarRocksEngineSql {
         t: (Uuid, Uuid),
         catalog: &str,
         run_as: &str,
+        limit: Duration,
     ) -> Result<(Opts, EngineIdentity), String> {
         let ident = self
             .tokens
-            .mint_service(run_as, self.limit.as_secs())
+            .mint_service(run_as, limit.as_secs())
             .await
             .map_err(|_| "the run-as principal cannot be used".to_string())?;
         let p = self
@@ -234,7 +425,7 @@ impl StarRocksEngineSql {
         max_rows: usize,
         limit: Duration,
     ) -> Result<Selected, String> {
-        let (opts, ident) = self.identity(t, catalog, run_as).await?;
+        let (opts, ident) = self.identity(t, catalog, run_as, limit).await?;
         let token = ident.token.clone();
         let work = async {
             let mut conn = mysql_async::Conn::new(opts)
@@ -262,43 +453,54 @@ impl StarRocksEngineSql {
             .await
             .map_err(fail)?;
         // The server ends a statement at the same time the caller stops waiting for it.
-        conn.query_drop(format!("SET query_timeout = {}", limit.as_secs().max(1)))
+        conn.query_drop(format!("SET query_timeout = {}", query_timeout_secs(limit)))
             .await
             .map_err(fail)?;
         let mut last = Selected::default();
         for sql in statements {
-            let mut res = conn.query_iter(sql).await.map_err(fail)?;
-            let columns: Vec<(String, String)> = res
-                .columns_ref()
-                .iter()
-                .map(|c| (c.name_str().to_string(), type_name(c.column_type())))
-                .collect();
-            let types: Vec<ColumnType> =
-                res.columns_ref().iter().map(|c| c.column_type()).collect();
-            let mut out = Selected {
-                columns,
-                ..Selected::default()
-            };
-            while let Some(row) = res.next().await.map_err(fail)? {
-                if out.rows.len() >= max_rows {
-                    // Enough: the connection is closed by the caller, which ends the statement.
-                    out.truncated = true;
-                    break;
-                }
-                out.rows.push(
-                    row.unwrap()
-                        .into_iter()
-                        .zip(types.iter())
-                        .map(|(v, ty)| cell(v, *ty))
-                        .collect(),
-                );
-            }
+            let out = Self::query(conn, &sql, max_rows, token).await?;
             if out.truncated {
                 return Ok(out);
             }
             last = out;
         }
         Ok(last)
+    }
+
+    /// One statement: its columns and at most `max_rows` rows (`truncated` when there were more).
+    async fn query(
+        conn: &mut mysql_async::Conn,
+        sql: &str,
+        max_rows: usize,
+        token: &str,
+    ) -> Result<Selected, String> {
+        let fail = |e: mysql_async::Error| short(&e.to_string(), token);
+        let mut res = conn.query_iter(sql).await.map_err(fail)?;
+        let columns: Vec<(String, String)> = res
+            .columns_ref()
+            .iter()
+            .map(|c| (c.name_str().to_string(), type_name(c.column_type())))
+            .collect();
+        let types: Vec<ColumnType> = res.columns_ref().iter().map(|c| c.column_type()).collect();
+        let mut out = Selected {
+            columns,
+            ..Selected::default()
+        };
+        while let Some(row) = res.next().await.map_err(fail)? {
+            if out.rows.len() >= max_rows {
+                // Enough: the connection is closed by the caller, which ends the statement.
+                out.truncated = true;
+                break;
+            }
+            out.rows.push(
+                row.unwrap()
+                    .into_iter()
+                    .zip(types.iter())
+                    .map(|(v, ty)| cell(v, *ty))
+                    .collect(),
+            );
+        }
+        Ok(out)
     }
 
     async fn drop_database(
@@ -308,67 +510,17 @@ impl StarRocksEngineSql {
         schema: &str,
         run_as: &str,
     ) -> Result<(), String> {
-        let list = format!(
-            "SELECT table_name, table_type FROM information_schema.tables \
-             WHERE table_schema = '{schema}'"
-        );
-        let held = self
-            .run(t, catalog, run_as, vec![list], 100_000, self.limit)
-            .await?
-            .rows;
-        let tables: Vec<(String, String)> = held
-            .iter()
-            .filter_map(|r| {
-                Some((
-                    r.first()?.as_str()?.to_string(),
-                    r.get(1)?.as_str()?.to_string(),
-                ))
-            })
-            .collect();
-        // `default_catalog` always has the view, so an error there is a real failure: a
-        // materialized view mistaken for a table would fail the drop later with a worse message.
-        // An external catalog has no such view of its own: no list is no materialized view, and
-        // that is logged rather than hidden.
-        let mvs = match self
-            .run(
-                t,
-                catalog,
-                run_as,
-                vec![format!(
-                    "SELECT table_name FROM information_schema.materialized_views \
-                     WHERE table_schema = '{schema}'"
-                )],
-                100_000,
-                self.limit,
-            )
-            .await
-        {
-            Ok(r) => r
-                .rows
-                .iter()
-                .filter_map(|x| x.first().and_then(Value::as_str).map(str::to_string))
-                .collect::<std::collections::HashSet<_>>(),
-            Err(e) if catalog == INTERNAL_CATALOG => return Err(e),
-            Err(e) => {
-                tracing::warn!(
-                    catalog,
-                    schema,
-                    "no materialized view list for an external catalog: {e}"
-                );
-                Default::default()
-            }
-        };
-        let tables = mark_materialized(tables, &mvs);
-        self.run(
-            t,
+        // One token and one login for the whole drop; the token lives as long as the drop may.
+        let (opts, ident) = self.identity(t, catalog, run_as, self.limit).await?;
+        let token = ident.token.clone();
+        drop_database_on(
+            |_| MySession::open(opts.clone(), catalog, &token),
             catalog,
-            run_as,
-            drop_schema_statements(catalog, schema, &tables),
-            0,
+            schema,
             self.limit,
+            &token,
         )
         .await
-        .map(|_| ())
     }
 }
 
@@ -433,7 +585,7 @@ impl EngineSql for StarRocksEngineSql {
             run_as,
             vec![sql.to_string()],
             max_rows,
-            limit.min(self.limit),
+            limit,
         )
         .await
     }
@@ -986,6 +1138,427 @@ mod tests {
         ));
     }
 
+    // ---- schema drop on one connection ------------------------------------------------------
+
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Log {
+        opens: usize,
+        closed: usize,
+        /// `close()` called on purpose (as opposed to the session being dropped).
+        closes: usize,
+        statements: Vec<String>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Script {
+        tables: Vec<(String, String)>,
+        mvs: Vec<String>,
+        mv_list_fails: bool,
+        /// The Nth `DROP` (1-based) fails with this message.
+        fail_drop: Option<(usize, String)>,
+        /// Every statement takes this long (tokio's paused clock).
+        delay: Duration,
+        /// A `DROP` never returns.
+        hang_on_drop: bool,
+        /// The list of materialized views never returns.
+        hang_on_mv: bool,
+    }
+
+    struct FakeSession {
+        log: Arc<Mutex<Log>>,
+        script: Script,
+        drops: usize,
+    }
+
+    impl Drop for FakeSession {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().closed += 1;
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Session for FakeSession {
+        async fn exec(&mut self, sql: &str, max_rows: usize) -> Result<Selected, String> {
+            self.log.lock().unwrap().statements.push(sql.to_string());
+            if !self.script.delay.is_zero() {
+                tokio::time::sleep(self.script.delay).await;
+            }
+            let rows = |v: Vec<Vec<Value>>| {
+                let truncated = v.len() > max_rows;
+                Selected {
+                    columns: vec![],
+                    rows: v.into_iter().take(max_rows).collect(),
+                    truncated,
+                }
+            };
+            if sql.contains("information_schema.materialized_views") {
+                if self.script.hang_on_mv {
+                    std::future::pending::<()>().await;
+                }
+                if self.script.mv_list_fails {
+                    return Err("Unknown table 'information_schema.materialized_views'".into());
+                }
+                return Ok(rows(
+                    self.script.mvs.iter().map(|m| vec![json!(m)]).collect(),
+                ));
+            }
+            if sql.contains("information_schema.tables") {
+                return Ok(rows(
+                    self.script
+                        .tables
+                        .iter()
+                        .map(|(n, k)| vec![json!(n), json!(k)])
+                        .collect(),
+                ));
+            }
+            if sql.starts_with("DROP") {
+                self.drops += 1;
+                if self.script.hang_on_drop {
+                    std::future::pending::<()>().await;
+                }
+                if let Some((n, msg)) = &self.script.fail_drop {
+                    if *n == self.drops {
+                        return Err(msg.clone());
+                    }
+                }
+            }
+            Ok(Selected::default())
+        }
+
+        async fn close(self) {
+            self.log.lock().unwrap().closes += 1;
+        }
+    }
+
+    fn tables(n: usize) -> Vec<(String, String)> {
+        (0..n)
+            .map(|i| (format!("t{i}"), "BASE TABLE".to_string()))
+            .collect()
+    }
+
+    async fn drop_with(
+        script: Script,
+        catalog: &str,
+        limit: Duration,
+        log: &Arc<Mutex<Log>>,
+    ) -> Result<(), String> {
+        drop_database_on(
+            |_| {
+                let (log, script) = (log.clone(), script.clone());
+                async move {
+                    log.lock().unwrap().opens += 1;
+                    Ok(FakeSession {
+                        log,
+                        script,
+                        drops: 0,
+                    })
+                }
+            },
+            catalog,
+            "ci_ab12cd34_7",
+            limit,
+            "TOKEN",
+        )
+        .await
+    }
+
+    /// (sessions dropped, `close()` calls).
+    fn closed(log: &Arc<Mutex<Log>>) -> (usize, usize) {
+        let l = log.lock().unwrap();
+        (l.closed, l.closes)
+    }
+
+    fn drops(log: &Arc<Mutex<Log>>) -> Vec<String> {
+        log.lock()
+            .unwrap()
+            .statements
+            .iter()
+            .filter(|s| s.starts_with("DROP"))
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_schema_is_dropped_on_one_connection_whatever_it_holds() {
+        for n in [0usize, 1, 500] {
+            let log = Arc::new(Mutex::new(Log::default()));
+            let script = Script {
+                tables: tables(n),
+                ..Default::default()
+            };
+            drop_with(script, INTERNAL_CATALOG, Duration::from_secs(120), &log)
+                .await
+                .unwrap();
+            assert_eq!(log.lock().unwrap().opens, 1, "{n} tables: one login");
+            assert_eq!(closed(&log), (1, 1), "{n} tables: closed on purpose");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_kind_of_table_gets_its_own_drop_and_the_database_goes_last() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: vec![
+                ("we`ird".into(), "BASE TABLE".into()),
+                ("select".into(), "BASE TABLE".into()),
+                ("v".into(), "VIEW".into()),
+                ("mv".into(), "VIEW".into()),
+                ("sys".into(), "SYSTEM VIEW".into()),
+            ],
+            mvs: vec!["mv".into()],
+            ..Default::default()
+        };
+        drop_with(script, INTERNAL_CATALOG, Duration::from_secs(120), &log)
+            .await
+            .unwrap();
+        let c = "`default_catalog`.`ci_ab12cd34_7`";
+        assert_eq!(
+            drops(&log),
+            vec![
+                format!("DROP TABLE IF EXISTS {c}.`we``ird` FORCE"),
+                format!("DROP TABLE IF EXISTS {c}.`select` FORCE"),
+                format!("DROP VIEW IF EXISTS {c}.`v`"),
+                format!("DROP MATERIALIZED VIEW IF EXISTS {c}.`mv`"),
+                format!("DROP TABLE IF EXISTS {c}.`sys` FORCE"),
+                "DROP DATABASE IF EXISTS `default_catalog`.`ci_ab12cd34_7` FORCE".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_drop_stops_the_rest_closes_the_connection_and_a_second_run_finishes() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(5),
+            fail_drop: Some((
+                3,
+                "boom with TOKEN inside\nsecond line with more TOKEN".into(),
+            )),
+            ..Default::default()
+        };
+        let e = drop_with(script, "lake", Duration::from_secs(120), &log)
+            .await
+            .unwrap_err();
+        assert_eq!(e, "boom with *** inside");
+        assert_eq!(drops(&log).len(), 3, "nothing after the failing statement");
+        assert_eq!(closed(&log), (1, 1));
+        // The failing statement is retried by the next run, which goes to the end.
+        let log2 = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(2),
+            ..Default::default()
+        };
+        drop_with(script, "lake", Duration::from_secs(120), &log2)
+            .await
+            .unwrap();
+        assert_eq!(
+            drops(&log2).last().unwrap(),
+            "DROP DATABASE IF EXISTS `lake`.`ci_ab12cd34_7`"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_running_out_in_the_drop_phase_ends_it_closed_and_starts_nothing_after_the_deadline(
+    ) {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(50),
+            delay: Duration::from_secs(1),
+            ..Default::default()
+        };
+        // 51 drops of a second each do not fit the 10 s plus 2 s the drops are given.
+        let start = tokio::time::Instant::now();
+        let e = drop_with(script, "lake", Duration::from_secs(10), &log)
+            .await
+            .unwrap_err();
+        assert_eq!(e, TIMED_OUT);
+        assert!(
+            start.elapsed() <= drop_budget(Duration::from_secs(10), 51),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(log.lock().unwrap().closed, 1);
+        assert!(drops(&log).len() < 10, "{}", drops(&log).len());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_sent_once_the_deadline_has_passed() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(2),
+            delay: Duration::from_secs(1),
+            ..Default::default()
+        };
+        // SET (1 s), list (1 s), SET (1 s): the limit is spent before the view list is sent.
+        let e = drop_with(script, "lake", Duration::from_secs(3), &log)
+            .await
+            .unwrap_err();
+        assert_eq!(e, TIMED_OUT);
+        let seen = log.lock().unwrap().statements.clone();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(
+            seen.iter().all(|q| !q.contains("materialized_views")),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_statement_is_ended_at_the_deadline() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(3),
+            hang_on_drop: true,
+            ..Default::default()
+        };
+        let e = drop_with(script, "lake", Duration::from_secs(30), &log)
+            .await
+            .unwrap_err();
+        assert_eq!(e, TIMED_OUT);
+        assert_eq!(closed(&log), (1, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_external_catalog_whose_view_list_hangs_times_out_instead_of_dropping_on() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(60),
+            hang_on_mv: true,
+            ..Default::default()
+        };
+        let e = drop_with(script, "lake", Duration::from_secs(30), &log)
+            .await
+            .unwrap_err();
+        assert_eq!(e, TIMED_OUT);
+        assert!(
+            drops(&log).is_empty(),
+            "the drops must not follow a timeout"
+        );
+        assert_eq!(log.lock().unwrap().closes, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_the_drop_closes_the_connection() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(3),
+            hang_on_drop: true,
+            ..Default::default()
+        };
+        let r = tokio::time::timeout(
+            Duration::from_secs(5),
+            drop_with(script, "lake", Duration::from_secs(120), &log),
+        )
+        .await;
+        assert!(r.is_err(), "the caller gave up first");
+        assert_eq!(log.lock().unwrap().opens, 1);
+        assert_eq!(closed(&log).0, 1);
+    }
+
+    #[tokio::test]
+    async fn a_limit_below_one_second_opens_no_connection() {
+        for ms in [0u64, 999] {
+            let log = Arc::new(Mutex::new(Log::default()));
+            let e = drop_with(Script::default(), "lake", Duration::from_millis(ms), &log)
+                .await
+                .unwrap_err();
+            assert_eq!(e, TIMED_OUT);
+            assert_eq!(log.lock().unwrap().opens, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_schema_with_more_than_the_table_cap_is_refused_before_anything_is_dropped() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(MAX_DROP_TABLES + 1),
+            ..Default::default()
+        };
+        let e = drop_with(script, "lake", Duration::from_secs(120), &log)
+            .await
+            .unwrap_err();
+        assert_eq!(e, "refusing to drop a schema with more than 100000 tables");
+        assert!(drops(&log).is_empty());
+        assert_eq!(log.lock().unwrap().closed, 1);
+        // Exactly the cap is fine.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(MAX_DROP_TABLES),
+            ..Default::default()
+        };
+        drop_with(script, "lake", Duration::from_secs(120), &log)
+            .await
+            .unwrap();
+        assert_eq!(drops(&log).len(), MAX_DROP_TABLES + 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_materialized_view_list_is_logged_for_an_external_catalog_and_fatal_in_the_internal_one(
+    ) {
+        let script = Script {
+            tables: vec![("t".into(), "BASE TABLE".into())],
+            mv_list_fails: true,
+            ..Default::default()
+        };
+        let log = Arc::new(Mutex::new(Log::default()));
+        drop_with(script.clone(), "lake", Duration::from_secs(120), &log)
+            .await
+            .unwrap();
+        assert_eq!(drops(&log).len(), 2);
+        let log = Arc::new(Mutex::new(Log::default()));
+        let e = drop_with(script, INTERNAL_CATALOG, Duration::from_secs(120), &log)
+            .await
+            .unwrap_err();
+        assert!(e.contains("materialized_views"), "{e}");
+        assert!(drops(&log).is_empty());
+        assert_eq!(log.lock().unwrap().closed, 1);
+    }
+
+    #[tokio::test]
+    async fn the_server_is_told_how_long_is_left_before_each_phase() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        drop_with(
+            Script {
+                tables: tables(1),
+                ..Default::default()
+            },
+            "lake",
+            Duration::from_secs(120),
+            &log,
+        )
+        .await
+        .unwrap();
+        let sets: Vec<String> = log
+            .lock()
+            .unwrap()
+            .statements
+            .iter()
+            .filter(|s| s.starts_with("SET query_timeout"))
+            .cloned()
+            .collect();
+        // Three phases: list, materialized views, drops. Real time passes between them, so a
+        // phase may see a second less, never more.
+        assert_eq!(sets.len(), 3, "{sets:?}");
+        for s in sets {
+            let n: u64 = s.rsplit(' ').next().unwrap().parse().unwrap();
+            assert!((119..=120).contains(&n), "{s}");
+        }
+    }
+
+    #[test]
+    fn the_budget_grows_with_the_statements_and_stops_at_the_cap() {
+        let l = Duration::from_secs(120);
+        assert_eq!(drop_budget(l, 0), l);
+        assert_eq!(drop_budget(l, 19), l);
+        assert_eq!(drop_budget(l, 20), l + Duration::from_secs(1));
+        assert_eq!(drop_budget(l, 500), l + Duration::from_secs(25));
+        assert_eq!(drop_budget(l, 100_001), DROP_CAP);
+        assert_eq!(query_timeout_secs(Duration::from_millis(400)), 1);
+        assert_eq!(query_timeout_secs(Duration::ZERO), 1);
+        assert_eq!(query_timeout_secs(Duration::from_secs(600)), 600);
+    }
+
     #[test]
     fn the_dialect_quotes_a_preview_target_with_backticks() {
         assert_eq!(
@@ -1050,6 +1623,66 @@ mod tests {
         assert!(!engine_says_missing(Adapter::StarRocks, &e), "{e}");
         let e = ask("SELEC 1").await;
         assert!(!engine_says_missing(Adapter::StarRocks, &e), "{e}");
+    }
+
+    /// The whole drop on one real connection: a table, a view, a materialized view, then gone.
+    #[tokio::test]
+    #[ignore = "needs a StarRocks container (EGRET_TEST_STARROCKS=host:port)"]
+    async fn starrocks_live_a_schema_is_dropped_on_one_connection() {
+        let schema = "ci_cd34ef56_8";
+        let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
+        for q in [
+            format!("DROP DATABASE IF EXISTS `{schema}` FORCE"),
+            format!("CREATE DATABASE `{schema}`"),
+            format!(
+                "CREATE TABLE `{schema}`.`orders` (id BIGINT) DISTRIBUTED BY HASH(id) BUCKETS 1 \
+                 PROPERTIES('replication_num'='1')"
+            ),
+            format!("CREATE VIEW `{schema}`.`v` AS SELECT * FROM `{schema}`.`orders`"),
+            format!(
+                "CREATE MATERIALIZED VIEW `{schema}`.`mv` DISTRIBUTED BY HASH(id) BUCKETS 1 \
+                 REFRESH ASYNC PROPERTIES('replication_num'='1') AS SELECT id FROM `{schema}`.`orders`"
+            ),
+        ] {
+            c.query_drop(q).await.unwrap();
+        }
+        let before: Vec<String> = c
+            .query("SELECT connection_id() FROM dual")
+            .await
+            .map(|v: Vec<u64>| v.into_iter().map(|x| x.to_string()).collect())
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        let opens = std::sync::atomic::AtomicUsize::new(0);
+        drop_database_on(
+            |_| {
+                opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                MySession::open(live_opts(), INTERNAL_CATALOG, "")
+            },
+            INTERNAL_CATALOG,
+            schema,
+            LIVE_LIMIT,
+            "",
+        )
+        .await
+        .unwrap();
+        assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let left: Vec<String> = c
+            .query(format!(
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = '{schema}'"
+            ))
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        // Run again: the schema is already gone and that is not an error.
+        drop_database_on(
+            |_| MySession::open(live_opts(), INTERNAL_CATALOG, ""),
+            INTERNAL_CATALOG,
+            schema,
+            LIVE_LIMIT,
+            "",
+        )
+        .await
+        .unwrap();
     }
 
     /// The server ends a statement at `query_timeout`, and a capped read of a huge result closes

@@ -425,6 +425,9 @@ fn skipped(mut m: DbtDataDiffModel, why: DbtDataDiffSkipReason) -> DbtDataDiffMo
     m
 }
 
+/// The longest one read of a data diff may take, as on Trino.
+const DIFF_READ_LIMIT: Duration = Duration::from_secs(3600);
+
 enum Fail {
     Timeout,
     Missing,
@@ -443,7 +446,10 @@ impl Eng<'_> {
         if left.is_zero() {
             return Err(Fail::Timeout);
         }
-        let run = self.sql.select(
+        // The engine is told the same time the caller waits, so a statement that outlives it is
+        // ended on the server too.
+        let left = left.min(DIFF_READ_LIMIT);
+        let run = self.sql.select_within(
             self.i.workspace,
             self.i.database,
             self.i.catalog,
@@ -451,8 +457,9 @@ impl Eng<'_> {
             self.i.run_as,
             q,
             max_rows,
+            left,
         );
-        match tokio::time::timeout(left.min(Duration::from_secs(3600)), run).await {
+        match tokio::time::timeout(left, run).await {
             Err(_) => Err(Fail::Timeout),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "dbt data diff: engine read failed");
@@ -1615,5 +1622,98 @@ mod tests {
             skip_when_baseline_read_fails(Dialect::Trino, gone).await,
             DbtDataDiffSkipReason::Error
         );
+    }
+
+    /// Records the limit each read was given.
+    struct Recording(Mutex<Vec<Duration>>);
+
+    #[async_trait::async_trait]
+    impl EngineSql for Recording {
+        async fn drop_schema(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn select_within(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: usize,
+            limit: Duration,
+        ) -> Result<crate::Selected, String> {
+            self.0.lock().unwrap().push(limit);
+            Ok(crate::Selected {
+                columns: vec![],
+                rows: vec![vec![json!(1)]],
+                truncated: false,
+            })
+        }
+        async fn select(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: usize,
+        ) -> Result<crate::Selected, String> {
+            panic!("a data diff read must say how long the engine may take");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_gets_the_time_that_is_left_up_to_an_hour_and_none_when_it_is_over() {
+        let policy = DbtDataDiffPolicy::default();
+        let (head, base, built) = (json!({}), json!({}), vec![]);
+        let i = Input {
+            dialect: Dialect::StarRocks,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "lake",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let rec = Recording(Default::default());
+        let read = |left: Duration| {
+            let eng = Eng {
+                sql: &rec,
+                i: &i,
+                deadline: Instant::now() + left,
+            };
+            async move { eng.count("`lake`.`s`.`t`", None).await.is_ok() }
+        };
+        assert!(read(Duration::from_secs(600)).await);
+        assert!(read(Duration::from_secs(7200)).await);
+        let seen = rec.0.lock().unwrap().clone();
+        assert!(
+            seen[0] > Duration::from_secs(599) && seen[0] <= Duration::from_secs(600),
+            "{seen:?}"
+        );
+        assert_eq!(seen[1], Duration::from_secs(3600), "{seen:?}");
+        // The deadline has passed: the engine is not asked at all.
+        let eng = Eng {
+            sql: &rec,
+            i: &i,
+            deadline: Instant::now(),
+        };
+        assert!(matches!(
+            eng.count("`lake`.`s`.`t`", None).await,
+            Err(Fail::Timeout)
+        ));
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
     }
 }
