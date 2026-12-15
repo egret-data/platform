@@ -5,6 +5,38 @@ Egret Frontend DS) and the Sonnet bots (Egret Backend, Egret Backend 2,
 Egret Frontend), and how their PRs are reviewed. Approved by the project owner
 on 2026-12-15; applies to every task assigned from then on.
 
+## Default workflow
+
+Unless the task is one of the Sonnet-from-the-start exceptions below:
+
+1. **The Lead writes the spec and plan** using the superpowers standard:
+   `docs/en/specs/<date>-<topic>-design.md` and a matching
+   `docs/en/plans/<date>-<topic>.md`.
+2. **A DeepSeek bot implements the plan**, one task at a time, with TDD: write
+   the failing test, watch it fail, implement, watch it pass, run the
+   mutations, then commit.
+3. **QA (Sonnet) reviews after every task**, not only once at the end of the
+   branch.
+4. **After more than 2 rework rounds without passing**, the task moves to a
+   Sonnet bot. The hand-off brief includes the QA findings from both rounds and
+   the current commit SHA.
+
+Assign Sonnet from the start (do not try DS first) for: security,
+authorization/permissions, database migrations, CI/runner work, designs that
+span several modules, and bugs that are hard to reproduce.
+
+## Plans written for DeepSeek must
+
+- List the edge cases each task must test: keys that share a name in another
+  place (for example `params.vars` vs a retry policy), `userEvent.type` typing
+  one character at a time, and round-trips starting from YAML a person wrote.
+- State the exact location (root, step, retry, ...) whenever a change keys on a
+  field name.
+- Have the DS bot invent **at least 2 additional mutations** beyond the plan's
+  list and prove the tests catch them.
+- When two bots work on one feature, fix the shared data format in the spec
+  before either starts.
+
 ## 1. What goes to a DeepSeek (DS) bot
 
 - S3/S4 tasks.
@@ -16,8 +48,9 @@ on 2026-12-15; applies to every task assigned from then on.
 
 ## 2. What stays on Sonnet from the start
 
-- Security: parsers, SQL blocking/guards, authorization.
+- Security: parsers, SQL blocking/guards, authorization/permissions.
 - Database migrations.
+- CI/runner work.
 - Designs that span several modules.
 - Bugs that are hard to reproduce.
 
@@ -43,8 +76,9 @@ Every PR written by a DS bot gets a full QA review, no exceptions. QA must:
 
 ## 5. Rework limit
 
-A DS bot gets at most 2 rework rounds. If S1/S2 findings remain after 2 rounds,
-the task moves to a Sonnet bot.
+A DS bot gets at most 2 rework rounds. If the task has not passed after more
+than 2 rework rounds, it moves to a Sonnet bot; the hand-off brief includes the
+QA findings from both rounds and the current commit SHA.
 
 ## 6. Rules that still apply
 
