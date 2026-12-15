@@ -129,6 +129,11 @@ pub(crate) async fn refresh_policy(
     git_ref: &str,
     source_sha: Option<&str>,
 ) -> DbtResult<Vec<DbtPolicyError>> {
+    // A read at a change request's base (`source_sha` set) says which review rules apply to that
+    // request; it never changes which macros a pipeline may run. Only a read of the default
+    // branch (`source_sha` none, the reload) sets that list, so an old request cannot bring back
+    // a macro that was removed since.
+    let keep_allowlist = source_sha.is_some();
     let file = host
         .get_file(repo, "egret.yml", git_ref, policy::MAX_POLICY_BYTES)
         .await
@@ -146,7 +151,12 @@ pub(crate) async fn refresh_policy(
                 serde_json::json!({})
             };
             st.changes
-                .put_policy(project, Some((&v, source_sha)), &serde_json::json!([]))
+                .put_policy(
+                    project,
+                    Some((&v, source_sha)),
+                    &serde_json::json!([]),
+                    keep_allowlist,
+                )
                 .await?;
             Ok(vec![])
         }
@@ -156,6 +166,7 @@ pub(crate) async fn refresh_policy(
                     project,
                     None,
                     &serde_json::to_value(&errs).unwrap_or_default(),
+                    keep_allowlist,
                 )
                 .await?;
             Ok(errs)
