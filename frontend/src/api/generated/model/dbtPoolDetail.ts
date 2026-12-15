@@ -11,9 +11,15 @@ import type { DbtPoolQueueItem } from './dbtPoolQueueItem';
 /**
  * A pool with the runs queued for it: what `GET .../pools/{name}` returns.
  */
-export type DbtPoolDetail = DbtPoolDto & {
-  /** Runs holding a slot now (`used`), oldest first. */
-  holders: DbtPoolQueueItem[];
-  /** Runs waiting for a slot, in queue order. */
-  queue: DbtPoolQueueItem[];
-};
+export type DbtPoolDetail = DbtPoolDto & ({
+  /**
+     * Runs holding a slot now (`used`), oldest first. Left out unless the caller also has `dbt:run:read`.
+     * @nullable
+     */
+  holders?: DbtPoolQueueItem[] | null;
+  /**
+     * Runs waiting for a slot, in queue order. Left out unless the caller also has `dbt:run:read`.
+     * @nullable
+     */
+  queue?: DbtPoolQueueItem[] | null;
+});

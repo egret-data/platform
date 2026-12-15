@@ -203,11 +203,25 @@ impl PoolRepo {
 
     /// The pool with who holds its slots (`position` is the order they took them) and who waits
     /// (`position` is the place in the queue of its environment type).
-    pub async fn detail(&self, ws: Uuid, name: &str) -> Result<Option<DbtPoolDetail>> {
+    pub async fn detail(
+        &self,
+        ws: Uuid,
+        name: &str,
+        with_runs: bool,
+    ) -> Result<Option<DbtPoolDetail>> {
         let Some(r) = self.row(ws, name).await? else {
             return Ok(None);
         };
         let id = r.id;
+        // The counts are on the pool; who holds a slot and who waits is run data, so it is read
+        // (and sent) only to a caller that may read runs.
+        if !with_runs {
+            return Ok(Some(DbtPoolDetail {
+                pool: self.dto(r, ws).await?,
+                holders: None,
+                queue: None,
+            }));
+        }
         let holders: Vec<ItemRow> = sqlx::query_as(
             "SELECT r.id AS run_id, r.project_id, COALESCE(r.pipeline_name, '') AS pipeline, \
                     e.deployment_type, \
@@ -248,8 +262,8 @@ impl PoolRepo {
         };
         Ok(Some(DbtPoolDetail {
             pool: self.dto(r, ws).await?,
-            holders: holders.into_iter().map(item).collect(),
-            queue: queue.into_iter().map(item).collect(),
+            holders: Some(holders.into_iter().map(item).collect()),
+            queue: Some(queue.into_iter().map(item).collect()),
         }))
     }
 
@@ -302,11 +316,24 @@ impl PoolRepo {
         if req.slots.as_ref().is_some_and(|s| !slots_ok(s)) {
             return Ok(Err(PoolRefusal::SlotsInvalid));
         }
+        // The pool row is the lock a start takes, so the change and a start do not interleave.
+        // Taking it first also pins `before`: a second change waits here, so the audited
+        // `slots_before` is what this change really replaced.
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dbt.pools WHERE workspace_id = $1 AND name = $2 FOR UPDATE",
+        )
+        .bind(ws)
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if locked.is_none() {
+            return Ok(Err(PoolRefusal::NotFound));
+        }
         let Some(before) = self.get(ws, name).await? else {
             return Ok(Err(PoolRefusal::NotFound));
         };
-        // The pool row is the lock a start takes, so the change and a start do not interleave.
-        let mut tx = self.db.pool.begin().await.map_err(internal)?;
         let n = sqlx::query(
             "UPDATE dbt.pools SET \
                description = CASE WHEN $3 THEN $4 ELSE description END, \

@@ -1370,10 +1370,12 @@ pub struct DbtPoolQueueItem {
 pub struct DbtPoolDetail {
     #[serde(flatten)]
     pub pool: DbtPoolDto,
-    /// Runs holding a slot now (`used`), oldest first.
-    pub holders: Vec<DbtPoolQueueItem>,
-    /// Runs waiting for a slot, in queue order.
-    pub queue: Vec<DbtPoolQueueItem>,
+    /// Runs holding a slot now (`used`), oldest first. Left out unless the caller also has `dbt:run:read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holders: Option<Vec<DbtPoolQueueItem>>,
+    /// Runs waiting for a slot, in queue order. Left out unless the caller also has `dbt:run:read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Vec<DbtPoolQueueItem>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

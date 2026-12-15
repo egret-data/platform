@@ -36192,7 +36192,7 @@
           "dbt"
         ],
         "summary": "Get a pool",
-        "description": "The pool with the runs that hold its slots and the runs queued for it, in queue order.",
+        "description": "The pool with its slots, the runs in use and the runs waiting (counts). Needs `dbt:read`. `holders` (the runs that hold its slots) and `queue` (the runs waiting, in queue order) name runs, so they are sent only to a caller who also has `dbt:run:read`, like `GET /dbt/runs`; without it they are absent and only the counts are returned.",
         "operationId": "get_pool",
         "parameters": [
           {
@@ -91828,24 +91828,26 @@
           },
           {
             "type": "object",
-            "required": [
-              "holders",
-              "queue"
-            ],
             "properties": {
               "holders": {
-                "type": "array",
+                "type": [
+                  "array",
+                  "null"
+                ],
                 "items": {
                   "$ref": "#/components/schemas/DbtPoolQueueItem"
                 },
-                "description": "Runs holding a slot now (`used`), oldest first."
+                "description": "Runs holding a slot now (`used`), oldest first. Left out unless the caller also has `dbt:run:read`."
               },
               "queue": {
-                "type": "array",
+                "type": [
+                  "array",
+                  "null"
+                ],
                 "items": {
                   "$ref": "#/components/schemas/DbtPoolQueueItem"
                 },
-                "description": "Runs waiting for a slot, in queue order."
+                "description": "Runs waiting for a slot, in queue order. Left out unless the caller also has `dbt:run:read`."
               }
             }
           }

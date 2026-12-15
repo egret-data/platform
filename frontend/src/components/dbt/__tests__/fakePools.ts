@@ -42,6 +42,8 @@ export class FakePools {
       const d = need("dbt:read");
       if (d) return d;
       if (i < 0) return err(404, "pool_not_found", "No such pool.");
+      // Who holds and who waits names runs: sent only with `dbt:run:read`, like the real server.
+      if (!perms.includes("dbt:run:read")) return { status: 200, body: this.pools[i] };
       return { status: 200, body: { ...this.pools[i], holders: this.holders[name] ?? [], queue: this.queue[name] ?? [] } };
     }
     if (name && method === "PATCH") {

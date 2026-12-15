@@ -2004,7 +2004,7 @@ export const getDbtGetPoolUrl = (workspace: string,
 }
 
 /**
- * The pool with the runs that hold its slots and the runs queued for it, in queue order.
+ * The pool with its slots, the runs in use and the runs waiting (counts). Needs `dbt:read`. `holders` (the runs that hold its slots) and `queue` (the runs waiting, in queue order) name runs, so they are sent only to a caller who also has `dbt:run:read`, like `GET /dbt/runs`; without it they are absent and only the counts are returned.
  * @summary Get a pool
  */
 export const dbtGetPool = async (workspace: string,

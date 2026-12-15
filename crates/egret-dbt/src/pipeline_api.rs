@@ -1832,7 +1832,7 @@ async fn list_pools(
     get,
     path = "/api/ws/{workspace}/dbt/pools/{name}",
     summary = "Get a pool",
-    description = "The pool with the runs that hold its slots and the runs queued for it, in queue order.",
+    description = "The pool with its slots, the runs in use and the runs waiting (counts). Needs `dbt:read`. `holders` (the runs that hold its slots) and `queue` (the runs waiting, in queue order) name runs, so they are sent only to a caller who also has `dbt:run:read`, like `GET /dbt/runs`; without it they are absent and only the counts are returned.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1852,7 +1852,15 @@ async fn get_pool(
     Path((_ws, name)): Path<(String, String)>,
 ) -> DbtResult<Json<DbtPoolDetail>> {
     need_to(&st, &ctx, DBT_READ, "read pools").await?;
-    match pools(&st).detail(ctx.workspace_id.0, &name).await? {
+    let with_runs = match egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ).await {
+        Ok(()) => true,
+        Err(egret_core::Error::Forbidden) => false,
+        Err(e) => return Err(e.into()),
+    };
+    match pools(&st)
+        .detail(ctx.workspace_id.0, &name, with_runs)
+        .await?
+    {
         Some(d) => Ok(Json(d)),
         None => Err(ApiError::Domain(DbtHttpError::PoolNotFound)),
     }

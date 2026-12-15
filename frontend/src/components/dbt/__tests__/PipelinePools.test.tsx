@@ -198,6 +198,15 @@ describe("Concurrency pools", () => {
     expect(await screen.findByTestId("pool-holders", {}, LONG)).toBeTruthy();
   });
 
+  it("without dbt:run:read the page shows the counts and says the run lists need that permission", async () => {
+    setup(`${POOLS}/lake_write`, ["dbt:read"]);
+    expect(await screen.findByTestId("runs-need-run-read", {}, LONG)).toBeTruthy();
+    expect(screen.getByTestId("slots-production").textContent).toBe("Production211");
+    expect(screen.queryByTestId("pool-holders")).toBeNull();
+    expect(screen.queryByTestId("pool-queue")).toBeNull();
+    expect(screen.queryByText("r-waiting")).toBeNull();
+  });
+
   it("a server without pools says so on the detail page too", async () => {
     setup(`${POOLS}/lake_write`, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools/lake_write`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
     expect(within(await screen.findByTestId("pool-missing", {}, LONG)).getByText(/not turned on/)).toBeTruthy();

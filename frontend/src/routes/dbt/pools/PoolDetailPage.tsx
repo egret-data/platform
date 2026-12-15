@@ -103,15 +103,23 @@ export default function PoolDetailPage() {
         ))}
       </dl>
 
-      <section className="mb-8" aria-labelledby="holders-h">
-        <h2 id="holders-h" className="mb-2 text-base font-semibold">Holding a slot</h2>
-        {pool.holders.length === 0 ? <p className="text-sm text-muted-foreground" data-testid="no-holders">No run holds a slot now.</p> : <RunsTable ws={ws} kind="holders" items={pool.holders} />}
-      </section>
+      {pool.holders == null || pool.queue == null ? (
+        <p className="mb-8 text-sm text-muted-foreground" data-testid="runs-need-run-read">
+          Which runs hold a slot and which wait is shown to people who can read runs (<code>dbt:run:read</code>). The counts above are for everyone who can read dbt.
+        </p>
+      ) : (
+        <>
+          <section className="mb-8" aria-labelledby="holders-h">
+            <h2 id="holders-h" className="mb-2 text-base font-semibold">Holding a slot</h2>
+            {pool.holders.length === 0 ? <p className="text-sm text-muted-foreground" data-testid="no-holders">No run holds a slot now.</p> : <RunsTable ws={ws} kind="holders" items={pool.holders} />}
+          </section>
 
-      <section aria-labelledby="queue-h">
-        <h2 id="queue-h" className="mb-2 text-base font-semibold">Queue</h2>
-        {pool.queue.length === 0 ? <p className="text-sm text-muted-foreground" data-testid="no-queue">Nothing is waiting for this pool.</p> : <RunsTable ws={ws} kind="queue" items={pool.queue} />}
-      </section>
+          <section aria-labelledby="queue-h">
+            <h2 id="queue-h" className="mb-2 text-base font-semibold">Queue</h2>
+            {pool.queue.length === 0 ? <p className="text-sm text-muted-foreground" data-testid="no-queue">Nothing is waiting for this pool.</p> : <RunsTable ws={ws} kind="queue" items={pool.queue} />}
+          </section>
+        </>
+      )}
 
       <p className="mt-6 text-sm text-muted-foreground">
         Used by{" "}
