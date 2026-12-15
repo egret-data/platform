@@ -12,6 +12,7 @@ const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-starrocks-shots";
 const PERMS = [
   "dbt:read", "dbt:manage", "dbt:develop", "dbt:environment:read", "dbt:cr:read", "dbt:cr:create",
   "dbt:ci:preview", "dbt:policy:manage", "dbt:release:read", "dbt:job:read", "dbt:run:read",
+  "secret:use",
 ];
 const connections = [
   { id: "db1", name: "Trino prod", engine: "trino", delegated: true },
@@ -64,6 +65,7 @@ test.describe("dbt StarRocks project binding on the mock API", () => {
       const sw = page.getByRole("switch", { name: /Safe publish/ });
       await expect(sw).toBeDisabled();
       await expect(page.getByText(/not available on StarRocks projects/)).toBeVisible();
+      await page.setViewportSize({ width: 2400, height: 900 });
       await page.screenshot({ path: `${SHOTS}/dbt-starrocks-wap-disabled-${theme}.png` });
     });
 

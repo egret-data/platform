@@ -39,7 +39,6 @@ export function WapSwitch({
   const reasonId = `wap-unavailable-${env.id}`;
 
   async function change(next: boolean) {
-    if (disabledReason) return;
     try {
       await set.mutateAsync({ workspace: ws, id: projectId, env: env.id, data: { enabled: next } });
       await qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) });
