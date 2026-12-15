@@ -4251,6 +4251,47 @@ async fn http_steps_are_checked_for_the_host_and_for_secret_permission_at_valida
     assert!(!r.to_string().contains("secret_not_permitted"));
 }
 
+/// An engine step in a file whose project has no environment with the engine runtime on is a
+/// warning at validate (the run would be a 409); it is gone once one environment turns it on, and
+/// a dbt-only file never gets it.
+#[tokio::test]
+async fn validate_warns_when_no_environment_has_the_engine_runtime() {
+    let (w, _rec) = world().await;
+    let ask = |yaml: &'static str| {
+        let w = &w;
+        async move {
+            let (s, r) =
+                w.fx.send_json(
+                    "POST",
+                    &format!("/projects/{}/pipelines/validate", w.project),
+                    Some(&w.admin),
+                    true,
+                    &json!({"yaml": yaml}).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            r
+        }
+    };
+    let wait = "name: w\nsteps:\n  - id: a\n    type: wait.time\n    params:\n      duration_s: 60\n      timeout_s: 3600\n";
+    let warned = |r: &Value| -> Vec<String> {
+        r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["code"] == "engine_runtime_required")
+            .map(|e| e["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let r = ask(wait).await;
+    assert_eq!(r["valid"], true, "a warning does not invalidate: {r}");
+    assert_eq!(warned(&r), ["steps[0]"], "{r}");
+    let r = ask("name: d\nsteps:\n  - id: a\n    type: dbt.build\n").await;
+    assert!(warned(&r).is_empty(), "{r}");
+    switch(&w, w.production, true).await;
+    assert!(warned(&ask(wait).await).is_empty());
+}
+
 async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
     let yaml = format!(
         "name: hooks\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: {host}\n      headers:\n        X-Key: \"{header}\"\n      timeout_s: 30\n"
@@ -4717,4 +4758,701 @@ async fn five_engine_runs_for_two_slots_never_have_more_than_two_holders() {
     for t in tasks {
         assert_eq!(t.await.unwrap().status, "success");
     }
+}
+
+/// A `WapSql` that records what it was asked to run.
+#[derive(Default)]
+struct FakeSql {
+    calls: Mutex<Vec<(egret_dbt::WapTarget, String)>>,
+    fail: Mutex<Option<String>>,
+    /// What `query` answers: the first cell of the one row, or no row.
+    cell: Mutex<Option<Value>>,
+    queries: Mutex<u32>,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::WapSql for FakeSql {
+    async fn execute(&self, t: &egret_dbt::WapTarget, sql: &str) -> Result<(), String> {
+        self.calls.lock().unwrap().push((t.clone(), sql.into()));
+        match self.fail.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+    async fn query(
+        &self,
+        t: &egret_dbt::WapTarget,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        self.calls.lock().unwrap().push((t.clone(), sql.into()));
+        *self.queries.lock().unwrap() += 1;
+        assert_eq!(max_rows, 1);
+        match (
+            self.fail.lock().unwrap().clone(),
+            self.cell.lock().unwrap().clone(),
+        ) {
+            (Some(e), _) => Err(e),
+            (None, Some(c)) => Ok(egret_dbt::Selected {
+                rows: vec![vec![c]],
+                ..Default::default()
+            }),
+            (None, None) => Ok(egret_dbt::Selected::default()),
+        }
+    }
+    async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    async fn drop_wap_schema(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+const SECRET_SQL: &str = "DELETE FROM sales.orders WHERE day < DATE '2020-01-01' -- topsecret";
+
+/// Makes the first dbt step of the run a `sql.query` step on a new connection.
+async fn make_first_step_sql(w: &W, run: Uuid, connection: &str) -> (String, Uuid) {
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let name: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let connection = if connection.is_empty() {
+        &name
+    } else {
+        connection
+    };
+    let (id,): (String,) = sqlx::query_as(
+        "UPDATE dbt.job_run_steps SET step_type='sql.query', params=$2 \
+         WHERE run_id=$1 AND idx=(SELECT min(idx) FROM dbt.job_run_steps WHERE run_id=$1 \
+         AND step_type LIKE 'dbt.%') RETURNING step_id",
+    )
+    .bind(run)
+    .bind(json!({"connection": connection, "catalog": "hive", "sql": SECRET_SQL, "timeout_s": 60}))
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    (id, db)
+}
+
+fn sql_jobs(w: &W, sql: Arc<FakeSql>) -> egret_dbt::JobRunner {
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_sql::SqlQueryExecutor {
+        db: w.fx.db.clone(),
+        sql,
+    }));
+    w.fx.state.jobs.clone().with_step_registry(reg)
+}
+
+#[tokio::test]
+async fn a_sql_query_step_runs_as_the_run_as_principal_and_keeps_no_sql() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, db) = make_first_step_sql(&w, run, "").await;
+    let sql = Arc::new(FakeSql::default());
+    let got = sql_jobs(&w, sql.clone())
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    {
+        let calls = sql.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.database, db);
+        assert_eq!(calls[0].0.catalog, "hive");
+        assert!(
+            calls[0].0.run_as.starts_with("svc_dbt_"),
+            "{}",
+            calls[0].0.run_as
+        );
+        assert_eq!(calls[0].1, SECRET_SQL);
+    }
+    // Only a hash and a time are kept; the SQL is nowhere in the outputs or the audit.
+    let outputs = got.outputs.to_string();
+    assert!(got.outputs["statement_sha256"].is_string());
+    assert!(!outputs.contains("topsecret") && !outputs.contains("DELETE"));
+    let stored: String = sqlx::query_scalar(
+        "SELECT coalesce(outputs::text,'') || coalesce(error,'') \
+         FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(!stored.contains("topsecret"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_sql_query_step_fails_with_the_engines_reason_and_for_a_missing_connection() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    let sql = Arc::new(FakeSql::default());
+    *sql.fail.lock().unwrap() = Some("Query failed: table not found\nsecond line".into());
+    let got = sql_jobs(&w, sql.clone())
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("Query failed: table not found"));
+
+    let (run, ex) = engine_run(&w, w.production, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "gone").await;
+    let got = sql_jobs(&w, sql.clone())
+        .engine_step(&step_req(&w, w.production, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("the connection no longer exists")
+    );
+    assert_eq!(
+        sql.calls.lock().unwrap().len(),
+        1,
+        "the missing one never ran"
+    );
+}
+
+#[tokio::test]
+async fn connection_issues_name_an_unknown_connection_and_a_missing_permission() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let name: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let yaml = |c: &str| {
+        format!(
+            "name: nightly\nsteps:\n  - id: q\n    type: sql.query\n    \
+             params: {{connection: {c}, catalog: hive, sql: \"select 1\", timeout_s: 60}}\n"
+        )
+    };
+    let spec = |c: &str| {
+        egret_dbt::pipeline_spec::parse_yaml(&yaml(c))
+            .ok()
+            .unwrap()
+            .spec
+    };
+    let ws = w.fx.ws.0;
+    let issues =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws, &spec("nope"), true).await;
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "connection_unknown");
+    assert_eq!(issues[0].path, "steps[0].params.connection");
+    let issues =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws, &spec(&name), false).await;
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "connection_not_permitted");
+    assert!(
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws, &spec(&name), true)
+            .await
+            .is_empty()
+    );
+}
+
+/// Replaces the params of the run's `sql.query` step and runs it; returns the step's outcome.
+async fn run_sql_with(w: &W, params: Value, sql: Arc<FakeSql>) -> (String, Option<String>) {
+    let (run, ex) = engine_run(w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(w, run, "").await;
+    if !params.is_null() {
+        sqlx::query("UPDATE dbt.job_run_steps SET params=$3 WHERE run_id=$1 AND step_id=$2")
+            .bind(run)
+            .bind(&step)
+            .bind(params)
+            .execute(&w.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    let got = sql_jobs(w, sql)
+        .engine_step(&step_req(w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    // Free the pipeline for the next probe (a second run of it would be skipped).
+    sqlx::query("UPDATE dbt.job_runs SET status='error', finished_at=now() WHERE id=$1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    (got.status, got.error)
+}
+
+#[tokio::test]
+async fn the_sql_executor_refuses_params_the_validator_would_have_refused() {
+    let (w, _rec) = world().await;
+    let sql = Arc::new(FakeSql::default());
+    for (params, why) in [
+        (
+            json!({"connection": "x", "catalog": "hive", "timeout_s": 60}),
+            "the step has no connection, catalog or sql",
+        ),
+        (
+            json!({"connection": "x", "sql": "select 1", "timeout_s": 60}),
+            "the step has no connection, catalog or sql",
+        ),
+        (
+            json!({"connection": "x", "catalog": "a.b", "sql": "select 1", "timeout_s": 60}),
+            "the step's parameters are not valid",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "select {{ run.id }}", "timeout_s": 60}),
+            "the step's parameters are not valid",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "select {% if x %}1{% endif %}", "timeout_s": 60}),
+            "the step's parameters are not valid",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "select 1; drop table t", "timeout_s": 60}),
+            "`sql` is not one statement",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": " ; ", "timeout_s": 60}),
+            "`sql` is not one statement",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "x".repeat(20_001), "timeout_s": 60}),
+            "`sql` is not one statement",
+        ),
+    ] {
+        let (status, err) = run_sql_with(&w, params.clone(), sql.clone()).await;
+        assert_eq!(status, "error", "{params}");
+        assert_eq!(err.as_deref(), Some(why), "{params}");
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine"
+    );
+    // A semicolon inside a string literal is refused too: the check does not parse SQL.
+    let params =
+        json!({"connection": "x", "catalog": "hive", "sql": "select 'a;b'", "timeout_s": 60});
+    let (_, err) = run_sql_with(&w, params, sql.clone()).await;
+    assert_eq!(err.as_deref(), Some("`sql` is not one statement"));
+    assert!(sql.calls.lock().unwrap().is_empty());
+}
+
+/// #1213: a run value (`vars`) never reaches the text of a `sql.query` statement. The file is
+/// planned the way a run is (the validator is skipped on purpose: it refuses `{{` in `sql`, and
+/// this is the second lock), the planned step goes through the real executor, and the engine
+/// sees either nothing or the text exactly as the file wrote it.
+#[tokio::test]
+async fn a_run_value_is_never_pasted_into_the_text_of_a_sql_query_statement() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: sql.query\n    \
+         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let sql = Arc::new(FakeSql::default());
+    // The first value carries a second statement; the second carries no `;`, so the executor's
+    // own one-statement check would not catch it: only the text staying as written does.
+    for payload in ["'; drop table t; --", "1 or 1=1"] {
+        let plan = egret_dbt::pipeline_run::plan(
+            &spec,
+            &egret_dbt_api::DbtRunPipelineRequest {
+                vars: Some(json!({"x": payload})),
+                ..Default::default()
+            },
+            egret_dbt_api::DbtDeploymentType::Staging,
+            chrono::Utc::now(),
+        )
+        .ok()
+        .unwrap();
+        let planned = plan.steps[0].params.clone().unwrap();
+        assert!(
+            !planned.to_string().contains(payload),
+            "the plan holds the value: {planned}"
+        );
+        let (status, err) = run_sql_with(&w, planned, sql.clone()).await;
+        assert_eq!(status, "error", "{payload}");
+        assert_eq!(err.as_deref(), Some("the step's parameters are not valid"));
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine: {:?}",
+        sql.calls.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_engine_reason_that_quotes_the_statement_is_cut_before_it_is_stored() {
+    let (w, _rec) = world().await;
+    let sql = Arc::new(FakeSql::default());
+    *sql.fail.lock().unwrap() = Some(format!("Query failed: cannot run [{SECRET_SQL}]\nsecond"));
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    let got = sql_jobs(&w, sql)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("Query failed: cannot run [<sql>]")
+    );
+    let stored: String = sqlx::query_scalar(
+        "SELECT coalesce(error,'') FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !stored.contains("topsecret") && !stored.contains("DELETE"),
+        "{stored}"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_name_of_another_workspace_is_unknown_and_leaks_nothing() {
+    let (w, _rec) = world().await;
+    // A connection that exists in workspace B only.
+    let other_owner = egret_auth::users::UserRepo::new(w.fx.db.clone())
+        .insert_local(
+            &format!("other-{}@egret.test", Uuid::new_v4().simple()),
+            "O",
+            "x",
+        )
+        .await
+        .unwrap();
+    let other_ws = egret_workspace::workspaces::WorkspaceRepo::new(w.fx.db.clone())
+        .create(
+            &format!("other{}", Uuid::new_v4().simple()),
+            "other",
+            other_owner,
+        )
+        .await
+        .unwrap()
+        .id;
+    let db_b = engine(&w.fx, other_ws.0, "trino", Some("ranger"), 1).await;
+    let name_b: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db_b)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = |c: &str| {
+        egret_dbt::pipeline_spec::parse_yaml(&format!(
+            "name: nightly\nsteps:\n  - id: q\n    type: sql.query\n    \
+             params: {{connection: {c}, catalog: hive, sql: \"select 1\", timeout_s: 60}}\n"
+        ))
+        .ok()
+        .unwrap()
+        .spec
+    };
+    let ws_a = w.fx.ws.0;
+    let msg = |v: &[egret_dbt_api::DbtPipelineIssue]| {
+        v.iter()
+            .map(|i| format!("{}|{}|{}", i.code, i.path, i.message))
+            .collect::<Vec<_>>()
+    };
+    let foreign =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws_a, &spec(&name_b), true).await;
+    let missing =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws_a, &spec("never_existed"), true)
+            .await;
+    assert_eq!(foreign.len(), 1, "{foreign:?}");
+    assert_eq!(foreign[0].code, "connection_unknown");
+    assert_eq!(
+        msg(&foreign),
+        msg(&missing),
+        "same answer as a name that exists nowhere"
+    );
+    // Without `query:run` it is still unknown, not "not permitted": that would say it exists.
+    let foreign_no_query =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws_a, &spec(&name_b), false).await;
+    assert_eq!(foreign_no_query[0].code, "connection_unknown");
+    // In its own workspace the same name is found.
+    assert!(
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, other_ws.0, &spec(&name_b), true)
+            .await
+            .is_empty()
+    );
+    // At run time too: a step naming B's connection fails as a missing one and reaches no engine.
+    let sql = Arc::new(FakeSql::default());
+    let params =
+        json!({"connection": name_b, "catalog": "hive", "sql": "select 1", "timeout_s": 60});
+    let (status, err) = run_sql_with(&w, params, sql.clone()).await;
+    assert_eq!(status, "error");
+    assert_eq!(err.as_deref(), Some("the connection no longer exists"));
+    assert!(sql.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_wait_sql_step_is_done_on_a_truthy_row_and_keeps_neither_rows_nor_sql() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, db) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', \
+         params = params || '{\"interval_s\": 30, \"timeout_s\": 3600}'::jsonb \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    *sql.cell.lock().unwrap() = Some(json!(true));
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let jobs = w.fx.state.jobs.clone().with_step_registry(reg);
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["polls"], 1);
+    assert!(!got.outputs.to_string().contains("topsecret"));
+    assert_eq!(*sql.queries.lock().unwrap(), 1);
+    let calls = sql.calls.lock().unwrap();
+    assert_eq!(calls[0].0.database, db);
+    assert!(calls[0].0.run_as.starts_with("svc_dbt_"));
+}
+
+/// #1213: a run value (`vars`) never reaches the text of a `wait.sql` probe. Planned the way a run
+/// is, then through the real executor: the engine is never asked anything.
+#[tokio::test]
+async fn a_run_value_is_never_pasted_into_the_text_of_a_wait_sql_probe() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: wait.sql\n    \
+         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", interval_s: 30, timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let sql = Arc::new(FakeSql::default());
+    *sql.cell.lock().unwrap() = Some(json!(true));
+    // The second value has no `;`, so the executor's one-statement check would let it through.
+    for payload in ["'; drop table t; --", "1 or 1=1"] {
+        let plan = egret_dbt::pipeline_run::plan(
+            &spec,
+            &egret_dbt_api::DbtRunPipelineRequest {
+                vars: Some(json!({"x": payload})),
+                ..Default::default()
+            },
+            egret_dbt_api::DbtDeploymentType::Staging,
+            chrono::Utc::now(),
+        )
+        .ok()
+        .unwrap();
+        let planned = plan.steps[0].params.clone().unwrap();
+        assert!(
+            !planned.to_string().contains(payload),
+            "the plan holds the value: {planned}"
+        );
+        let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+        let (step, _) = make_first_step_sql(&w, run, "").await;
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET step_type='wait.sql', params=$3 \
+             WHERE run_id=$1 AND step_id=$2",
+        )
+        .bind(run)
+        .bind(&step)
+        .bind(planned)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+        let mut reg = egret_dbt::step_exec::StepRegistry::default();
+        reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+            db: w.fx.db.clone(),
+            sql: sql.clone(),
+        }));
+        let got =
+            w.fx.state
+                .jobs
+                .clone()
+                .with_step_registry(reg)
+                .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+                .await
+                .unwrap();
+        assert_eq!(got.status, "error", "{payload}: {got:?}");
+        assert_eq!(
+            got.error.as_deref(),
+            Some("the step's parameters are not valid")
+        );
+        sqlx::query("UPDATE dbt.job_runs SET status='error', finished_at=now() WHERE id=$1")
+            .bind(run)
+            .execute(&w.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine: {:?}",
+        sql.calls.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_wait_sql_step_ends_at_its_timeout_when_no_row_comes() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', \
+         params = params || '{\"interval_s\": 30, \"timeout_s\": 1}'::jsonb \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let got =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_step_registry(reg)
+            .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+            .await
+            .unwrap();
+    assert_eq!(got.status, "timed_out", "{got:?}");
+    assert_eq!(*sql.queries.lock().unwrap(), 1);
+}
+
+// ── R1.5 PR 5: script.container ─────────────────────────────────────────────────────────────
+
+/// A container runner that records what it was asked and answers as told.
+#[derive(Default)]
+struct FakeScript {
+    refuse: std::sync::Mutex<Option<egret_dbt_api::ports::ScriptRefusal>>,
+    runs: std::sync::Mutex<Vec<egret_dbt_api::ports::ScriptRun>>,
+    kills: std::sync::Mutex<Vec<(Uuid, String, i32)>>,
+    hang: bool,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt_api::ports::ScriptRunPort for FakeScript {
+    async fn gate(
+        &self,
+        _: Uuid,
+        _: &str,
+    ) -> egret_core::Result<Result<(), egret_dbt_api::ports::ScriptRefusal>> {
+        Ok(match self.refuse.lock().unwrap().clone() {
+            Some(r) => Err(r),
+            None => Ok(()),
+        })
+    }
+    async fn run(
+        &self,
+        req: &egret_dbt_api::ports::ScriptRun,
+    ) -> Result<egret_dbt_api::ports::ScriptResult, egret_dbt_api::ports::ScriptRunError> {
+        self.runs.lock().unwrap().push(req.clone());
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(egret_dbt_api::ports::ScriptResult {
+            exit_code: 0,
+            log_tail: "loaded".into(),
+            lines: 1,
+        })
+    }
+    async fn kill(&self, _: Uuid, run: Uuid, step: &str, attempt: i32) {
+        self.kills.lock().unwrap().push((run, step.into(), attempt));
+    }
+}
+
+async fn validate_script(w: &W, who: &User, image: &str, env: &str) -> Value {
+    let yaml = format!(
+        "name: loads\nsteps:\n  - id: load\n    type: script.container\n    params:\n      image: {image}\n      commands: [\"echo hi\"]\n      env:\n        K: \"{env}\"\n      timeout_s: 600\n"
+    );
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}
+
+fn error_codes(r: &Value) -> Vec<String> {
+    r["errors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| e["code"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_script_step_needs_pipeline_script_a_runner_and_an_allowed_image() {
+    use egret_dbt_api::ports::ScriptRefusal;
+    let (mut w, _rec) = world().await;
+    // No container runner on this server: the file is refused, whoever writes it.
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+    let port = Arc::new(FakeScript::default());
+    w.fx = w.fx.with_script(port.clone());
+    // The admin holds `pipeline:script`: the same file is valid.
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(r["valid"], true, "{r}");
+    // An editor does not (it is `ws_admin` only): refused, and the gate is not even asked.
+    let editor = w.fx.member("ws_editor").await;
+    let r = validate_script(&w, &editor, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+    assert!(r["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pipeline:script"));
+    // An image off the allowlist.
+    *port.refuse.lock().unwrap() = Some(ScriptRefusal::ImageNotAllowed("not on the list".into()));
+    let r = validate_script(&w, &w.admin, "evil/x:1", "v").await;
+    assert_eq!(error_codes(&r), ["image_not_allowed"], "{r}");
+    // The workspace feature is off.
+    *port.refuse.lock().unwrap() = Some(ScriptRefusal::FeatureDisabled);
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+}
+
+#[tokio::test]
+async fn a_script_step_calling_secret_needs_use_secrets() {
+    let (mut w, _rec) = world().await;
+    w.fx = w.fx.with_script(Arc::new(FakeScript::default()));
+    // The admin has both permissions.
+    let r = validate_script(&w, &w.admin, "python:3.12", "{{ secret('tok') }}").await;
+    assert_eq!(r["valid"], true, "{r}");
+    // An editor holds neither `pipeline:script` nor (here) `workflow:use_secrets`: the secret
+    // finding is its own code beside `script_disabled`.
+    let who = w.fx.member("ws_editor").await;
+    let r = validate_script(&w, &who, "python:3.12", "{{ secret('tok') }}").await;
+    assert!(
+        error_codes(&r).contains(&"secret_not_permitted".to_string())
+            || error_codes(&r).contains(&"script_disabled".to_string()),
+        "{r}"
+    );
 }

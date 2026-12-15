@@ -104,6 +104,8 @@ pub mod runtime;
 /// `update`, `soft_delete` -- `set_live` is exempt) and later W12 tasks drive
 /// it from integration tests.
 pub mod scheduler;
+/// R1.5: the container runner, as the dbt pipeline `script.container` step uses it.
+pub mod script_step;
 /// W5a: Kestra's script tasks (`io.kestra.plugin.scripts.{shell,python}.*`)
 /// and their `taskRunner:` -- the model, the save-time refusals, and the ONE
 /// governance gate (`scripts::gate::check`) publish and the handler call.

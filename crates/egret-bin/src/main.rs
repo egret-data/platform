@@ -4300,17 +4300,38 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
         .with_history_retention(i64::from(config.dbt.history_retention_days))
         .with_wap_opt(wap)
-        .with_step_registry(egret_dbt::step_exec::StepRegistry::standard(
-            egret_egress::SsrfPolicy {
-                allow_hosts: config.automation.webhook_allow_hosts.clone(),
-            },
-            std::sync::Arc::new(egret_egress::SystemResolver),
-            std::sync::Arc::new(workspace_secrets.clone()),
-            std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
-                pdp: pdp.clone(),
+        .with_step_registry({
+            let mut reg = egret_dbt::step_exec::StepRegistry::standard(
+                egret_egress::SsrfPolicy {
+                    allow_hosts: config.automation.webhook_allow_hosts.clone(),
+                },
+                std::sync::Arc::new(egret_egress::SystemResolver),
+                std::sync::Arc::new(workspace_secrets.clone()),
+                std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
+                    pdp: pdp.clone(),
+                    db: db.clone(),
+                }),
+            );
+            let engine_sql: std::sync::Arc<dyn egret_dbt::WapSql> =
+                std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
+                    egret_dbt::EngineDirectory::new(db.clone()),
+                    dbt_tokens_ci.clone(),
+                ));
+            reg.register(std::sync::Arc::new(
+                egret_dbt::pipeline_sql::SqlQueryExecutor {
+                    db: db.clone(),
+                    sql: engine_sql.clone(),
+                },
+            ));
+            reg.register(std::sync::Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
                 db: db.clone(),
-            }),
-        ))
+                sql: engine_sql,
+            }));
+            if let Some(port) = egret_workflow::script_step::current() {
+                reg = reg.with_script(port, std::sync::Arc::new(workspace_secrets.clone()));
+            }
+            reg
+        })
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
                 db.clone(),
@@ -4327,6 +4348,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
         release_hook: Default::default(),
+        script: egret_workflow::script_step::current()
+            .map(|p| p as std::sync::Arc<dyn egret_dbt_api::ports::ScriptRunPort>),
         engine_sql: Some(std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
             dbt_tokens_ci.clone(),
@@ -4345,6 +4368,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         )),
         pipeline_flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenPipelineFlows::new(db.clone()),
+        )),
+        legacy_flows: Some(std::sync::Arc::new(
+            egret_workflow::managed::UserFlows::new(db.clone()),
         )),
     });
 

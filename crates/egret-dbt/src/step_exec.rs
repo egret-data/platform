@@ -24,7 +24,16 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// Whether this build has an executor for `t`. `true` for every type the JobRunner or the
 /// engine already ran before R1.5; the new types turn `true` one by one.
 pub fn available(t: DbtStepType) -> bool {
-    !t.is_engine_kind() || matches!(t, DbtStepType::HttpRequest | DbtStepType::WaitTime)
+    !t.is_engine_kind()
+        || matches!(
+            t,
+            DbtStepType::HttpRequest
+                | DbtStepType::WaitTime
+                | DbtStepType::SqlQuery
+                | DbtStepType::WaitSql
+                | DbtStepType::WaitHttp
+                | DbtStepType::ScriptContainer
+        )
 }
 
 /// What `t` needs besides a build that runs it. Names are the ones `GET .../step-types` lists.
@@ -211,6 +220,20 @@ pub struct StepRegistry {
 }
 
 impl StepRegistry {
+    /// Adds the `script.container` executor, which runs on `port` (the Workflows engine's
+    /// container runner) and reads `secret()` calls of its `env` from `secrets`.
+    pub fn with_script(
+        mut self,
+        port: Arc<dyn egret_dbt_api::ports::ScriptRunPort>,
+        secrets: Arc<dyn StepSecrets>,
+    ) -> Self {
+        self.register(Arc::new(crate::step_script::ScriptContainerStep {
+            port,
+            secrets,
+        }));
+        self
+    }
+
     pub fn register(&mut self, e: Arc<dyn StepExecutor>) {
         self.execs.push(e);
     }
@@ -230,7 +253,7 @@ impl StepRegistry {
 }
 
 impl StepRegistry {
-    /// The executors this build ships: `wait.time` and `http.request`.
+    /// The executors this build ships: `wait.time`, `http.request` and `wait.http`.
     pub fn standard(
         policy: egret_egress::SsrfPolicy,
         resolver: Arc<dyn egret_egress::Resolver>,
@@ -239,6 +262,11 @@ impl StepRegistry {
     ) -> Self {
         let mut r = Self::default();
         r.register(Arc::new(crate::step_wait::WaitTimeStep));
+        r.register(Arc::new(crate::pipeline_wait::WaitHttpStep {
+            policy: policy.clone(),
+            resolver: resolver.clone(),
+            secrets: secrets.clone(),
+        }));
         r.register(Arc::new(crate::step_http::HttpRequestStep {
             policy,
             resolver,
@@ -290,14 +318,22 @@ mod tests {
         let mut r = StepRegistry::default();
         r.register(Arc::new(Fake));
         assert!(r.find(DbtStepType::HttpRequest).is_some());
-        assert!(r.find(DbtStepType::SqlQuery).is_none());
+        assert!(r.find(DbtStepType::WaitTime).is_none());
         assert_eq!(r.types().len(), 1);
     }
 
     #[test]
     fn only_the_engine_kinds_are_unavailable_and_each_names_what_it_requires() {
         for t in DbtStepType::ALL {
-            let runs = matches!(t, DbtStepType::HttpRequest | DbtStepType::WaitTime);
+            let runs = matches!(
+                t,
+                DbtStepType::HttpRequest
+                    | DbtStepType::WaitTime
+                    | DbtStepType::SqlQuery
+                    | DbtStepType::WaitSql
+                    | DbtStepType::WaitHttp
+                    | DbtStepType::ScriptContainer
+            );
             assert_eq!(available(t), !t.is_engine_kind() || runs, "{t:?}");
             assert_eq!(
                 requires(t).first().map(String::as_str) == Some("engine_runtime"),

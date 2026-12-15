@@ -24,7 +24,10 @@ pub async fn kind_issues(
     let mut out = Vec::new();
     let mut may_use_secrets: Option<bool> = None;
     for (i, s) in spec.steps.iter().enumerate() {
-        if s.step_type != DbtStepType::HttpRequest {
+        if !matches!(
+            s.step_type,
+            DbtStepType::HttpRequest | DbtStepType::WaitHttp
+        ) {
             continue;
         }
         // A url with a template is vetted by its origin, which the file writes (a template there
@@ -70,4 +73,49 @@ pub async fn kind_issues(
         }
     }
     out
+}
+
+/// `engine_runtime_required` (a warning): the file has a step that runs on the Workflows engine
+/// only, and no environment of the project has `engine_runtime` on, so a run would be refused
+/// with 409. A warning, not an error: the switch is per environment and may be turned on later.
+pub async fn runtime_issues(
+    st: &DbtState,
+    project: uuid::Uuid,
+    spec: &DbtPipelineSpec,
+) -> Vec<DbtPipelineIssue> {
+    let engine: Vec<_> = spec
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.step_type.is_engine_kind())
+        .collect();
+    if engine.is_empty() {
+        return Vec::new();
+    }
+    let any_on: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(bool_or(engine_runtime), false) FROM dbt.environments WHERE project_id = $1",
+    )
+    .bind(project)
+    .fetch_one(&st.jobs.repo.db().pool)
+    .await
+    .ok();
+    // When the answer cannot be read, say nothing rather than guess.
+    if any_on != Some(false) {
+        return Vec::new();
+    }
+    engine
+        .into_iter()
+        .map(|(i, s)| {
+            step_issue(
+                i,
+                s,
+                "",
+                code::ENGINE_RUNTIME_REQUIRED,
+                format!(
+                    "{} runs on the engine runtime, which no environment of this project has turned on",
+                    s.step_type.as_str()
+                ),
+            )
+        })
+        .collect()
 }

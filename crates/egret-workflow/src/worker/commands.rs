@@ -3147,6 +3147,10 @@ pub(crate) fn create_args_with(
         create.push("--label".into());
         create.push(format!("{DELETE_LABEL}=false"));
     }
+    if spec.network_none {
+        create.push("--network".into());
+        create.push("none".into());
+    }
     create.push("--env".into());
     create.push(format!("{ENV_WORKING_DIR}={WORKING_DIR}"));
     if commands.output_directory {
@@ -3691,6 +3695,27 @@ mod tests {
                 "{name} holds a character docker will refuse"
             );
         }
+    }
+
+    /// A task that must have no network is created with `--network none`, before the image; one
+    /// that did not ask has no `--network` at all.
+    #[test]
+    fn network_none_is_a_create_flag_only_when_asked() {
+        let task = leased(1_700_000_000);
+        let cmds = TaskCommands {
+            container_image: "alpine:3.20".into(),
+            commands: vec!["true".into()],
+            ..TaskCommands::default()
+        };
+        let mut spec = RunnerSpec::defaults(crate::scripts::RunnerKind::Docker);
+        let open = create_args(&task, &cmds, &spec, "n");
+        assert!(!open.iter().any(|a| a == "--network"));
+        spec.network_none = true;
+        let a = create_args(&task, &cmds, &spec, "n");
+        let at = a.iter().position(|x| x == "--network").expect("--network");
+        assert_eq!(a[at + 1], "none");
+        let image = a.iter().position(|x| x == "alpine:3.20").unwrap();
+        assert!(at < image, "a flag after the image would be the command's");
     }
 
     /// Secret env travels by a 0600 `--env-file` that is unlinked on drop; the

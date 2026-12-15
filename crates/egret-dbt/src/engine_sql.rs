@@ -473,6 +473,27 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         .map(|_| ())
     }
 
+    async fn query(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        if !plain(&t.catalog) {
+            return Err("refusing a catalog egret did not name".into());
+        }
+        self.run(
+            t.workspace,
+            t.database,
+            &t.catalog,
+            "information_schema",
+            &t.run_as,
+            sql.to_string(),
+            max_rows,
+        )
+        .await
+    }
+
     async fn tables_in(
         &self,
         t: &crate::wap_adopt::WapTarget,

@@ -58,6 +58,9 @@ pub struct DbtState {
     pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
     /// The hidden flows of scheduled pipelines (`managed_by = 'release'`); `None` as `flows`.
     pub pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
+    /// Read-only view of the workspace's own workflows, for the legacy flow report and export;
+    /// `None` when the workflow engine is not part of this process (503 `dbt_not_configured`).
+    pub legacy_flows: Option<Arc<dyn egret_dbt_api::ports::LegacyFlowPort>>,
     /// Git host connection, change requests and CI (P4.2).
     pub changes: crate::change_store::ChangeRepo,
     /// CI runs, settings and the status outbox (P4.2).
@@ -69,6 +72,9 @@ pub struct DbtState {
     /// Reads rows of a CI schema for the preview; `None` keeps the preview unavailable.
     /// Set once at start-up by the process that runs CI (`None` elsewhere).
     pub release_hook: Arc<std::sync::OnceLock<Arc<dyn crate::ReleaseHook>>>,
+    /// The container runner of `script.container` steps (R1.5); `None` when this process has
+    /// none (`workflow.container_runner = none`), and a file with such a step is then refused.
+    pub script: Option<Arc<dyn egret_dbt_api::ports::ScriptRunPort>>,
     pub engine_sql: Option<Arc<dyn crate::engine_sql::EngineSql>>,
     /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
     pub githosts: Arc<dyn crate::githost::GitHostFactory>,

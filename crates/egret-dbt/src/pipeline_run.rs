@@ -233,18 +233,7 @@ pub fn plan_with(
             continue;
         };
         // The string params of the step, templates rendered.
-        let mut sp = step.params.clone();
-        if let Some(m) = sp.as_object_mut() {
-            for (k, v) in m.iter_mut() {
-                let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
-                    continue;
-                };
-                match crate::pipeline_template::render(t, &render_ctx) {
-                    Ok(r) => *v = Value::String(r),
-                    Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
-                }
-            }
-        }
+        let sp = render_params(step, &render_ctx)?;
         // Where an `http.request` goes is written in the file: the rendered url keeps the origin
         // of the text it came from, whatever a value held, and a url with no `http(s)://`
         // origin at all is no url the step may call.
@@ -315,6 +304,29 @@ pub fn plan_with(
             });
             continue;
         }
+        if step.step_type == DbtStepType::SqlQuery {
+            let p = |k: &str| step.params.get(k).and_then(Value::as_str);
+            let (Some(conn), Some(catalog), Some(sql), Some(t)) = (
+                p("connection"),
+                p("catalog"),
+                p("sql"),
+                step.params.get("timeout_s").and_then(Value::as_i64),
+            ) else {
+                return refuse(DbtHttpError::PipelineInvalid);
+            };
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                // The text of the statement stays out of the run's command line.
+                command: format!("sql.query {conn}"),
+                params: Some(serde_json::json!({
+                    "connection": conn, "catalog": catalog, "sql": sql, "timeout_s": t
+                })),
+            });
+            continue;
+        }
         if step.step_type.is_engine_kind() && crate::step_exec::available(step.step_type) {
             // The other engine kinds keep their params as written; the executor reads them.
             steps.push(PlannedStep {
@@ -323,9 +335,9 @@ pub fn plan_with(
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: type_name(step.step_type),
+                // The rendered params: a url's path or a script's commands carry their values.
                 params: Some(Value::Object(
-                    step.params
-                        .as_object()
+                    sp.as_object()
                         .cloned()
                         .unwrap_or_default()
                         .into_iter()
@@ -389,6 +401,67 @@ pub fn plan_with(
         vars,
         steps,
     })
+}
+
+/// The string params of a step with their `{{ }}` templates rendered. The text of a statement
+/// (`sql` of `sql.query` and `wait.sql`) is never rendered: a value pasted into it is SQL, not a
+/// value. It goes to the engine as the file wrote it (a `{{` in it is refused by the validator and
+/// again by the executor), so no run value can change it.
+fn render_params(
+    step: &egret_dbt_api::DbtPipelineStepDto,
+    ctx: &crate::pipeline_template::RenderCtx<'_>,
+) -> DbtResult<Value> {
+    use crate::pipeline_template::{render, render_shell};
+    let script = step.step_type == DbtStepType::ScriptContainer;
+    let one = |k: &str, v: &mut Value, shell: bool| -> DbtResult<()> {
+        let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
+            return Ok(());
+        };
+        let r = if shell {
+            render_shell(t, ctx)
+        } else {
+            render(t, ctx)
+        };
+        match r {
+            Ok(r) => *v = Value::String(r),
+            Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
+        }
+        Ok(())
+    };
+    let mut sp = step.params.clone();
+    if let Some(m) = sp.as_object_mut() {
+        for (k, v) in m.iter_mut() {
+            if k == "sql" && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
+            {
+                continue;
+            }
+            // The image is the one thing a script step runs that a value must not choose.
+            if script && k == "image" {
+                continue;
+            }
+            // A script step takes variables one level down, in the two places it has text:
+            // each line of `commands` (one shell word per value) and each value of `env`.
+            // Anything deeper, and any other list or object, goes out as the file wrote it.
+            if script && (k == "commands" || k == "env") {
+                match v {
+                    Value::Array(a) if k == "commands" => {
+                        for x in a.iter_mut() {
+                            one(k, x, true)?;
+                        }
+                    }
+                    Value::Object(o) if k == "env" => {
+                        for x in o.values_mut() {
+                            one(k, x, false)?;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            one(k, v, false)?;
+        }
+    }
+    Ok(sp)
 }
 
 /// Who a run is recorded as started by.
@@ -657,6 +730,213 @@ mod tests {
 
     fn spec(yaml: &str) -> DbtPipelineSpec {
         pipeline_spec::parse_yaml(yaml).ok().unwrap().spec
+    }
+
+    #[test]
+    fn the_text_of_a_statement_is_not_rendered_but_a_url_is() {
+        let params = serde_json::Map::from_iter([(
+            "x".to_string(),
+            serde_json::json!("'; drop table t; --"),
+        )]);
+        let ctx = crate::pipeline_template::RenderCtx {
+            partition: None,
+            params: &params,
+        };
+        let sp_of = |ty: &str, p: &str| {
+            let y = format!("name: n\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: s\n    type: {ty}\n    params: {p}\n");
+            let spec = spec(&y);
+            render_params(&spec.steps[0], &ctx).ok().unwrap()
+        };
+        for ty in ["sql.query", "wait.sql"] {
+            let sp = sp_of(
+                ty,
+                r#"{connection: c, catalog: hive, sql: "select {{ params.x }}", timeout_s: 60, interval_s: 30}"#,
+            );
+            assert_eq!(sp["sql"], "select {{ params.x }}", "{ty}");
+        }
+        // Another param of the same step is still rendered, and so is a url.
+        let sp = sp_of(
+            "sql.query",
+            r#"{connection: "{{ params.x }}", catalog: hive, sql: "select 1", timeout_s: 60}"#,
+        );
+        assert_eq!(sp["connection"], "'; drop table t; --");
+        let sp = sp_of(
+            "http.request",
+            r#"{method: GET, url: "https://a.test/{{ params.x }}", timeout_s: 30}"#,
+        );
+        assert_eq!(sp["url"], "https://a.test/'; drop table t; --");
+    }
+
+    const SCRIPT: &str = "name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: s\n    type: script.container\n    params:\n      image: python:3.12\n      commands: [\"echo {{ ds }} {{ params.t }}\", \"echo plain\"]\n      env:\n        D: \"{{ ds }}\"\n        T: \"{{ params.t }}\"\n        S: \"{{ secret('tok') }}\"\n      timeout_s: 600\n";
+
+    fn plan_script(t: &str) -> DbtResult<Plan> {
+        plan(
+            &spec(SCRIPT),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({ "t": t }));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+    }
+
+    #[test]
+    fn a_script_step_is_planned_with_its_commands_and_env_rendered() {
+        let p = plan_script("x_1").ok().unwrap();
+        let sp = p.steps[0].params.as_ref().unwrap();
+        assert_eq!(
+            sp["commands"],
+            serde_json::json!(["echo 2026-03-01 x_1", "echo plain"])
+        );
+        assert_eq!(sp["env"]["D"], "2026-03-01");
+        assert_eq!(sp["env"]["T"], "x_1");
+        // A `secret()` call is kept as the file wrote it: the step opens it.
+        assert_eq!(sp["env"]["S"], "{{ secret('tok') }}");
+        assert_eq!(sp["image"], "python:3.12");
+    }
+
+    #[test]
+    fn a_value_with_a_shell_character_is_refused_in_a_command_but_not_in_env() {
+        for v in [
+            "a; rm -rf /",
+            "$(id)",
+            "a b",
+            "`id`",
+            "a|b",
+            "a\nb",
+            "",
+            "a>b",
+            "'x'",
+        ] {
+            let c = code(plan_script(v));
+            assert!(
+                c.contains("param_invalid") || c.contains("ParamInvalid"),
+                "{v:?}: {c}"
+            );
+        }
+        // The same value is fine as an env value of another step: env is never shell text.
+        let env_only = SCRIPT.replace("echo {{ ds }} {{ params.t }}", "echo hi");
+        let p = plan(
+            &spec(&env_only),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({"t": "a; rm -rf /"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["env"]["T"],
+            "a; rm -rf /"
+        );
+        // A brace is refused everywhere (it could spell a `secret()` call).
+        let c = code(plan(
+            &spec(&env_only),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({"t": "{{ secret('tok') }}"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        ));
+        assert!(c.to_lowercase().contains("param"), "{c}");
+    }
+
+    fn refused(v: &str) -> bool {
+        let c = code(plan_script(v));
+        c.contains("param_invalid") || c.contains("ParamInvalid")
+    }
+
+    /// One case per character: a value is one shell word, so each of these must be refused
+    /// alone, in front of and behind letters.
+    #[test]
+    fn each_shell_special_character_is_refused_in_a_command_on_its_own() {
+        for ch in [
+            '*', '?', '~', '#', '!', '&', '(', ')', '<', '>', '\\', '"', '\'', '`', '$', ';', '|',
+            ' ', '\t', '\n', '\r', '[', ']', '{', '}', '^',
+        ] {
+            for v in [
+                ch.to_string(),
+                format!("a{ch}"),
+                format!("{ch}a"),
+                format!("a{ch}b"),
+            ] {
+                assert!(refused(&v), "{v:?} went into a command");
+            }
+        }
+        // Letters and digits beyond ASCII are not shell-safe either.
+        for v in ["é", "aé", "日本", "٣", "ǅ", "a\u{200b}b"] {
+            assert!(refused(v), "{v:?} went into a command");
+        }
+    }
+
+    #[test]
+    fn the_characters_a_command_value_may_hold_are_each_accepted() {
+        for ch in "_.:+@/=,%-azAZ09".chars() {
+            let v = format!("a{ch}b");
+            let p = plan_script(&v)
+                .ok()
+                .unwrap_or_else(|| panic!("{v:?} refused"));
+            assert_eq!(
+                p.steps[0].params.as_ref().unwrap()["commands"][0],
+                format!("echo 2026-03-01 {v}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_starts_with_a_dash_is_refused_in_a_command_so_it_is_never_an_option() {
+        for v in ["--config=/x", "-o/tmp/x", "-1", "-", "--"] {
+            assert!(refused(v), "{v:?} went into a command");
+        }
+        // A dash inside, and a dash in env, are fine.
+        assert!(!refused("a-b"));
+        let env_only = SCRIPT.replace("echo {{ ds }} {{ params.t }}", "echo hi");
+        let p = plan(
+            &spec(&env_only),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({"t": "--config=/x"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["env"]["T"],
+            "--config=/x"
+        );
+    }
+
+    #[test]
+    fn the_image_and_other_nested_values_of_a_script_step_are_not_rendered() {
+        let params = serde_json::Map::from_iter([("x".to_string(), serde_json::json!("v"))]);
+        let ctx = crate::pipeline_template::RenderCtx {
+            partition: None,
+            params: &params,
+        };
+        let s = spec("name: n\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: s\n    type: script.container\n    params:\n      image: \"r/{{ params.x }}\"\n      commands: [\"echo {{ params.x }}\"]\n      labels: [\"{{ params.x }}\"]\n      env: {A: {B: \"{{ params.x }}\"}}\n      timeout_s: 60\n");
+        let sp = render_params(&s.steps[0], &ctx).ok().unwrap();
+        assert_eq!(sp["image"], "r/{{ params.x }}");
+        assert_eq!(sp["commands"][0], "echo v");
+        assert_eq!(sp["labels"][0], "{{ params.x }}");
+        // Only a text value of `env` is rendered, one level down and no further.
+        assert_eq!(sp["env"]["A"]["B"], "{{ params.x }}");
+    }
+
+    #[test]
+    fn a_planned_http_url_holds_the_rendered_value() {
+        let s = spec("name: n\ninputs:\n  - name: p\n    type: string\n    default: a\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://example.com/v/{{ params.p }}\"\n      timeout_s: 30\n");
+        let r = req(|r| r.vars = Some(serde_json::json!({"p": "z9"})));
+        let p = plan(&s, &r, DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["url"],
+            "https://example.com/v/z9"
+        );
     }
 
     const PLAIN: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:x\n  - id: b\n    type: dbt.test\n    after: [a]\n";

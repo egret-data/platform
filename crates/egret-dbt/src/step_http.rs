@@ -117,7 +117,7 @@ async fn fill(
     Ok(out)
 }
 
-fn mask(mut s: String, used: &[String]) -> String {
+pub(crate) fn mask(mut s: String, used: &[String]) -> String {
     // Longest first: a value that holds another is hidden whole, not left as its remainder.
     let mut values: Vec<&String> = used.iter().filter(|v| !v.is_empty()).collect();
     values.sort_by_key(|v| std::cmp::Reverse(v.len()));
@@ -127,8 +127,43 @@ fn mask(mut s: String, used: &[String]) -> String {
     s
 }
 
+/// The `headers` param as a header map, secrets filled in; `used` collects the values to mask.
+pub(crate) async fn headers_of(
+    params: &Value,
+    workspace: Uuid,
+    secrets: &dyn StepSecrets,
+    used: &mut Vec<String>,
+) -> Result<HeaderMap, String> {
+    let mut headers = HeaderMap::new();
+    if let Some(h) = params.get("headers") {
+        let Some(h) = h.as_object().filter(|h| h.len() <= MAX_HEADERS) else {
+            return Err(format!("headers is an object of at most {MAX_HEADERS}"));
+        };
+        for (k, v) in h {
+            let Some(v) = v.as_str() else {
+                return Err(format!("header {k} must be text"));
+            };
+            if egret_egress::is_forbidden_request_header(k) {
+                return Err(format!("header {k} cannot be set"));
+            }
+            let v = fill(v, workspace, secrets, used).await?;
+            let (Ok(name), Ok(mut value)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(&v),
+            ) else {
+                return Err(format!("header {k} is not valid"));
+            };
+            if egret_egress::is_credential_like(k) {
+                value.set_sensitive(true);
+            }
+            headers.insert(name, value);
+        }
+    }
+    Ok(headers)
+}
+
 /// `expect`: the statuses that count as success (default: any 2xx).
-fn expected(params: &Value) -> Result<Vec<u16>, String> {
+pub(crate) fn expected(params: &Value) -> Result<Vec<u16>, String> {
     match params.get("expect") {
         None | Some(Value::Null) => Ok((200..300).collect()),
         Some(Value::Array(a)) if !a.is_empty() => a
@@ -189,36 +224,11 @@ impl StepExecutor for HttpRequestStep {
             ));
         }
         let mut used = Vec::new();
-        let mut headers = HeaderMap::new();
-        if let Some(h) = ctx.params.get("headers") {
-            let Some(h) = h.as_object().filter(|h| h.len() <= MAX_HEADERS) else {
-                return StepOutput::Failed(format!(
-                    "headers is an object of at most {MAX_HEADERS}"
-                ));
-            };
-            for (k, v) in h {
-                let Some(v) = v.as_str() else {
-                    return StepOutput::Failed(format!("header {k} must be text"));
-                };
-                if egret_egress::is_forbidden_request_header(k) {
-                    return StepOutput::Failed(format!("header {k} cannot be set"));
-                }
-                let v = match fill(v, ctx.workspace, &*self.secrets, &mut used).await {
-                    Ok(v) => v,
-                    Err(w) => return StepOutput::Failed(w),
-                };
-                let (Ok(name), Ok(mut value)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) else {
-                    return StepOutput::Failed(format!("header {k} is not valid"));
-                };
-                if egret_egress::is_credential_like(k) {
-                    value.set_sensitive(true);
-                }
-                headers.insert(name, value);
-            }
-        }
+        let headers = match headers_of(&ctx.params, ctx.workspace, &*self.secrets, &mut used).await
+        {
+            Ok(h) => h,
+            Err(w) => return StepOutput::Failed(w),
+        };
         let body = match ctx.params.get("body") {
             None | Some(Value::Null) => None,
             Some(Value::String(b)) => {

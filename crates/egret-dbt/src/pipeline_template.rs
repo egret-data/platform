@@ -132,6 +132,26 @@ fn day_start(d: NaiveDate, tz: chrono_tz::Tz) -> Result<String, String> {
 
 /// Renders `s`. The error says what is wrong, for a `param_invalid` answer.
 pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
+    render_with(s, c, false)
+}
+
+/// Renders a line of shell: a value may hold only characters that no shell reads as syntax
+/// (ASCII letters, digits and `_ . : + @ / = , % -`), not be empty and not start with `-`, so a
+/// value is one word and never an option.
+pub fn render_shell(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
+    render_with(s, c, true)
+}
+
+/// One shell word of safe characters that is not an option: a leading `-` would let a value
+/// such as `--config=/x` or `-o/tmp/x` be read as a flag of the command it is put into.
+fn shell_safe(v: &str) -> bool {
+    !v.is_empty()
+        && !v.starts_with('-')
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:+@/=,%-".contains(c))
+}
+
+fn render_with(s: &str, c: &RenderCtx<'_>, shell: bool) -> Result<String, String> {
     let mut out = String::new();
     let segs = parse(s)?;
     let written = segs.iter().filter(|g| matches!(g, Seg::Secret(_))).count();
@@ -171,6 +191,12 @@ pub fn render(s: &str, c: &RenderCtx<'_>) -> Result<String, String> {
                 if v.contains(['{', '}']) {
                     return Err(format!(
                         "the value of `{}` cannot contain `{{` or `}}`",
+                        p.join(".")
+                    ));
+                }
+                if shell && !shell_safe(&v) {
+                    return Err(format!(
+                        "the value of `{}` cannot go into a command: letters, digits and _ . : + @ / = , % - only, and not a leading -",
                         p.join(".")
                     ));
                 }

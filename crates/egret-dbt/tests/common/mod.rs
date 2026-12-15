@@ -251,6 +251,19 @@ async fn seed_roles(db: &Db) {
             vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
         ),
     ];
+    // R1.5 PR3: may validate a pipeline file, with and without the right to run queries.
+    roles.push(("dbt_dev_noquery".into(), vec!["dbt:read", "dbt:develop"]));
+    roles.push((
+        "dbt_dev_query".into(),
+        vec!["dbt:read", "dbt:develop", "query:run"],
+    ));
+    // PR 7 (legacy flow report and export): each half of the pair alone.
+    roles.push(("dbt_dev_only".into(), vec!["dbt:read", "dbt:develop"]));
+    roles.push(("dbt_wf_only".into(), vec!["dbt:read", "workflow:read"]));
+    roles.push((
+        "dbt_dev_and_wf".into(),
+        vec!["dbt:read", "dbt:develop", "workflow:read"],
+    ));
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));
         roles.push((noread_role(p), vec![p]));
@@ -292,6 +305,8 @@ async fn seed_roles(db: &Db) {
     // A run-as service account, or the person who made a release, that may call `secret()` in a
     // pipeline step.
     roles.push(("dbt_runas_secrets".into(), vec!["workflow:use_secrets"]));
+    // The permission a test denies on one object (the PDP learns roles when it is built).
+    roles.push(("dbt_deny_wf_read".into(), vec!["workflow:read"]));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
@@ -472,12 +487,14 @@ fn mount(
         .with_notifier(Arc::new(MailRecorder)),
         flows,
         pipeline_flows,
+        legacy_flows: None,
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: 14,
         preview_enabled: false,
         engine_sql: None,
         release_hook: Default::default(),
+        script: None,
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
@@ -593,11 +610,30 @@ impl Fixture {
         }
     }
 
+    /// The legacy flow report and export read the workspace's flows from `port`.
+    #[allow(dead_code)]
+    pub fn with_legacy_flows(
+        mut self,
+        port: Arc<dyn egret_dbt_api::ports::LegacyFlowPort>,
+    ) -> Self {
+        self.state.legacy_flows = Some(port);
+        self.router = router_of(&self.state);
+        self
+    }
+
     /// The same process with the data preview switched on and `sql` as the engine reader.
     #[allow(dead_code)]
     pub fn with_preview(mut self, sql: Arc<dyn egret_dbt::EngineSql>) -> Self {
         self.state.preview_enabled = true;
         self.state.engine_sql = Some(sql);
+        self.router = router_of(&self.state);
+        self
+    }
+
+    /// The same process with a container runner for `script.container` steps.
+    #[allow(dead_code)]
+    pub fn with_script(mut self, port: Arc<dyn egret_dbt_api::ports::ScriptRunPort>) -> Self {
+        self.state.script = Some(port);
         self.router = router_of(&self.state);
         self
     }

@@ -272,9 +272,10 @@ fn is_dbt(t: DbtStepType) -> bool {
     !matches!(t, DbtStepType::WaitAsset | DbtStepType::Notify) && !t.is_engine_kind()
 }
 
-/// The findings of a step of one of the R1.5 kinds, in this order: the type has no executor in
-/// this build (`kind_not_supported`, and nothing else is said about a step that cannot run),
-/// then `timeout_s` missing (`timeout_required`) or outside the type's bounds.
+/// The findings of a step of one of the R1.5 kinds, in this order: `timeout_s` missing
+/// (`timeout_required`) or outside the type's bounds (`limit_exceeded`); then, for a type with an
+/// executor in this build, its parameters (`param_invalid`), or, for one without,
+/// `kind_not_supported` alone.
 fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
     if let Some((_, max)) = s.step_type.timeout_bounds() {
         match s.params.get("timeout_s") {
@@ -302,6 +303,9 @@ fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
     }
     if crate::step_exec::available(s.step_type) {
         check_kind_params(errors, i, s);
+        if s.step_type == DbtStepType::ScriptContainer {
+            crate::step_script::check_params(errors, i, s);
+        }
     } else {
         errors.push(step_issue(
             i,
@@ -414,6 +418,15 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
                 }
             }
         }
+        DbtStepType::SqlQuery => crate::pipeline_sql::check_params(errors, i, s),
+        DbtStepType::WaitSql => {
+            crate::pipeline_sql::check_params(errors, i, s);
+            crate::pipeline_wait::check_interval(errors, i, s);
+        }
+        DbtStepType::WaitHttp => {
+            crate::pipeline_wait::check_http_params(errors, i, s);
+            crate::pipeline_wait::check_interval(errors, i, s);
+        }
         _ => {}
     }
     if let Some(m) = origin_templated {
@@ -425,6 +438,19 @@ fn check_kind_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
             m,
         ));
     }
+}
+
+/// `path` is a line of `commands` (`params.commands[0]`) or a value of `env` (`params.env.K`),
+/// not something deeper.
+fn is_script_text(path: &str) -> bool {
+    let line = path
+        .strip_prefix("params.commands[")
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let env = path
+        .strip_prefix("params.env.")
+        .is_some_and(|k| !k.is_empty() && !k.contains(['.', '[']));
+    line || env
 }
 
 /// Every string of the step's params is a valid template for this file.
@@ -480,7 +506,29 @@ fn check_templates(
             .for_each(|(k, x)| walk(x, format!("params.{k}"), false, &ctx, &mut found)),
         None => walk(&s.params, "params".into(), true, &ctx, &mut found),
     }
+    // A script step renders a variable in a line of `commands` and in a value of `env`.
+    let script = s.step_type == DbtStepType::ScriptContainer;
+    // A line of `commands` is text a shell reads and a log may show: it never carries a secret
+    // (`env` is where the step opens one).
+    if script {
+        if let Some(lines) = s.params.get("commands").and_then(Value::as_array) {
+            for (n, l) in lines.iter().enumerate() {
+                if l.as_str()
+                    .is_some_and(crate::pipeline_template::holds_secret_call)
+                {
+                    found.push((
+                        format!("params.commands[{n}]"),
+                        code::PARAM_INVALID,
+                        "`secret()` cannot be used in `commands`; pass it through `env`".into(),
+                    ));
+                }
+            }
+        }
+    }
     for (path, c, m) in found {
+        if script && c == code::TEMPLATE_NOT_RENDERED_HERE && is_script_text(&path) {
+            continue;
+        }
         errors.push(step_issue(i, s, &path, c, m));
     }
 }
@@ -965,14 +1013,14 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
     match t {
         DbtStepType::SqlQuery => json!({
             "type": "object",
-            "required": ["connection", "sql", "timeout_s"],
+            "required": ["connection", "catalog", "sql", "timeout_s"],
             "properties": {
-                "connection": {"type": "string", "minLength": 1,
+                "connection": {"type": "string", "minLength": 1, "maxLength": 128,
                     "description": "name of a connection of the workspace"},
+                "catalog": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "pattern": "^[A-Za-z0-9_-]+$"},
                 "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
-                    "description": "`{{ vars.x }}` values are bound, never written into the text. The statement should be idempotent: a retry runs it again. Cancelling the run does not kill the statement on the engine."},
-                "fetch": {"enum": ["none", "one", "count"], "default": "none"},
-                "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+                    "description": "One statement, written as it runs: `{{ }}` is refused, nothing is substituted into it. It should be idempotent: a retry runs it again. Cancelling the run does not stop the statement on the engine. No rows are kept."},
                 "timeout_s": timeout
             },
             "additionalProperties": false
@@ -1005,12 +1053,16 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
         }),
         DbtStepType::WaitSql => json!({
             "type": "object",
-            "required": ["connection", "sql", "interval_s", "timeout_s"],
+            "required": ["connection", "catalog", "sql", "interval_s", "timeout_s"],
             "properties": {
-                "connection": {"type": "string", "minLength": 1},
+                "connection": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "description": "name of a connection of the workspace"},
+                "catalog": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "pattern": "^[A-Za-z0-9_-]+$"},
                 "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
-                    "description": "done when it returns a row"},
-                "interval_s": {"type": "integer", "minimum": 30},
+                    "description": "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept."},
+                "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
+                    "description": "seconds between two probes; at most timeout_s"},
                 "timeout_s": timeout
             },
             "additionalProperties": false
@@ -1019,9 +1071,17 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
             "type": "object",
             "required": ["url", "interval_s", "timeout_s"],
             "properties": {
-                "url": {"type": "string", "minLength": 1},
-                "expect": {"type": "array", "items": {"type": "integer", "minimum": 100, "maximum": 599}},
-                "interval_s": {"type": "integer", "minimum": 30},
+                "url": {"type": "string", "minLength": 1,
+                    "description": "http or https; no template or secret in the URL"},
+                "headers": {"type": "object", "additionalProperties": {"type": "string"},
+                    "description": "values may call secret('NAME'); the author needs workflow:use_secrets"},
+                "expect": {"type": "array", "items": {"type": "integer", "minimum": 100, "maximum": 599},
+                    "description": "statuses that count as yes; default any 2xx"},
+                "json_path": {"type": "string", "maxLength": 200,
+                    "description": "names and [n] indexes joined by dots, read from a JSON body of at most 256 KiB"},
+                "json_equals": {"description": "the value json_path must hold; without it json_path must be there and not null, false, 0 or empty"},
+                "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
+                    "description": "seconds between two probes; at most timeout_s"},
                 "timeout_s": timeout
             },
             "additionalProperties": false
@@ -1437,26 +1497,103 @@ steps:
     }
 
     #[test]
-    fn an_engine_kind_needs_timeout_s_and_is_not_supported_yet() {
+    fn an_engine_kind_needs_timeout_s_and_its_params() {
         let mut s = good();
-        s.steps = vec![engine_step(DbtStepType::SqlQuery, json!({}))];
+        s.steps = vec![engine_step(DbtStepType::ScriptContainer, json!({}))];
         let c = check(&s, None);
-        assert_eq!(
-            codes_of(&c),
-            [code::TIMEOUT_REQUIRED, code::KIND_NOT_SUPPORTED]
-        );
+        assert_eq!(c.errors[0].code, code::TIMEOUT_REQUIRED);
         assert_eq!(c.errors[0].path, "steps[0].params.timeout_s");
+        assert!(!codes_of(&c).contains(&code::KIND_NOT_SUPPORTED));
+        assert!(codes_of(&c).contains(&code::PARAM_INVALID));
         s.steps = vec![engine_step(
-            DbtStepType::SqlQuery,
+            DbtStepType::ScriptContainer,
             json!({"timeout_s": 3601}),
         )];
         assert_eq!(codes_of(&check(&s, None))[0], code::LIMIT_EXCEEDED);
-        // `script.container` has no executor yet.
         s.steps = vec![engine_step(
             DbtStepType::ScriptContainer,
-            json!({"timeout_s": 60}),
+            json!({"timeout_s": 60, "image": "python:3.12", "commands": ["echo hi"]}),
         )];
-        assert_eq!(codes_of(&check(&s, None)), [code::KIND_NOT_SUPPORTED]);
+        assert!(check(&s, None).errors.is_empty());
+    }
+
+    #[test]
+    fn a_script_step_takes_a_variable_in_a_command_line_and_an_env_value_only() {
+        let mut s = parse_yaml("name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n")
+            .ok()
+            .unwrap()
+            .spec;
+        let run = |s: &mut DbtPipelineSpec, extra: serde_json::Value| {
+            let mut p = json!({"timeout_s": 60, "image": "python:3.12",
+                "commands": ["echo {{ ds }}"], "env": {"D": "{{ ds }}", "T": "{{ secret('t') }}"}});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            s.steps = vec![engine_step(DbtStepType::ScriptContainer, p)];
+            check(s, None)
+                .errors
+                .iter()
+                .map(|e| (e.code.clone(), e.path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(run(&mut s, json!({})).is_empty());
+        // The image never takes a template; a list or object of another key does not render.
+        assert_eq!(
+            run(&mut s, json!({"image": "r/{{ ds }}"}))[0].1,
+            "steps[0].params.image"
+        );
+        assert!(run(&mut s, json!({"labels": ["{{ ds }}"]})).contains(&(
+            code::TEMPLATE_NOT_RENDERED_HERE.to_string(),
+            "steps[0].params.labels[0]".to_string()
+        )));
+        // Deeper than a value of `env` is not rendered either.
+        let deep = run(&mut s, json!({"env": {"A": {"B": "{{ ds }}"}}}));
+        assert!(deep
+            .iter()
+            .any(|(c, p)| c == code::TEMPLATE_NOT_RENDERED_HERE && p == "steps[0].params.env.A.B"));
+        // A name that is no variable is still refused in a command.
+        let bad = run(&mut s, json!({"commands": ["echo {{ nope }}"]}));
+        assert_eq!(bad[0].0, code::PARAM_INVALID);
+    }
+
+    #[test]
+    fn a_secret_call_in_a_script_command_is_refused_but_not_in_env() {
+        let mut s = parse_yaml("name: n\nsteps:\n  - id: a\n    type: dbt.build\n")
+            .ok()
+            .unwrap()
+            .spec;
+        let run = |s: &mut DbtPipelineSpec, p: serde_json::Value| {
+            s.steps = vec![engine_step(DbtStepType::ScriptContainer, p)];
+            check(s, None)
+                .errors
+                .iter()
+                .map(|e| (e.code.clone(), e.path.clone()))
+                .collect::<Vec<_>>()
+        };
+        // The step opens a secret for `env`; a command line would carry it as text.
+        assert!(run(
+            &mut s,
+            json!({"timeout_s": 60, "image": "x", "commands": ["echo hi"], "env": {"T": "{{ secret('t') }}"}})
+        )
+        .is_empty());
+        for cmd in [
+            "curl -H {{ secret('t') }} x",
+            "echo {{secret('t')}}",
+            "echo a{{ secret('t') }}b",
+        ] {
+            let got = run(
+                &mut s,
+                json!({"timeout_s": 60, "image": "x", "commands": ["echo ok", cmd]}),
+            );
+            assert_eq!(
+                got,
+                vec![(
+                    code::PARAM_INVALID.to_string(),
+                    "steps[0].params.commands[1]".to_string()
+                )],
+                "{cmd}"
+            );
+        }
     }
 
     #[test]
@@ -1508,6 +1645,43 @@ steps:
     }
 
     #[test]
+    fn a_sql_query_without_sql_says_so_next_to_the_missing_timeout() {
+        let mut s = good();
+        s.steps = vec![engine_step(
+            DbtStepType::SqlQuery,
+            json!({"connection": "warehouse", "catalog": "main"}),
+        )];
+        let c = check(&s, None);
+        let found: Vec<_> = c
+            .errors
+            .iter()
+            .map(|e| (e.code.as_str(), e.path.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (code::TIMEOUT_REQUIRED, "steps[0].params.timeout_s"),
+                (code::PARAM_INVALID, "steps[0].params.sql"),
+            ]
+        );
+        // Each required key of the schema is reported on its own, with the time limit given.
+        s.steps = vec![engine_step(DbtStepType::SqlQuery, json!({"timeout_s": 60}))];
+        let paths: Vec<_> = check(&s, None)
+            .errors
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "steps[0].params.connection",
+                "steps[0].params.catalog",
+                "steps[0].params.sql"
+            ]
+        );
+    }
+
+    #[test]
     fn a_param_the_schema_does_not_list_is_refused_and_named() {
         let mut s = good();
         for (t, p, bad) in [
@@ -1536,6 +1710,100 @@ steps:
         let c = check(&s, None);
         let paths: Vec<_> = c.errors.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["steps[0].params.a", "steps[0].params.z"]);
+    }
+
+    #[test]
+    fn a_sensor_needs_an_interval_of_30_seconds_that_fits_its_timeout() {
+        let sql = |iv: Value, t: i64| json!({"connection": "wh", "catalog": "hive", "sql": "select 1", "interval_s": iv, "timeout_s": t});
+        let http =
+            |iv: Value, t: i64| json!({"url": "https://a.test", "interval_s": iv, "timeout_s": t});
+        let mut s = good();
+        for (ty, mk) in [
+            (DbtStepType::WaitSql, &sql as &dyn Fn(Value, i64) -> Value),
+            (DbtStepType::WaitHttp, &http),
+        ] {
+            let mut run = |p: Value| {
+                s.steps = vec![engine_step(ty, p)];
+                let c = check(&s, None);
+                c.errors
+                    .iter()
+                    .map(|e| (e.code.clone(), e.path.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert!(run(mk(json!(30), 3600)).is_empty(), "{ty:?}");
+            let bad = [(
+                code::PARAM_INVALID.to_string(),
+                "steps[0].params.interval_s".to_string(),
+            )];
+            assert_eq!(run(mk(json!(29), 3600)), bad, "{ty:?}");
+            assert_eq!(run(mk(json!("30"), 3600)), bad, "{ty:?}");
+            assert_eq!(run(mk(json!(90_000), 3600)), bad, "{ty:?}");
+            // An interval longer than the whole wait could never be tried twice.
+            assert_eq!(run(mk(json!(7200), 3600)), bad, "{ty:?}");
+            // Below the bounds of the timeout is limit_exceeded, as for every kind.
+            assert_eq!(run(mk(json!(30), 172_801))[0].0, code::LIMIT_EXCEEDED);
+        }
+    }
+
+    #[test]
+    fn a_wait_http_checks_its_url_status_and_json_condition() {
+        let mut s = good();
+        let mut run = |extra: Value| {
+            let mut p = json!({"url": "https://a.test/ready", "interval_s": 30, "timeout_s": 3600});
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            s.steps = vec![engine_step(DbtStepType::WaitHttp, p)];
+            let c = check(&s, None);
+            // One path once: a template is also checked by the generic template walk.
+            let mut paths = c.errors.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+            paths.dedup();
+            paths
+        };
+        assert!(run(json!({})).is_empty());
+        assert!(
+            run(json!({"expect": [200, 204], "json_path": "a.b[0]", "json_equals": "ok"}))
+                .is_empty()
+        );
+        assert_eq!(
+            run(json!({"url": "https://a.test/{{ x }}"})),
+            ["steps[0].params.url"]
+        );
+        assert_eq!(run(json!({"url": "ftp://a.test"})), ["steps[0].params.url"]);
+        assert_eq!(run(json!({"expect": []})), ["steps[0].params.expect"]);
+        assert_eq!(
+            run(json!({"json_path": "a..b"})),
+            ["steps[0].params.json_path"]
+        );
+        assert_eq!(
+            run(json!({"json_equals": 1})),
+            ["steps[0].params.json_equals"]
+        );
+        assert_eq!(
+            run(json!({"json_path": "a", "json_equals": [1]})),
+            ["steps[0].params.json_equals"]
+        );
+    }
+
+    #[test]
+    fn a_wait_sql_is_checked_like_a_sql_query_and_refuses_templates() {
+        let mut s = good();
+        let mut run = |sql: &str| {
+            s.steps = vec![engine_step(
+                DbtStepType::WaitSql,
+                json!({"connection": "wh", "catalog": "hive", "sql": sql, "interval_s": 60, "timeout_s": 3600}),
+            )];
+            let mut paths = check(&s, None)
+                .errors
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>();
+            paths.dedup();
+            paths.len()
+        };
+        assert_eq!(run("select count(*) > 0 from t"), 0);
+        assert_eq!(run("select {{ x }}"), 1);
+        assert_eq!(run("select 1; select 2"), 1);
     }
 
     #[test]
@@ -1595,21 +1863,17 @@ steps:
         };
         assert!(by("dbt.build").enabled && by("dbt.build").requires.is_empty());
         assert!(by("notify").enabled && by("wait_asset").enabled);
-        for n in ["http.request", "wait.time"] {
+        for n in [
+            "http.request",
+            "wait.time",
+            "sql.query",
+            "wait.sql",
+            "wait.http",
+        ] {
             let t = by(n);
             assert!(t.enabled && t.disabled_reason.is_none(), "{n}");
             assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
         }
-        for n in ["sql.query", "wait.sql", "wait.http", "script.container"] {
-            let t = by(n);
-            assert!(!t.enabled, "{n}");
-            assert_eq!(t.disabled_reason.as_deref(), Some("kind_not_supported"));
-            assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
-            assert!(t.params_schema.get("properties").is_some(), "{n}");
-        }
-        assert!(by("script.container")
-            .requires
-            .contains(&"pipeline:script".to_string()));
     }
     fn retry(
         attempts: i64,

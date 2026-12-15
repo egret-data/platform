@@ -318,12 +318,21 @@ async fn create_release(
         })
         .collect();
     let mut pipelines = crate::pipeline_store::prepare(&report.pipelines);
+    let may_query = egret_core::authz::require(&*st.pdp, &ctx, "query:run")
+        .await
+        .is_ok();
     for p in &mut pipelines {
         if let Some(spec) = &p.spec {
             p.errors
                 .extend(crate::pipeline_notify::member_issues(&st.jobs.repo, ws, spec).await);
             p.errors
                 .extend(crate::step_issues::kind_issues(&st, &ctx, spec).await);
+            p.errors.extend(
+                crate::pipeline_sql::connection_issues(&st.jobs.repo.db(), ws, spec, may_query)
+                    .await,
+            );
+            p.errors
+                .extend(crate::step_script::script_issues(&st, &ctx, spec).await);
         }
     }
     let new = NewRelease {
