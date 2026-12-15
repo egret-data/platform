@@ -282,6 +282,7 @@ async fn an_engine_pipeline_keeps_its_flow_without_a_schedule_and_start_runs_it_
         step_type: "dbt.build".into(),
         timeout_s: None,
         continue_on_failure: false,
+        retry: None,
     }];
     port.sync(&s).await.unwrap();
     let f = flows(&db, ws).await;
