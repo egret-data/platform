@@ -65,7 +65,7 @@
 - `deadline_missed` + `threshold_pct: 50` → `threshold_pct is only for build_time_above`.
 - Round-trip: an old JSON without `deadline` deserializes, and `serde_json::to_value` of it has no `deadline` key.
 - `deny_unknown_fields`: `{"finish_by":"06:00","timezone":"UTC","extra":1}` fails to deserialize.
-- Route level: one test in `crates/egret-automation/tests/schedule_routes.rs` (follow the dbt_alert tests ~:4048) where POST with a bad `finish_by` gives 422 `dbt_condition_invalid`, and a good one gives 201 and returns `deadline` on GET.
+- Route level: one test in `crates/egret-automation/tests/schedule_routes.rs` (follow the dbt_alert tests ~:4048) where POST with a bad `finish_by` gives 422 `dbt_condition_invalid`, and a good one gives 200 and returns `deadline` on GET.
 
 - [ ] **Step 1: Write the failing tests** listed above.
 - [ ] **Step 2: Run, expect FAIL** (does not compile: there is no `DeadlineMissed`):

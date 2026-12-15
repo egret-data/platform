@@ -72,6 +72,9 @@ The pipeline is **expected today** when it is not paused in the environment
 - it has no `schedule` trigger in the environment's pinned release (asset/manual pipelines: expected every day), or
 - at least one of its `schedule` triggers (each with its own cron and time zone) fires at an instant in `[day_start, deadline_at)`.
 
+A `schedule` trigger whose cron or time zone cannot be parsed is not counted as firing; the
+measurement logs `tracing::warn!` with the pipeline name (and the bad cron/time zone).
+
 There is **one incident** when all hold:
 1. `now >= deadline_at`;
 2. the pipeline is expected today;
@@ -90,6 +93,11 @@ DST: `deadline_at`/`day_start` use `tz.from_local_datetime(..).earliest()`; when
 
 Re-fire: as for every kind, the quiet period (`grace_period_s`) decides how often an open incident
 repeats. The UI default for this kind is 4 hours. The check interval stays the user's choice (default 5 minutes).
+
+## Runner message
+
+The runner's alert summary for this kind is `pipeline(s) past their deadline` (when resolved:
+`resolved: pipeline(s) past their deadline`).
 
 ## Frontend
 
