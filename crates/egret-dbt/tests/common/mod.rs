@@ -302,6 +302,11 @@ async fn seed_roles(db: &Db) {
         "dbt_backfill_no_run".into(),
         vec!["dbt:read", "pipeline:backfill"],
     ));
+    // May create releases but holds no `pipeline:*` permission (G8 QA A5).
+    roles.push((
+        "dbt_release_no_pipeline".into(),
+        vec!["dbt:read", "dbt:release:create"],
+    ));
     // A run-as service account, or the person who made a release, that may call `secret()` in a
     // pipeline step.
     roles.push(("dbt_runas_secrets".into(), vec!["workflow:use_secrets"]));

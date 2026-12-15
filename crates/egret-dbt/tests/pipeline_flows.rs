@@ -3046,6 +3046,52 @@ async fn the_engine_path_refuses_a_macro_removed_from_the_allowlist_after_the_pl
     assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
 }
 
+/// A release of `sha` with the `cleanup` pipeline, made by `who`; the errors stamped on the file.
+async fn release_with_cleanup(w: &W, who: &User, sha: String) -> Value {
+    set_pipelines(&sha, &[("cleanup.yml", CLEANUP)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/releases", w.project),
+            Some(who),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1::uuid AND name = 'cleanup'",
+    )
+    .bind(r["id"].as_str().unwrap())
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+fn error_codes_of(e: &Value) -> Vec<String> {
+    e.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// QA A5: a release stamps the file with `permission_denied` when its author lacks
+/// `pipeline:run_operation`, as `validate` does; one who holds it gets a clean file.
+#[tokio::test]
+async fn a_release_flags_a_run_operation_step_whose_author_lacks_the_permission() {
+    let (w, _rec) = world().await;
+    let fresh = || format!("{}{}", Uuid::new_v4().simple(), "0".repeat(8));
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let held = release_with_cleanup(&w, &w.admin, fresh()).await;
+    assert_eq!(held, json!([]), "the author holds the permission");
+    // An author who may create releases but does not hold `pipeline:run_operation`.
+    let editor = w.fx.member("dbt_release_no_pipeline").await;
+    let denied = release_with_cleanup(&w, &editor, fresh()).await;
+    assert_eq!(error_codes_of(&denied), ["permission_denied"], "{denied}");
+    assert_eq!(denied[0]["path"], "steps[0].type", "{denied}");
+}
+
 #[tokio::test]
 async fn a_killed_execution_ends_the_run_cancelled_and_a_failed_one_ends_it_error() {
     let (w, _rec) = world().await;
