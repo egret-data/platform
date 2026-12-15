@@ -587,6 +587,125 @@ describe("Pipeline editor: retry fields", () => {
     expect("max_delay_s" in retry).toBe(false);
   });
 
+  it("Wait accepts 1 and 3600 and refuses 0, 3601 and empty at the field", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2 }), LONG);
+    const wait = screen.getByLabelText("Wait (seconds)") as HTMLInputElement;
+    const msg = () => document.getElementById("f-retry-delay-msg")?.textContent ?? "";
+
+    await userEvent.clear(wait);
+    await userEvent.type(wait, "0");
+    expect(wait.value).toBe("0");
+    expect(wait.getAttribute("aria-invalid")).toBe("true");
+    expect(msg()).toContain("1 to 3600");
+    await userEvent.tab();
+    expect(wait.value).toBe("60");
+    expect("delay_s" in latestRetry()!).toBe(false);
+
+    await userEvent.clear(wait);
+    await userEvent.type(wait, "1");
+    expect(wait.value).toBe("1");
+    expect(wait.getAttribute("aria-invalid")).toBe("false");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, delay_s: 1 }), LONG);
+
+    await userEvent.clear(wait);
+    await userEvent.type(wait, "3600");
+    expect(wait.value).toBe("3600");
+    expect(wait.getAttribute("aria-invalid")).toBe("false");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, delay_s: 3600 }), LONG);
+
+    await userEvent.clear(wait);
+    await userEvent.type(wait, "3601");
+    expect(wait.value).toBe("3601");
+    expect(wait.getAttribute("aria-invalid")).toBe("true");
+    expect(msg()).toContain("1 to 3600");
+    await userEvent.tab();
+    expect(wait.value).toBe("360");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, delay_s: 360 }), LONG);
+
+    await userEvent.clear(wait);
+    expect(wait.value).toBe("");
+    expect(wait.getAttribute("aria-invalid")).toBe("true");
+    expect(msg()).toContain("1 to 3600");
+    await userEvent.tab();
+    expect(wait.value).toBe("360");
+  });
+
+  it("Longest wait draft is dropped when Grow wait is unticked and empty when ticked again", async () => {
+    setup(DEV, withRetry);
+    await ready();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    const max = (await screen.findByLabelText("Longest wait (seconds)")) as HTMLInputElement;
+    await userEvent.type(max, "600");
+    expect(max.value).toBe("600");
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 2, backoff: "exponential", max_delay_s: 600 }), LONG);
+
+    // The checkbox toggle is fired without moving focus off the input, so the draft is still live:
+    // unticking Grow wait itself must drop it.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    await waitFor(() => expect(screen.queryByLabelText("Longest wait (seconds)")).toBeNull());
+    await waitFor(() => {
+      const retry = latestRetry()!;
+      expect(retry).toMatchObject({ attempts: 2, backoff: "constant" });
+      expect("max_delay_s" in retry).toBe(false);
+    }, LONG);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    const again = (await screen.findByLabelText("Longest wait (seconds)")) as HTMLInputElement;
+    expect(again.value).toBe("");
+    expect(again.placeholder).toBe("60");
+    await waitFor(() => {
+      const retry = latestRetry()!;
+      expect(retry).toMatchObject({ attempts: 2, backoff: "exponential" });
+      expect("max_delay_s" in retry).toBe(false);
+    }, LONG);
+  });
+
+  it("clearing Retries resets Wait/Longest drafts and removes the step retry, keeping the pipeline default", async () => {
+    setup(DEV, (s) =>
+      s.pipelines.setYaml(
+        "name: daily_sales\nretry:\n  attempts: 2\n  delay_s: 120\nsteps:\n  - id: build\n    type: dbt.build\n    retry:\n      attempts: 3\n",
+      ),
+    );
+    await ready();
+    await waitFor(() => expect(latestRetry()).toMatchObject({ attempts: 3 }), LONG);
+    const wait = screen.getByLabelText("Wait (seconds)") as HTMLInputElement;
+    await userEvent.clear(wait);
+    await userEvent.type(wait, "30");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    const max = (await screen.findByLabelText("Longest wait (seconds)")) as HTMLInputElement;
+    await userEvent.type(max, "600");
+    await waitFor(
+      () => expect(latestRetry()).toMatchObject({ attempts: 3, delay_s: 30, backoff: "exponential", max_delay_s: 600 }),
+      LONG,
+    );
+
+    const retries = screen.getByLabelText("Retries") as HTMLInputElement;
+    await userEvent.clear(retries);
+    await waitFor(() => {
+      const body = validations().at(-1)?.body as { spec: { retry?: unknown; steps: Record<string, unknown>[] } } | undefined;
+      expect(body).toBeTruthy();
+      expect("retry" in body!.spec.steps[0]).toBe(false);
+      expect(body!.spec.retry).toEqual({ attempts: 2, delay_s: 120 });
+    }, LONG);
+    expect(wait.value).toBe("");
+
+    await userEvent.type(retries, "1");
+    expect(wait.value).toBe("60");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Grow wait" }));
+    expect(((await screen.findByLabelText("Longest wait (seconds)")) as HTMLInputElement).value).toBe("");
+
+    await userEvent.clear(retries);
+    await userEvent.click(screen.getByRole("tab", { name: "Code" }));
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    await waitFor(() => {
+      const doc = parse(box.value) as { retry?: unknown; steps: Record<string, unknown>[] };
+      expect(doc.retry).toEqual({ attempts: 2, delay_s: 120 });
+      expect("retry" in doc.steps[0]).toBe(false);
+    }, LONG);
+  });
+
   it("server retry errors show on the field", async () => {
     setup(DEV, (s) =>
       s.failAlways.set("POST /pipelines/validate", {
