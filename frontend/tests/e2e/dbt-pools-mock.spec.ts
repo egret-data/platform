@@ -121,6 +121,22 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
   }
 
   for (const theme of ["light", "dark"] as const) {
+    test(`one pool without dbt:run:read shows the counts and the note: ${theme}`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: PERMS.filter((p) => p !== "dbt:run:read") });
+      server.wsRuns.seed();
+      server.seedPipelineRuns();
+      await mockApi(page, server);
+      await go(page, "settings/pools/lake_write", theme, 1440, 700);
+      await expect(page.getByTestId("runs-need-run-read")).toBeVisible();
+      await expect(page.getByTestId("slots-production")).toBeVisible();
+      await expect(page.getByTestId("pool-holders")).toHaveCount(0);
+      await expect(page.getByTestId("pool-queue")).toHaveCount(0);
+      expect(await noHScroll(page)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/pool-detail-no-run-read-${theme}-1440.png` });
+    });
+  }
+
+  for (const theme of ["light", "dark"] as const) {
     for (const width of [1440, 390]) {
       test(`pools not turned on (501): ${theme} ${width}px`, async ({ page }) => {
         const server = fresh();
