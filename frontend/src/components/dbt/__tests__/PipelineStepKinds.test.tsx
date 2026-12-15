@@ -164,6 +164,7 @@ describe("Problems of the new kinds", () => {
     // On an http.request step the help says a variable in the url is for the path and the query only.
     const http = (await screen.findByTestId("template-help-http")).textContent;
     expect(http).toContain("path and the query only");
+    expect(http).toContain("a header does not");
   });
 
   it("lists an old type as before when the server has no step-types route data", async () => {
