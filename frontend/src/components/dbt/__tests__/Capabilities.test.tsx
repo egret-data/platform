@@ -190,13 +190,16 @@ describe("data diff and preview controls follow the project's capabilities", () 
     expect(server.calls.some((c) => c.path.endsWith("/data-diff"))).toBe(false);
   });
 
-  it("hides the plan's data diff line when data_diff is false", async () => {
+  it("hides the plan's data diff line when data_diff is false and sends no diff request", async () => {
     renderAt(`${CR}?tab=plan`, { permissions: ALL, engineKind: "trino", projectCapabilities: NO_DIFF_NO_PREVIEW }, (s) => {
       s.seedChangeRequests();
       s.seedDataDiff("rich");
     });
     await screen.findByTestId("plan-added", undefined, LONG);
+    await waitFor(() => expect(server.calls.some((c) => c.method === "GET" && c.path.endsWith(`/dbt/projects/${PROJECT}`))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 100));
     expect(screen.queryByTestId("plan-data-diff")).toBeNull();
+    expect(server.calls.some((c) => c.path.endsWith("/data-diff"))).toBe(false);
   });
 
   it("a missing flag or the string \"true\" fails closed", () => {

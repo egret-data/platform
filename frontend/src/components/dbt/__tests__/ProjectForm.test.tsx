@@ -338,6 +338,41 @@ describe("project form engine support", () => {
     expect(status.textContent).toMatch(/Preview: available/);
   });
 
+  it("attributes a probe to the saved connection, not the one picked when Test is clicked", async () => {
+    renderSettings({
+      permissions: dbt,
+      connections: [
+        { id: "db1", name: "Trino Ranger", engine: "trino", delegated: true },
+        { id: "db2", name: "Trino plain", engine: "trino", delegated: true },
+      ],
+      engineKind: "trino",
+    });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await pickEngine(/Trino plain/);
+    expect(screen.getByText("The catalog dbt builds in.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/test-connection"))).toBe(true), LONG);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy(), LONG);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("The catalog dbt builds in.")).toBeTruthy();
+    await pickEngine(/Trino Ranger/);
+    const status = await screen.findByRole("status", undefined, LONG);
+    expect(status.textContent).toMatch(/Studio sessions: available/);
+    expect(screen.getByText("Each developer gets a personal schema inside it.")).toBeTruthy();
+  });
+
+  it("shows a probe failure inline and clears the previous probe result", async () => {
+    renderSettings({ permissions: dbt, connections, engineKind: "trino" });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await screen.findByRole("status", undefined, LONG);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy(), LONG);
+    server.failNext.set("POST /test-connection", { status: 500, body: { error: "The engine did not answer." } });
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe("The engine did not answer.");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
   it("keeps the legacy personal-schema line from test-connection and claims nothing else when flags are absent (old server)", async () => {
     renderSettings({ permissions: dbt, connections, engineKind: "trino", projectCapabilities: null, omitTestCapabilities: true });
     await screen.findByDisplayValue("shop", undefined, LONG);
