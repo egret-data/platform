@@ -455,6 +455,15 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
     let (s, p) = create(&fx, &admin, &body(eng, "Caps")).await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
     assert_eq!(p["engine_kind"], "trino");
+    assert_eq!(
+        p["capabilities"],
+        json!({
+            "personal_schema": true,
+            "write_audit_publish": true,
+            "data_diff": true,
+            "preview": true
+        })
+    );
     let id = p["id"].as_str().unwrap().to_string();
 
     let url = format!("/projects/{id}");
@@ -481,12 +490,20 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
         .await
         .unwrap();
 
+    let sr_caps = json!({
+        "personal_schema": false,
+        "write_audit_publish": false,
+        "data_diff": true,
+        "preview": true
+    });
     let (s, got) = fx.send("GET", &url, Some(&admin), false).await;
     assert_eq!(s, StatusCode::OK, "{got}");
     assert_eq!(got["engine_kind"], "starrocks");
+    assert_eq!(got["capabilities"], sr_caps);
     let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
     assert_eq!(s, StatusCode::OK, "{list}");
     assert_eq!(list[0]["engine_kind"], "starrocks");
+    assert_eq!(list[0]["capabilities"], sr_caps);
     let (s, up) = fx
         .send_json(
             "PATCH",
@@ -498,6 +515,7 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
         .await;
     assert_eq!(s, StatusCode::OK, "{up}");
     assert_eq!(up["engine_kind"], "starrocks");
+    assert_eq!(up["capabilities"], sr_caps);
 
     let (s, r) = fx.send("POST", &test_url, Some(&admin), true).await;
     assert_eq!(s, StatusCode::OK, "{r}");
@@ -541,15 +559,64 @@ async fn test_connection_trino_without_ranger_reports_personal_schema_false() {
     assert_eq!(r["engine_kind"], "trino");
     assert_eq!(r["adapter_ready"], true);
     assert_eq!(r["personal_schema_supported"], false);
-    assert_eq!(
-        r["capabilities"],
-        json!({
-            "personal_schema": false,
-            "write_audit_publish": true,
-            "data_diff": true,
-            "preview": true
-        })
-    );
+    let no_ranger = json!({
+        "personal_schema": false,
+        "write_audit_publish": true,
+        "data_diff": true,
+        "preview": true
+    });
+    assert_eq!(r["capabilities"], no_ranger);
+    let (s, got) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&admin), false)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    assert_eq!(got["capabilities"], no_ranger);
+    let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list[0]["capabilities"], no_ranger);
+}
+
+#[tokio::test]
+async fn a_project_with_an_unknown_engine_kind_does_not_500_the_list() {
+    let (fx, admin, trino) = setup().await;
+    let (s, p) = create(&fx, &admin, &body(trino, "Good")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let good_id = p["id"].as_str().unwrap().to_string();
+    let bad_eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, bad) = create(&fx, &admin, &body(bad_eng, "Odd")).await;
+    assert_eq!(s, StatusCode::CREATED, "{bad}");
+    let bad_id = bad["id"].as_str().unwrap().to_string();
+
+    // Simulate a stored connection whose engine the schema no longer knows.
+    let mut tx = fx.db.pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE query.databases DROP CONSTRAINT databases_engine_check")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE query.databases SET engine = 'postgres' WHERE id = $1")
+        .bind(bad_eng)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE query.databases ADD CONSTRAINT databases_engine_check \
+         CHECK (engine = ANY (ARRAY['trino'::text, 'starrocks'::text])) NOT VALID",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert!(ids.contains(&good_id.as_str()), "{list}");
+    assert!(!ids.contains(&bad_id.as_str()), "{list}");
 }
 
 #[tokio::test]

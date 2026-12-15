@@ -53,6 +53,9 @@ pub struct DbtProjectDto {
     pub engine_database_id: Uuid,
     /// Engine family of `engine_database_id` (`trino` or `starrocks`).
     pub engine_kind: DbtEngineKind,
+    /// What the dbt adapter supports for this project's engine and connection profile, derived
+    /// by the same function as `test-connection`.
+    pub capabilities: DbtAdapterCapabilities,
     /// Catalog that holds each user's personal schema `dbt_<username>`.
     pub dev_catalog: String,
     /// dbt-core minor the session image runs, e.g. `1.10`.

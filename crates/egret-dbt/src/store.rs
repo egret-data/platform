@@ -33,12 +33,21 @@ struct Row {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     engine_kind: String,
+    ranger_profile: bool,
 }
 
 macro_rules! cols {
     () => {
         "p.id, p.name, p.repo_url, p.default_branch, p.subdirectory, p.git_secret_id, \
          p.engine_database_id, p.dev_catalog, p.dbt_version, p.created_by, p.created_at, p.updated_at"
+    };
+}
+
+macro_rules! ranger_col {
+    () => {
+        "COALESCE((SELECT s.mechanism = 'ranger' FROM engine_mgmt.engines e \
+          JOIN policy.authz_services s ON s.id = e.authz_service_id \
+          WHERE e.id = d.engine_id), false) AS ranger_profile"
     };
 }
 
@@ -58,6 +67,10 @@ impl TryFrom<Row> for DbtProjectDto {
                 r.engine_kind
             )));
         };
+        let capabilities = crate::projects::adapter_capabilities(
+            engine_kind,
+            personal_schema_supported(&r.engine_kind, r.ranger_profile),
+        );
         Ok(DbtProjectDto {
             id: r.id,
             name: r.name,
@@ -67,6 +80,7 @@ impl TryFrom<Row> for DbtProjectDto {
             git_secret_id: r.git_secret_id,
             engine_database_id: r.engine_database_id,
             engine_kind,
+            capabilities,
             dev_catalog: r.dev_catalog,
             dbt_version: r.dbt_version,
             created_by: r.created_by,
@@ -105,8 +119,13 @@ pub struct EngineInfo {
 impl EngineInfo {
     /// A session can only be started against a Trino engine under a Ranger profile.
     pub fn personal_schema_supported(&self) -> bool {
-        self.kind == "trino" && self.ranger_profile
+        personal_schema_supported(&self.kind, self.ranger_profile)
     }
+}
+
+/// The single rule behind `personal_schema` for both `EngineInfo` and a project DTO.
+pub(crate) fn personal_schema_supported(kind: &str, ranger_profile: bool) -> bool {
+    kind == "trino" && ranger_profile
 }
 
 fn conflict_or(e: sqlx::Error, what: &str) -> Error {
@@ -136,7 +155,9 @@ impl ProjectRepo {
         let rows: Vec<Row> = sqlx::query_as(concat!(
             "SELECT ",
             cols!(),
-            ", d.engine AS engine_kind FROM dbt.projects p \
+            ", d.engine AS engine_kind, ",
+            ranger_col!(),
+            " FROM dbt.projects p \
              JOIN query.databases d ON d.id = p.engine_database_id \
              WHERE p.workspace_id = $1 ORDER BY p.name"
         ))
@@ -144,14 +165,25 @@ impl ProjectRepo {
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
-        rows.into_iter().map(DbtProjectDto::try_from).collect()
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| match DbtProjectDto::try_from(r) {
+                Ok(dto) => Some(dto),
+                Err(e) => {
+                    tracing::warn!(error = %e, "skipping a dbt project whose engine could not be read");
+                    None
+                }
+            })
+            .collect())
     }
 
     pub async fn get(&self, ws: Uuid, id: Uuid) -> Result<DbtProjectDto> {
         let row: Option<Row> = sqlx::query_as(concat!(
             "SELECT ",
             cols!(),
-            ", d.engine AS engine_kind FROM dbt.projects p \
+            ", d.engine AS engine_kind, ",
+            ranger_col!(),
+            " FROM dbt.projects p \
              JOIN query.databases d ON d.id = p.engine_database_id \
              WHERE p.workspace_id = $1 AND p.id = $2"
         ))
@@ -172,8 +204,10 @@ impl ProjectRepo {
              dbt_version, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *) \
              SELECT ",
             cols!(),
-            ", d.engine AS engine_kind FROM inserted p \
-             JOIN query.databases d ON d.id = p.engine_database_id"
+            ", d.engine AS engine_kind, ",
+            ranger_col!(),
+            " FROM inserted p \
+            JOIN query.databases d ON d.id = p.engine_database_id"
         ))
         .bind(ws)
         .bind(&p.name)
@@ -199,7 +233,8 @@ impl ProjectRepo {
              updated_at=now() FROM query.databases d \
              WHERE p.workspace_id=$1 AND p.id=$2 AND d.id=$8 RETURNING ",
             cols!(),
-            ", d.engine AS engine_kind"
+            ", d.engine AS engine_kind, ",
+            ranger_col!()
         ))
         .bind(ws)
         .bind(id)
@@ -295,6 +330,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             engine_kind: "postgres".into(),
+            ranger_profile: false,
         };
         let err = DbtProjectDto::try_from(row).unwrap_err();
         assert!(matches!(err, Error::Internal(_)));

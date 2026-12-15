@@ -165,7 +165,7 @@ fn adapter_ready(kind: DbtEngineKind) -> bool {
 /// the dialect rule in `wap_adopt.rs` (only Trino) and the StarRocks refusal in `wap_deploy.rs`
 /// / `release_store.rs` (`wap_unsupported_engine`); `personal_schema` is decided by the
 /// connection profile (`EngineInfo::personal_schema_supported`).
-fn adapter_capabilities(
+pub(crate) fn adapter_capabilities(
     kind: DbtEngineKind,
     personal_schema_supported: bool,
 ) -> DbtAdapterCapabilities {
