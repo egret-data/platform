@@ -18,6 +18,7 @@ import {
   mapSeparator,
   mapToLines,
   schemaFields,
+  TEMPLATE_VARS,
   type SchemaField,
   type TypeItem,
 } from "./stepKinds";
@@ -204,5 +205,28 @@ function TextBoxField({ f, value, locked, serverMsg, hint, onParam }: { f: Schem
       />
       <p id={`${id}-msg`} className={`text-xs ${msg ? "text-destructive" : "text-muted-foreground"}`}>{msg ?? hint}</p>
     </div>
+  );
+}
+
+/** What `{{ ... }}` can name in a step's text params. Plain words, closed by default. */
+export function TemplateHelp({ type }: { type?: string }) {
+  return (
+    <details className="rounded-md border px-3 py-2 text-xs text-muted-foreground" data-testid="template-help">
+      <summary className="cursor-pointer font-medium text-foreground">Variables you can use in text fields</summary>
+      <p className="mt-2">Write a variable between double curly braces, for example <code className="font-mono">{"{{ ds }}"}</code>. It is filled in when the run is planned.</p>
+      <dl className="mt-2 space-y-1">
+        {TEMPLATE_VARS.map((v) => (
+          <div key={v.name} className="grid grid-cols-[11rem_1fr] gap-2">
+            <dt className="font-mono text-foreground">{`{{ ${v.name} }}`}</dt>
+            <dd>{v.text}</dd>
+          </div>
+        ))}
+      </dl>
+      {type === "http.request" ? (
+        <p className="mt-2" data-testid="template-help-http">
+          In the <code className="font-mono">url</code> field, write the scheme, host and port as they are: a variable is for the path and the query only. The body takes variables too. Inside a list or an object, such as headers, env or commands, a variable is not filled in: only a secret is allowed. The url takes no secret. A secret is written <code className="font-mono">{"{{ secret('NAME') }}"}</code> in the file, never in a run input.
+        </p>
+      ) : null}
+    </details>
   );
 }

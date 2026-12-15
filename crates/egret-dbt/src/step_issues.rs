@@ -27,11 +27,14 @@ pub async fn kind_issues(
         if s.step_type != DbtStepType::HttpRequest {
             continue;
         }
+        // A url with a template is vetted by its origin, which the file writes (a template there
+        // is `http_url_origin_templated`, said by the pure check).
         if let Some(url) = s
             .params
             .get("url")
             .and_then(|u| u.as_str())
-            .filter(|u| !u.contains("{{"))
+            .and_then(crate::pipeline_template::url_origin)
+            .filter(|o| !o.contains("{{"))
         {
             if let Err(e) = egret_egress::vet(url, &st.egress_policy, &*st.resolver).await {
                 out.push(step_issue(

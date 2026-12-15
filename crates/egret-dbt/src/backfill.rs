@@ -373,6 +373,7 @@ mod tests {
             kind: DbtPartitionKind::Daily,
             timezone: "UTC".into(),
             start: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            partition_var: None,
         };
         let now = "2026-06-01T00:00:00Z".parse().unwrap();
         let d = |n: u32| NaiveDate::from_ymd_opt(2026, 1, n).unwrap();

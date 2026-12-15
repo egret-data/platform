@@ -74,7 +74,7 @@ pub fn secret_names(text: &str) -> Vec<String> {
     out
 }
 
-fn parse_call(inner: &str) -> Option<&str> {
+pub(crate) fn parse_call(inner: &str) -> Option<&str> {
     let t = inner.trim().strip_prefix("secret")?.trim_start();
     let t = t.strip_prefix('(')?.strip_suffix(')')?.trim();
     let q = t.chars().next().filter(|c| *c == '\'' || *c == '"')?;

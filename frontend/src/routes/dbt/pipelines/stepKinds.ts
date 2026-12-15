@@ -25,6 +25,9 @@ export function kindOfType(type: string | null | undefined): DbtStepKind | null 
 }
 
 /** Why a type is switched off, in words. An unknown reason is shown as a generic sentence, never as a raw code. */
+/** Every step kind has text params the run renders (`select`, `exclude`, `asset`, `message`, `sql`, `url`…). */
+export const rendersTemplates = (type: string | null | undefined): boolean => kindOfType(type) !== null;
+
 export const DISABLED_TEXT: Record<string, string> = {
   kind_not_supported: "Not available on this server yet",
   script_disabled: "Container scripts are off for this workspace",
@@ -46,6 +49,8 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   connection_unknown: "This workspace has no connection with that name.",
   connection_not_permitted: "You are not allowed to use this connection.",
   host_not_allowed: "This address is not allowed. Steps cannot call internal hosts.",
+  http_url_origin_templated: "Write the scheme, host and port of the address as they are. A variable is for the path and the query only.",
+  template_not_rendered_here: "A variable is filled in only in a text value of the step itself (the address path or query, the body, a selector). Inside a list or an object, such as headers, env or commands, only a secret is allowed.",
   script_disabled: "Container scripts are switched off for this workspace, or you lack the pipeline:script permission.",
   image_not_allowed: "This image is not on the workspace's list of allowed images.",
 };
@@ -53,6 +58,8 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
 /** A sentence for an issue of one of the new codes; `null` when the code is not one of them. */
 export function engineIssueText(issue: DbtPipelineIssue): string | null {
   if (issue.code === "limit_exceeded" && issue.path.endsWith("params.timeout_s")) return "The time limit is outside what this kind of step allows.";
+  // A param the server refuses (a template that does not render, a missing or unknown param): its message names the param.
+  if (issue.code === "param_invalid" && issue.message) return issue.message.replace(/`/g, "");
   return ENGINE_ISSUE_TEXT[issue.code] ?? null;
 }
 
@@ -202,3 +209,14 @@ export function engineSummary(type: string, p: Record<string, unknown>): string 
       return "";
   }
 }
+
+/** The variables a step's text params can use, written `{{ name }}`. Shown as help under the step's params. */
+export const TEMPLATE_VARS: { name: string; text: string }[] = [
+  { name: "ds", text: "The partition day, YYYY-MM-DD (same as partition)." },
+  { name: "partition", text: "The partition key of the run." },
+  { name: "logical_date", text: "The day the run stands for." },
+  { name: "data_interval_start", text: "Start of the data interval of the run." },
+  { name: "data_interval_end", text: "End of the data interval of the run." },
+  { name: "params.<name>", text: "A parameter given when the pipeline is started." },
+  { name: "outputs.<step>.<key>", text: "An output of an earlier step. Checked when you validate; not available at run time yet." },
+];

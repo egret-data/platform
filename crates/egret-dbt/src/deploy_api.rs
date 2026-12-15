@@ -226,7 +226,7 @@ async fn fill_viewer_can(
     responses(
         (status = 200, description = "OK", body = DbtEnvironmentDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace. While the environment has secrets attached (`secret_env`), every update needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 409, description = "Name taken, or the project already has a production environment (`production_environment_exists`)", body = ErrorBody),
         (status = 422, description = "`run_as` is not a principal egret manages for this workspace (`run_as_not_allowed`)", body = ErrorBody),
@@ -315,7 +315,7 @@ async fn list_jobs(
     responses(
         (status = 201, description = "Created", body = DbtJobDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
@@ -407,7 +407,7 @@ async fn get_job(
     responses(
         (status = 200, description = "OK", body = DbtJobDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
@@ -966,6 +966,7 @@ mod environments {
             None => proj.dbt_version.clone(),
         };
         let env_vars = v::env_vars(&req.env_vars.unwrap_or_default())?;
+        let secret_env = secret_env_checked(st, ctx, &req.secret_env.unwrap_or_default()).await?;
         let principal = resolve_principal(st, ctx, project, &name, req.run_as.as_ref()).await?;
         repo(st)
             .ensure_run_as_account(ws, &principal, ctx.principal.user_id.0)
@@ -978,6 +979,7 @@ mod environments {
             target_schema,
             dbt_version,
             env_vars,
+            secret_env,
             run_as_principal: principal,
         };
         let created = repo(st)
@@ -996,11 +998,80 @@ mod environments {
                 "target_catalog": created.target_catalog,
                 "target_schema": created.target_schema,
                 "env_var_names": created.env_vars.keys().collect::<Vec<_>>(),
+                "secret_env_names": created.secret_env.keys().collect::<Vec<_>>(),
                 "run_as": created.run_as.principal,
                 "run_as_explicit": req.run_as.is_some(),
             }),
         );
         Ok(created)
+    }
+
+    /// The right to bind workspace secrets (`secret:use`, else `secret:read`), as 403
+    /// `secret_bind_forbidden`.
+    async fn require_secret_bind(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+    ) -> DbtResult<()> {
+        crate::projects::require_bind(
+            st,
+            ctx,
+            DbtHttpError::design(
+                StatusCode::FORBIDDEN,
+                "secret_bind_forbidden",
+                "forbidden",
+                serde_json::json!({}),
+            ),
+        )
+        .await
+    }
+
+    /// An environment that has secrets bound is changed only by someone who may bind them:
+    /// otherwise a `git_ref`, `env_vars` or job-step edit would run attacker-chosen code with
+    /// secrets the editor cannot use.
+    pub(super) async fn guard_bound_secrets(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        env: Uuid,
+    ) -> DbtResult<()> {
+        let cur = repo(st)
+            .get_environment(ctx.workspace_id.0, project, env)
+            .await?;
+        if cur.secret_env.is_empty() {
+            return Ok(());
+        }
+        require_secret_bind(st, ctx).await
+    }
+
+    /// `secret_env` as written: the shape, the right to bind secrets when it is not empty,
+    /// and that every named secret is in this workspace (422 `secret_not_found`; the name is
+    /// never read to a value here).
+    async fn secret_env_checked(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        raw: &std::collections::BTreeMap<String, String>,
+    ) -> DbtResult<std::collections::BTreeMap<String, String>> {
+        let m = v::secret_env(raw)?;
+        if m.is_empty() {
+            return Ok(m);
+        }
+        require_secret_bind(st, ctx).await?;
+        let names: Vec<String> = m.values().cloned().collect();
+        let have = repo(st).secrets_present(ctx.workspace_id.0, &names).await?;
+        let missing: Vec<&String> = m
+            .iter()
+            .filter(|(_, n)| !have.contains(n))
+            .map(|(k, _)| k)
+            .collect();
+        if !missing.is_empty() {
+            return Err(ApiError::Domain(DbtHttpError::design(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "secret_not_found",
+                "a workspace secret named in secret_env does not exist",
+                serde_json::json!({"variables": missing}),
+            )));
+        }
+        Ok(m)
     }
 
     pub async fn update(
@@ -1013,6 +1084,11 @@ mod environments {
         let ws = ctx.workspace_id.0;
         let r = repo(st);
         let cur = r.get_environment(ws, project, env).await?;
+        // Any update of an environment that has secrets bound needs the bind right, not only one
+        // that touches `secret_env` itself.
+        if !cur.secret_env.is_empty() {
+            require_secret_bind(st, ctx).await?;
+        }
         let mut changed: Vec<&str> = Vec::new();
         let name = match req.name.as_deref() {
             Some(n) => {
@@ -1058,6 +1134,13 @@ mod environments {
             }
             None => cur.env_vars.clone(),
         };
+        let secret_env = match &req.secret_env {
+            Some(m) => {
+                changed.push("secret_env");
+                secret_env_checked(st, ctx, m).await?
+            }
+            None => cur.secret_env.clone(),
+        };
         let deployment_type = match req.deployment_type {
             Some(t) => {
                 changed.push("deployment_type");
@@ -1081,6 +1164,7 @@ mod environments {
             target_schema,
             dbt_version,
             env_vars,
+            secret_env,
             run_as_principal,
         };
         // Only a real change is written (and audited).
@@ -1320,6 +1404,8 @@ mod jobs {
             notifications: v::notifications(&req.notifications.unwrap_or_default())?,
         };
         check_refs(&r, ws, project, new.environment_id, &new.defer_to, None).await?;
+        // A job runs with the environment's bound secrets.
+        super::environments::guard_bound_secrets(st, ctx, project, new.environment_id).await?;
         let created = r
             .insert_job(ws, project, ctx.principal.user_id.0, &new)
             .await?;
@@ -1418,6 +1504,10 @@ mod jobs {
             Some(job),
         )
         .await?;
+        super::environments::guard_bound_secrets(st, ctx, project, cur.environment_id).await?;
+        if new.environment_id != cur.environment_id {
+            super::environments::guard_bound_secrets(st, ctx, project, new.environment_id).await?;
+        }
         let updated = r.update_job(ws, project, job, &new).await?;
         crate::job_flows::sync_job(&st.flows, ws, &updated, Some(ctx.principal.user_id.0)).await;
         audit(

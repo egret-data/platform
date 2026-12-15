@@ -23,6 +23,8 @@ export type DbtErrorKind =
   | "retry_unavailable"
   | "secret_name_taken"
   | "secret_in_use"
+  | "secret_bind_forbidden"
+  | "secret_not_found"
   | "git_secret_bind_forbidden"
   | "git_host_change_requires_bind"
   | "environment_has_jobs"
@@ -105,6 +107,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "retry_unavailable":
     case "secret_name_taken":
     case "secret_in_use":
+    case "secret_bind_forbidden":
+    case "secret_not_found":
     case "git_secret_bind_forbidden":
     case "git_host_change_requires_bind":
     case "environment_has_jobs":
@@ -457,4 +461,14 @@ export function selectorPreviewProblem(error: unknown, fallback: (e: unknown) =>
   if (kind === "manifest_unavailable") return { where: "line", text: MANIFEST_UNAVAILABLE_MESSAGE };
   if (error instanceof ApiError && error.status === 400) return { where: "line", text: SELECTOR_REF_INVALID_MESSAGE };
   return { where: "line", text: fallback(error) };
+}
+
+/** 403 `secret_bind_forbidden`: the environment names secrets, and the person may not bind them. */
+export const SECRET_BIND_FORBIDDEN_TEXT = "You need the secret:use permission in this workspace to attach secrets to an environment. Ask a workspace admin, or remove the secrets from this form.";
+
+/** The variable names a 422 `secret_not_found` points at (`details.variables`); empty when the server named none. */
+export function secretNotFoundVariables(error: unknown): string[] {
+  if (!(error instanceof ApiError)) return [];
+  const d = (error.body as { details?: { variables?: unknown } } | undefined)?.details;
+  return Array.isArray(d?.variables) ? d.variables.filter((v): v is string => typeof v === "string") : [];
 }

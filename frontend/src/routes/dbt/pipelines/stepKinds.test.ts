@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
 import { newStep, issueText } from "./editorModel";
 import {
-  defaultParams, disabledText, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
+  defaultParams, disabledText, rendersTemplates, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
 } from "./stepKinds";
 
 const schema = (type: string) => ENGINE_TYPES.find((t) => t.type === type)!.params_schema;
@@ -25,6 +25,12 @@ describe("step kinds", () => {
     expect(kindOfType("dbt.build")).toBe("dbt");
     expect(kindOfType("nonsense")).toBeNull();
     expect(kindOfType(null)).toBeNull();
+  });
+
+  it("shows the variable help for every kind with rendered text, dbt and notify included", () => {
+    for (const t of ["dbt.build", "dbt.source_freshness", "wait_asset", "notify", "sql.query", "wait.http"]) expect(rendersTemplates(t)).toBe(true);
+    expect(rendersTemplates("nonsense")).toBe(false);
+    expect(rendersTemplates(null)).toBe(false);
   });
 
   it("says why a type is off in words, never as a raw code", () => {
@@ -92,11 +98,12 @@ describe("step kinds", () => {
     expect(issueText(issue("timeout_required", "steps[0].params.timeout_s", "`sql.query` needs `timeout_s` (at most 3600)"))).toBe("Set a time limit in seconds.");
     expect(issueText(issue("kind_not_supported", "steps[0].type", "`sql.query` cannot run in this build"))).toContain("cannot run on this server yet");
     expect(issueText(issue("limit_exceeded", "steps[0].params.timeout_s", "timeout_s is 1 to 3600"))).toContain("time limit is outside");
-    for (const c of ["connection_unknown", "connection_not_permitted", "host_not_allowed", "script_disabled", "image_not_allowed"]) {
+    for (const c of ["connection_unknown", "connection_not_permitted", "host_not_allowed", "http_url_origin_templated", "template_not_rendered_here", "script_disabled", "image_not_allowed"]) {
       const t = engineIssueText(issue(c, "steps[0].params.x"));
       expect(t, c).toBeTruthy();
       expect(t, c).not.toContain("_");
     }
+    expect(engineIssueText(issue("template_not_rendered_here", "steps[0].params.headers.X"))).toContain("headers, env or commands");
     // `limit_exceeded` elsewhere (too many steps) keeps the server's own words.
     expect(engineIssueText(issue("limit_exceeded", "steps"))).toBeNull();
   });

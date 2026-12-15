@@ -2649,6 +2649,7 @@ mod tests {
             kind: DbtPartitionKind::Daily,
             timezone: tz.into(),
             start: start.parse().unwrap(),
+            partition_var: None,
         }
     }
 

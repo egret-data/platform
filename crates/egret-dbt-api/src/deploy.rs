@@ -56,6 +56,11 @@ pub struct DbtEnvironmentDto {
     pub dbt_version: String,
     /// Non-secret variables, name to value. Secrets do not belong here (see `env_vars` rules).
     pub env_vars: BTreeMap<String, String>,
+    /// Secret environment (G16): variable name to the NAME of a workspace secret. Runs get the
+    /// value as `DBT_ENV_SECRET_<NAME>`. Only the secret's
+    /// name is returned here, never its value; the value is not in a log, an error or an audit event.
+    #[serde(default)]
+    pub secret_env: BTreeMap<String, String>,
     pub run_as: DbtRunAs,
     pub job_count: i64,
     /// The release the environment's jobs run on; `null` until one is deployed (jobs then run
@@ -107,6 +112,10 @@ pub struct DbtCreateEnvironmentRequest {
     /// Names matching `*_TOKEN`, `*_SECRET`, `*_PASSWORD` (any case) or starting with `EGRET_`
     /// are refused (400): secrets are not environment variables.
     pub env_vars: Option<BTreeMap<String, String>>,
+    /// Variable name (`^[A-Z][A-Z0-9_]{0,63}$`, no `DBT_ENV_SECRET_` prefix) to the name of an
+    /// existing workspace secret; at most 20. Needs the right to bind secrets (`secret:use`).
+    /// An unknown secret is 422 `secret_not_found`.
+    pub secret_env: Option<BTreeMap<String, String>>,
     /// Default: the principal egret creates for this environment. Setting it needs
     /// `dbt:environment:set_run_as`.
     pub run_as: Option<DbtRunAs>,
@@ -124,6 +133,8 @@ pub struct DbtUpdateEnvironmentRequest {
     pub target_schema: Option<String>,
     pub dbt_version: Option<String>,
     pub env_vars: Option<BTreeMap<String, String>>,
+    /// Replaces the whole map, like `env_vars`; `{}` clears it. Same rules as on create.
+    pub secret_env: Option<BTreeMap<String, String>>,
     /// Needs `dbt:environment:set_run_as`, and must name a principal egret manages for this
     /// workspace (one of its environments' own principals).
     pub run_as: Option<DbtRunAs>,

@@ -410,6 +410,9 @@ impl CiRunner {
             target_schema: l.schema_name.clone(),
             dbt_version: l.env_version.clone().unwrap_or_default(),
             env_vars: vars,
+            // A CI run never gets an environment's secrets.
+            secret_env: json!({}),
+            secret_values: Default::default(),
             run_as_principal: l.run_as.clone().unwrap_or_default(),
             engine_database_id: l.engine_database_id,
             repo_url: l.repo_url.clone(),

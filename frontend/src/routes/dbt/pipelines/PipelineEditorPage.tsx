@@ -50,8 +50,8 @@ import {
   MIN_WAIT_MIN,
   MAX_WAIT_MIN,
 } from "./editorModel";
-import { KindBadge, SchemaFields, TypeOptions } from "./StepKindParts";
-import { defaultParams, kindOfType, type TypeItem } from "./stepKinds";
+import { KindBadge, SchemaFields, TemplateHelp, TypeOptions } from "./StepKindParts";
+import { defaultParams, kindOfType, rendersTemplates, type TypeItem } from "./stepKinds";
 
 const DEBOUNCE_MS = 400;
 const FALLBACK_TYPES: TypeItem[] = (["dbt.build", "dbt.run", "dbt.test", "dbt.seed", "dbt.snapshot", "dbt.source_freshness", "wait_asset", "notify"] as DbtStepType[]).map((type) => ({
@@ -533,6 +533,7 @@ function StepForm({
           <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
         </>
       ) : null}
+      {rendersTemplates(s.type) ? <TemplateHelp type={s.type} /> : null}
       {generated ? <SchemaFields key={s.type} schema={schemaOf(s.type)} params={p} locked={locked} issues={issues} onParam={(k, v) => onChange(setParam(spec, index, k, v))} /> : null}
       {s.type === "notify" ? (
         <>
