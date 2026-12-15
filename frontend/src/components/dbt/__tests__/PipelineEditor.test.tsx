@@ -898,6 +898,50 @@ describe("Pipeline editor: notify step", () => {
     expect(msg?.textContent).toContain("2000");
     expect(msg?.textContent).toMatch(/limit/i);
   });
+
+  it("counts a message at the 2000 boundary and flags 2001", async () => {
+    await openNotify();
+    const message = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    const msg = () => document.getElementById("f-message-msg");
+
+    fireEvent.change(message, { target: { value: "a".repeat(2000) } });
+    expect(message.getAttribute("aria-invalid")).toBeNull();
+    expect(msg()?.textContent).toBe("2000 / 2000 characters");
+    expect(msg()?.className).not.toContain("text-destructive");
+
+    fireEvent.change(message, { target: { value: "a".repeat(2001) } });
+    expect(message.getAttribute("aria-invalid")).toBe("true");
+    expect(msg()?.textContent).toBe("This message is 2001 characters. The limit is 2000 characters.");
+    expect(msg()?.className).toContain("text-destructive");
+  });
+});
+
+describe("Pipeline editor: defaults when the step type changes", () => {
+  const paramsOf = (id: string) => {
+    const body = validations().at(-1)?.body as { spec?: { steps?: { id: string; params?: Record<string, unknown> }[] } } | undefined;
+    return body?.spec?.steps?.find((s) => s.id === id)?.params;
+  };
+  const changeCommand = async (stepId: string, option: string) => {
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText(stepId));
+    await userEvent.click(screen.getByRole("combobox", { name: "Command" }));
+    await userEvent.click(await screen.findByRole("option", { name: option }));
+    const ask = await screen.findByTestId("switch-type");
+    await userEvent.click(within(ask).getByRole("button", { name: /Change and clear/ }));
+  };
+
+  it("switching a wait step to SQL query seeds its schema default timeout", async () => {
+    setup(DEV, (s) => { s.pipelines.engineKinds = true; });
+    await ready();
+    await changeCommand("wait_raw_orders", "SQL query");
+    await waitFor(() => expect(paramsOf("wait_raw_orders")).toEqual({ timeout_s: 300 }), LONG);
+  });
+
+  it("switching a dbt step to Wait for asset seeds that type's own defaults", async () => {
+    setup();
+    await ready();
+    await changeCommand("build_staging", "Wait for asset");
+    await waitFor(() => expect(paramsOf("build_staging")).toEqual({ asset: "", timeout_s: 3600 }), LONG);
+  });
 });
 
 describe("editorModel: order and messages", () => {
