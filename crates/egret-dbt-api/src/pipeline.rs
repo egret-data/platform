@@ -63,6 +63,9 @@ pub mod issue_codes {
     /// that does not run before this one; also a parameter of a non-dbt step that is missing or not
     /// valid (the message names it). `path` points at the param.
     pub const PARAM_INVALID: &str = "param_invalid";
+    /// R1.5 (G4): a `retry` policy is outside its bounds or has an inconsistent backoff
+    /// (`path` is `retry.<key>` or `steps[i].retry.<key>`).
+    pub const RETRY_INVALID: &str = "retry_invalid";
     /// R1.5 (G16): the scheme, host or port of an `http.request` url holds a template, or the
     /// rendered url would call another origin than the file wrote. A template is for the path and
     /// the query only.
@@ -438,6 +441,43 @@ pub enum DbtStepOnFailure {
     Continue,
 }
 
+/// How the wait between retries grows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRetryBackoff {
+    /// The wait stays at `delay_s` before every retry.
+    #[default]
+    Constant,
+    /// The wait doubles with every retry (factor 2), capped at `max_delay_s`.
+    Exponential,
+}
+
+fn default_retry_delay_s() -> u32 {
+    60
+}
+
+/// Retry policy for a pipeline step or a pipeline default.
+///
+/// `attempts` counts retries after the first try (0..=5). `delay_s` is 1..=3600 seconds
+/// (default 60). `backoff` is `constant` (default) or `exponential`; `exponential` requires
+/// `max_delay_s` (`delay_s`..=86400) and `constant` refuses it. Unknown keys are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DbtPipelineRetry {
+    /// Retries after the first try: 0 to 5. 0 means no retry.
+    pub attempts: u8,
+    /// Wait before the first retry in seconds: 1 to 3600. Default 60.
+    #[serde(default = "default_retry_delay_s")]
+    pub delay_s: u32,
+    /// Wait growth: `constant` (default) or `exponential` (doubles each retry).
+    #[serde(default)]
+    pub backoff: DbtRetryBackoff,
+    /// Cap on the wait in seconds (`delay_s` to 86400). Required with `exponential`,
+    /// refused with `constant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_delay_s: Option<u32>,
+}
+
 /// One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,
 /// pass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt
 /// var `partition_date`), `wait_asset` `{asset, partition? "same"|"previous" (default "same"),
@@ -458,6 +498,9 @@ pub struct DbtPipelineStepDto {
     /// What to do when this step fails; the steps after it are `skipped` on `stop`.
     #[serde(default)]
     pub on_failure: DbtStepOnFailure,
+    /// Retry policy for this step; replaces the pipeline's `retry` whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<DbtPipelineRetry>,
     /// Assets this step publishes when it succeeds.
     #[serde(default)]
     pub publish_assets: Vec<String>,
@@ -512,6 +555,9 @@ pub struct DbtPipelineSpec {
     pub pool: Option<String>,
     #[serde(default)]
     pub on_overlap: DbtPipelineOverlap,
+    /// Default retry policy for steps that do not set their own `retry`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<DbtPipelineRetry>,
     pub notify: Option<DbtPipelineNotify>,
     #[serde(default)]
     pub inputs: Vec<DbtPipelineInput>,
