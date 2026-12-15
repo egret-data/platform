@@ -160,7 +160,7 @@ function Field({
   );
 }
 
-/** The storage location of a `wait.object` step: the workspace's storage connections, or free text when the list is refused. */
+/** The storage location of a `wait.object` step: every platform storage connection, or free text when the list is refused. Connections not attached to a warehouse of the workspace are refused at validation. */
 function LocationField({
   f, value, locked, serverMsg, hint, onParam,
 }: {
@@ -205,7 +205,7 @@ function LocationField({
       </div>
     );
   }
-  if (names.length === 0) return freeText("No storage connections are in this workspace. Type the name of the connection.");
+  if (names.length === 0) return freeText("No storage connections are listed. Connections not attached to one of this workspace's warehouses are refused at validation. Type the name of the connection.");
   const missing = current !== "" && !names.includes(current);
   return (
     <div className="space-y-1.5">
@@ -224,7 +224,7 @@ function LocationField({
       </Select>
       {missing ? (
         <p id={msgId} className="text-xs text-destructive" data-testid="location-missing">
-          {current} is not in this workspace's storage connections. Pick another, or check the name.
+          {current} is not in the listed storage connections. Connections not attached to one of this workspace's warehouses are refused at validation. Pick another, or check the name.
         </p>
       ) : (
         <p id={msgId} className={`text-xs ${serverMsg ? "text-destructive" : "text-muted-foreground"}`} data-testid={`${f.key}-${serverMsg ? "error" : "hint"}`}>

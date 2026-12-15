@@ -161,8 +161,19 @@ describe("Type picker", () => {
     await screen.findByTestId("step-list", undefined, LONG);
     const flagged = await screen.findByTestId("location-missing", undefined, LONG);
     expect(flagged.textContent).toContain("old-bucket");
+    expect(flagged.textContent).toContain("Connections not attached to one of this workspace's warehouses are refused at validation.");
+    expect(flagged.textContent).not.toContain("this workspace's storage connections");
     expect(screen.getByLabelText("Storage location").textContent).toContain("old-bucket");
     await waitFor(() => expect(lastSpec().steps[0].params.location).toBe("old-bucket"), LONG);
+  });
+
+  it("says connections not attached to a warehouse are refused at validation when the storage list is empty", async () => {
+    setup(EDIT, DEV, (s) => { s.pipelines.engineKinds = true; s.storageConnections = []; });
+    await openPicker();
+    await user().click(await screen.findByRole("option", { name: /Wait for a file/ }));
+    const hint = (await screen.findByTestId("location-hint", undefined, LONG)).textContent!;
+    expect(hint).toContain("Connections not attached to one of this workspace's warehouses are refused at validation.");
+    expect(hint).not.toContain("No storage connections are in this workspace");
   });
 
   it("shows the server's interval issue at the field for a loaded wait.object", async () => {
