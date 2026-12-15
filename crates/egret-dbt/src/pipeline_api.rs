@@ -194,6 +194,7 @@ async fn validate_pipeline(
             )
             .await,
         );
+        more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);

@@ -58,6 +58,7 @@ mod review_store;
 pub mod step_exec;
 pub mod step_http;
 pub mod step_issues;
+pub mod step_script;
 pub mod step_wait;
 
 /// Called after a release is made, off the request: it can prepare things (the baseline
@@ -199,3 +200,4 @@ pub const DBT_DESIGN_WRITE: &str = "dbt:design:write";
 pub const DBT_DESIGN_APPROVE: &str = "dbt:design:approve";
 pub const DBT_PIPELINE_MANAGE: &str = "pipeline:manage";
 pub const DBT_PIPELINE_BACKFILL: &str = "pipeline:backfill";
+pub const DBT_PIPELINE_SCRIPT: &str = "pipeline:script";

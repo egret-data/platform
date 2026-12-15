@@ -32,6 +32,7 @@ pub fn available(t: DbtStepType) -> bool {
                 | DbtStepType::SqlQuery
                 | DbtStepType::WaitSql
                 | DbtStepType::WaitHttp
+                | DbtStepType::ScriptContainer
         )
 }
 
@@ -219,6 +220,20 @@ pub struct StepRegistry {
 }
 
 impl StepRegistry {
+    /// Adds the `script.container` executor, which runs on `port` (the Workflows engine's
+    /// container runner) and reads `secret()` calls of its `env` from `secrets`.
+    pub fn with_script(
+        mut self,
+        port: Arc<dyn egret_dbt_api::ports::ScriptRunPort>,
+        secrets: Arc<dyn StepSecrets>,
+    ) -> Self {
+        self.register(Arc::new(crate::step_script::ScriptContainerStep {
+            port,
+            secrets,
+        }));
+        self
+    }
+
     pub fn register(&mut self, e: Arc<dyn StepExecutor>) {
         self.execs.push(e);
     }
@@ -317,6 +332,7 @@ mod tests {
                     | DbtStepType::SqlQuery
                     | DbtStepType::WaitSql
                     | DbtStepType::WaitHttp
+                    | DbtStepType::ScriptContainer
             );
             assert_eq!(available(t), !t.is_engine_kind() || runs, "{t:?}");
             assert_eq!(

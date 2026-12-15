@@ -1648,6 +1648,15 @@ impl TaskRunner for KubernetesRunner {
         spec: &RunnerSpec,
         observer: &dyn LineObserver,
     ) -> Result<CommandsResult> {
+        // Fail closed: the task pod has no per-pod egress rule (the namespace's NetworkPolicy
+        // is the operator's), so a task that must have no network is refused, not run open.
+        if spec.network_none {
+            return Err(Error::InvalidInput(
+                "this runner cannot run a task with no network: the pod's egress is the \
+                 namespace NetworkPolicy's, not the task's"
+                    .to_string(),
+            ));
+        }
         // `Docker.run`'s first act and message, kept for this runner too.
         if commands.container_image.trim().is_empty() {
             return Err(Error::InvalidInput(

@@ -484,6 +484,7 @@ fn mount(
         preview_enabled: false,
         engine_sql: None,
         release_hook: Default::default(),
+        script: None,
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
@@ -604,6 +605,14 @@ impl Fixture {
     pub fn with_preview(mut self, sql: Arc<dyn egret_dbt::EngineSql>) -> Self {
         self.state.preview_enabled = true;
         self.state.engine_sql = Some(sql);
+        self.router = router_of(&self.state);
+        self
+    }
+
+    /// The same process with a container runner for `script.container` steps.
+    #[allow(dead_code)]
+    pub fn with_script(mut self, port: Arc<dyn egret_dbt_api::ports::ScriptRunPort>) -> Self {
+        self.state.script = Some(port);
         self.router = router_of(&self.state);
         self
     }

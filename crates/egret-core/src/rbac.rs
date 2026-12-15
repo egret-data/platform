@@ -427,6 +427,12 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Workspace
     ),
     perm!(
+        "pipeline:script",
+        "dbt Studio",
+        "Write and release pipelines with script.container steps, which run a container of an allowed image",
+        Scope::Workspace
+    ),
+    perm!(
         "policy:read",
         "Policies",
         "View Ranger policies",

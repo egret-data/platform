@@ -331,6 +331,8 @@ async fn create_release(
                 crate::pipeline_sql::connection_issues(&st.jobs.repo.db(), ws, spec, may_query)
                     .await,
             );
+            p.errors
+                .extend(crate::step_script::script_issues(&st, &ctx, spec).await);
         }
     }
     let new = NewRelease {

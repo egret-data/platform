@@ -4327,6 +4327,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 db: db.clone(),
                 sql: engine_sql,
             }));
+            if let Some(port) = egret_workflow::script_step::current() {
+                reg = reg.with_script(port, std::sync::Arc::new(workspace_secrets.clone()));
+            }
             reg
         })
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
@@ -4345,6 +4348,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
         release_hook: Default::default(),
+        script: egret_workflow::script_step::current()
+            .map(|p| p as std::sync::Arc<dyn egret_dbt_api::ports::ScriptRunPort>),
         engine_sql: Some(std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
             dbt_tokens_ci.clone(),

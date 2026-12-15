@@ -5297,3 +5297,121 @@ async fn a_wait_sql_step_ends_at_its_timeout_when_no_row_comes() {
     assert_eq!(got.status, "timed_out", "{got:?}");
     assert_eq!(*sql.queries.lock().unwrap(), 1);
 }
+
+// ── R1.5 PR 5: script.container ─────────────────────────────────────────────────────────────
+
+/// A container runner that records what it was asked and answers as told.
+#[derive(Default)]
+struct FakeScript {
+    refuse: std::sync::Mutex<Option<egret_dbt_api::ports::ScriptRefusal>>,
+    runs: std::sync::Mutex<Vec<egret_dbt_api::ports::ScriptRun>>,
+    kills: std::sync::Mutex<Vec<(Uuid, String, i32)>>,
+    hang: bool,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt_api::ports::ScriptRunPort for FakeScript {
+    async fn gate(
+        &self,
+        _: Uuid,
+        _: &str,
+    ) -> egret_core::Result<Result<(), egret_dbt_api::ports::ScriptRefusal>> {
+        Ok(match self.refuse.lock().unwrap().clone() {
+            Some(r) => Err(r),
+            None => Ok(()),
+        })
+    }
+    async fn run(
+        &self,
+        req: &egret_dbt_api::ports::ScriptRun,
+    ) -> Result<egret_dbt_api::ports::ScriptResult, egret_dbt_api::ports::ScriptRunError> {
+        self.runs.lock().unwrap().push(req.clone());
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(egret_dbt_api::ports::ScriptResult {
+            exit_code: 0,
+            log_tail: "loaded".into(),
+            lines: 1,
+        })
+    }
+    async fn kill(&self, _: Uuid, run: Uuid, step: &str, attempt: i32) {
+        self.kills.lock().unwrap().push((run, step.into(), attempt));
+    }
+}
+
+async fn validate_script(w: &W, who: &User, image: &str, env: &str) -> Value {
+    let yaml = format!(
+        "name: loads\nsteps:\n  - id: load\n    type: script.container\n    params:\n      image: {image}\n      commands: [\"echo hi\"]\n      env:\n        K: \"{env}\"\n      timeout_s: 600\n"
+    );
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}
+
+fn error_codes(r: &Value) -> Vec<String> {
+    r["errors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| e["code"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_script_step_needs_pipeline_script_a_runner_and_an_allowed_image() {
+    use egret_dbt_api::ports::ScriptRefusal;
+    let (mut w, _rec) = world().await;
+    // No container runner on this server: the file is refused, whoever writes it.
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+    let port = Arc::new(FakeScript::default());
+    w.fx = w.fx.with_script(port.clone());
+    // The admin holds `pipeline:script`: the same file is valid.
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(r["valid"], true, "{r}");
+    // An editor does not (it is `ws_admin` only): refused, and the gate is not even asked.
+    let editor = w.fx.member("ws_editor").await;
+    let r = validate_script(&w, &editor, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+    assert!(r["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pipeline:script"));
+    // An image off the allowlist.
+    *port.refuse.lock().unwrap() = Some(ScriptRefusal::ImageNotAllowed("not on the list".into()));
+    let r = validate_script(&w, &w.admin, "evil/x:1", "v").await;
+    assert_eq!(error_codes(&r), ["image_not_allowed"], "{r}");
+    // The workspace feature is off.
+    *port.refuse.lock().unwrap() = Some(ScriptRefusal::FeatureDisabled);
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+}
+
+#[tokio::test]
+async fn a_script_step_calling_secret_needs_use_secrets() {
+    let (mut w, _rec) = world().await;
+    w.fx = w.fx.with_script(Arc::new(FakeScript::default()));
+    // The admin has both permissions.
+    let r = validate_script(&w, &w.admin, "python:3.12", "{{ secret('tok') }}").await;
+    assert_eq!(r["valid"], true, "{r}");
+    // An editor holds neither `pipeline:script` nor (here) `workflow:use_secrets`: the secret
+    // finding is its own code beside `script_disabled`.
+    let who = w.fx.member("ws_editor").await;
+    let r = validate_script(&w, &who, "python:3.12", "{{ secret('tok') }}").await;
+    assert!(
+        error_codes(&r).contains(&"secret_not_permitted".to_string())
+            || error_codes(&r).contains(&"script_disabled".to_string()),
+        "{r}"
+    );
+}

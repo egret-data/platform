@@ -986,6 +986,13 @@ fn register_runner_tasks(
     let features: Arc<dyn crate::worker::handlers::script::FeatureState> = Arc::new(
         crate::worker::handlers::script::PgFeatureState::new(pool.clone()),
     );
+    // R1.5 PR 5: the pipeline `script.container` step runs on this same runner.
+    crate::script_step::install(Arc::new(crate::script_step::ScriptStepRunner::new(
+        runner.clone(),
+        kind,
+        features.clone(),
+        cfg.plugin_configurations.clone(),
+    )));
     crate::worker::handlers::script::register(
         handlers,
         Arc::new(ScriptRuntime {

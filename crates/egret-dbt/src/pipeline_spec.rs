@@ -303,6 +303,9 @@ fn check_engine_kind(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipeli
     }
     if crate::step_exec::available(s.step_type) {
         check_kind_params(errors, i, s);
+        if s.step_type == DbtStepType::ScriptContainer {
+            crate::step_script::check_params(errors, i, s);
+        }
     } else {
         errors.push(step_issue(
             i,
@@ -1459,26 +1462,24 @@ steps:
     }
 
     #[test]
-    fn an_engine_kind_needs_timeout_s_and_is_not_supported_yet() {
+    fn an_engine_kind_needs_timeout_s_and_its_params() {
         let mut s = good();
         s.steps = vec![engine_step(DbtStepType::ScriptContainer, json!({}))];
         let c = check(&s, None);
-        assert_eq!(
-            codes_of(&c),
-            [code::TIMEOUT_REQUIRED, code::KIND_NOT_SUPPORTED]
-        );
+        assert_eq!(c.errors[0].code, code::TIMEOUT_REQUIRED);
         assert_eq!(c.errors[0].path, "steps[0].params.timeout_s");
+        assert!(!codes_of(&c).contains(&code::KIND_NOT_SUPPORTED));
+        assert!(codes_of(&c).contains(&code::PARAM_INVALID));
         s.steps = vec![engine_step(
             DbtStepType::ScriptContainer,
             json!({"timeout_s": 3601}),
         )];
         assert_eq!(codes_of(&check(&s, None))[0], code::LIMIT_EXCEEDED);
-        // `script.container` has no executor yet.
         s.steps = vec![engine_step(
             DbtStepType::ScriptContainer,
-            json!({"timeout_s": 60}),
+            json!({"timeout_s": 60, "image": "python:3.12", "commands": ["echo hi"]}),
         )];
-        assert_eq!(codes_of(&check(&s, None)), [code::KIND_NOT_SUPPORTED]);
+        assert!(check(&s, None).errors.is_empty());
     }
 
     #[test]
@@ -1759,15 +1760,6 @@ steps:
             assert!(t.enabled && t.disabled_reason.is_none(), "{n}");
             assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
         }
-        let n = "script.container";
-        let t = by(n);
-        assert!(!t.enabled, "{n}");
-        assert_eq!(t.disabled_reason.as_deref(), Some("kind_not_supported"));
-        assert!(t.requires.contains(&"engine_runtime".to_string()), "{n}");
-        assert!(t.params_schema.get("properties").is_some(), "{n}");
-        assert!(by("script.container")
-            .requires
-            .contains(&"pipeline:script".to_string()));
     }
     fn retry(
         attempts: i64,
