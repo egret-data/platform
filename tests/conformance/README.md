@@ -92,10 +92,22 @@ as an order-independent multiset; missing or unexpected events fail):
 [ { "asset": "mart.customers", "event": "published" } ]
 ```
 
-`scenario.yaml` declares the non-deterministic columns to ignore, keyed by table:
+`scenario.yaml` contract (matches the `basic_cosmos_dag` project):
+
+- Valid top-level keys: **`name`**, **`engine`**, **`dbt_version`**, **`steps`**, **`ignored_columns`**.
+  Any other top-level key (for example `compare:`) is rejected by the parser with an error.
+- `ignored_columns` is a map from table name to the list of non-deterministic columns to drop
+  before checksumming. `ignored_columns: {}` is valid when every column is deterministic.
+- `compare` only parses/validates `ignored_columns`; the other valid keys describe the scenario
+  and are ignored by compare.
 
 ```yaml
-project: basic_cosmos_dag
+name: basic_cosmos_dag
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: run_once
+    action: run
 ignored_columns:
   raw.orders:
     - updated_at
@@ -103,11 +115,18 @@ ignored_columns:
   mart.customers: [updated_at]
 ```
 
+Golden must not be empty: `golden/tables.json`, `golden/nodes.json` and `golden/assets.json` must
+each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error: empty golden`).
+
 ## Tests
 
 `lib/tests/run-tests.sh` uses the small fixture in `lib/tests/fixtures/` and checks: match → 0,
-reordered rows → 0, changed ignored column → 0, row-count mismatch → non-zero, checksum mismatch
-→ non-zero, node outcome mismatch → non-zero, missing asset event → non-zero, and report output.
+reordered rows → 0, changed ignored column → 0, `ignored_columns: {}` → 0, duplicate rows matching
+golden → 0, row-count mismatch → non-zero, checksum mismatch → non-zero, duplicate rows with same
+count but different content → non-zero, missing/extra table → non-zero, missing/extra node →
+non-zero, node outcome mismatch → non-zero, missing asset event and duplicate asset event (multiset)
+→ non-zero, empty golden tables/nodes/assets → error `empty golden`, unknown top-level scenario key
+→ error, and report output.
 
 ## Recording golden (described only; Airflow is not installed)
 
@@ -128,3 +147,11 @@ project's pinned `source.lock`, and must write `golden/tables.json`, `golden/nod
 `run-conformance`, on the self-hosted runner (`egret-local`), matrixed by project, and uploads
 `out/<project>/report.md` as an artifact. There is **no nightly schedule yet**; it will be added
 in PR 19 when the suite is green (to avoid a red run occupying the runner every night).
+
+## TODO / known gaps
+
+- `guard` checks Docker containers, host processes and Kubernetes pods only; it does **not** yet
+  check for an Airflow metadata database (plan section 7) — TODO.
+- Nightly schedule is intentionally deferred to PR 19.
+- `provision` and `scenario` are placeholders (`not provisioned`, exit 3) until wired to existing
+  repo stacks; `make golden` is a placeholder until Airflow 3.4.1 + Cosmos 1.16.0 is installed.

@@ -1,4 +1,11 @@
-project: fixture
+# Fixture scenario for compare tests; mirrors the valid top-level keys used by projects.
+name: fixture
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: run_once
+    action: run
+    target: fixture
 ignored_columns:
   orders:
     - updated_at
