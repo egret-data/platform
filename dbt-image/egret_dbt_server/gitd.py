@@ -157,7 +157,10 @@ class Gitd:
         self.grants = {}
         self.lock = threading.Lock()
         # gitd's own scratch: never on the shared working volume, so dbt cannot replace it.
-        self.state = tempfile.mkdtemp(prefix="egret-gitd-")
+        # TemporaryDirectory ties its lifetime to this object: close() on shutdown, or the
+        # finalizer at interpreter exit, removes the whole tree (including mirrors in dev).
+        self._state = tempfile.TemporaryDirectory(prefix="egret-gitd-")
+        self.state = self._state.name
         os.chmod(self.state, 0o700)
         self.git_lock = threading.Lock()
         # The mirrors: gitd's, never writable by dbt. In a pod this is a volume gitd mounts
@@ -176,6 +179,13 @@ class Gitd:
         except PermissionError:
             if os.stat(self.mirror_root).st_mode & 0o555 != 0o555:
                 raise
+
+    def close(self):
+        """Remove gitd's state directory. Idempotent; call while the servers are stopping."""
+        state = getattr(self, "_state", None)
+        if state is not None:
+            self._state = None
+            state.cleanup()
 
     # -- grants -----------------------------------------------------------------------
 
@@ -601,23 +611,39 @@ def main():
     harden_process()
     # The mirror is read by the dbt uid through a read-only mount: world-readable, owner-writable.
     os.umask(0o022)
-    tcp, unix, _ = serve(
+    socket_path = os.environ.get("EGRET_GITD_SOCKET", "/run/egret-gitd/gitd.sock")
+    tcp, unix, app = serve(
         os.environ.get("EGRET_DBT_WORKSPACE", "/workspace"),
         token,
         int(os.environ.get("EGRET_GITD_PORT", "8081")),
-        os.environ.get("EGRET_GITD_SOCKET", "/run/egret-gitd/gitd.sock"),
+        socket_path,
         os.environ.get("EGRET_GITD_HOST", "0.0.0.0"),
         mirror_root=os.environ.get("EGRET_GITD_MIRROR") or None,
         tls_ctx=tls_ctx,
     )
-    port_file = os.environ.get("EGRET_GITD_PORT_FILE")
-    if port_file:
-        tmp = port_file + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(str(tcp.server_address[1]))
-        os.replace(tmp, port_file)
-    threading.Thread(target=unix.serve_forever, daemon=True).start()
-    tcp.serve_forever()
+
+    def stop(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        port_file = os.environ.get("EGRET_GITD_PORT_FILE")
+        if port_file:
+            tmp = port_file + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(str(tcp.server_address[1]))
+            os.replace(tmp, port_file)
+        threading.Thread(target=unix.serve_forever, daemon=True).start()
+        tcp.serve_forever()
+    finally:
+        app.close()
+        tcp.server_close()
+        unix.server_close()
+        try:
+            os.unlink(socket_path)
+        except FileNotFoundError:
+            pass
     return 0
 
 

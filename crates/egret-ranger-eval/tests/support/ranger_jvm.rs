@@ -58,9 +58,32 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// A per-run scratch directory removed when the ask finishes successfully; a panicking test
+/// keeps it and prints the path so its JVM logs can be inspected.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "keeping ranger scratch directory for debugging: {}",
+                self.0.display()
+            );
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The scratch directory of this process: the pid is in the name because several agents share
 /// one temp directory and an unprefixed name is another run's file.
-fn scratch(ranger_version: &str, tag: &str) -> PathBuf {
+fn scratch(ranger_version: &str, tag: &str) -> Scratch {
     // The counter keeps two asks with the same version and tag (the corpus is asked once per
     // service type) out of each other's files now that they run side by side.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -70,7 +93,7 @@ fn scratch(ranger_version: &str, tag: &str) -> PathBuf {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&work).expect("create work dir");
-    work
+    Scratch(work)
 }
 
 /// Run `mvn test` at `ranger_version` once for this process and return the test classpath.
@@ -229,4 +252,40 @@ fn run_jvm(classpath: &str, cases: &[Value], ranger_version: &str, tag: &str) ->
         cases.len()
     );
     verdicts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_dir_is_removed_on_drop() {
+        let work = scratch("test", "drop");
+        let path = work.0.clone();
+        assert!(path.is_dir());
+        drop(work);
+        assert!(
+            !path.exists(),
+            "scratch dir left behind: {}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn scratch_dir_is_kept_on_panic() {
+        let mut kept = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let work = scratch("test", "panic");
+            kept = Some(work.0.clone());
+            panic!("boom");
+        }));
+        assert!(result.is_err());
+        let path = kept.expect("path recorded before panic");
+        assert!(
+            path.is_dir(),
+            "scratch dir should be kept for debugging: {}",
+            path.display()
+        );
+        let _ = std::fs::remove_dir_all(path);
+    }
 }

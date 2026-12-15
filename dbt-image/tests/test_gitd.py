@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -45,6 +46,7 @@ class Base(unittest.TestCase):
         self.sock = os.path.join(tempfile.mkdtemp(prefix="gd"), "g.sock")
         self.tcp, self.unix, self.app = gitd.serve(
             self.ws, TOKEN, 0, self.sock, "127.0.0.1", protocols="file:https:ssh")
+        self.addCleanup(self.app.close)
         for s in (self.tcp, self.unix):
             threading.Thread(target=s.serve_forever, daemon=True).start()
             self.addCleanup(s.server_close)
@@ -67,6 +69,15 @@ class Base(unittest.TestCase):
         s, b = self.tcp_call("/grants", {"url": self.origin, "default_branch": "main", **kw})
         self.assertEqual(s, 200, b)
         return b["grant"]
+
+
+class StateDirectory(Base):
+    def test_close_removes_the_state_directory_once(self):
+        state = self.app.state
+        self.assertTrue(os.path.isdir(state))
+        self.app.close()
+        self.assertFalse(os.path.exists(state))
+        self.app.close()  # idempotent
 
 
 class WhoMayCall(Base):
@@ -464,6 +475,37 @@ class PoisonedWorkingCopy(Base):
 
 
 class ProcessHardening(unittest.TestCase):
+    def test_sigterm_removes_the_state_directory(self):
+        root = os.path.dirname(os.path.dirname(__file__))
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        port_file = os.path.join(tmp, "port")
+        socket_path = os.path.join(tmp, "gitd.sock")
+        env = dict(os.environ, TMPDIR=tmp, PYTHONPATH=root,
+                   EGRET_GIT_TOKEN=TOKEN, EGRET_GITD_PORT="0", EGRET_GITD_HOST="127.0.0.1",
+                   EGRET_GITD_PORT_FILE=port_file, EGRET_GITD_SOCKET=socket_path,
+                   EGRET_DBT_WORKSPACE=tmp)
+        env.pop("EGRET_GITD_MIRROR", None)
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "egret_dbt_server.gitd"],
+            cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        deadline = time.monotonic() + 10
+        while not os.path.exists(port_file):
+            if proc.poll() is not None:
+                _, err = proc.communicate()
+                self.fail(f"gitd exited before listening: {err}")
+            if time.monotonic() > deadline:
+                self.fail("gitd did not write its port file")
+            time.sleep(0.05)
+        states = [n for n in os.listdir(tmp) if n.startswith("egret-gitd-")]
+        self.assertEqual(len(states), 1, states)
+        proc.terminate()
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual([n for n in os.listdir(tmp) if n.startswith("egret-gitd-")], [])
+        self.assertFalse(os.path.exists(socket_path))
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_DUMPABLE is Linux only")
     def test_the_process_is_not_dumpable(self):
         import subprocess

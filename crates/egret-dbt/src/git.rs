@@ -647,15 +647,24 @@ pub fn change_requests(subjects: &[&str]) -> Vec<i32> {
     out
 }
 
-/// SIGKILL the process group led by `pid` (it was started with `process_group(0)`).
-pub(crate) fn kill_group(pid: Option<u32>) {
+fn signal_group(signal: &str, pid: Option<u32>) {
     if let Some(pid) = pid {
         let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
+            .args([signal, "--", &format!("-{pid}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// SIGTERM the process group led by `pid` (it was started with `process_group(0)`).
+pub(crate) fn term_group(pid: Option<u32>) {
+    signal_group("-TERM", pid);
+}
+
+/// SIGKILL the process group led by `pid` (it was started with `process_group(0)`).
+pub(crate) fn kill_group(pid: Option<u32>) {
+    signal_group("-KILL", pid);
 }
 
 #[cfg(unix)]
