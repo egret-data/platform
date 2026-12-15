@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { Navigate, Route, Routes, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import FlowsList from "@/routes/workflows/FlowsList";
@@ -62,7 +62,7 @@ export default function WorkflowsRoutes() {
   const base = legacyWorkflowsBase(ws);
   return (
     <Routes>
-      <Route index element={<Navigate to={`${base}/flows`} replace />} />
+      <Route index element={<KeepQueryRedirect to={`${base}/flows`} />} />
       <Route path="flows" element={<FlowsList />} />
       {/* `new` before `:id`, as the convention in `App.tsx` records. */}
       <Route path="flows/new" element={<FlowPage><FlowNew /></FlowPage>} />
@@ -84,22 +84,27 @@ export default function WorkflowsRoutes() {
       <Route path="namespaces/:namespace/:tab" element={<FlowPage><NamespaceDetail /></FlowPage>} />
       {/* The workspace's triggers (W7e spec §4.4); its drawer is `?trigger=<flow uuid>/<trigger id>`. */}
       <Route path="triggers" element={<TriggersList />} />
-      <Route path="*" element={<Navigate to={`${base}/flows`} replace />} />
+      <Route path="*" element={<KeepQueryRedirect to={`${base}/flows`} />} />
     </Routes>
   );
 }
 
+function KeepQueryRedirect({ to }: { to: string }) {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: to, search, hash }} replace />;
+}
+
 function FlowIndexRedirect({ base }: { base: string }) {
   const { id } = useParams();
-  return <Navigate to={`${base}/flows/${encodeURIComponent(id ?? "")}/edit`} replace />;
+  return <KeepQueryRedirect to={`${base}/flows/${encodeURIComponent(id ?? "")}/edit`} />;
 }
 
 function ExecutionIndexRedirect({ base }: { base: string }) {
   const { id } = useParams();
-  return <Navigate to={`${base}/executions/${encodeURIComponent(id ?? "")}/overview`} replace />;
+  return <KeepQueryRedirect to={`${base}/executions/${encodeURIComponent(id ?? "")}/overview`} />;
 }
 
 function NamespaceIndexRedirect({ base }: { base: string }) {
   const { namespace } = useParams();
-  return <Navigate to={`${base}/namespaces/${encodeURIComponent(namespace ?? "")}/overview`} replace />;
+  return <KeepQueryRedirect to={`${base}/namespaces/${encodeURIComponent(namespace ?? "")}/overview`} />;
 }
