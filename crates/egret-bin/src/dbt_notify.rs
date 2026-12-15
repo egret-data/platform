@@ -77,13 +77,80 @@ fn webhook_error_code(e: WebhookError) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailStepMessage {
+    pub to: Vec<String>,
+    pub subject: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookStepRequest {
+    pub url: String,
+    pub signing_key: Option<String>,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedStep {
+    Email(EmailStepMessage),
+    Slack { channel: String, text: String },
+    Webhook(WebhookStepRequest),
+}
+
+pub fn email_message<'a>(to: &'a [String], subject: &'a str, body: String) -> EmailMessage<'a> {
+    EmailMessage {
+        to,
+        subject,
+        body,
+        html: None,
+        attachments: Vec::new(),
+    }
+}
+
+pub fn prepare_email_step(address: &str, notice: &RunNotice) -> EmailStepMessage {
+    EmailStepMessage {
+        to: vec![address.to_string()],
+        subject: subject(notice),
+        body: text(notice),
+    }
+}
+
+pub fn prepare_webhook_step(
+    url: &str,
+    signing_key: Option<&str>,
+    body: Vec<u8>,
+) -> WebhookStepRequest {
+    let mut headers = vec![("Content-Type", "application/json".to_string())];
+    if let Some(key) = signing_key {
+        headers.push((webhook::SIGNATURE_HEADER, webhook::sign(key, &body)));
+    }
+    WebhookStepRequest {
+        url: url.to_string(),
+        signing_key: signing_key.map(str::to_string),
+        headers,
+        body,
+    }
+}
+
+pub fn prepare_step(dest: &StepDestination, notice: &RunNotice) -> PreparedStep {
+    match dest {
+        StepDestination::Email { address } => {
+            PreparedStep::Email(prepare_email_step(address, notice))
+        }
+        StepDestination::Slack { channel } => PreparedStep::Slack {
+            channel: channel.clone(),
+            text: text(notice),
+        },
+        StepDestination::Webhook { url, signing_key } => PreparedStep::Webhook(
+            prepare_webhook_step(url, signing_key.as_deref(), pipeline_webhook_body(notice)),
+        ),
+    }
+}
+
 impl DbtNotifier {
-    async fn send_email(
-        &self,
-        workspace: Uuid,
-        to: &str,
-        notice: &RunNotice,
-    ) -> Result<(), String> {
+    async fn deliver_email(&self, workspace: Uuid, msg: &EmailStepMessage) -> Result<(), String> {
         let unavailable = |_| notify_code::SMTP_UNAVAILABLE.to_string();
         let config = self
             .smtp
@@ -96,20 +163,23 @@ impl DbtNotifier {
             .resolve_password(&config)
             .await
             .map_err(unavailable)?;
-        let to = [to.to_string()];
         email::send(
             &config,
             password,
-            &EmailMessage {
-                to: &to,
-                subject: &subject(notice),
-                body: text(notice),
-                html: None,
-                attachments: Vec::new(),
-            },
+            &email_message(&msg.to, &msg.subject, msg.body.clone()),
         )
         .await
         .map_err(|_| notify_code::SEND_FAILED.to_string())
+    }
+
+    async fn send_email(
+        &self,
+        workspace: Uuid,
+        to: &str,
+        notice: &RunNotice,
+    ) -> Result<(), String> {
+        self.deliver_email(workspace, &prepare_email_step(to, notice))
+            .await
     }
 
     pub async fn send_slack_step(
@@ -129,18 +199,19 @@ impl DbtNotifier {
         }
     }
 
-    pub async fn send_webhook_step(
-        &self,
-        url: &str,
-        signing_key: Option<&str>,
-        body: Vec<u8>,
-    ) -> Result<(), &'static str> {
-        if !url.starts_with("https://") {
+    pub async fn send_webhook_step(&self, req: &WebhookStepRequest) -> Result<(), &'static str> {
+        if !req.url.starts_with("https://") {
             return Err(HOST_NOT_ALLOWED);
         }
-        webhook::deliver_body(url, signing_key, body, &self.policy, self.resolver.as_ref())
-            .await
-            .map_err(webhook_error_code)
+        webhook::deliver_body(
+            &req.url,
+            req.signing_key.as_deref(),
+            req.body.clone(),
+            &self.policy,
+            self.resolver.as_ref(),
+        )
+        .await
+        .map_err(webhook_error_code)
     }
 }
 
@@ -223,16 +294,15 @@ impl RunNotifier for DbtNotifier {
         dest: &StepDestination,
         notice: &RunNotice,
     ) -> Result<(), String> {
-        match dest {
-            StepDestination::Email { address } => self.send_email(workspace, address, notice).await,
-            StepDestination::Slack { channel } => self
-                .send_slack_step(workspace, channel, &text(notice))
+        match prepare_step(dest, notice) {
+            PreparedStep::Email(msg) => self.deliver_email(workspace, &msg).await,
+            PreparedStep::Slack { channel, text } => self
+                .send_slack_step(workspace, &channel, &text)
                 .await
                 .map_err(str::to_string),
-            StepDestination::Webhook { url, signing_key } => self
-                .send_webhook_step(url, signing_key.as_deref(), pipeline_webhook_body(notice))
-                .await
-                .map_err(str::to_string),
+            PreparedStep::Webhook(req) => {
+                self.send_webhook_step(&req).await.map_err(str::to_string)
+            }
         }
     }
 }
@@ -557,7 +627,11 @@ mod tests {
             vec!["127.0.0.1".into()],
         );
         let err = n
-            .send_webhook_step(&format!("http://{addr}/hook"), None, b"{}".to_vec())
+            .send_webhook_step(&prepare_webhook_step(
+                &format!("http://{addr}/hook"),
+                None,
+                b"{}".to_vec(),
+            ))
             .await
             .unwrap_err();
         assert_eq!(err, "host_not_allowed");
@@ -574,7 +648,11 @@ mod tests {
             Vec::new(),
         );
         let err = n
-            .send_webhook_step("https://hooks.internal.test/x", None, b"{}".to_vec())
+            .send_webhook_step(&prepare_webhook_step(
+                "https://hooks.internal.test/x",
+                None,
+                b"{}".to_vec(),
+            ))
             .await
             .unwrap_err();
         assert_eq!(err, "host_not_allowed");
@@ -771,5 +849,150 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, "smtp_unavailable");
+    }
+
+    fn prepared_header<'a>(req: &'a WebhookStepRequest, name: &str) -> Option<&'a str> {
+        req.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn prepare_step_webhook_signs_the_seven_field_body_and_hides_the_url_and_secret() {
+        let url = "https://hooks.example.test/T0K3N";
+        let key = "s3cr3t-value";
+        let res = prepare_step(
+            &StepDestination::Webhook {
+                url: url.into(),
+                signing_key: Some(key.into()),
+            },
+            &notice(),
+        );
+        let PreparedStep::Webhook(req) = res else {
+            panic!("expected webhook");
+        };
+        assert_eq!(req.url, url);
+        assert_eq!(req.signing_key.as_deref(), Some(key));
+        assert_eq!(
+            prepared_header(&req, webhook::SIGNATURE_HEADER),
+            Some(webhook::sign(key, &req.body).as_str())
+        );
+        assert_eq!(
+            prepared_header(&req, "Content-Type"),
+            Some("application/json")
+        );
+        let parsed: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "event": "dbt.pipeline.finished",
+                "pipeline": "daily_sales",
+                "step": "tell_pager",
+                "run_id": "6f3c0000-0000-4000-8000-000000000001",
+                "status": "success",
+                "message": "daily_sales for 2026-12-15",
+                "error": null
+            })
+        );
+        let body_text = String::from_utf8(req.body.clone()).unwrap();
+        assert!(!body_text.contains(url), "{body_text}");
+        assert!(!body_text.contains(key), "{body_text}");
+    }
+
+    #[test]
+    fn prepare_step_webhook_without_a_secret_has_no_signature_header() {
+        let res = prepare_step(
+            &StepDestination::Webhook {
+                url: "https://hooks.example.test/x".into(),
+                signing_key: None,
+            },
+            &notice(),
+        );
+        let PreparedStep::Webhook(req) = res else {
+            panic!("expected webhook");
+        };
+        assert_eq!(req.signing_key, None);
+        assert_eq!(prepared_header(&req, webhook::SIGNATURE_HEADER), None);
+        let v: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(
+            v.as_object().map(|o| o.len()),
+            Some(7),
+            "webhook body has exactly the seven contract fields"
+        );
+    }
+
+    #[test]
+    fn prepare_step_webhook_body_keeps_an_empty_and_a_2000_char_message_verbatim() {
+        for message in [String::new(), "x".repeat(2000)] {
+            let mut n = notice();
+            n.message = Some(message.clone());
+            let PreparedStep::Webhook(req) = prepare_step(
+                &StepDestination::Webhook {
+                    url: "https://h.test/hook".into(),
+                    signing_key: Some("key".into()),
+                },
+                &n,
+            ) else {
+                panic!("expected webhook");
+            };
+            let v: Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(v["message"], message);
+            assert_eq!(
+                prepared_header(&req, webhook::SIGNATURE_HEADER),
+                Some(webhook::sign("key", &req.body).as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_step_email_uses_the_exact_recipient_subject_and_body() {
+        let address = "ops@example.test";
+        let res = prepare_step(
+            &StepDestination::Email {
+                address: address.into(),
+            },
+            &notice(),
+        );
+        let PreparedStep::Email(msg) = res else {
+            panic!("expected email");
+        };
+        assert_eq!(msg.to, vec![address.to_string()]);
+        assert_eq!(msg.subject, "dbt pipeline daily_sales succeeded");
+        assert!(msg.body.contains("dbt pipeline: daily_sales"));
+        assert!(msg.body.contains("daily_sales for 2026-12-15"));
+        assert!(msg.body.contains(&notice().run_id.to_string()));
+    }
+
+    #[test]
+    fn prepare_step_email_keeps_empty_and_2000_char_message_in_the_body() {
+        for message in [String::new(), "y".repeat(2000)] {
+            let mut n = notice();
+            n.message = Some(message.clone());
+            let PreparedStep::Email(msg) = prepare_step(
+                &StepDestination::Email {
+                    address: "ops@example.test".into(),
+                },
+                &n,
+            ) else {
+                panic!("expected email");
+            };
+            assert!(msg.body.contains(&message));
+        }
+    }
+
+    #[test]
+    fn email_message_preserves_recipient_order() {
+        let to = vec![
+            "first@example.test".to_string(),
+            "second@example.test".to_string(),
+            "third@example.test".to_string(),
+        ];
+        let msg = email_message(&to, "subject", "body".into());
+        assert_eq!(msg.to, to.as_slice());
+        assert_eq!(msg.subject, "subject");
+        assert_eq!(msg.body, "body");
+        assert!(msg.html.is_none());
+        assert!(msg.attachments.is_empty());
     }
 }
