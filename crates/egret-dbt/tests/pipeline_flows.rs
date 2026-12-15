@@ -124,6 +124,10 @@ const SOFTPUB: &str = "name: softpub\nsteps:\n  - id: w\n    type: wait_asset\n 
 const SOFTWAIT: &str = "name: softwait\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: w\n    type: wait_asset\n    retry:\n      attempts: 1\n      delay_s: 1\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n";
 /// G3 Task 3: a soft-fail wait skipped, an independent step failing, so rerun from failed repeats it.
 const SOFTFAILERR: &str = "name: softfailerr\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n  - id: bad\n    type: dbt.build\n    params:\n      select: boom\n";
+/// G3 Task 3: `when: success` never sends on a failed run, while `when: always` still does.
+const PINGSUCCESS: &str = "name: pingsuccess\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: ns\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: never on failure\n      when: success\n  - id: na\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n      message: always on failure\n      when: always\n";
+/// G3 Task 3: a scheduled soft-fail wait whose run budget can cut it short, and a dependent.
+const SOFTBUDGET: &str = "name: softbudget\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n";
 
 /// A flow port that only remembers what it was told.
 #[derive(Default)]
@@ -348,8 +352,13 @@ async fn world() -> (W, Arc<Rec>) {
             .replace("BROKEN_ADDR", &broken)
             .replace("GONE_ID", &gone.id.to_string())
     };
-    let (pingok, pingbad, pingdup, softpub) =
-        (fill(PINGOK), fill(PINGBAD), fill(PINGDUP), fill(SOFTPUB));
+    let (pingok, pingbad, pingdup, softpub, pingsuccess) = (
+        fill(PINGOK),
+        fill(PINGBAD),
+        fill(PINGDUP),
+        fill(SOFTPUB),
+        fill(PINGSUCCESS),
+    );
     // The registry of files is keyed by sha and shared by every test, and these files name
     // members that exist only in this world.
     let sha = tag.clone() + &"c".repeat(8);
@@ -389,6 +398,8 @@ async fn world() -> (W, Arc<Rec>) {
             ("softpub.yml", &softpub),
             ("softwait.yml", SOFTWAIT),
             ("softfailerr.yml", SOFTFAILERR),
+            ("pingsuccess.yml", &pingsuccess),
+            ("softbudget.yml", SOFTBUDGET),
         ],
     );
     let (s, r) = fx
@@ -1015,6 +1026,36 @@ async fn a_notify_step_emails_when_the_run_ends() {
             ("n".to_string(), "success".to_string()),
             ("f".to_string(), "cancelled".to_string())
         ]
+    );
+}
+
+/// `when: success` is its own mode: a failed run does not send it, while `when: always` does.
+#[tokio::test]
+async fn a_notify_step_with_when_success_does_not_send_on_a_failed_run() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingsuccess", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    wait_until("the always notify step to send", || async {
+        !mail_for(w.fx.ws.0, "pingsuccess").is_empty()
+    })
+    .await;
+    assert_eq!(
+        mail_for(w.fx.ws.0, "pingsuccess"),
+        [(
+            w.oncall.clone(),
+            "error".to_string(),
+            Some("always on failure".to_string())
+        )],
+        "when: success does not send on an error"
+    );
+    let steps = steps_of(&w, run).await;
+    assert_eq!(
+        steps.iter().find(|s| s.0 == "ns").map(|s| s.1.as_str()),
+        Some("cancelled")
+    );
+    assert_eq!(
+        steps.iter().find(|s| s.0 == "na").map(|s| s.1.as_str()),
+        Some("success")
     );
 }
 
@@ -6318,6 +6359,14 @@ async fn soft_fail_timeout_skips_dependents_and_keeps_the_run_success_in_both_ru
             let (_, err, _) = step_full(&w, run, id).await;
             assert_eq!(err.as_deref(), Some("upstream_skipped"), "{id}");
         }
+        // X8: a skipped dependent is never executed, even where the status guards would hide
+        // the execution from the row (`step_start`/`step_finish` only touch queued/running).
+        let cmds = w.exec.commands.lock().unwrap().clone();
+        assert_eq!(
+            cmds,
+            ["build", "build"],
+            "only independent steps run: {cmds:?}"
+        );
     }
 }
 
@@ -6516,6 +6565,122 @@ async fn soft_fail_never_softens_the_run_budget_and_a_tie_is_the_steps_own() {
     let (st, err, _) = step_full(&w, run, "a").await;
     assert_eq!(st, "skipped");
     assert_eq!(err.as_deref(), Some("wait_timed_out"));
+    jobs.engine_finish(run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn wait_asset_run_budget_timeout_is_not_softened_in_both_runtimes() {
+    // Engine path: step timeout 60, run budget 1 s. The run budget fires and is not softened.
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "softbudget").await;
+    let jobs =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_max_timeout(Duration::from_secs(1));
+    let got = jobs
+        .engine_step(&StepRequest {
+            workspace: w.fx.ws.0,
+            environment: w.staging,
+            pipeline: "softbudget".into(),
+            run,
+            step: "w".into(),
+            execution: ex,
+            attempt: 1,
+            vars: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(got.status, "timed_out", "engine: {got:?}");
+    let (st, _, out) = step_full(&w, run, "w").await;
+    assert_eq!(st, "timed_out", "engine step");
+    assert!(out.as_ref().is_none_or(|v| v.get("soft_failed").is_none()));
+    let (dst, derr, _) = step_full(&w, run, "dep").await;
+    assert_ne!(dst, "skipped", "engine: the dependent was soft-skipped");
+    assert_ne!(derr.as_deref(), Some("upstream_skipped"));
+    jobs.engine_finish(run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "timed_out", "engine run");
+
+    // Legacy path: same step timeout and run budget, driven by the JobRunner directly.
+    let (w, _rec) = world().await;
+    let spec = egret_dbt::pipeline_spec::parse_yaml(SOFTBUDGET)
+        .ok()
+        .unwrap()
+        .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &Default::default(),
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    let run = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone())
+        .create(
+            w.project,
+            w.staging,
+            "softbudget",
+            spec.on_overlap,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_max_timeout(Duration::from_secs(1));
+    jobs.execute(run).await;
+    assert_eq!(status(&w, run).await, "timed_out", "legacy run");
+    let (st, _, out) = step_full(&w, run, "w").await;
+    assert_eq!(st, "timed_out", "legacy step");
+    assert!(out.as_ref().is_none_or(|v| v.get("soft_failed").is_none()));
+    let (dst, derr, _) = step_full(&w, run, "dep").await;
+    assert_ne!(dst, "skipped", "legacy: the dependent was soft-skipped");
+    assert_ne!(derr.as_deref(), Some("upstream_skipped"));
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "no step command ran"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_dependent_of_a_soft_failed_wait_comes_back_skipped() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softbudget", "w", 1).await;
+    let (run, ex) = engine_run(&w, w.staging, "softbudget").await;
+    let jobs = w.fx.state.jobs.clone();
+    let req = |step: &str| StepRequest {
+        workspace: w.fx.ws.0,
+        environment: w.staging,
+        pipeline: "softbudget".into(),
+        run,
+        step: step.into(),
+        execution: ex,
+        attempt: 1,
+        vars: Default::default(),
+    };
+    let got = jobs.engine_step(&req("w")).await.unwrap();
+    assert_eq!(got.status, "skipped", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("wait_timed_out"));
+    let got = jobs.engine_step(&req("dep")).await.unwrap();
+    assert_eq!(got.status, "skipped", "the engine step result: {got:?}");
+    assert_eq!(got.error.as_deref(), Some("upstream_skipped"));
+    let (st, err, _) = step_full(&w, run, "dep").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("upstream_skipped"));
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "a skipped dependent never runs a command"
+    );
     jobs.engine_finish(run, ExecutionEnd::Success, None)
         .await
         .unwrap();

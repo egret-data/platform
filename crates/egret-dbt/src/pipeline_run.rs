@@ -1493,6 +1493,30 @@ mod tests {
     }
 
     #[test]
+    fn a_notify_step_keeps_its_when_mode() {
+        let planned = |when: Option<&str>| {
+            let line = when.map_or_else(String::new, |w| format!("      when: {w}\n"));
+            let yaml = format!(
+                "name: n\nsteps:\n  - id: b\n    type: notify\n    params:\n      channel: email\n      to: ops@example.test\n{line}"
+            );
+            let s = spec(&yaml);
+            plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())
+                .ok()
+                .map(|p| {
+                    p.steps[0]
+                        .params
+                        .as_ref()
+                        .and_then(|v| v["when"].as_str().map(str::to_string))
+                })
+        };
+        assert_eq!(planned(None), Some(Some("failure".into())));
+        assert_eq!(planned(Some("failure")), Some(Some("failure".into())));
+        assert_eq!(planned(Some("success")), Some(Some("success".into())));
+        assert_eq!(planned(Some("always")), Some(Some("always".into())));
+        assert_eq!(planned(Some("sometimes")), None);
+    }
+
+    #[test]
     fn an_email_notify_step_without_a_recipient_is_invalid() {
         let s = spec(
             "name: n\nsteps:\n  - id: b\n    type: notify\n    params:\n      channel: email\n",

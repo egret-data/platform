@@ -609,4 +609,52 @@ steps:
         spec.steps[0].retry = None;
         assert_eq!(effective_retry(&spec, &spec.steps[0]), None);
     }
+
+    #[test]
+    fn flow_steps_omit_the_task_timeout_for_soft_fail_sensors() {
+        let sensor = |ty: &str, params: &str| {
+            let y = format!(
+                "name: sensors\nsteps:\n  - id: w\n    type: {ty}\n    params:\n{params}\n"
+            );
+            crate::pipeline_spec::parse_yaml(&y).ok().unwrap().spec
+        };
+        let base = [
+            (
+                "wait.sql",
+                "      connection: c\n      catalog: hive\n      sql: \"select 1\"\n      interval_s: 30\n      timeout_s: 3600",
+                3600,
+            ),
+            (
+                "wait.http",
+                "      url: \"https://example.com/x\"\n      interval_s: 30\n      timeout_s: 3600",
+                3600,
+            ),
+            (
+                "wait.object",
+                "      location: raw\n      key: a/b\n      interval_s: 30\n      timeout_s: 3600",
+                3600,
+            ),
+            (
+                "wait_asset",
+                "      asset: raw.orders\n      timeout_s: 60",
+                60,
+            ),
+        ];
+        for (ty, params, timeout) in base {
+            let absent = sensor(ty, params);
+            assert_eq!(
+                flow_steps(&absent)[0].timeout_s,
+                Some(timeout),
+                "{ty} without soft_fail"
+            );
+            let off = sensor(ty, &format!("{params}\n      soft_fail: false"));
+            assert_eq!(
+                flow_steps(&off)[0].timeout_s,
+                Some(timeout),
+                "{ty} soft_fail false"
+            );
+            let soft = sensor(ty, &format!("{params}\n      soft_fail: true"));
+            assert_eq!(flow_steps(&soft)[0].timeout_s, None, "{ty} soft_fail true");
+        }
+    }
 }
