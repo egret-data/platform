@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::engine_sql::EngineSql;
+use crate::engine::Adapter;
+use crate::engine_sql::{engine_says_missing, EngineSql};
 
 /// The SQL the engine understands. dbt Studio runs on Trino today; the StarRocks spelling is here
 /// so the same counts can be asked of it (and so a mask test proves the redaction does not depend
@@ -455,11 +456,11 @@ impl Eng<'_> {
             Err(_) => Err(Fail::Timeout),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "dbt data diff: engine read failed");
-                let l = e.to_lowercase();
-                if l.contains("does not exist")
-                    || l.contains("not found")
-                    || l.contains("cannot be resolved")
-                {
+                let adapter = match self.i.dialect {
+                    Dialect::Trino => Adapter::Trino,
+                    Dialect::StarRocks => Adapter::StarRocks,
+                };
+                if engine_says_missing(adapter, &e) {
                     Err(Fail::Missing)
                 } else {
                     Err(Fail::Other)
@@ -1525,6 +1526,94 @@ mod tests {
         assert_eq!(
             out.models[0].skip_reason,
             Some(DbtDataDiffSkipReason::NoBaselineTable)
+        );
+    }
+
+    /// An engine whose every read of the baseline schema (`analytics`) fails with `msg`.
+    struct Failing(&'static str);
+
+    #[async_trait::async_trait]
+    impl EngineSql for Failing {
+        async fn drop_schema(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn select(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            sql: &str,
+            _: usize,
+        ) -> Result<crate::Selected, String> {
+            if sql.contains("analytics") {
+                return Err(self.0.to_string());
+            }
+            Ok(crate::Selected {
+                columns: vec![],
+                rows: vec![vec![json!(10)]],
+                truncated: false,
+            })
+        }
+    }
+
+    async fn skip_when_baseline_read_fails(
+        dialect: Dialect,
+        msg: &'static str,
+    ) -> DbtDataDiffSkipReason {
+        let head = manifest("ci_x", json!({}));
+        let base = manifest("analytics", json!({}));
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.orders".to_string()];
+        let i = Input {
+            dialect,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "dbt_prod",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let out = compute(&Failing(msg), &i, Instant::now() + Duration::from_secs(30)).await;
+        out.models[0].skip_reason.expect("skipped")
+    }
+
+    #[tokio::test]
+    async fn a_missing_starrocks_baseline_reads_like_a_missing_trino_one_and_a_denied_one_does_not()
+    {
+        let gone = "ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'analytics.orders'.";
+        let denied = "ERROR 5203 (42000): Access denied; you need (at least one of) the SELECT privilege(s) on TABLE orders for this operation.";
+        assert_eq!(
+            skip_when_baseline_read_fails(Dialect::StarRocks, gone).await,
+            DbtDataDiffSkipReason::NoBaselineTable
+        );
+        assert_eq!(
+            skip_when_baseline_read_fails(Dialect::StarRocks, denied).await,
+            DbtDataDiffSkipReason::Error
+        );
+        // Trino keeps its own wording and ignores StarRocks's.
+        assert_eq!(
+            skip_when_baseline_read_fails(
+                Dialect::Trino,
+                "Table 'dbt_prod.analytics.orders' does not exist"
+            )
+            .await,
+            DbtDataDiffSkipReason::NoBaselineTable
+        );
+        assert_eq!(
+            skip_when_baseline_read_fails(Dialect::Trino, gone).await,
+            DbtDataDiffSkipReason::Error
         );
     }
 }

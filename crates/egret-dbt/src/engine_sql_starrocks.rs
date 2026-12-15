@@ -932,6 +932,60 @@ mod tests {
         assert_eq!(type_name(MYSQL_TYPE_LONGLONG), "longlong");
     }
 
+    /// The wording each engine uses for "this database, table or catalog is not there". The
+    /// StarRocks lines were captured from 4.1.6 (`starrocks_live_missing_object_messages`), as
+    /// the mysql driver renders them.
+    #[test]
+    fn engine_says_missing_follows_each_engines_own_wording() {
+        use crate::engine::Adapter::{StarRocks as Sr, Trino as Tr};
+        use crate::engine_sql::engine_says_missing;
+        let missing = [
+            (Sr, "ERROR 5501 (3F000): Getting analyzing error. Detail message: Unknown database 'no_such_db'."),
+            (Sr, "ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'ci_ab12cd34_7.no_such_table'."),
+            (Sr, "ERROR 5078 (42000): Getting analyzing error. Detail message: Unknown catalog 'no_such_catalog'."),
+            (Sr, "ERROR 5078 (42000): Unknown catalog 'no_such_catalog'"),
+            (Sr, "Server error: `ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'a.b'.'"),
+            (Sr, "error 5502 (42602): getting analyzing error. detail message: UNKNOWN TABLE 'a.b'."),
+            (Sr, "ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'a.b'.\nmore lines"),
+            (Tr, "line 1:15: Table 'c.s.t' does not exist"),
+            (Tr, "Schema 's' not found"),
+            (Tr, "Column 'x' cannot be resolved"),
+            (Tr, "first line\nTable 'c.s.t' does not exist"),
+        ];
+        for (a, m) in missing {
+            assert!(engine_says_missing(a, m), "{a:?}: {m}");
+        }
+        let other = [
+            (Sr, "ERROR 5203 (42000): Access denied; you need (at least one of) the SELECT privilege(s) on TABLE t for this operation."),
+            (Sr, "ERROR 5024 (53400): Query reached its timeout of 1 seconds, please increase the 'query_timeout' session variable and retry"),
+            (Sr, "ERROR 1064 (HY000): Getting syntax error at line 1, column 0. Detail message: Unexpected input 'SELEC'"),
+            (Sr, "ERROR 1050 (42S01): Getting analyzing error. Detail message: Table 't' already exists."),
+            (Sr, "ERROR 1064 (HY000): Getting analyzing error. Detail message: Column 'nope' cannot be resolved."),
+            (Sr, "engine unreachable: connection refused"),
+            (Sr, "the engine did not finish the statement in time"),
+            (Sr, ""),
+            // Only the first line is the wording: a later line is not.
+            (Sr, "ERROR 1064 (HY000): syntax error near 'x'\nUnknown table 'a.b'"),
+            // Another engine's wording does not count either way.
+            (Sr, "line 1:15: Table 'c.s.t' does not exist"),
+            (Tr, "ERROR 5502 (42602): Unknown table 'a.b'."),
+        ];
+        for (a, m) in other {
+            assert!(!engine_says_missing(a, m), "{a:?}: {m}");
+        }
+    }
+
+    /// A denied read must not be taken for "the model was removed", even when the denial quotes
+    /// something that looks like the missing wording.
+    #[test]
+    fn an_access_denied_that_quotes_a_missing_looking_name_is_not_missing() {
+        use crate::engine_sql::engine_says_missing;
+        assert!(!engine_says_missing(
+            Adapter::StarRocks,
+            "ERROR 5203 (42000): Access denied; you need the SELECT privilege on TABLE unknown table 'x'"
+        ));
+    }
+
     #[test]
     fn the_dialect_quotes_a_preview_target_with_backticks() {
         assert_eq!(
@@ -957,6 +1011,45 @@ mod tests {
             .max_allowed_packet(Some(1 << 24))
             .wait_timeout(Some(600))
             .into()
+    }
+
+    /// Prints the three "missing" messages a real StarRocks gives and checks that
+    /// `engine_says_missing` reads them (and a denial and a missing column) as the unit test
+    /// expects. Creates nothing.
+    #[tokio::test]
+    #[ignore = "needs a StarRocks container (EGRET_TEST_STARROCKS=host:port)"]
+    async fn starrocks_live_missing_object_messages() {
+        use crate::engine_sql::engine_says_missing;
+        let ask = |sql: &'static str| async move {
+            let mut c = mysql_async::Conn::new(live_opts()).await.unwrap();
+            let e = StarRocksEngineSql::in_session(
+                &mut c,
+                INTERNAL_CATALOG,
+                vec![sql.to_string()],
+                1,
+                LIVE_LIMIT,
+                "",
+            )
+            .await
+            .unwrap_err();
+            let _ = c.disconnect().await;
+            println!("{sql}\n  -> {e}");
+            e
+        };
+        for sql in [
+            "SELECT * FROM `no_such_db`.`t`",
+            "SELECT * FROM `default_catalog`.`information_schema`.`no_such_table`",
+            "SELECT * FROM `no_such_catalog`.`s`.`t`",
+        ] {
+            assert!(
+                engine_says_missing(Adapter::StarRocks, &ask(sql).await),
+                "{sql}"
+            );
+        }
+        let e = ask("SELECT nope FROM `default_catalog`.`information_schema`.`tables`").await;
+        assert!(!engine_says_missing(Adapter::StarRocks, &e), "{e}");
+        let e = ask("SELEC 1").await;
+        assert!(!engine_says_missing(Adapter::StarRocks, &e), "{e}");
     }
 
     /// The server ends a statement at `query_timeout`, and a capped read of a huge result closes

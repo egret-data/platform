@@ -10,7 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::ci_guard::is_ci_schema_name;
-use crate::engine::{DbtEngineTokens, EngineDirectory};
+use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory};
 use std::sync::Arc;
 
 #[allow(clippy::too_many_arguments)]
@@ -276,6 +276,31 @@ fn scan_for_separator(bytes: &[u8], mode: DashDashMode) -> bool {
         }
     }
     false
+}
+
+/// Whether an engine error says that the database, table or catalog it was asked about is not
+/// there (as opposed to a denial, a timeout or a bad statement).
+///
+/// Trino: its three phrases anywhere in the message, as before. StarRocks (4.1.6): the first line
+/// has `Unknown database '…'`, `Unknown table '…'` or `Unknown catalog '…'`; a missing column
+/// (`Column 'x' cannot be resolved`) is not a missing table, and a denial is never one, even when
+/// it quotes a name that looks like the wording, because the denial says so first.
+pub(crate) fn engine_says_missing(adapter: Adapter, message: &str) -> bool {
+    match adapter {
+        Adapter::Trino => {
+            let l = message.to_lowercase();
+            l.contains("does not exist")
+                || l.contains("not found")
+                || l.contains("cannot be resolved")
+        }
+        Adapter::StarRocks => {
+            let first = message.lines().next().unwrap_or("").to_lowercase();
+            !first.contains("access denied")
+                && ["unknown database '", "unknown table '", "unknown catalog '"]
+                    .iter()
+                    .any(|w| first.contains(w))
+        }
+    }
 }
 
 pub(crate) fn plain(s: &str) -> bool {
