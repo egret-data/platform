@@ -5,7 +5,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{engine, set_pipelines, Fixture, User};
 use egret_audit::AuditEvent;
-use egret_dbt::{pool_store::Admission, PoolRepo};
+use egret_dbt::{pool_store::Admission, pool_store::PoolRefusal, PoolRepo};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,6 +144,11 @@ impl W {
 
     /// A queued run of `pipeline` in `env`.
     async fn queued(&self, env: Uuid, pipeline: &str) -> Uuid {
+        self.queued_in(env, pipeline, self.release).await
+    }
+
+    /// A queued run whose release is not the one the environment pins.
+    async fn queued_in(&self, env: Uuid, pipeline: &str, release: Uuid) -> Uuid {
         sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
                  status, triggered_kind) VALUES ($1, $2, $3, $4, 'queued', 'user') RETURNING id",
@@ -151,7 +156,7 @@ impl W {
         .bind(self.project)
         .bind(env)
         .bind(pipeline)
-        .bind(self.release)
+        .bind(release)
         .fetch_one(&self.fx.db.pool)
         .await
         .unwrap()
@@ -807,4 +812,277 @@ async fn two_changes_at_once_each_see_the_other_as_their_before() {
         .await
         .unwrap();
     }
+}
+
+async fn wait_for_query_blocked(pool: &sqlx::PgPool, needle: &str) {
+    let wait = async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                  WHERE datname = current_database() AND pid <> pg_backend_pid() \
+                    AND wait_event_type = 'Lock' AND query LIKE $1)",
+            )
+            .bind(format!("%{needle}%"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if blocked {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("the query never reached the blocked lock");
+}
+
+/// Deleting a pool of an unpinned release races an update while holders and a waiter exist. The
+/// delete must lock the pool row before reading the pinned pipelines: the update and any slot
+/// check behind it must wait, then see the pool gone, and the delete cleans the holder and wait.
+/// The audited `slots_before` is what the pool really had before the change.
+#[tokio::test]
+async fn deleting_a_pool_serializes_with_its_update_and_cleans_slots() {
+    let w = world().await;
+
+    // The audited before of an update is the previous slots, not a later value.
+    assert_eq!(w.pool("spare", 1, 1).await.0, StatusCode::CREATED);
+    let (s, updated) =
+        w.fx.send_json(
+            "PATCH",
+            "/pools/spare",
+            Some(&w.admin),
+            true,
+            &json!({"slots": {"production": 4, "staging": 1}}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{updated}");
+    assert_eq!(updated["slots"]["production"], 4);
+    let audit = w.fx.drain_audit().await;
+    let before = audit
+        .iter()
+        .find_map(|e| match e {
+            AuditEvent::Mutation { action, detail, .. } if action == "dbt.pool.update" => {
+                Some(detail.clone())
+            }
+            _ => None,
+        })
+        .expect("dbt.pool.update audit event");
+    assert_eq!(
+        before["slots_before"],
+        json!({"production": 1, "staging": 1}),
+        "{before}"
+    );
+    assert_eq!(
+        before["slots_after"],
+        json!({"production": 4, "staging": 1}),
+        "{before}"
+    );
+    let (s, _) =
+        w.fx.send("DELETE", "/pools/spare", Some(&w.admin), true)
+            .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // A pool that only a non-pinned release names may be deleted while it still has a holder and
+    // a waiter. That makes the delete exercise the slot cleanup too.
+    assert_eq!(w.pool("race", 1, 1).await.0, StatusCode::CREATED);
+    let pool_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM dbt.pools WHERE workspace_id = $1 AND name = 'race'")
+            .bind(w.fx.ws.0)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    let unpinned: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
+         VALUES ($1, 2, $2, '1.9', 'manual') RETURNING id",
+    )
+    .bind(w.project)
+    .bind("b".repeat(40))
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_pipelines \
+         (release_id, project_id, name, path, blob_sha, source_yaml, spec) \
+         VALUES ($1, $2, 'etl', 'pipelines/etl.yml', 'x', '', $3)",
+    )
+    .bind(unpinned)
+    .bind(w.project)
+    .bind(json!({"name": "etl", "pool": "race"}))
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let holder = w.queued_in(w.production, "etl", unpinned).await;
+    let waiter = w.queued_in(w.production, "etl", unpinned).await;
+    assert_eq!(w.ask(holder).await, Admission::Granted);
+    assert_eq!(w.repo().acquire(waiter).await.unwrap(), Admission::Wait);
+
+    // Hold the pinned-pipeline read open while the delete runs. Before it reaches this read it
+    // must already hold the pool row lock.
+    let mut gate = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE dbt.release_pipelines IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let repo = w.repo();
+    let ws = w.fx.ws.0;
+    let del = tokio::spawn(async move { repo.delete(ws, "race").await });
+    wait_for_query_blocked(&w.fx.db.pool, "dbt.release_pipelines").await;
+    let probe = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM dbt.pools WHERE workspace_id = $1 AND name = 'race' FOR UPDATE NOWAIT",
+    )
+    .bind(ws)
+    .fetch_optional(&w.fx.db.pool)
+    .await;
+    match probe {
+        Err(sqlx::Error::Database(d)) => assert_eq!(
+            d.code().as_deref(),
+            Some("55P03"),
+            "the delete must hold the pool row lock: {d}"
+        ),
+        other => {
+            panic!("delete did not hold the pool row before reading pinned pipelines: {other:?}")
+        }
+    }
+
+    let repo = w.repo();
+    let req = egret_dbt_api::DbtUpdatePoolRequest {
+        description: None,
+        slots: Some(egret_dbt_api::DbtPoolSlots {
+            production: 7,
+            staging: 7,
+        }),
+    };
+    let upd = tokio::spawn(async move { repo.update(ws, "race", &req).await });
+    gate.rollback().await.unwrap();
+
+    let deleted = del.await.unwrap();
+    assert!(matches!(deleted, Ok(Ok(()))), "{deleted:?}");
+    let changed = upd.await.unwrap();
+    assert!(
+        matches!(changed, Ok(Err(PoolRefusal::NotFound))),
+        "the update must wait for the delete and then see no pool: {changed:?}"
+    );
+
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.pools WHERE workspace_id = $1 AND name = 'race'",
+    )
+    .bind(ws)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    let holder_pool: Option<Uuid> =
+        sqlx::query_scalar("SELECT pool_id FROM dbt.job_runs WHERE id = $1")
+            .bind(holder)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(holder_pool, None, "the holder's slot must be cleared");
+    let waiter: (i64, Option<Uuid>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM dbt.run_waits WHERE run_id = $1), pool_id \
+           FROM dbt.job_runs WHERE id = $1",
+    )
+    .bind(waiter)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        waiter,
+        (0, None),
+        "the waiter's wait and slot must be cleared"
+    );
+    let orphan_slots: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE pool_id = $1")
+            .bind(pool_id)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(orphan_slots, 0, "no run may point at the deleted pool");
+}
+
+/// An acquire that fails after it has inserted its wait and taken the slot must leave neither.
+/// A test-only aggregate makes the queue-count query return NULL for the `ahead` statement, so
+/// `acquire_in` fails after the wait insert while the transaction is still usable.
+#[tokio::test]
+async fn an_acquire_that_fails_leaves_no_wait_row_and_no_slot() {
+    let w = world().await;
+    assert_eq!(w.pool("lake", 1, 1).await.0, StatusCode::CREATED);
+    let run = w.queued(w.production, "etl").await;
+
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION public.test_fail_ahead_count(state bigint) RETURNS bigint \
+         LANGUAGE plpgsql AS $$ BEGIN \
+           IF current_query() LIKE '%FROM dbt.run_waits w JOIN%' THEN RETURN NULL; END IF; \
+           RETURN state; \
+         END $$",
+    )
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("DROP AGGREGATE IF EXISTS public.count(*)")
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE AGGREGATE public.count(*) (SFUNC = int8inc, STYPE = bigint, INITCOND = '0', \
+         FINALFUNC = public.test_fail_ahead_count)",
+    )
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+
+    // Every pooled connection must see public before pg_catalog for the aggregate to shadow
+    // `count(*)` on the acquire path.
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        held.push(w.fx.db.pool.acquire().await.unwrap());
+    }
+    for conn in &mut held {
+        sqlx::query("SET search_path = public, pg_catalog")
+            .execute(&mut **conn)
+            .await
+            .unwrap();
+    }
+    drop(held);
+
+    let result = w.repo().acquire(run).await;
+    assert!(
+        result.is_err(),
+        "acquire must report the failed queue count: {result:?}"
+    );
+
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        held.push(w.fx.db.pool.acquire().await.unwrap());
+    }
+    for conn in &mut held {
+        sqlx::query("SET search_path TO DEFAULT")
+            .execute(&mut **conn)
+            .await
+            .unwrap();
+    }
+    drop(held);
+    sqlx::query("DROP AGGREGATE public.count(*)")
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION public.test_fail_ahead_count(bigint)")
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+
+    let waits: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.run_waits WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(waits, 0, "a failed acquire left a run_waits row");
+    let slot: Option<Uuid> = sqlx::query_scalar("SELECT pool_id FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(slot, None, "a failed acquire kept the slot");
+    assert_eq!(w.detail("lake").await["used"]["production"], 0);
 }
