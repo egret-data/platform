@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client";
-import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
+import type { AssetCondition, DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
 import { defaultParams, engineIssueText, engineSummary } from "./stepKinds";
 import { RUN_OPERATION_TYPE } from "./runOperationModel";
 
@@ -234,12 +234,72 @@ export function callProblem(err: unknown, doing: string): string {
   return `Could not ${doing}. Check your connection and try again.`;
 }
 
+export const MAX_TRIGGER_LEAVES = 3;
+
+type ConditionText = { text: string; hidden: number };
+
+function isConditionGroup(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const obj = node as { all?: unknown; any?: unknown };
+  return Array.isArray(obj.all) || Array.isArray(obj.any);
+}
+
+/** One condition node in words; nested groups are parenthesised by their parent. */
+function conditionNode(node: unknown, budget: { left: number }): ConditionText {
+  if (!node || typeof node !== "object") return { text: "", hidden: 0 };
+  const obj = node as { asset?: unknown; all?: unknown; any?: unknown };
+  if (typeof obj.asset === "string") {
+    if (!obj.asset) return { text: "", hidden: 0 };
+    if (budget.left <= 0) return { text: "", hidden: 1 };
+    budget.left -= 1;
+    return { text: obj.asset, hidden: 0 };
+  }
+  const all = Array.isArray(obj.all) ? obj.all : null;
+  const list = all ?? (Array.isArray(obj.any) ? obj.any : null);
+  if (!list) return { text: "", hidden: 0 };
+  const isAll = all !== null;
+  const parts: string[] = [];
+  let hidden = 0;
+  for (const child of list) {
+    const r = conditionNode(child, budget);
+    hidden += r.hidden;
+    if (!r.text) continue;
+    parts.push(isConditionGroup(child) ? `(${r.text})` : r.text);
+  }
+  if (!parts.length) return { text: "", hidden };
+  return { text: `${isAll ? "all" : "any"} of: ${parts.join(", ")}`, hidden };
+}
+
+/** A condition trigger in words. `maxLeaves` caps the leaves shown; the rest are `+N more`. */
+function conditionSummary(condition: AssetCondition | null | undefined, maxLeaves: number | null): { text: string; truncated: boolean } {
+  if (!condition) return { text: "", truncated: false };
+  const { text, hidden } = conditionNode(condition, { left: maxLeaves ?? Number.POSITIVE_INFINITY });
+  if (!text) return { text: "", truncated: false };
+  return hidden > 0 ? { text: `${text}, +${hidden} more`, truncated: true } : { text, truncated: false };
+}
+
+export type TriggerRow = { label: string; value: string; title?: string };
+
 /** A short line for the Triggers card. */
-export function triggersText(spec: DbtPipelineSpec): { label: string; value: string }[] {
-  const out: { label: string; value: string }[] = [];
+export function triggersText(spec: DbtPipelineSpec): TriggerRow[] {
+  const out: TriggerRow[] = [];
   for (const t of spec.triggers ?? []) {
-    if (t.kind === "schedule") out.push({ label: "Schedule", value: `${t.cron}, ${t.timezone}` });
-    else out.push({ label: "Asset trigger", value: `${t.asset}, same partition` });
+    if (t.kind === "schedule") {
+      out.push({ label: "Schedule", value: `${t.cron}, ${t.timezone}` });
+      continue;
+    }
+    const asset = typeof t.asset === "string" ? t.asset.trim() : "";
+    if (asset) {
+      out.push({ label: "Asset trigger", value: `${asset}, same partition` });
+      continue;
+    }
+    const capped = conditionSummary(t.condition, MAX_TRIGGER_LEAVES);
+    if (!capped.text) {
+      out.push({ label: "Asset trigger", value: "Asset trigger" });
+      continue;
+    }
+    const title = capped.truncated ? conditionSummary(t.condition, null).text : undefined;
+    out.push({ label: "Asset trigger", value: capped.text, ...(title ? { title } : {}) });
   }
   if (!(spec.triggers ?? []).length) out.push({ label: "Trigger", value: "Manual only" });
   out.push({ label: "Partition", value: spec.partition ? `Daily from ${spec.partition.start}, ${spec.partition.timezone}` : "Not partitioned" });

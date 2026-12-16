@@ -376,7 +376,7 @@ export default function PipelineEditorPage() {
                   {triggersText(spec).map((r, i) => (
                     <div key={r.label + i} className="grid grid-cols-[9rem_1fr] gap-2 px-4 py-2">
                       <dt className="text-muted-foreground">{r.label}</dt>
-                      <dd className="font-mono text-xs leading-5">{r.value}</dd>
+                      <dd className="font-mono text-xs leading-5" title={r.title}>{r.value}</dd>
                     </div>
                   ))}
                 </dl>
