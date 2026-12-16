@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Default drive driver: filled in by a later commit. Until then it says so and exits 3, so a run
+# without CONFORMANCE_*_CMD is red ("not provisioned"), never a pass.
+echo "conformance: not provisioned: lib/drive is not wired yet" >&2
+exit 3

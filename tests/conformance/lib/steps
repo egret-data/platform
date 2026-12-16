@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""List the steps of a conformance scenario.yaml (Python stdlib only).
+
+Prints one line per step: `<id>\t<action>\t<timeout_s>`. A step without `timeout_s` gets the
+default given by --default-timeout. Exit 2 on a scenario without steps, a step without an id,
+a duplicate id or a bad timeout: a scenario that runs nothing must not pass.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def parse_steps(path: Path) -> list[dict[str, str]]:
+    steps: list[dict[str, str]] = []
+    in_steps = False
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip() or line.strip() == "---":
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        if indent == 0:
+            in_steps = content.split(":", 1)[0].strip() == "steps"
+            continue
+        if not in_steps:
+            continue
+        if content.startswith("- "):
+            steps.append({})
+            content = content[2:].strip()
+        if not steps or ":" not in content:
+            continue
+        key, value = content.split(":", 1)
+        if value.strip() and not value.strip().startswith(("[", "{")):
+            steps[-1][key.strip()] = value.strip().strip("\"'")
+    return steps
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("scenario", type=Path)
+    ap.add_argument("--default-timeout", type=int, default=600)
+    args = ap.parse_args(argv)
+    try:
+        steps = parse_steps(args.scenario)
+    except OSError as exc:
+        print(f"steps: error: {exc}", file=sys.stderr)
+        return 2
+    if not steps:
+        print(f"steps: error: {args.scenario} has no steps", file=sys.stderr)
+        return 2
+    seen: set[str] = set()
+    for i, step in enumerate(steps, 1):
+        sid = step.get("id", "")
+        if not ID_RE.match(sid):
+            print(f"steps: error: step {i} has no valid id", file=sys.stderr)
+            return 2
+        if sid in seen:
+            print(f"steps: error: duplicate step id '{sid}'", file=sys.stderr)
+            return 2
+        seen.add(sid)
+        raw = step.get("timeout_s", str(args.default_timeout))
+        if not raw.isdigit() or int(raw) <= 0:
+            print(f"steps: error: step '{sid}' has a bad timeout_s '{raw}'", file=sys.stderr)
+            return 2
+        print(f"{sid}\t{step.get('action', '')}\t{raw}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

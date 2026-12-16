@@ -4,9 +4,9 @@ Harness for the R1.5 Airflow → Egret migration (plan section 7). It compares a
 golden results recorded from Airflow 3.4.1 + Cosmos 1.16.0 on the same engine and data. Nightly
 runs never start Airflow; the harness guards that no Airflow container, process or pod exists.
 
-This is PR 1 (the skeleton): the compare and report steps and their tests are complete. The
-provision and scenario steps are explicit TODOs that return exit code 3 (`not provisioned`)
-until they are wired to existing repo stacks. No real golden files or Airflow runs are added yet.
+`run.sh` provisions a fresh stack, applies the project's `egret/pipeline.yaml`, runs the scenario,
+collects nodes, assets and tables into `out/<project>/actual/`, compares them with `golden/` and
+writes the report. It tears the stack down on every path, including after a failure.
 
 ## Run
 
@@ -18,22 +18,30 @@ tests/conformance/lib/tests/run-tests.sh # compare fixture tests (or: make -C te
 
 Steps (each lives in `lib/`):
 
-1. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
+1. `golden` — `golden/{tables,nodes,assets}.json` must exist and be non-empty before anything is
+   started. Otherwise exit 2 with a message that says how to record it. Never a pass on empty.
+2. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
    has `airflow` in its name. Failure exits 4.
-2. `provision` — intended to reuse existing repo scripts/stacks only: `scripts/e2e/dbt-kind.sh up`
-   (Kind + Calico + Helm/Egret, currently with a fake Trino), `deploy/docker-compose.dev.yml` /
-   `just up` (Postgres, Valkey, RustFS, real Trino, StarRocks) and `just serve`. No existing
-   script brings up Kind + real Trino + Egret with the project data yet, so by default it prints a
-   TODO, says `not provisioned`, and exits 3. `CONFORMANCE_PROVISION_CMD` can call an existing
-   command when wiring it.
-3. `scenario` — runs the project's scenario on Egret and writes actual results. Not wired yet:
-   returns `not provisioned` (exit 3); `CONFORMANCE_SCENARIO_CMD` receives `CONFORMANCE_ACTUAL_DIR`.
-4. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
+3. `provision` — runs `CONFORMANCE_PROVISION_CMD` (default `lib/stack up`) under
+   `CONFORMANCE_PROVISION_TIMEOUT` (1800 s). Every run gets its own `CONFORMANCE_STACK` and
+   `CONFORMANCE_SCHEMA_PREFIX` (project slug + pid), so two projects that use the same schema name
+   in their pipelines never share a container, volume or table. A provision error or timeout is
+   exit 5, never a skip.
+4. `scenario` — for each step of `scenario.yaml`, runs `CONFORMANCE_STEP_CMD` (default `lib/drive step`,
+   sees `CONFORMANCE_STEP_ID` / `CONFORMANCE_STEP_ACTION`) under the step's `timeout_s` (default
+   `CONFORMANCE_STEP_TIMEOUT`, 600 s). A failed or timed-out step stops the scenario, is recorded in
+   `steps.tsv` as `scenario:<id>` and gives exit 5. Then `CONFORMANCE_COLLECT_CMD` (default
+   `lib/drive collect`) writes `actual/{tables,nodes,assets}.json`.
+5. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
    mismatch, 2 on usage/input error.
-5. `report` — `lib/report` writes `out/<project>/report.md` (markdown). `out/` is git-ignored.
+6. `report` — `lib/report` writes `out/<project>/report.md` (markdown). `out/` is git-ignored.
+7. `teardown` — `CONFORMANCE_TEARDOWN_CMD` (default `lib/stack down`) from an EXIT trap, once
+   provisioning has started, whatever the exit code is. A failed teardown turns a green run into exit 6
+   and never hides a red one.
 
-Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error, `3` not provisioned
-(clear TODO), `4` Airflow guard failed.
+Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error (including a missing or empty
+golden), `3` not provisioned, `4` Airflow guard failed, `5` provision or a scenario step failed or
+timed out, `6` teardown failed.
 
 ## Project layout
 
@@ -120,13 +128,19 @@ each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error
 
 ## Tests
 
-`lib/tests/run-tests.sh` uses the small fixture in `lib/tests/fixtures/` and checks: match → 0,
-reordered rows → 0, changed ignored column → 0, `ignored_columns: {}` → 0, duplicate rows matching
-golden → 0, row-count mismatch → non-zero, checksum mismatch → non-zero, duplicate rows with same
-count but different content → non-zero, missing/extra table → non-zero, missing/extra node →
-non-zero, node outcome mismatch → non-zero, missing asset event and duplicate asset event (multiset)
-→ non-zero, empty golden tables/nodes/assets → error `empty golden`, unknown top-level scenario key
-→ error, and report output.
+`lib/tests/run-tests.sh` uses the small fixture in `lib/tests/fixtures/` and checks `lib/compare` and
+`lib/report`: match, reordered rows, ignored columns, row-count and checksum mismatch, duplicate
+rows, missing/extra table, node and asset event, empty golden, unknown scenario key, report output.
+
+`lib/tests/run-harness-tests.sh` runs `run.sh` itself in a sandbox with fake provision, step and
+collect commands (no Docker, no Egret): match, a diff, reordered rows (pass), an extra asset (diff),
+missing and empty golden (no stack started), a step timeout and a failing step (named in
+`steps.tsv`), a provision error and timeout, teardown after each failure, a failing teardown, the
+Airflow guard, `--record-golden`, and two concurrent projects with the same schema name.
+
+`lib/tests/mutate.sh` breaks a copy of the harness in 16 places and requires both test files to go
+red for each one (`make -C tests/conformance mutate`). `make -C tests/conformance test` runs both
+test files.
 
 ## Recording golden (described only; Airflow is not installed)
 

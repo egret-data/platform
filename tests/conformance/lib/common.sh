@@ -5,6 +5,8 @@ CONFORMANCE_EXIT_MISMATCH=1
 CONFORMANCE_EXIT_USAGE=2
 CONFORMANCE_EXIT_NOT_PROVISIONED=3
 CONFORMANCE_EXIT_NO_AIRFLOW=4
+CONFORMANCE_EXIT_STEP_FAILED=5   # provision or a scenario step failed or timed out
+CONFORMANCE_EXIT_TEARDOWN=6      # the stack could not be torn down (a leaked stack is red)
 
 die() {
   local code="$1"
@@ -33,4 +35,16 @@ golden_dir_for() {
   else
     printf '%s\n' "$root/tests/conformance/golden/$project"
   fi
+}
+
+# run_with_timeout <seconds> <command...>: exit 124 when the time ran out (also when the process
+# ignored TERM and had to be killed), otherwise the command's own exit code.
+run_with_timeout() {
+  local secs="$1" start="$SECONDS" rc
+  shift
+  timeout --kill-after=10 "$secs" "$@" && rc=0 || rc=$?
+  if (( rc == 137 && SECONDS - start >= secs )); then
+    rc=124
+  fi
+  return "$rc"
 }

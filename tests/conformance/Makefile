@@ -1,11 +1,14 @@
 SHELL := /bin/bash
 
-.PHONY: test golden
+.PHONY: test golden mutate
 
 test:
+	./lib/tests/run-harness-tests.sh
 	./lib/tests/run-tests.sh
 
 golden:
-	@echo "TODO: make golden PROJECT=<project> records golden from Airflow 3.4.1 + Cosmos 1.16.0." >&2
-	@echo "Airflow is not installed in PR 1; see README.md §Recording golden." >&2
-	@exit 3
+	@test -n "$(PROJECT)" || { echo "usage: make golden PROJECT=<project>" >&2; exit 2; }
+	./run.sh --record-golden "$(PROJECT)"
+
+mutate:
+	./lib/tests/mutate.sh
