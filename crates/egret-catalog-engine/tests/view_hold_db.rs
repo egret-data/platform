@@ -27,8 +27,8 @@ use axum::middleware::Next;
 use axum::response::Response;
 use egret_catalog_engine::{
     build_state, catalog_engine_router, create_memory_warehouse, ensure_bootstrapped,
-    front_catalog_router, run_lakekeeper_migrations, view_lock_key, ViewHold, LINEAGE_REFUSAL,
-    UNCONFIRMED_REFUSAL,
+    front_catalog_router, run_lakekeeper_migrations, view_lock_key, ViewHold, EXPLAIN_BUDGET,
+    LINEAGE_REFUSAL, UNCONFIRMED_REFUSAL,
 };
 use egret_metastore::Db;
 use egret_perm_compile::lineage::{
@@ -99,6 +99,15 @@ async fn lakekeeper_ready(dsn: &str) {
 struct FakeRunner {
     catalog: String,
     calls: AtomicUsize,
+    /// An EXPLAIN whose SQL contains `token` signals `entered` and waits for
+    /// `release`: lets a test hold the sole permit until it says so.
+    gate: Mutex<Option<ExplainGate>>,
+}
+
+struct ExplainGate {
+    token: String,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -110,6 +119,17 @@ impl ExplainRunner for FakeRunner {
             "the default catalog is the registry's"
         );
         assert_eq!(schema, "s");
+        let gate = self
+            .gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|g| sql.contains(&g.token))
+            .map(|g| (g.entered.clone(), g.release.clone()));
+        if let Some((entered, release)) = gate {
+            entered.notify_one();
+            release.notified().await;
+        }
         if sql.contains("SLOW15") {
             tokio::time::sleep(Duration::from_secs(15)).await;
         } else if sql.contains("SLOW1") {
@@ -378,6 +398,7 @@ async fn env_with(o: Opts) -> Option<Env> {
     let runner = Arc::new(FakeRunner {
         catalog: catalog.clone(),
         calls: AtomicUsize::new(0),
+        gate: Mutex::new(None),
     });
     let seen: Seen = Arc::default();
     let on_reach: OnReach = Arc::default();
@@ -578,6 +599,22 @@ impl Env {
     /// the version its last 200 carried.
     fn start_plugin(&self) -> Plugin {
         plugins::start_trino(self.policy.clone(), self.profile_name.clone(), POLL)
+    }
+
+    /// Hold the EXPLAIN whose SQL contains `token` until the returned release
+    /// is notified, signalling `entered` once the permit holder reaches it.
+    fn arm_explain_gate(
+        &self,
+        token: &str,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *self.runner.gate.lock().unwrap() = Some(ExplainGate {
+            token: token.to_string(),
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+        (entered, release)
     }
 }
 
@@ -2203,10 +2240,25 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
         .map(|n| view_lock_key(&env.prefix, "s", n))
         .collect();
 
-    // The one permit is taken for ~1.5 s, then freed while the view-tag
-    // lock is still held here.
+    // A commit past the cap must answer while the permit is still held. The
+    // holder's gated EXPLAIN is bounded by `EXPLAIN_BUDGET`, after which it
+    // frees the permit and a commit that waited for it would answer just past
+    // that budget; keep both waits and the per-commit bound strictly below it.
+    let bound = EXPLAIN_BUDGET.saturating_sub(Duration::from_secs(1));
+    assert!(bound < EXPLAIN_BUDGET);
+    // The one permit is held inside a gated EXPLAIN until every over-cap
+    // commit has answered; no wall-clock race can let the permit free early.
+    let (entered, release) = env.arm_explain_gate("GATED");
+    let hold = async {
+        let (status, body) = env
+            .create("dup", "SELECT id, ssn FROM pii WHERE GATED")
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "the duplicate create: {body}");
+    };
     let rest = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::timeout(bound, entered.notified())
+            .await
+            .expect("the permit holder reached its EXPLAIN");
         let mut set = tokio::task::JoinSet::new();
         for name in &names {
             let (app, prefix) = (env.app.clone(), env.prefix.clone());
@@ -2217,9 +2269,13 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
                 (got, started.elapsed())
             });
         }
-        let answers: Vec<_> = set.join_all().await;
-        // Sample until the freed permit has been taken, then 500 ms more, so
-        // the view-tag lock (global; other tests want it) is held briefly.
+        let answers: Vec<_> = tokio::time::timeout(bound, set.join_all())
+            .await
+            .expect("every commit past the cap returned while the permit was still held");
+        // Free the permit only now, and sample the record tasks that queue for
+        // it until one holder is seen, then 500 ms more, so the view-tag lock
+        // (global; other tests want it) is held briefly.
+        release.notify_one();
         let mut most = 0;
         let mut until = Instant::now() + Duration::from_secs(4);
         while Instant::now() < until {
@@ -2233,14 +2289,14 @@ async fn overflow_records_never_hold_more_connections_than_the_cap() {
         blocker.rollback().await.unwrap();
         (answers, most)
     };
-    let ((), (answers, most)) = tokio::join!(hold_the_permit_briefly(&env, "dup"), rest);
+    let ((), (answers, most)) = tokio::join!(hold, rest);
 
     assert_eq!(answers.len(), names.len());
     for ((status, body), took) in &answers {
         assert_eq!(*status, StatusCode::OK, "{body}");
         assert!(
-            *took < Duration::from_millis(1200),
-            "a commit past the cap waited {took:?}"
+            *took < bound,
+            "a commit past the cap took {took:?} (bound {bound:?})"
         );
     }
     assert_eq!(
