@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """List the steps of a conformance scenario.yaml (Python stdlib only).
 
-Prints one line per step: `<id>\t<action>\t<timeout_s>`. A step without `timeout_s` gets the
-default given by --default-timeout. Exit 2 on a scenario without steps, a step without an id,
-a duplicate id or a bad timeout: a scenario that runs nothing must not pass.
+Prints one line per step: `<id>\t<action>\t<timeout_s>\t<select>`. A step without `timeout_s`
+gets the default given by --default-timeout; `select` is optional and empty when absent. Exit 2 on
+a scenario without steps, a step without an id, a duplicate id or a bad timeout: a scenario that
+runs nothing must not pass.
 """
 from __future__ import annotations
 
@@ -74,7 +75,7 @@ def main(argv: list[str]) -> int:
         if not raw.isdigit() or int(raw) <= 0:
             print(f"steps: error: step '{sid}' has a bad timeout_s '{raw}'", file=sys.stderr)
             return 2
-        print(f"{sid}\t{step.get('action', '')}\t{raw}")
+        print(f"{sid}\t{step.get('action', '')}\t{raw}\t{step.get('select', '')}")
     return 0
 
 

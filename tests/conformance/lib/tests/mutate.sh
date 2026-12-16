@@ -90,6 +90,13 @@ MUTATIONS=(
   'Z1 starrocks authentication_chain not set|lib/drive|        '"'"'ADMIN SET FRONTEND CONFIG ("authentication_chain"="native,egret_oidc")'"'"',=>        '"'"'SELECT 1'"'"','
   'Z2 starrocks database uses Trino engine|lib/drive|                "engine": "starrocks",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),=>                "engine": "trino",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),'
   'N1 database grant drops TO USER|lib/drive|f"GRANT ALL ON DATABASE {db} TO USER {user}"=>f"GRANT ALL ON DATABASE {db} TO {user}"'
+  'P1 clone failure is exit 3|lib/source|die 5 "source: clone=>die 3 "source: clone'
+  'P2 unreachable SHA is exit 5|lib/source|die 3 "source: commit $commit is not reachable=>die 5 "source: commit $commit is not reachable'
+  'P3 overlay skipped|lib/stack|    source_overlay "$SEED_DIR"=>    true'
+  'P4 upstream HEAD used instead of pin|lib/source|git -C "$tmp" checkout --quiet --detach "$commit"=>git -C "$tmp" checkout --quiet --detach origin/HEAD'
+  'D1 drive ignores select|lib/drive|        command = f"{command} --select {select}"=>        command = command'
+  'D2 collect only reads the target schema|lib/drive|"WHERE table_schema <> '\''information_schema'\'' ORDER BY table_schema, table_name"=>"WHERE table_schema = '\''conf_dev'\'' ORDER BY table_schema, table_name"'
+  'S1 step select dropped|lib/scenario|CONFORMANCE_STEP_SELECT="${select:-}"=>CONFORMANCE_STEP_SELECT=""'
 )
 
 run_one() {

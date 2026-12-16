@@ -1,0 +1,16 @@
+# Scenario for demo_dwh (the smallest meaningful dbt subset that runs on Egret's Trino stack).
+# Pinned at demo-dwh fe9bcd7274f67f9e7d98c134c9f3d6f03367b2f1, the last commit before upstream
+# switched the warehouse from Trino + Iceberg to StarRocks.
+# Run on both sides: load the market-holidays seed, then build dim_date and its tests.
+name: demo_dwh
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: seed_market_holidays
+    action: seed
+    select: seed_market_holidays
+  - id: build_dim_date
+    action: run
+    select: dim_date
+# The subset's only tables are the seed and dim_date; every column is deterministic.
+ignored_columns: {}
