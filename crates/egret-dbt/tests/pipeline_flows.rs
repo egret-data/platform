@@ -3245,7 +3245,9 @@ async fn a_plan_counts_the_models_of_the_selector_in_the_pinned_manifest() {
 
 // ── R1.5 PR 5a: runs the workflow engine drives ─────────────────────────────────────────────
 
-use egret_dbt_api::ports::{DbtEngineRunPort as _, ExecutionEnd, RunStart, StepRequest};
+use egret_dbt_api::ports::{
+    DbtEngineRunPort as _, ExecutionEnd, RunStart, StepRequest, StepStopReason,
+};
 
 async fn engine_run(w: &W, env: Uuid, name: &str) -> (Uuid, Uuid) {
     let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
@@ -3762,9 +3764,12 @@ async fn a_step_whose_budget_runs_out_is_timed_out_and_so_is_the_run() {
         tokio::spawn(async move { port.run_step(&req).await })
     };
     ran(&w, "slow").await;
-    // What the worker does when the task's `timeout:` expires: `cancel_step` (the execution is
-    // still RUNNING, see `engine_runtime_flow`), then the execution FAILS and `FinishRun` runs.
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    // What the worker does when the task's `timeout:` expires: `cancel_step` with `Timeout`
+    // (the execution is still RUNNING, see `engine_runtime_flow`), then the execution FAILS and
+    // `FinishRun` runs.
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Timeout)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(
         step_row(&w, run, "a").await,
@@ -3802,7 +3807,9 @@ async fn a_timeout_with_no_cancel_flag_marks_the_running_step_timed_out() {
     ran(&w, "slow").await;
     assert!(!w.fx.state.jobs.repo.cancel_requested(run).await.unwrap());
     // The task's timeout expired: execution still RUNNING, nobody asked to cancel the run.
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Timeout)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(
         step_row(&w, run, "a").await,
@@ -3832,7 +3839,49 @@ async fn a_cancel_with_the_flag_marks_the_running_step_cancelled_not_timed_out()
     // The API asked to cancel the run while the execution is still RUNNING: the flag, not the
     // execution state, says this stop is a cancel and must not be labelled a timeout.
     w.fx.state.jobs.repo.request_cancel(run).await.unwrap();
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Cancel)
+        .await
+        .unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(step_row(&w, run, "a").await, ("cancelled".into(), None));
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+/// The reason comes from the caller, not from the execution state: a `Cancel` stop while the
+/// execution is still RUNNING and nobody set the cancel flag (a future third caller, e.g. the
+/// engine cancelling a sibling branch) must leave the step `cancelled`, never `timed_out`.
+#[tokio::test]
+async fn a_cancel_reason_while_running_marks_the_step_cancelled_not_timed_out() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    running(&w, ex).await;
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    assert!(!w.fx.state.jobs.repo.cancel_requested(run).await.unwrap());
+    assert_eq!(
+        w.fx.state
+            .jobs
+            .repo
+            .engine_execution_state(run)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("RUNNING")
+    );
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Cancel)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(step_row(&w, run, "a").await, ("cancelled".into(), None));
     port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
@@ -3867,7 +3916,9 @@ async fn a_timeout_marks_only_the_step_in_flight_as_timed_out() {
         tokio::spawn(async move { port.run_step(&req).await })
     };
     ran(&w, "slow").await;
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Timeout)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(step_row(&w, run, "a").await.0, "success");
     assert_eq!(
@@ -3897,7 +3948,9 @@ async fn a_kill_cancels_the_step_and_the_run_not_timed_out() {
         .execute(&w.fx.db.pool)
         .await
         .unwrap();
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Cancel)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
     port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
@@ -5551,10 +5604,39 @@ struct FakeSql {
     /// What `query` answers: the first cell of the one row, or no row.
     cell: Mutex<Option<Value>>,
     queries: Mutex<u32>,
+    /// From this query on (1-based; 0 = never) the answer is a truthy row.
+    truthy_from: Mutex<u32>,
+    /// Every bound call: the statement and the values that went with it.
+    bound: Mutex<Vec<(String, Vec<egret_dbt::pipeline_bind::Bind>)>>,
 }
 
 #[async_trait::async_trait]
 impl egret_dbt::WapSql for FakeSql {
+    async fn execute_bound(
+        &self,
+        t: &egret_dbt::WapTarget,
+        sql: &str,
+        binds: &[egret_dbt::pipeline_bind::Bind],
+    ) -> Result<(), String> {
+        self.bound
+            .lock()
+            .unwrap()
+            .push((sql.into(), binds.to_vec()));
+        self.execute(t, sql).await
+    }
+    async fn query_bound(
+        &self,
+        t: &egret_dbt::WapTarget,
+        sql: &str,
+        binds: &[egret_dbt::pipeline_bind::Bind],
+        max_rows: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        self.bound
+            .lock()
+            .unwrap()
+            .push((sql.into(), binds.to_vec()));
+        self.query(t, sql, max_rows).await
+    }
     async fn execute(&self, t: &egret_dbt::WapTarget, sql: &str) -> Result<(), String> {
         self.calls.lock().unwrap().push((t.clone(), sql.into()));
         match self.fail.lock().unwrap().clone() {
@@ -5569,12 +5651,19 @@ impl egret_dbt::WapSql for FakeSql {
         max_rows: usize,
     ) -> Result<egret_dbt::Selected, String> {
         self.calls.lock().unwrap().push((t.clone(), sql.into()));
-        *self.queries.lock().unwrap() += 1;
+        let n = {
+            let mut q = self.queries.lock().unwrap();
+            *q += 1;
+            *q
+        };
         assert_eq!(max_rows, 1);
-        match (
-            self.fail.lock().unwrap().clone(),
-            self.cell.lock().unwrap().clone(),
-        ) {
+        let from = *self.truthy_from.lock().unwrap();
+        let cell = if from > 0 && n >= from {
+            Some(json!(true))
+        } else {
+            self.cell.lock().unwrap().clone()
+        };
+        match (self.fail.lock().unwrap().clone(), cell) {
             (Some(e), _) => Err(e),
             (None, Some(c)) => Ok(egret_dbt::Selected {
                 rows: vec![vec![c]],
@@ -5817,12 +5906,11 @@ async fn the_sql_executor_refuses_params_the_validator_would_have_refused() {
     assert!(sql.calls.lock().unwrap().is_empty());
 }
 
-/// #1213: a run value (`vars`) never reaches the text of a `sql.query` statement. The file is
-/// planned the way a run is (the validator is skipped on purpose: it refuses `{{` in `sql`, and
-/// this is the second lock), the planned step goes through the real executor, and the engine
-/// sees either nothing or the text exactly as the file wrote it.
+/// #1213: a run value (`vars`) is bound, never pasted into the text of a `sql.query` statement.
+/// The file is planned the way a run is, the planned step goes through the real executor, and the
+/// engine sees the text with a `?` and the typed value apart from it.
 #[tokio::test]
-async fn a_run_value_is_never_pasted_into_the_text_of_a_sql_query_statement() {
+async fn a_run_value_is_bound_and_never_pasted_into_the_text_of_a_sql_query_statement() {
     let (w, _rec) = world().await;
     let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
     let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
@@ -5838,9 +5926,8 @@ async fn a_run_value_is_never_pasted_into_the_text_of_a_sql_query_statement() {
     .unwrap()
     .spec;
     let sql = Arc::new(FakeSql::default());
-    // The first value carries a second statement; the second carries no `;`, so the executor's
-    // own one-statement check would not catch it: only the text staying as written does.
-    for payload in ["'; drop table t; --", "1 or 1=1"] {
+    let payloads = ["'; drop table t; --", "1 or 1=1"];
+    for payload in payloads {
         let plan = egret_dbt::pipeline_run::plan(
             &spec,
             &egret_dbt_api::DbtRunPipelineRequest {
@@ -5853,19 +5940,51 @@ async fn a_run_value_is_never_pasted_into_the_text_of_a_sql_query_statement() {
         .ok()
         .unwrap();
         let planned = plan.steps[0].params.clone().unwrap();
-        assert!(
-            !planned.to_string().contains(payload),
-            "the plan holds the value: {planned}"
-        );
+        assert_eq!(planned["sql"], "select ?");
         let (status, err) = run_sql_with(&w, planned, sql.clone()).await;
-        assert_eq!(status, "error", "{payload}");
-        assert_eq!(err.as_deref(), Some("the step's parameters are not valid"));
+        assert_eq!(status, "success", "{payload}: {err:?}");
     }
-    assert!(
-        sql.calls.lock().unwrap().is_empty(),
-        "nothing reached the engine: {:?}",
-        sql.calls.lock().unwrap()
+    use egret_dbt::pipeline_bind::Bind;
+    assert_eq!(
+        *sql.bound.lock().unwrap(),
+        payloads
+            .iter()
+            .map(|p| ("select ?".to_string(), vec![Bind::Text(p.to_string())]))
+            .collect::<Vec<_>>(),
+        "the engine got the text with a placeholder and the value apart"
     );
+    for (_, text) in sql.calls.lock().unwrap().iter().map(|(t, s)| (t, s)) {
+        assert_eq!(text, "select ?");
+        assert!(!text.contains("drop") && !text.contains("1=1"));
+    }
+}
+
+/// A statement whose plan holds values that do not match its `?` is refused before the engine.
+#[tokio::test]
+async fn a_sql_query_whose_binds_do_not_match_its_placeholders_never_reaches_the_engine() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    for (text, binds) in [
+        (
+            "select ?",
+            json!([{"t": "int", "v": 1}, {"t": "int", "v": 2}]),
+        ),
+        ("select 1", json!([{"t": "int", "v": 1}])),
+        ("select ?", json!([{"t": "int", "v": "1"}])),
+        ("select ?", json!("x")),
+    ] {
+        let params = json!({"connection": &conn, "catalog": "hive", "sql": text, "timeout_s": 60, "sql_binds": binds});
+        let (status, err) = run_sql_with(&w, params, sql.clone()).await;
+        assert_eq!(status, "error", "{text} {binds}: {err:?}");
+    }
+    assert!(sql.bound.lock().unwrap().is_empty());
+    assert!(sql.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -6008,10 +6127,10 @@ async fn a_wait_sql_step_is_done_on_a_truthy_row_and_keeps_neither_rows_nor_sql(
     assert!(calls[0].0.run_as.starts_with("svc_dbt_"));
 }
 
-/// #1213: a run value (`vars`) never reaches the text of a `wait.sql` probe. Planned the way a run
-/// is, then through the real executor: the engine is never asked anything.
+/// #1213: a run value (`vars`) is bound for `wait.sql`, never pasted into the probe's text, and
+/// every poll sends the same statement with the same values.
 #[tokio::test]
-async fn a_run_value_is_never_pasted_into_the_text_of_a_wait_sql_probe() {
+async fn a_wait_sql_probe_binds_the_run_value_and_every_poll_sends_the_same_binds() {
     let (w, _rec) = world().await;
     let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
     let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
@@ -6021,72 +6140,247 @@ async fn a_run_value_is_never_pasted_into_the_text_of_a_wait_sql_probe() {
         .unwrap();
     let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
         "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: wait.sql\n    \
-         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", interval_s: 30, timeout_s: 60}}\n"
+         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", interval_s: 30, timeout_s: 3600}}\n"
     ))
     .ok()
     .unwrap()
     .spec;
     let sql = Arc::new(FakeSql::default());
-    *sql.cell.lock().unwrap() = Some(json!(true));
-    // The second value has no `;`, so the executor's one-statement check would let it through.
-    for payload in ["'; drop table t; --", "1 or 1=1"] {
-        let plan = egret_dbt::pipeline_run::plan(
-            &spec,
-            &egret_dbt_api::DbtRunPipelineRequest {
-                vars: Some(json!({"x": payload})),
-                ..Default::default()
-            },
-            egret_dbt_api::DbtDeploymentType::Staging,
-            chrono::Utc::now(),
-        )
-        .ok()
-        .unwrap();
-        let planned = plan.steps[0].params.clone().unwrap();
-        assert!(
-            !planned.to_string().contains(payload),
-            "the plan holds the value: {planned}"
-        );
-        let (run, ex) = engine_run(&w, w.staging, "nightly").await;
-        let (step, _) = make_first_step_sql(&w, run, "").await;
-        sqlx::query(
-            "UPDATE dbt.job_run_steps SET step_type='wait.sql', params=$3 \
-             WHERE run_id=$1 AND step_id=$2",
-        )
-        .bind(run)
-        .bind(&step)
-        .bind(planned)
-        .execute(&w.fx.db.pool)
+    let payload = "'; drop table t; --";
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &egret_dbt_api::DbtRunPipelineRequest {
+            vars: Some(json!({"x": payload})),
+            ..Default::default()
+        },
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .ok()
+    .unwrap();
+    let planned = plan.steps[0].params.clone().unwrap();
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', params=$3 \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .bind(planned)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let jobs = w.fx.state.jobs.clone().with_step_registry(reg);
+    // No row at the first poll, a truthy one at the second (30 s later: the interval's minimum).
+    *sql.truthy_from.lock().unwrap() = 2;
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
         .await
         .unwrap();
-        let mut reg = egret_dbt::step_exec::StepRegistry::default();
-        reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
-            db: w.fx.db.clone(),
-            sql: sql.clone(),
-        }));
-        let got =
-            w.fx.state
-                .jobs
-                .clone()
-                .with_step_registry(reg)
-                .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
-                .await
-                .unwrap();
-        assert_eq!(got.status, "error", "{payload}: {got:?}");
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["polls"], 2);
+    use egret_dbt::pipeline_bind::Bind;
+    let bound = sql.bound.lock().unwrap();
+    assert_eq!(bound.len(), 2, "polled twice");
+    for (text, binds) in bound.iter() {
+        assert_eq!(text, "select ?");
         assert_eq!(
-            got.error.as_deref(),
-            Some("the step's parameters are not valid")
+            binds,
+            &vec![Bind::Text(payload.into())],
+            "same binds on every poll"
         );
-        sqlx::query("UPDATE dbt.job_runs SET status='error', finished_at=now() WHERE id=$1")
-            .bind(run)
-            .execute(&w.fx.db.pool)
-            .await
-            .unwrap();
     }
-    assert!(
-        sql.calls.lock().unwrap().is_empty(),
-        "nothing reached the engine: {:?}",
-        sql.calls.lock().unwrap()
+    assert!(sql
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, t)| t == "select ?"));
+}
+
+/// #1213: number and bool inputs reach the engine typed, not as text in the statement.
+#[tokio::test]
+async fn number_and_bool_params_are_bound_with_their_type() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: n\n    type: int\n    default: 7\n  - name: f\n    type: bool\n    default: true\nsteps:\n  - id: q\n    type: sql.query\n    params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.n }}}}, {{{{ params.f }}}}\", timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &egret_dbt_api::DbtRunPipelineRequest {
+            vars: Some(json!({"n": 9, "f": false})),
+            ..Default::default()
+        },
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .ok()
+    .unwrap();
+    let planned = plan.steps[0].params.clone().unwrap();
+    assert_eq!(planned["sql"], "select ?, ?");
+    let sql = Arc::new(FakeSql::default());
+    let (status, err) = run_sql_with(&w, planned, sql.clone()).await;
+    assert_eq!(status, "success", "{err:?}");
+    use egret_dbt::pipeline_bind::Bind;
+    assert_eq!(
+        *sql.bound.lock().unwrap(),
+        vec![(
+            "select ?, ?".to_string(),
+            vec![Bind::Int(9), Bind::Bool(false)]
+        )]
     );
+    assert!(sql
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, t)| t == "select ?, ?"));
+}
+
+/// #1213: a variable used as a table or column name is refused before any engine is called;
+/// `vars.x` is not a variable and validate and plan say the same thing about it.
+#[tokio::test]
+async fn a_variable_as_a_name_and_vars_x_are_refused_at_validate_and_plan() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let yaml = |sql: &str| {
+        let q = serde_json::to_string(sql).unwrap();
+        format!(
+            "name: nightly\ninputs:\n  - name: t\n    type: string\n    default: orders\nsteps:\n  - id: q\n    type: sql.query\n    params: {{connection: {conn}, catalog: hive, sql: {q}, timeout_s: 60}}\n"
+        )
+    };
+    for (sql, want) in [
+        ("select * from {{ params.t }}", "where a value goes"),
+        ("select {{ vars.x }}", "unknown variable `vars.x`"),
+    ] {
+        let y = yaml(sql);
+        let r = validate_notify(&w, &w.admin, &y).await;
+        assert_eq!(r["valid"], false, "{sql}: {r}");
+        let e = r["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["path"] == "steps[0].params.sql")
+            .unwrap_or_else(|| panic!("{sql}: {r}"));
+        let msg = e["message"].as_str().unwrap();
+        assert!(msg.contains(want), "{sql}: {msg}");
+        let spec = egret_dbt::pipeline_spec::parse_yaml(&y).ok().unwrap().spec;
+        let err = format!(
+            "{:?}",
+            egret_dbt::pipeline_run::plan(
+                &spec,
+                &egret_dbt_api::DbtRunPipelineRequest {
+                    vars: Some(json!({})),
+                    ..Default::default()
+                },
+                egret_dbt_api::DbtDeploymentType::Staging,
+                chrono::Utc::now(),
+            )
+        );
+        assert!(err.contains(want), "{sql}: {err}");
+    }
+    // The step schema advertises the real syntax (`params.x`), not the rejected `vars.x`.
+    let types = egret_dbt::pipeline_spec::step_types().items;
+    for t in types.iter().filter(|t| {
+        matches!(
+            t.step_type,
+            egret_dbt_api::DbtStepType::SqlQuery | egret_dbt_api::DbtStepType::WaitSql
+        )
+    }) {
+        let d = t.params_schema["properties"]["sql"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(d.contains("`{{ params.x }}`"), "{d}");
+        assert!(d.contains("`{{ vars.x }}` are refused"), "{d}");
+    }
+}
+
+/// #1213: a StarRocks connection takes the same `wait.sql` binds (the MySQL binary protocol
+/// encodes them, see `mysql_params`), with no value in the text sent to the engine.
+#[tokio::test]
+async fn a_starrocks_wait_sql_probe_binds_its_values() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "starrocks", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let payload = "'; DROP TABLE x; --";
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: wait.sql\n    params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", interval_s: 30, timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &egret_dbt_api::DbtRunPipelineRequest {
+            vars: Some(json!({"x": payload})),
+            ..Default::default()
+        },
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .ok()
+    .unwrap();
+    let planned = plan.steps[0].params.clone().unwrap();
+    let sql = Arc::new(FakeSql::default());
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', params=$3 \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .bind(planned)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let jobs = w.fx.state.jobs.clone().with_step_registry(reg);
+    *sql.truthy_from.lock().unwrap() = 1;
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    use egret_dbt::pipeline_bind::Bind;
+    assert_eq!(
+        *sql.bound.lock().unwrap(),
+        vec![("select ?".to_string(), vec![Bind::Text(payload.into())])]
+    );
+    assert!(sql
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, t)| t == "select ?"));
 }
 
 #[tokio::test]

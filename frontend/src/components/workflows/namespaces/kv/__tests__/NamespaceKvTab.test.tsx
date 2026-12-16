@@ -714,7 +714,7 @@ describe("a read-only viewer", () => {
   it("sees every key and value, with each write disabled and its reason shown", async () => {
     renderTab({ canManage: false });
     await screen.findByTestId("kv-table");
-    const reason = "Changing KV keys needs the workflow:manage permission";
+    const reason = "Legacy workflows are read-only. Build new jobs as pipelines.";
     const add = screen.getByRole("button", { name: "Add a key" });
     expect(add).toBeDisabled();
     expect(add).toHaveAccessibleDescription(reason);
@@ -783,5 +783,15 @@ describe("errors", () => {
     expect(await within(sheet).findByRole("alert")).toHaveTextContent(
       "The value could not be read: No value found for key 'zeta' in namespace 'company.team.etl'. It may have been deleted or have expired; refresh the list.",
     );
+  });
+});
+
+describe("a read-only viewer has no enabled write control", () => {
+  it("keeps the add and delete controls disabled", async () => {
+    renderTab({ canManage: false });
+    await screen.findByTestId("kv-table");
+    for (const name of [/^Add a key/, /^Delete selected/]) {
+      for (const b of screen.getAllByRole("button", { name })) expect(b).toBeDisabled();
+    }
   });
 });

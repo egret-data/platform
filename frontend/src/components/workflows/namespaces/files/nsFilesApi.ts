@@ -1,3 +1,4 @@
+import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { ApiError } from "@/api/client";
 import {
   workflowCreateNamespaceDirectory,
@@ -18,8 +19,8 @@ import { isUnder } from "./nsFilePaths";
  * `RevisionsDrawer.tsx`).
  */
 
-/** Why every write is off for a viewer without `workflow:manage` (W7d spec §4.5, FE-ACTION-4). */
-export const FILES_MANAGE_REASON = "Changing namespace files needs the workflow:manage permission";
+/** Why every write is off (legacy workflows are read-only). */
+export const FILES_MANAGE_REASON = LEGACY_READONLY_REASON;
 
 /** The 409 code of a write whose `if_revision` no longer holds (W7d spec §3.2). */
 export const FILE_CHANGED = "file_changed";
@@ -121,7 +122,7 @@ export function fileErrorMessage(e: unknown, what: string): string {
   if (e instanceof ApiError) {
     switch (e.status) {
       case 403:
-        return `${what}: ${server || "permission denied"}. ${FILES_MANAGE_REASON}; ask a workspace admin for it.`;
+        return `${what}: ${server || "permission denied"}. ${FILES_MANAGE_REASON}`;
       case 400:
         return `${what}: ${server}. Correct it and try again.`;
       case 404:

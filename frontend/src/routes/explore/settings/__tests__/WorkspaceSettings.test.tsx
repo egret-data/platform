@@ -261,3 +261,29 @@ describe("WorkspaceSettings sections follow the reader's permissions", () => {
     expect(screen.getByText("403 — Forbidden")).toBeInTheDocument();
   });
 });
+
+describe("WorkspaceSettings → Pipelines group", () => {
+  it("lists Concurrency pools and Legacy workflows under a Pipelines heading, and no Advanced or Workflow engine", async () => {
+    serveWorkspaces(["workspace:manage_members", "dbt:read", "workflow:manage"]);
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(links("Legacy workflows").length).toBeGreaterThan(0));
+    expect(links("Legacy workflows")[0]).toHaveAttribute("href", "/explore/demo/settings/pipelines/legacy-workflows");
+    expect(links("Concurrency pools")[0]).toHaveAttribute("href", "/explore/demo/settings/pools");
+    expect(screen.getAllByText("Pipelines").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Advanced")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Workflow engine" })).not.toBeInTheDocument();
+  });
+
+  it("leaves Legacy workflows out without workflow:manage, but keeps the pools", async () => {
+    serveWorkspaces(["dbt:read"]);
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(links("Concurrency pools").length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Legacy workflows" })).not.toBeInTheDocument());
+  });
+
+  it("keeps Legacy workflows active on its sub-pages", async () => {
+    serveWorkspaces(["workflow:manage"]);
+    renderAt("/explore/demo/settings/pipelines/legacy-workflows/executions/abc");
+    await waitFor(() => expect(links("Legacy workflows").some(isActive)).toBe(true));
+  });
+});

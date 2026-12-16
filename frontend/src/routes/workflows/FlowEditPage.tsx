@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { EditorContext } from "@/components/workflows/editor/EditorContext";
 import { MultiPanel } from "@/components/workflows/panels/MultiPanel";
 import { activateTab, CODE_TAB, DEFAULT_FLOW_LAYOUT, type Layout } from "@/components/workflows/panels/layout";
-import { LAYOUT_KEY_PREFIX, usePersistedLayout } from "@/components/workflows/panels/usePersistedLayout";
+import { usePersistedLayout } from "@/components/workflows/panels/usePersistedLayout";
 // Registers the Code, Docs and Problems tabs with the panel frame (spec §5.1).
 // Here, in the flow pages' own lazy chunk, so the editor and `yaml` load with
 // the editor and not with the flow list (`scripts/assert-workflows-lazy.mjs`).
@@ -35,19 +35,6 @@ export function useFlowLayout(flowKey: string): FlowLayout {
 }
 
 /**
- * File `layout` under a flow that was just created, so the editor it opens in
- * keeps the panels the create page had (spec §5.4). A preference write
- * (FE-DATA-3): without storage the new flow opens with the default layout.
- */
-export function storeFlowLayout(flowId: string, layout: Layout): void {
-  try {
-    localStorage.setItem(`${LAYOUT_KEY_PREFIX}${flowId}`, JSON.stringify(layout));
-  } catch {
-    // A preference only.
-  }
-}
-
-/**
  * The flow detail's Edit tab, and the body of the create page: the
  * multi-panel editor (spec §5.1) over the page's {@link EditorContext}. The
  * page owns the context and the layout, so switching to another detail tab
@@ -59,26 +46,4 @@ export function FlowEditPage({ ctx, flowLayout }: { ctx: EditorContext; flowLayo
       <MultiPanel<EditorContext> layout={flowLayout.layout} onChange={flowLayout.setLayout} context={ctx} />
     </div>
   );
-}
-
-/**
- * `Ctrl/Cmd+S` saves anywhere on a flow page (spec §5.2), not only inside
- * Monaco, and never opens the browser's "Save page". The Code tab also binds
- * it inside Monaco; `save` must therefore ignore a second call while one is
- * in flight, which both pages' saves do.
- */
-export function useSaveShortcut(save: () => void, enabled: boolean): void {
-  const latest = useRef(save);
-  useEffect(() => { latest.current = save; });
-  useEffect(() => {
-    if (!enabled) return;
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        latest.current();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [enabled]);
 }

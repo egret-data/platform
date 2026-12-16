@@ -134,7 +134,7 @@ describe("FlowsList — the three states", () => {
     mockList({ isError: true, error: new Error("upstream said no") });
     renderAt();
     expect(screen.getByRole("alert")).toHaveTextContent("upstream said no");
-    expect(screen.queryByText("No flows yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("No legacy flows")).not.toBeInTheDocument();
   });
 
   it("falls back to its own words when the error carries none", () => {
@@ -143,14 +143,12 @@ describe("FlowsList — the three states", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/flows could not be loaded/i);
   });
 
-  it("shows EmptyState with New flow for an empty workspace", () => {
+  it("shows an empty state that points to pipelines, with no way to create a flow", () => {
     mockFlows([]);
     renderAt();
-    const empty = screen.getByText("No flows yet").parentElement as HTMLElement;
-    expect(within(empty).getByRole("link", { name: "New flow" })).toHaveAttribute(
-      "href",
-      `${legacyWorkflowsBase("eng")}/flows/new`,
-    );
+    const empty = screen.getByText("No legacy flows").parentElement as HTMLElement;
+    expect(empty).toHaveTextContent("Build new jobs as pipelines");
+    expect(within(empty).queryByRole("link", { name: "New flow" })).toBeNull();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
@@ -159,18 +157,18 @@ describe("FlowsList — the three states", () => {
     mockFlows(FLOWS);
     renderAt("?q=nothing-is-called-this");
     expect(screen.getByText("No flows match the current filters.")).toBeInTheDocument();
-    expect(screen.queryByText("No flows yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("No legacy flows")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(searchParams().has("q")).toBe(false);
     expect(flowLinks()).toHaveLength(FLOWS.length);
   });
 
-  it("puts New flow in the header, as a link to the create page", () => {
+  it("has no New flow link: legacy workflows are read-only", () => {
     mockFlows(FLOWS);
     renderAt();
     expect(screen.getByRole("heading", { level: 1, name: "Flows" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "New flow" })).toHaveAttribute("href", `${legacyWorkflowsBase("eng")}/flows/new`);
+    expect(screen.queryByRole("link", { name: "New flow" })).toBeNull();
   });
 });
 
@@ -449,30 +447,6 @@ describe("FlowsList — the trash (KI-119)", () => {
     expect(within(table).getByText("v2")).toBeInTheDocument();
     expect(within(table).queryByText("company.team.sync")).toBeNull();
     expect(vi.mocked(api.useWorkflowListFlows)).toHaveBeenCalledWith("eng", { trashed: true }, expect.anything());
-  });
-
-  it("restores a flow", async () => {
-    const user = userEvent.setup();
-    mockTrash(TRASHED);
-    const { restore, purge } = mockMutations();
-    renderAt("?view=trash");
-    await user.click(screen.getByRole("button", { name: "Restore company.old-job" }));
-    expect(restore).toHaveBeenCalledWith({ workspace: "eng", id: TRASHED[0].id });
-    expect(purge).not.toHaveBeenCalled();
-  });
-
-  it("deletes a flow permanently only after the confirmation", async () => {
-    const user = userEvent.setup();
-    mockTrash(TRASHED);
-    const { purge } = mockMutations();
-    renderAt("?view=trash");
-    await user.click(screen.getByRole("button", { name: "Delete company.old-job permanently" }));
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("its namespace and id can be used by a new flow");
-    expect(purge).not.toHaveBeenCalled();
-    await user.type(within(dialog).getByRole("textbox"), "delete");
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
-    expect(purge).toHaveBeenCalledWith({ workspace: "eng", id: TRASHED[0].id });
   });
 
   it("says when the trash is empty", () => {

@@ -1,74 +1,27 @@
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
+import { useId } from "react";
 import { ArchiveRestore, Trash2 } from "lucide-react";
-import {
-  useWorkflowListFlows,
-  useWorkflowPurgeFlow,
-  useWorkflowRestoreFlow,
-} from "@/api/generated/workflow/workflow";
+import { useWorkflowListFlows } from "@/api/generated/workflow/workflow";
 import type { FlowListItemDto } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
-import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { ListStates } from "@/components/explore/ListStates";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
-const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
-
 const nameOf = (f: Pick<FlowListItemDto, "namespace" | "flow_id">) => `${f.namespace}.${f.flow_id}`;
 
 /**
- * The flows in the trash (KI-119): `GET …/flows?trashed=true`, newest first, each with the two
- * ways out — **Restore** puts it back in the flow list as it was, and **Delete permanently**
- * removes it with its versions and frees its namespace and id for a new flow. Its executions are
- * kept either way.
- *
- * A flat table (FE-PAGE-4): the trash has no namespace tree to group by. The actions need
- * `workflow:manage`; the server's refusal is shown as it says it (FE-ACTION-3).
+ * The flows in the trash (KI-119): `GET …/flows?trashed=true`, newest first. Legacy workflows are
+ * read-only (R1.5 PR8), so Restore and Delete permanently stay disabled with the reason.
+ * A flat table (FE-PAGE-4): the trash has no namespace tree to group by.
  */
 export function FlowsTrash({ ws }: { ws: string }) {
-  const queryClient = useQueryClient();
   const params = { trashed: true };
+  const reasonId = useId();
   const query = useWorkflowListFlows(ws, params, { query: { queryKey: workflowsKeys.flows(ws, params) } });
   const flows: FlowListItemDto[] | undefined = query.data?.status === 200 ? query.data.data : undefined;
-  const restore = useWorkflowRestoreFlow();
-  const purge = useWorkflowPurgeFlow();
-  const [pendingPurge, setPendingPurge] = useState<FlowListItemDto | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  // Both lists change: the flow list and the trash share `flows(ws)` as their prefix.
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: workflowsKeys.flows(ws) });
-
-  const runRestore = async (f: FlowListItemDto) => {
-    setBusy(f.id);
-    try {
-      await restore.mutateAsync({ workspace: ws, id: f.id });
-      refresh();
-      // The page stays on the trash, so a toast says where the flow went (FE-ACTION-2).
-      toast.success(`Restored ${nameOf(f)} to the flow list`);
-    } catch (e) {
-      toast.error(errorMessage(e, "The flow could not be restored. Try again."));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const runPurge = async (f: FlowListItemDto) => {
-    setBusy(f.id);
-    try {
-      await purge.mutateAsync({ workspace: ws, id: f.id });
-      queryClient.removeQueries({ queryKey: workflowsKeys.flow(f.id) });
-      refresh();
-      toast.success(`Deleted ${nameOf(f)} permanently`);
-    } catch (e) {
-      toast.error(errorMessage(e, "The flow could not be deleted. Try again."));
-    } finally {
-      setBusy(null);
-    }
-  };
 
   return (
     <ListStates
@@ -83,6 +36,9 @@ export function FlowsTrash({ ws }: { ws: string }) {
       <div className="mb-3" data-testid="flows-trash-summary">
         <SummaryStrip items={[{ label: "flows in the trash", singular: "flow in the trash", value: flows?.length ?? 0 }]} />
       </div>
+      <p id={reasonId} className="sr-only">
+        {LEGACY_READONLY_REASON}
+      </p>
       <Table data-testid="flows-trash">
         <TableHeader>
           <TableRow>
@@ -107,10 +63,9 @@ export function FlowsTrash({ ws }: { ws: string }) {
                     size="sm"
                     variant="outline"
                     aria-label={`Restore ${nameOf(f)}`}
-                    aria-disabled={busy === f.id ? true : undefined}
-                    onClick={() => {
-                      if (busy !== f.id) void runRestore(f);
-                    }}
+                    disabled
+                    title={LEGACY_READONLY_REASON}
+                    aria-describedby={reasonId}
                   >
                     <ArchiveRestore aria-hidden />
                     Restore
@@ -120,10 +75,9 @@ export function FlowsTrash({ ws }: { ws: string }) {
                     size="sm"
                     variant="ghost"
                     aria-label={`Delete ${nameOf(f)} permanently`}
-                    aria-disabled={busy === f.id ? true : undefined}
-                    onClick={() => {
-                      if (busy !== f.id) setPendingPurge(f);
-                    }}
+                    disabled
+                    title={LEGACY_READONLY_REASON}
+                    aria-describedby={reasonId}
                   >
                     <Trash2 aria-hidden />
                     Delete permanently
@@ -134,19 +88,6 @@ export function FlowsTrash({ ws }: { ws: string }) {
           ))}
         </TableBody>
       </Table>
-      <ConfirmDeleteDialog
-        open={pendingPurge !== null}
-        onOpenChange={(o) => {
-          if (!o) setPendingPurge(null);
-        }}
-        title={`Delete ${pendingPurge ? nameOf(pendingPurge) : ""} permanently?`}
-        description="The flow, its versions and its trigger state are deleted, and its namespace and id can be used by a new flow. Its executions are kept. This cannot be undone."
-        onConfirm={async () => {
-          const f = pendingPurge;
-          setPendingPurge(null);
-          if (f) await runPurge(f);
-        }}
-      />
     </ListStates>
   );
 }

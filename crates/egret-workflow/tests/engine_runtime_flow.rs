@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use egret_dbt_api::ports::{
     DbtEngineRunPort, ExecutionEnd, PipelineFlowRetry, PipelineFlowSpec, PipelineFlowStep,
-    RunStart, StepRequest, StepResult,
+    RunStart, StepRequest, StepResult, StepStopReason,
 };
 use egret_workflow::worker::handlers::dbt_engine_run::{FinishRun, RunStep, StartRun};
 use egret_workflow::worker::{Outcome, Registry, TaskHandler, TaskInput};
@@ -31,6 +31,8 @@ struct Fake {
     hang: Mutex<Vec<String>>,
     /// Step ids `cancel_step` was called for.
     cancels: Mutex<Vec<Uuid>>,
+    /// The reason `cancel_step` was called with, in call order.
+    cancel_reasons: Mutex<Vec<StepStopReason>>,
     /// Woken by `cancel_step`: what stopping the dbt command does to a running `run_step`.
     stop: tokio::sync::Notify,
     /// Where `cancel_step` looks up the execution's state (set once the execution exists).
@@ -56,6 +58,7 @@ impl Fake {
             finished: Default::default(),
             hang: Default::default(),
             cancels: Default::default(),
+            cancel_reasons: Default::default(),
             stop: Default::default(),
             probe: Default::default(),
             state_at_cancel: Default::default(),
@@ -111,7 +114,12 @@ impl DbtEngineRunPort for Fake {
             outputs: json!({ "step": req.step }),
         })
     }
-    async fn cancel_step(&self, _: Uuid, run: Uuid) -> egret_core::Result<()> {
+    async fn cancel_step(
+        &self,
+        _: Uuid,
+        run: Uuid,
+        reason: StepStopReason,
+    ) -> egret_core::Result<()> {
         if let Some((pool, ex)) = self.probe.get() {
             let st: String =
                 sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id=$1")
@@ -122,6 +130,7 @@ impl DbtEngineRunPort for Fake {
             *self.state_at_cancel.lock().unwrap() = Some(st);
         }
         self.cancels.lock().unwrap().push(run);
+        self.cancel_reasons.lock().unwrap().push(reason);
         self.stop.notify_one();
         Ok(())
     }
@@ -160,6 +169,16 @@ impl Registry for Handlers {
     async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
         if task.type_id == "io.egret.dbt.RunStep" {
             self.step.cancel(task).await?;
+        }
+        Ok(())
+    }
+    async fn cancel_with_reason(
+        &self,
+        task: &TaskInput,
+        reason: egret_workflow::worker::CancelReason,
+    ) -> egret_core::Result<()> {
+        if task.type_id == "io.egret.dbt.RunStep" {
+            self.step.cancel_with_reason(task, reason).await?;
         }
         Ok(())
     }
@@ -454,6 +473,11 @@ async fn a_kill_cancels_the_running_step_and_starts_no_next_one(pool: sqlx::PgPo
         [fake.run],
         "the dbt side was told to cancel"
     );
+    assert_eq!(
+        *fake.cancel_reasons.lock().unwrap(),
+        [StepStopReason::Cancel],
+        "a kill tells the dbt side it is a cancel, not a timeout"
+    );
     let calls = fake.calls.lock().unwrap().clone();
     assert!(
         !calls.iter().any(|c| c.starts_with("step b")),
@@ -502,6 +526,11 @@ async fn a_steps_timeout_calls_cancel_step_while_the_execution_is_still_running(
         fake.state_at_cancel.lock().unwrap().as_deref(),
         Some("RUNNING"),
         "a timeout is cancelled while the execution is running (a kill is KILLING)"
+    );
+    assert_eq!(
+        *fake.cancel_reasons.lock().unwrap(),
+        [StepStopReason::Timeout],
+        "a timeout budget tells the dbt side it is a timeout"
     );
 }
 

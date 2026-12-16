@@ -197,24 +197,14 @@ export default function FlowsList({ pinnedNamespace }: { pinnedNamespace?: strin
               variant="dashed"
               icon={Workflow}
               title="No flows in this namespace yet"
-              description="A flow belongs to the namespace its YAML names. Flows of the namespaces below this one are listed here too."
-              action={
-                <Button asChild>
-                  <Link to={`${base}/flows/new`}>New flow</Link>
-                </Button>
-              }
+              description="Flows of the namespaces below this one are listed here too. Legacy workflows are read-only: build new jobs as pipelines."
             />
           ) : (
           <EmptyState
             variant="dashed"
             icon={Workflow}
-            title="No flows yet"
-            description="A flow is a set of tasks, written in YAML, that runs when you start it or when a trigger fires."
-            action={
-              <Button asChild>
-                <Link to={`${base}/flows/new`}>New flow</Link>
-              </Button>
-            }
+            title="No legacy flows"
+            description="Legacy workflows are read-only and none are left in this workspace. Build new jobs as pipelines."
           />
           )
         }
@@ -391,11 +381,6 @@ export default function FlowsList({ pinnedNamespace }: { pinnedNamespace?: strin
     <ListPageShell
       title="Flows"
       toolbar={trashToggle}
-      action={
-        <Button asChild>
-          <Link to={`${base}/flows/new`}>New flow</Link>
-        </Button>
-      }
     >
       {content}
     </ListPageShell>

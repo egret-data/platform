@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use egret_dbt_api::ports::{DbtEngineRunPort, ExecutionEnd, RunStart, StepRequest};
+use egret_dbt_api::ports::{DbtEngineRunPort, ExecutionEnd, RunStart, StepRequest, StepStopReason};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -243,9 +243,24 @@ impl TaskHandler for RunStep {
 
     /// The execution's budget ran out or it was killed: stop the step's command.
     async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
+        self.cancel_with_reason(task, crate::worker::CancelReason::Kill)
+            .await
+    }
+
+    /// Pass the reason the engine gave (`Timeout` vs `Kill`) so the dbt side never has to infer
+    /// it from the execution state.
+    async fn cancel_with_reason(
+        &self,
+        task: &TaskInput,
+        reason: crate::worker::CancelReason,
+    ) -> egret_core::Result<()> {
         let run = self.runs.lock().expect("runs").remove(&Self::key(task));
         if let (Some(run), Some(port)) = (run, port_of(&self.port)) {
-            port.cancel_step(task.workspace_id, run).await?;
+            let reason = match reason {
+                crate::worker::CancelReason::Timeout => StepStopReason::Timeout,
+                crate::worker::CancelReason::Kill => StepStopReason::Cancel,
+            };
+            port.cancel_step(task.workspace_id, run, reason).await?;
         }
         Ok(())
     }

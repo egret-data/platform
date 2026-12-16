@@ -135,7 +135,9 @@ test.describe("W7a flows: author, run, version, panels", () => {
   test.skip(!ENABLED, "opt-in: set EGRET_E2E_WORKFLOWS=1 with a local stack up (see the comment above)");
   test.setTimeout(180_000);
 
-  test("create → completion → error marked and listed → Save → Run → SUCCESS → Create version → diff; panels by pointer and keyboard", async ({ page }) => {
+  // Legacy workflows are read-only since R1.5 PR8 (no create page, no Save/Run/Create version in the UI): the authoring
+  // path this test walks is gone. Reading flows is covered by legacy-workflows-mock.spec.ts.
+  test.skip("create → completion → error marked and listed → Save → Run → SUCCESS → Create version → diff; panels by pointer and keyboard", async ({ page }) => {
     await loginLocalAdmin(page);
     const ws = (await firstWorkspace(page.request)).slug;
 
@@ -236,7 +238,7 @@ test.describe("W7a flows: author, run, version, panels", () => {
     await expect(page.getByText("Unsaved changes", { exact: true })).toBeHidden();
 
     // ── 7. Pointer: drag Docs to the Code panel's right edge → three panels ─
-    await page.getByRole("tab", { name: "Edit" }).click();
+    await page.getByRole("tab", { name: "Source" }).click();
     await expect(panels(page)).toHaveCount(2);
     const codePanelBody = page.getByRole("tabpanel", { name: "Code", exact: true });
     const body = (await codePanelBody.boundingBox())!;

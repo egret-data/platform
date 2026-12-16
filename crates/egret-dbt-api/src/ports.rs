@@ -217,6 +217,17 @@ pub enum ExecutionEnd {
     Killed,
 }
 
+/// Why the engine stopped a step that is running: its own `timeout:` budget expired, or the run
+/// was cancelled or killed. Passed by the caller rather than inferred from the execution state,
+/// so a new cancel path cannot be mis-tagged `timed_out`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepStopReason {
+    /// The task's `timeout:` budget expired: the running step becomes `timed_out`.
+    Timeout,
+    /// The run was cancelled or killed: the running step becomes `cancelled`, never `timed_out`.
+    Cancel,
+}
+
 /// workflow -> dbt, for engine-driven pipeline runs: what `io.egret.dbt.StartRun`, `RunStep` and
 /// `FinishRun` call. Every method is idempotent per execution/run, so an engine retry is safe.
 #[async_trait]
@@ -235,8 +246,9 @@ pub trait DbtEngineRunPort: Send + Sync {
     /// Run one step and follow it until it ends. The pod of the run is made by the first step
     /// that needs it and reused by the next (one pod per linear chain of steps).
     async fn run_step(&self, req: &StepRequest) -> Result<StepResult>;
-    /// Stop the step an attempt is running (the engine's kill or timeout). Idempotent.
-    async fn cancel_step(&self, ws: Uuid, run: Uuid) -> Result<()>;
+    /// Stop the step an attempt is running (the engine's kill or timeout), for the reason the
+    /// caller states. Idempotent.
+    async fn cancel_step(&self, ws: Uuid, run: Uuid, reason: StepStopReason) -> Result<()>;
     /// Settle the run from how the execution ended: status, assets, notify steps, pod removal.
     /// Idempotent: a run that already ended is left alone.
     async fn finish_run(
@@ -305,8 +317,8 @@ impl DbtEngineRunPort for Late<dyn DbtEngineRunPort> {
     async fn run_step(&self, req: &StepRequest) -> Result<StepResult> {
         self.get()?.run_step(req).await
     }
-    async fn cancel_step(&self, ws: Uuid, run: Uuid) -> Result<()> {
-        self.get()?.cancel_step(ws, run).await
+    async fn cancel_step(&self, ws: Uuid, run: Uuid, reason: StepStopReason) -> Result<()> {
+        self.get()?.cancel_step(ws, run, reason).await
     }
     async fn finish_run(
         &self,

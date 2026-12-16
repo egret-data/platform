@@ -496,6 +496,15 @@ impl Outcome {
     }
 }
 
+/// Why the worker is asking a handler to stop a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelReason {
+    /// The task's own `timeout:` budget expired.
+    Timeout,
+    /// The run was killed or cancelled.
+    Kill,
+}
+
 /// One task type's implementation.
 ///
 /// **Named `TaskHandler`, deliberately not `TaskRunner`** — the programme spec
@@ -605,6 +614,16 @@ pub trait TaskHandler: Send + Sync {
     /// [`reap`]: reap
     async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()>;
 
+    /// Like [`cancel`](Self::cancel), with the reason the worker is stopping the run. A handler
+    /// that tells a timeout from a kill overrides this; the default ignores the reason.
+    async fn cancel_with_reason(
+        &self,
+        task: &TaskInput,
+        _reason: CancelReason,
+    ) -> egret_core::Result<()> {
+        self.cancel(task).await
+    }
+
     /// Free what the run held, **after its outcome committed** (W5a final
     /// review I3).
     ///
@@ -654,6 +673,15 @@ pub trait Registry: Send + Sync {
     /// `Err` is a **refusal**, not a worker failure: it is logged and the run
     /// keeps the terminal its budget gave it. See [`cancel`].
     async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()>;
+
+    /// Like [`cancel`](Self::cancel), carrying why the worker is stopping the run.
+    async fn cancel_with_reason(
+        &self,
+        task: &TaskInput,
+        _reason: CancelReason,
+    ) -> egret_core::Result<()> {
+        self.cancel(task).await
+    }
 
     /// [`TaskHandler::release`] for the handler [`Registry::run`] would pick:
     /// free what a run held, called by `claim::run_one` **only after the

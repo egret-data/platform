@@ -686,7 +686,7 @@ describe("saving", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(
       await screen.findByText(
-        "The file was not saved: missing permission workflow:manage. Changing namespace files needs the workflow:manage permission; ask a workspace admin for it.",
+        "The file was not saved: missing permission workflow:manage. Legacy workflows are read-only. Build new jobs as pipelines.",
       ),
     ).toBeInTheDocument();
   });
@@ -790,8 +790,8 @@ describe("errors", () => {
   });
 });
 
-describe("a read-only viewer (no workflow:manage)", () => {
-  const REASON = "Changing namespace files needs the workflow:manage permission";
+describe("a viewer without workflow:manage", () => {
+  const REASON = "Legacy workflows are read-only. Build new jobs as pipelines.";
 
   it("sees every file and the export, and every write is disabled with its reason", async () => {
     const user = userEvent.setup();
@@ -838,5 +838,15 @@ describe("a read-only viewer (no workflow:manage)", () => {
     const restore = await within(drawer).findByRole("button", { name: "Restore revision 1" });
     expect(restore).toBeDisabled();
     expect(restore).toHaveAccessibleDescription(REASON);
+  });
+});
+
+describe("a read-only viewer has no enabled write control", () => {
+  it("keeps every create, import and save control disabled", async () => {
+    renderTab({ canManage: false });
+    await findItem("a.py");
+    for (const name of ["New file", "New folder", "Import files", "Import a folder"]) {
+      for (const b of screen.getAllByRole("button", { name })) expect(b).toBeDisabled();
+    }
   });
 });

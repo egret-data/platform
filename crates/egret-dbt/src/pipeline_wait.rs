@@ -163,10 +163,11 @@ impl StepExecutor for WaitSqlStep {
             Ok(i) => i,
             Err(w) => return StepOutput::Failed(w),
         };
-        let stmt = match crate::pipeline_sql::one_statement(catalog, text) {
+        let (stmt, binds) = match crate::pipeline_sql::bound_statement(catalog, text, &ctx.params) {
             Ok(s) => s,
-            Err(w) => return StepOutput::Failed(w.into()),
+            Err(w) => return StepOutput::Failed(w),
         };
+        let binds = &binds;
         let Some(database) =
             crate::pipeline_sql::connection_id(&self.db, ctx.workspace, conn).await
         else {
@@ -188,7 +189,15 @@ impl StepExecutor for WaitSqlStep {
                 return Probe::Fatal("the connection no longer exists".into());
             }
             let limit = left.min(PROBE_LIMIT);
-            match tokio::time::timeout(limit, self.sql.query(target, stmt, 1)).await {
+            // Every poll sends the same statement and the same values.
+            let ask = async {
+                if binds.is_empty() {
+                    self.sql.query(target, stmt, 1).await
+                } else {
+                    self.sql.query_bound(target, stmt, binds, 1).await
+                }
+            };
+            match tokio::time::timeout(limit, ask).await {
                 Err(_) => Probe::Retry("the engine did not answer in time".into()),
                 Ok(Err(e)) => Probe::Retry(one_line(&e)),
                 Ok(Ok(r)) => match r.rows.first().and_then(|row| row.first()) {

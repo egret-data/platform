@@ -6,9 +6,10 @@ import { Forbidden } from "@/routes/Forbidden";
 import WorkflowsRoutes from "@/routes/workflows/WorkflowsRoutes";
 
 /**
- * Workspace settings → Pipelines → Legacy workflows (P4.4 UX §2.2 screen 11, §4): the old Flows,
- * Executions, Namespaces and Triggers screens, unchanged, for people who manage the engine. Gated on
- * `workflow:manage`, not `workflow:read`: pipeline users do not need it. Lazy, like the area it wraps.
+ * Workspace settings → Pipelines → Legacy workflows (R1.5 PR8): the old engine's Flows, Executions,
+ * Namespaces and Triggers, now read-only (no new flow, no editing; triggers can still be switched on and
+ * off), for people who manage the engine. Gated on `workflow:manage`, not `workflow:read`: pipeline users do
+ * not need it. Lazy, like the area it wraps.
  */
 export default function WorkflowEngine() {
   const ws = useParams().workspace!;
@@ -18,7 +19,8 @@ export default function WorkflowEngine() {
     <div data-testid="workflow-engine">
       <Alert className="mb-4" data-testid="workflow-engine-banner">
         <AlertDescription>
-          Pipelines are managed from Data processing. Flows owned by releases are read-only here.{" "}
+          Legacy workflows are read-only: you can look at flows and executions and switch triggers on or off, but
+          not create or edit flows. Build new jobs as pipelines.{" "}
           <Link to={`/pipelines/${ws}`} className="underline underline-offset-2">
             Open Pipelines
           </Link>
