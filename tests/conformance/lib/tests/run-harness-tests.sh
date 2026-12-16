@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# End-to-end tests of run.sh with fake provision/step/collect commands (no Docker, no Egret).
+# The harness is copied into a sandbox first, so lib/tests/mutate.sh can break the copy.
+#   run-harness-tests.sh [harness-dir]   harness-dir defaults to tests/conformance of this repo
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="${1:-$(cd "$HERE/../.." && pwd)}"
+FIX="$HERE/fixtures"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/conformance-harness-tests.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+ok() { printf 'PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
+bad() { printf 'FAIL  %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
+expect() { # expect <name> <condition-rc> [detail]
+  if [[ "$2" == 0 ]]; then ok "$1"; else bad "$1 ${3:-}"; fi
+}
+eq() { [[ "$2" == "$3" ]]; expect "$1" $? "(wanted '$3', got '$2')"; }
+
+# new_case <case>: a sandbox repo with the harness and one project `proj`; sets C (case dir).
+new_case() {
+  C="$WORK/$1"
+  mkdir -p "$C/tests/conformance/projects/proj/golden" "$C/log"
+  cp "$SRC/run.sh" "$C/tests/conformance/run.sh"
+  cp -r "$SRC/lib" "$C/tests/conformance/lib"
+  rm -rf "$C/tests/conformance/lib/tests"
+  local p="$C/tests/conformance/projects/proj"
+  echo "repository: https://example.invalid/x.git" >"$p/source.lock"
+  cp "$FIX/golden/"*.json "$p/golden/"
+  cat >"$p/scenario.yaml" <<'YAML'
+name: proj
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: seed
+    action: seed
+  - id: run_once
+    action: run
+ignored_columns:
+  orders:
+    - updated_at
+  customers: []
+YAML
+  export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK $CONFORMANCE_SCHEMA_PREFIX" >>"$LOG/prov.log"'
+  export CONFORMANCE_TEARDOWN_CMD='echo "$CONFORMANCE_STACK" >>"$LOG/tear.log"'
+  export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"'
+  export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"'
+  export LOG="$C/log" FIX
+  unset CONFORMANCE_GOLDEN_DIR CONFORMANCE_GOLDEN_CMD CONFORMANCE_STEP_TIMEOUT
+}
+run() { # run [args] -> sets RC, OUT
+  OUT="$("$C/tests/conformance/run.sh" "$@" 2>&1)"
+  RC=$?
+}
+lines() { [[ -f "$1" ]] && wc -l <"$1" | tr -d ' ' || echo 0; }
+report() { cat "$C/tests/conformance/out/proj/report.md" 2>/dev/null; }
+
+new_case match;           run proj
+eq "match: exit 0" "$RC" 0
+eq "match: teardown ran once" "$(lines "$LOG/tear.log")" 1
+eq "match: both steps ran" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed run_once "
+grep -q 'Result: \*\*PASS\*\*' <<<"$(report)"; expect "match: report says PASS" $?
+
+new_case diff
+export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"; sed -i "s/\"customers\": \[/\"customers\": [{\"id\": 99},/" "$CONFORMANCE_ACTUAL_DIR/tables.json"'
+run proj
+eq "diff in tables: exit 1" "$RC" 1
+eq "diff in tables: teardown still ran" "$(lines "$LOG/tear.log")" 1
+grep -q 'Result: \*\*FAIL\*\*' <<<"$(report)"; expect "diff: report says FAIL" $?
+
+new_case reordered
+export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"; python3 -c "import json,sys;p=sys.argv[1];d=json.load(open(p));d={k:list(reversed(v)) for k,v in d.items()};json.dump(d,open(p,\"w\"))" "$CONFORMANCE_ACTUAL_DIR/tables.json"'
+run proj
+eq "same rows in another order: exit 0" "$RC" 0
+
+new_case extra-asset
+export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"; python3 -c "import json,sys;p=sys.argv[1];d=json.load(open(p));d.append({\"asset\":\"mart.extra\",\"event\":\"published\"});json.dump(d,open(p,\"w\"))" "$CONFORMANCE_ACTUAL_DIR/assets.json"'
+run proj
+eq "extra asset on the Egret side: exit 1" "$RC" 1
+grep -q 'unexpected' <<<"$OUT"; expect "extra asset: output names it as unexpected" $?
+
+new_case golden-missing;  rm -rf "$C/tests/conformance/projects/proj/golden"
+run proj
+eq "missing golden: exit 2" "$RC" 2
+grep -q 'golden missing for proj' <<<"$OUT"; expect "missing golden: clear message" $?
+grep -q -- '--record-golden proj' <<<"$OUT"; expect "missing golden: says how to record it" $?
+eq "missing golden: no stack was started" "$(lines "$LOG/prov.log")" 0
+
+new_case golden-one-file; rm "$C/tests/conformance/projects/proj/golden/tables.json"
+run proj
+eq "one golden file missing: exit 2" "$RC" 2
+
+new_case golden-empty;    echo '{}' >"$C/tests/conformance/projects/proj/golden/nodes.json"
+run proj
+eq "empty golden: exit 2, never a pass" "$RC" 2
+grep -q 'empty golden' <<<"$OUT"; expect "empty golden: message" $?
+eq "empty golden: teardown ran" "$(lines "$LOG/tear.log")" 1
+
+new_case step-timeout
+export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"; [ "$CONFORMANCE_STEP_ID" = run_once ] && sleep 30; true'
+sed -i 's/^    action: run$/    action: run\n    timeout_s: 1/' "$C/tests/conformance/projects/proj/scenario.yaml"
+run proj
+eq "step timeout: exit 5" "$RC" 5
+grep -q 'scenario:run_once.124.timed out after 1s' "$C/tests/conformance/out/proj/steps.tsv"; expect "step timeout: names the step in steps.tsv" $?
+grep -q 'run_once' <<<"$(report)"; expect "step timeout: report names the step" $?
+eq "step timeout: teardown ran" "$(lines "$LOG/tear.log")" 1
+
+new_case step-fails
+export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"; [ "$CONFORMANCE_STEP_ID" = seed ] && exit 7; true'
+run proj
+eq "failing step: exit 5" "$RC" 5
+eq "failing step: later steps did not run" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed "
+eq "failing step (halfway): teardown ran" "$(lines "$LOG/tear.log")" 1
+
+new_case collect-fails
+export CONFORMANCE_COLLECT_CMD='exit 9'
+run proj
+eq "collect fails: exit 5" "$RC" 5
+eq "collect fails: teardown ran" "$(lines "$LOG/tear.log")" 1
+
+# A step that reads stdin must not swallow the steps after it.
+new_case step-eats-stdin
+export CONFORMANCE_STEP_CMD='[ "$CONFORMANCE_STEP_ID" = seed ] && cat >/dev/null; echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"'
+run proj
+eq "a step reading stdin: the next step still runs" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed run_once "
+
+new_case no-source-lock
+rm "$C/tests/conformance/projects/proj/source.lock"
+run proj
+eq "no source.lock: exit 3 (not provisioned)" "$RC" 3
+eq "no source.lock: no stack was started" "$(lines "$LOG/prov.log")" 0
+
+new_case provision-fails
+export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK" >>"$LOG/prov.log"; exit 9'
+run proj
+eq "provision error: exit 5, red not skipped" "$RC" 5
+eq "provision error: the half-started stack was torn down" "$(lines "$LOG/tear.log")" 1
+eq "provision error: no step ran" "$(lines "$LOG/steps.log")" 0
+
+new_case provision-timeout
+export CONFORMANCE_PROVISION_CMD='sleep 30' CONFORMANCE_PROVISION_TIMEOUT=1
+run proj
+eq "provision timeout: exit 5" "$RC" 5
+eq "provision timeout: teardown ran" "$(lines "$LOG/tear.log")" 1
+
+new_case teardown-fails-green
+export CONFORMANCE_TEARDOWN_CMD='exit 1'
+run proj
+eq "teardown fails on a green run: exit 6" "$RC" 6
+
+new_case teardown-fails-red
+export CONFORMANCE_TEARDOWN_CMD='exit 1'
+export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"; echo "{}" >"$CONFORMANCE_ACTUAL_DIR/nodes.json"'
+run proj
+eq "teardown fails on a red run: the diff stays exit 1" "$RC" 1
+
+new_case not-wired
+unset CONFORMANCE_PROVISION_CMD CONFORMANCE_TEARDOWN_CMD CONFORMANCE_STEP_CMD CONFORMANCE_COLLECT_CMD
+run proj
+[[ "$RC" != 0 ]]; expect "default drivers not wired: never green (exit $RC)" $?
+
+new_case airflow-guard
+mkdir -p "$C/bin"
+printf '#!/bin/sh\necho "airflow-scheduler apache/airflow:3.4.1"\n' >"$C/bin/docker"; chmod +x "$C/bin/docker"
+PATH="$C/bin:$PATH" run proj
+eq "an Airflow container: exit 4" "$RC" 4
+eq "an Airflow container: no stack started" "$(lines "$LOG/prov.log")" 0
+
+new_case no-steps
+printf 'name: x\nengine: trino\nignored_columns: {}\n' >"$C/tests/conformance/projects/proj/scenario.yaml"
+run proj
+eq "scenario without steps: exit 2" "$RC" 2
+
+new_case unknown-project
+run nope
+eq "unknown project: exit 2" "$RC" 2
+
+new_case record-golden
+export CONFORMANCE_GOLDEN_CMD='echo recorded >"$LOG/golden.log"'
+mkdir -p "$C/bin"
+printf '#!/bin/sh\necho "airflow-scheduler apache/airflow:3.4.1"\n' >"$C/bin/docker"; chmod +x "$C/bin/docker"
+PATH="$C/bin:$PATH" run --record-golden proj
+eq "record-golden: runs even with Airflow present (exit 0)" "$RC" 0
+eq "record-golden: the golden command ran" "$(lines "$LOG/golden.log")" 1
+eq "record-golden: no Egret stack started" "$(lines "$LOG/prov.log")" 0
+export CONFORMANCE_GOLDEN_CMD='exit 3'
+run --record-golden proj
+eq "record-golden: a failing recorder is red" "$RC" 3
+
+# Two projects that use the same schema name get different stacks and schema prefixes.
+new_case collide
+cp -r "$C/tests/conformance/projects/proj" "$C/tests/conformance/projects/proj2"
+export CONFORMANCE_STEP_CMD='sleep 1'
+"$C/tests/conformance/run.sh" proj >"$C/o1" 2>&1 &
+p1=$!
+"$C/tests/conformance/run.sh" proj2 >"$C/o2" 2>&1 &
+p2=$!
+wait $p1; r1=$?; wait $p2; r2=$?
+eq "two concurrent projects: both exit 0" "$r1$r2" 00
+eq "two concurrent projects: two distinct stacks" "$(awk '{print $1}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
+eq "two concurrent projects: two distinct schema prefixes" "$(awk '{print $2}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
+eq "two concurrent projects: each stack torn down" "$(sort -u "$LOG/tear.log" | wc -l | tr -d ' ')" 2
+
+printf '\nharness tests: %d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

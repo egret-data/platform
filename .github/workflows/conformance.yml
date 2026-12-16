@@ -1,9 +1,11 @@
-# R1.5 migration conformance suite (plan section 7, PR 1).
-# Manual dispatch or a pull request carrying the `run-conformance` label. No nightly schedule yet:
-# it lands in PR 19 when the suite is green, so a red night does not occupy the self-hosted runner.
+# R1.5 migration conformance suite (plan section 7).
+# Nightly, on demand, or on a pull request carrying the `run-conformance` label. Never fails open:
+# a provision error, a timed-out step, a missing golden or a leaked stack is a red run, not a skip.
 name: conformance
 
 on:
+  schedule:
+    - cron: "30 18 * * *" # 01:30 Asia/Bangkok, off-peak for the self-hosted runner
   workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -11,16 +13,21 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # One conformance run at a time on the self-hosted runner (a nightly never queues behind itself).
+  group: conformance-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   conformance:
     # Fork PRs never reach the self-hosted runner: the repository is public, so only branches of
-    # this repository may run here (same guard as ci.yml).
+    # this repository may run here (same guard as ci.yml). schedule and workflow_dispatch always run.
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
+      ${{ github.event_name != 'pull_request' ||
           (contains(github.event.pull_request.labels.*.name, 'run-conformance') &&
            github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, egret-local]
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -31,12 +38,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Harness self-tests
+        run: make -C tests/conformance test
       - name: Run conformance harness
+        # No continue-on-error and no `|| true`: any non-zero exit (1 diff, 2 missing golden,
+        # 3 not provisioned, 4 Airflow found, 5 step failed or timed out, 6 teardown failed) is red.
         run: tests/conformance/run.sh "${{ matrix.project }}"
-      - name: Upload markdown report
+      - name: Remove a stack a killed run left behind
+        if: always()
+        run: |
+          ids="$(docker ps -aq --filter "label=com.docker.compose.project" --filter "name=egretconf-" || true)"
+          if [ -n "$ids" ]; then docker rm -f $ids; fi
+      - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: conformance-${{ matrix.set }}-${{ matrix.project }}
-          path: tests/conformance/out/${{ matrix.project }}/report.md
-          if-no-files-found: warn
+          path: |
+            tests/conformance/out/${{ matrix.project }}/report.md
+            tests/conformance/out/${{ matrix.project }}/steps.tsv
+            tests/conformance/out/${{ matrix.project }}/compare.json
+          if-no-files-found: error

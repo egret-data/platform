@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Mutation check of the harness tests: every mutation breaks a copy of the harness in one place,
+# and run-tests.sh + run-harness-tests.sh must go red. A mutation that stays green is a gap in the
+# tests, and this script exits non-zero. Usage: mutate.sh [id ...]   (default: all)
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="$(cd "$HERE/../.." && pwd)"
+
+# Cap the whole mutation run: a broken copy that loops must not take the machine down. Re-exec
+# under a 4G systemd scope when not already in one; fall back to ulimit -v.
+in_scope() { grep -qs 'run-.*\.scope' /proc/self/cgroup 2>/dev/null; }
+if [[ -z "${CONFORMANCE_MUTATE_CAPPED:-}" ]] && ! in_scope; then
+  if command -v systemd-run >/dev/null 2>&1; then
+    exec systemd-run --user --scope -p MemoryMax=4G -- \
+      env CONFORMANCE_MUTATE_CAPPED=1 bash "$0" "$@"
+  fi
+  ulimit -v 4194304 2>/dev/null || true
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/conformance-mutate.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+# id|file|python replace expression: old => new (exact text, must occur once)
+MUTATIONS=(
+  'M1 compare ignores tables|lib/compare|"ok": tables_ok and nodes_ok and assets_ok,=>"ok": nodes_ok and assets_ok,'
+  'M2 run.sh exits 0 on a diff|run.sh|finish_report\nexit "$rc"\n=>finish_report\nexit 0\n'
+  'M3 compare ignores nodes|lib/compare|"ok": tables_ok and nodes_ok and assets_ok,=>"ok": tables_ok and assets_ok,'
+  'M4 compare ignores extra assets|lib/compare|assets_ok = not missing_events and not unexpected_events=>assets_ok = not missing_events'
+  'M5 row order matters|lib/compare|    lines.sort()\n=>    pass\n'
+  'M6 teardown never armed|run.sh|provisioned=1\nset +e\nprovision=>provisioned=0\nset +e\nprovision'
+  'M7 missing golden is not checked|run.sh|[[ -s "$golden_dir/$f.json" ]] \|\| missing+=("$f.json")=>true'
+  'M8 step timeout not enforced|lib/common.sh|timeout --kill-after=10 "$secs" "$@" && rc=0=>"$@" && rc=0'
+  'M9 provision error is skipped, not red|run.sh|(( rc == CONFORMANCE_EXIT_NOT_PROVISIONED )) \|\| rc="$CONFORMANCE_EXIT_STEP_FAILED"=>rc=0'
+  'M10 schema prefix shared between projects|run.sh|CONFORMANCE_SCHEMA_PREFIX="conf_${slug}_${run_id}"=>CONFORMANCE_SCHEMA_PREFIX="conf_shared"'
+  'M16 stack name shared between projects|run.sh|CONFORMANCE_STACK="egretconf-${slug//_/-}-$run_id"=>CONFORMANCE_STACK="egretconf"'
+  'M11 step timeout reported as a plain failure|lib/scenario|if (( rc == 124 )); then=>if (( rc == 999 )); then'
+  'M12 leaked stack stays green|run.sh|(( rc == 0 )) \&\& rc="$CONFORMANCE_EXIT_TEARDOWN"=>true'
+  'M13 failing step does not stop the scenario|lib/scenario|return "$CONFORMANCE_EXIT_STEP_FAILED"\n    elif=>true\n    elif'
+  'M14 Airflow guard result ignored|run.sh|record_step "$steps_file" "no-airflow" "$rc" "assert no Airflow container/process/pod"\nif (( rc != 0 )); then=>rc=0\nif (( rc != 0 )); then'
+  'M15 empty golden is accepted|lib/compare|if empty:=>if False:'
+  'M17 drive ignores a terminal failure|lib/drive|if status in TERMINAL_FAILED:=>if False:'
+  'M18 teardown does not remove volumes|lib/stack|compose down -v --remove-orphans=>compose down --remove-orphans'
+  'X1 stale sweep removes a live stack|lib/stack|pid_alive "$pid" && continue=>true'
+  'X2 stale sweep ignores the project prefix|lib/stack|[[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue=>true'
+  'X10 poll loop has no deadline|lib/drive|if time.monotonic() >= deadline:=>if False:'
+  'X3 no source.lock is not exit 3|lib/provision|if [[ ! -f "$project_dir/source.lock" ]]; then=>if false; then'
+  'X4 sweep matches a prefix-of-prefix|lib/stack|[[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue=>[[ "$project" =~ ^${prefix} ]] || continue'
+  'X5 sweep prefix is not lowercased|lib/stack|slug="$(conformance_slug "$CONFORMANCE_PROJECT")"=>slug="${CONFORMANCE_PROJECT//[^A-Za-z0-9]/-}"'
+)
+
+run_one() {
+  local spec="$1" name file expr old new dir
+  name="${spec%%|*}"; spec="${spec#*|}"
+  file="${spec%%|*}"; expr="${spec#*|}"
+  old="${expr%%=>*}"; new="${expr#*=>}"
+  dir="$WORK/${name%% *}"
+  mkdir -p "$dir"
+  cp -r "$SRC/." "$dir/"
+  if ! OLD="$old" NEW="$new" FILE="$dir/$file" python3 - <<'PY'
+import os, sys
+from pathlib import Path
+p = Path(os.environ["FILE"]); s = p.read_text()
+old = os.environ["OLD"].replace("\\n", "\n").replace("\\|", "|").replace("\\&", "&")
+new = os.environ["NEW"].replace("\\n", "\n").replace("\\|", "|").replace("\\&", "&")
+if s.count(old) != 1:
+    sys.exit(f"mutation text found {s.count(old)} times in {p}: {old!r}")
+p.write_text(s.replace(old, new))
+PY
+  then
+    printf 'BROKEN %s (mutation does not apply)\n' "$name"; return 2
+  fi
+  local out1 out2 out3 rc1=0 rc2=0 rc3=0
+  local f1 f2 f3 p1 p2 p3
+  f1="$WORK/out1.$$"; f2="$WORK/out2.$$"; f3="$WORK/out3.$$"
+  (timeout 120 bash "$dir/lib/tests/run-tests.sh" >"$f1" 2>&1) & p1=$!
+  (timeout 120 bash "$dir/lib/tests/run-harness-tests.sh" "$dir" >"$f2" 2>&1) & p2=$!
+  (timeout 120 bash "$dir/lib/tests/run-stack-drive-tests.sh" "$dir" >"$f3" 2>&1) & p3=$!
+  wait "$p1" || rc1=$?
+  wait "$p2" || rc2=$?
+  wait "$p3" || rc3=$?
+  out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"
+  rm -f "$f1" "$f2" "$f3"
+  if (( rc1 != 0 || rc2 != 0 || rc3 != 0 )); then
+    local first kind="test failure"
+    first="$(printf '%s\n%s\n%s\n' "$out1" "$out2" "$out3" | grep -m1 '^FAIL' | cut -c1-90)"
+    if (( rc1 == 124 || rc2 == 124 || rc3 == 124 )); then
+      kind="timeout"
+    elif [[ -z "$first" ]]; then
+      first="a test failed"
+    fi
+    printf 'KILLED  %-45s by %s: %s\n' "$name" "$kind" "$first"
+    return 0
+  fi
+  printf 'SURVIVED %s\n' "$name"
+  return 1
+}
+
+want=("$@")
+status=0
+for m in "${MUTATIONS[@]}"; do
+  id="${m%% *}"
+  if (( ${#want[@]} )) && [[ ! " ${want[*]} " == *" $id "* ]]; then continue; fi
+  run_one "$m" || status=1
+done
+exit "$status"

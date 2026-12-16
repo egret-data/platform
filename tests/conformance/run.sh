@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Conformance harness: provision -> scenario -> compare -> report.
-# Exits 0 on match, 1 on mismatch, 2 on usage/input error, 3 when a step is not
-# provisioned yet (clear TODO), 4 when the no-Airflow guard fails.
+# Conformance harness: guard -> provision -> scenario -> collect -> compare -> report -> teardown.
+# Exits 0 on match, 1 on mismatch, 2 on usage/input error (also: golden missing or empty),
+# 3 not provisioned, 4 Airflow found, 5 provision/scenario step failed or timed out,
+# 6 teardown failed. Teardown always runs once provisioning has started, also after a failure.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -20,26 +21,43 @@ LIB="$BASE/lib"
 usage() {
   cat <<'USAGE'
 Usage: tests/conformance/run.sh <project>
+       tests/conformance/run.sh --record-golden <project>
 
 Runs the migration conformance harness for one project:
-  1. guard    assert no Airflow container, process or pod exists
-  2. provision  bring up Kind + Trino + Egret (TODO: exits 3 until wired)
-  3. scenario   run the project on Egret and collect actual results (TODO: exits 3 until wired)
-  4. compare    compare actual results with golden/tables,nodes,assets.json
-  5. report     write tests/conformance/out/<project>/report.md
+  1. golden     refuse to start when golden/{tables,nodes,assets}.json is missing or empty
+  2. guard      assert no Airflow container, process or pod exists
+  3. provision  fresh stack (Postgres, engine, Egret) under a unique name
+  4. scenario   apply egret/pipeline.yaml, run every scenario step under its own timeout,
+                collect nodes, assets and tables into out/<project>/actual/
+  5. compare    actual vs golden; any difference is exit 1
+  6. report     out/<project>/report.md
+  7. teardown   always, also after a failure halfway through
 
-Environment:
-  CONFORMANCE_PROVISION_CMD  override provision step with an existing command (future wiring)
-  CONFORMANCE_SCENARIO_CMD   override scenario step; receives CONFORMANCE_ACTUAL_DIR
-  CONFORMANCE_GOLDEN_DIR     override the golden directory for this run
+--record-golden runs the project's Airflow DAG with Cosmos in containers instead and writes
+deterministic golden/{tables,nodes,assets}.json (the only mode that may start Airflow).
 
-Exit codes: 0 match, 1 mismatch, 2 usage/input error, 3 not provisioned, 4 Airflow found.
+Environment (every command also sees CONFORMANCE_PROJECT, _PROJECT_DIR, _OUT_DIR, _STACK,
+_SCHEMA_PREFIX):
+  CONFORMANCE_PROVISION_CMD / _TEARDOWN_CMD   default: lib/stack up / down
+  CONFORMANCE_STEP_CMD / _COLLECT_CMD         default: lib/drive step / collect
+  CONFORMANCE_GOLDEN_CMD                      default: lib/golden (record mode)
+  CONFORMANCE_STEP_TIMEOUT                    default seconds for a step (600); a step may set timeout_s
+  CONFORMANCE_PROVISION_TIMEOUT (1800), _TEARDOWN_TIMEOUT (300), _COLLECT_TIMEOUT (600)
+  CONFORMANCE_GOLDEN_DIR                      override the golden directory for this run
+
+Exit codes: 0 match, 1 mismatch, 2 usage/input (incl. missing golden), 3 not provisioned,
+4 Airflow found, 5 step failed or timed out, 6 teardown failed.
 USAGE
 }
 
-if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
+record_golden=0
+if [[ $# -ge 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
+fi
+if [[ $# -ge 1 && "$1" == "--record-golden" ]]; then
+  record_golden=1
+  shift
 fi
 if [[ $# -ne 1 ]]; then
   usage >&2
@@ -52,6 +70,7 @@ if [[ ! "$project" =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 
 project_dir="$BASE/projects/$project"
+[[ -d "$project_dir" ]] || die "$CONFORMANCE_EXIT_USAGE" "unknown project: $project ($project_dir)"
 out_dir="$BASE/out/$project"
 actual_dir="$out_dir/actual"
 scenario_file="$project_dir/scenario.yaml"
@@ -60,6 +79,15 @@ steps_file="$out_dir/steps.tsv"
 compare_json="$out_dir/compare.json"
 report_md="$out_dir/report.md"
 
+# A unique stack and schema prefix per run: two projects (or two runs of one project) that use
+# the same schema name in their pipelines never touch each other's containers or tables.
+slug="$(conformance_slug "$project")"
+run_id="$$"
+export CONFORMANCE_PROJECT="$project" CONFORMANCE_PROJECT_DIR="$project_dir" CONFORMANCE_OUT_DIR="$out_dir"
+export CONFORMANCE_STACK="egretconf-${slug//_/-}-$run_id"
+export CONFORMANCE_SCHEMA_PREFIX="conf_${slug}_${run_id}"
+
+rm -rf "$out_dir"
 mkdir -p "$out_dir"
 : >"$steps_file"
 
@@ -72,48 +100,100 @@ run_report() {
     --out "$report_md"
 }
 
-# 1. no Airflow allowed
+finish_report() {
+  local report_rc
+  set +e
+  run_report
+  report_rc=$?
+  set -e
+  (( report_rc == 0 )) || note "report step exited $report_rc"
+  return 0
+}
+
+# Teardown runs from the EXIT trap once provisioning has started, whatever the exit code is. A
+# failed teardown turns a green run red (a leaked stack must be visible) and never hides a red.
+provisioned=0
+cleanup() {
+  local rc=$? trc=0
+  trap - EXIT
+  if (( provisioned )); then
+    set +e
+    teardown
+    trc=$?
+    set -e
+    record_step "$steps_file" "teardown" "$trc" "tear down the stack"
+    if (( trc != 0 )); then
+      note "teardown failed (exit $trc): the stack $CONFORMANCE_STACK may be left behind"
+      (( rc == 0 )) && rc="$CONFORMANCE_EXIT_TEARDOWN"
+    fi
+    finish_report
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if (( record_golden )); then
+  golden_cmd="${CONFORMANCE_GOLDEN_CMD:-$LIB/golden}"
+  set +e
+  bash -c "$golden_cmd"
+  rc=$?
+  set -e
+  record_step "$steps_file" "record-golden" "$rc" "Airflow + Cosmos in containers"
+  exit "$rc"
+fi
+
+# 1. golden must exist and have content before any stack is started: never pass on empty.
+missing=()
+for f in tables nodes assets; do
+  [[ -s "$golden_dir/$f.json" ]] || missing+=("$f.json")
+done
+if (( ${#missing[@]} )); then
+  record_step "$steps_file" "golden" "$CONFORMANCE_EXIT_USAGE" "missing: ${missing[*]}"
+  note "golden missing for $project: ${missing[*]} not found in $golden_dir"
+  note "record it with: tests/conformance/run.sh --record-golden $project"
+  finish_report
+  exit "$CONFORMANCE_EXIT_USAGE"
+fi
+
+# 2. no Airflow allowed
 set +e
 assert_no_airflow
 rc=$?
 set -e
 record_step "$steps_file" "no-airflow" "$rc" "assert no Airflow container/process/pod"
 if (( rc != 0 )); then
-  run_report || true
+  finish_report
   exit "$rc"
 fi
 
-# 2. provision
+# 3. provision (teardown is armed first: a half-started stack is torn down too)
+provisioned=1
 set +e
 provision "$project" "$project_dir" "$out_dir"
 rc=$?
 set -e
-record_step "$steps_file" "provision" "$rc" "Kind + Trino + Egret"
+msg="fresh stack $CONFORMANCE_STACK"
+(( rc == 124 )) && msg="timed out"
+record_step "$steps_file" "provision" "$rc" "$msg"
 if (( rc != 0 )); then
-  set +e
-  run_report
-  report_rc=$?
-  set -e
-  (( report_rc == 0 )) || note "report step exited $report_rc"
+  (( rc == CONFORMANCE_EXIT_NOT_PROVISIONED )) || rc="$CONFORMANCE_EXIT_STEP_FAILED"
+  finish_report
   exit "$rc"
 fi
 
-# 3. scenario
+# 4. scenario + collect
 set +e
 scenario "$project" "$project_dir" "$out_dir"
 rc=$?
 set -e
-record_step "$steps_file" "scenario" "$rc" "run on Egret and collect actual results"
 if (( rc != 0 )); then
-  set +e
-  run_report || true
-  set -e
+  finish_report
   exit "$rc"
 fi
 
-mkdir -p "$actual_dir"
-
-# 4. compare
+# 5. compare
 set +e
 python3 "$LIB/compare" \
   --actual "$actual_dir" \
@@ -124,13 +204,6 @@ rc=$?
 set -e
 record_step "$steps_file" "compare" "$rc" "tables + nodes + assets vs golden"
 
-# 5. report (always written when compare ran)
-set +e
-run_report
-report_rc=$?
-set -e
-if (( report_rc != 0 )); then
-  note "report step exited $report_rc"
-  (( rc == 0 )) && rc="$CONFORMANCE_EXIT_USAGE"
-fi
+# 6. report (teardown writes it again so the teardown step shows up)
+finish_report
 exit "$rc"

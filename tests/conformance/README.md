@@ -4,9 +4,19 @@ Harness for the R1.5 Airflow → Egret migration (plan section 7). It compares a
 golden results recorded from Airflow 3.4.1 + Cosmos 1.16.0 on the same engine and data. Nightly
 runs never start Airflow; the harness guards that no Airflow container, process or pod exists.
 
-This is PR 1 (the skeleton): the compare and report steps and their tests are complete. The
-provision and scenario steps are explicit TODOs that return exit code 3 (`not provisioned`)
-until they are wired to existing repo stacks. No real golden files or Airflow runs are added yet.
+`run.sh` provisions a fresh stack, applies the project's `egret/pipeline.yaml`, runs the scenario,
+collects nodes, assets and tables into `out/<project>/actual/`, compares them with `golden/` and
+writes the report. It tears the stack down on every path, including after a failure.
+
+## Requirements
+
+Docker (Compose v2) and the demo images built by `just demo-dbt-up` on this machine:
+`egret-demo-egret-dbt:dev`, `egret-demo-githost-stub:dev`, `egret-demo-trino-tls:dev` (plus
+`postgres:16` and the pinned `trinodb/trino` image). The images are overridable with
+`CONFORMANCE_EGRET_IMAGE`, `CONFORMANCE_GITHOST_IMAGE`, `CONFORMANCE_TRINO_TLS_IMAGE`,
+`CONFORMANCE_TRINO_IMAGE` and `CONFORMANCE_POSTGRES_IMAGE`; `CONFORMANCE_STACK_TIMEOUT` (600 s)
+bounds the health wait.
+
 
 ## Run
 
@@ -18,22 +28,41 @@ tests/conformance/lib/tests/run-tests.sh # compare fixture tests (or: make -C te
 
 Steps (each lives in `lib/`):
 
-1. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
+1. `golden` — `golden/{tables,nodes,assets}.json` must exist and be non-empty before anything is
+   started. Otherwise exit 2 with a message that says how to record it. Never a pass on empty.
+2. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
    has `airflow` in its name. Failure exits 4.
-2. `provision` — intended to reuse existing repo scripts/stacks only: `scripts/e2e/dbt-kind.sh up`
-   (Kind + Calico + Helm/Egret, currently with a fake Trino), `deploy/docker-compose.dev.yml` /
-   `just up` (Postgres, Valkey, RustFS, real Trino, StarRocks) and `just serve`. No existing
-   script brings up Kind + real Trino + Egret with the project data yet, so by default it prints a
-   TODO, says `not provisioned`, and exits 3. `CONFORMANCE_PROVISION_CMD` can call an existing
-   command when wiring it.
-3. `scenario` — runs the project's scenario on Egret and writes actual results. Not wired yet:
-   returns `not provisioned` (exit 3); `CONFORMANCE_SCENARIO_CMD` receives `CONFORMANCE_ACTUAL_DIR`.
-4. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
-   mismatch, 2 on usage/input error.
-5. `report` — `lib/report` writes `out/<project>/report.md` (markdown). `out/` is git-ignored.
+3. `provision` — `lib/stack up` starts a throw-away Docker Compose project (Postgres, Trino and its
+   TLS front, the git host stub, Egret with `job_executor=process` and dbt 1.10) and waits for
+   every health check. `lib/stack down` removes the containers, network **and volumes**. Every run
+   gets its own `CONFORMANCE_STACK` and `CONFORMANCE_SCHEMA_PREFIX` (project slug + pid), so two
+   projects that use the same schema name in their pipelines never share a container, volume or
+   table. Nothing binds a fixed host port: Compose picks a free port and `lib/stack` reads it back
+   into `out/<project>/stack/stack.env`. A stack left by a crashed run (the same label, a dead pid)
+   is removed by `lib/stack up`; a live parallel run is never touched. The sweep uses the same
+   lowercase project slug as the stack name and matches `egretconf-<slug>-<pid>` exactly, so a
+   project name that merely prefixes another (`basic` vs `basic-cosmos-dag`) or another project's
+   stack is kept. A pid owned by another user is treated as alive (`ps` confirms what `kill -0`
+   reports as EPERM) and its stack is kept too. A provision error or timeout is exit 5, never a skip.
+4. `scenario` — for each step of `scenario.yaml`, runs `lib/drive step` (sees
+   `CONFORMANCE_STEP_ID` / `CONFORMANCE_STEP_ACTION`) under the step's `timeout_s` (default
+   `CONFORMANCE_STEP_TIMEOUT`, 600 s). `seed` runs `dbt seed`, `run` runs `dbt build`, both as a dbt
+   job on a staging environment; the driver polls the run until it is terminal and a failed run
+   fails the step. Then `lib/drive collect` writes `actual/{tables,nodes,assets}.json`
+   (`nodes` from the run's `run_results.json`, `tables` from the engine, `assets` are `[]` for a
+   project without `publish_assets`). A failed or timed-out step stops the scenario, is recorded in
+   `steps.tsv` as `scenario:<id>` and gives exit 5.
 
-Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error, `3` not provisioned
-(clear TODO), `4` Airflow guard failed.
+5. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
+   mismatch, 2 on usage/input error.
+6. `report` — `lib/report` writes `out/<project>/report.md` (markdown). `out/` is git-ignored.
+7. `teardown` — `CONFORMANCE_TEARDOWN_CMD` (default `lib/stack down`) from an EXIT trap, once
+   provisioning has started, whatever the exit code is. A failed teardown turns a green run into exit 6
+   and never hides a red one.
+
+Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error (including a missing or empty
+golden), `3` not provisioned, `4` Airflow guard failed, `5` provision or a scenario step failed or
+timed out, `6` teardown failed.
 
 ## Project layout
 
@@ -44,10 +73,12 @@ tests/conformance/
   projects/<project>/
     source.lock        pinned Git URL + commit of the Airflow project
     airflow/           original DAGs
+    dbt/               the dbt project, copied verbatim at the pinned commit
     egret/             pipelines written by hand following the G0 guide
     scenario.yaml      scenario description + ignored columns
     golden/            tables.json, nodes.json, assets.json
   out/<project>/       actual/ + compare.json + steps.tsv + report.md (git-ignored)
+  out/<project>/stack/ docker-compose.yml, seed/, stack.env, stack.log (git-ignored)
 ```
 
 `golden/<project>/` at the conformance root is also accepted (and `CONFORMANCE_GOLDEN_DIR`
@@ -120,13 +151,29 @@ each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error
 
 ## Tests
 
-`lib/tests/run-tests.sh` uses the small fixture in `lib/tests/fixtures/` and checks: match → 0,
-reordered rows → 0, changed ignored column → 0, `ignored_columns: {}` → 0, duplicate rows matching
-golden → 0, row-count mismatch → non-zero, checksum mismatch → non-zero, duplicate rows with same
-count but different content → non-zero, missing/extra table → non-zero, missing/extra node →
-non-zero, node outcome mismatch → non-zero, missing asset event and duplicate asset event (multiset)
-→ non-zero, empty golden tables/nodes/assets → error `empty golden`, unknown top-level scenario key
-→ error, and report output.
+`lib/tests/run-tests.sh` uses the small fixture in `lib/tests/fixtures/` and checks `lib/compare` and
+`lib/report`: match, reordered rows, ignored columns, row-count and checksum mismatch, duplicate
+rows, missing/extra table, node and asset event, empty golden, unknown scenario key, report output.
+
+`lib/tests/run-harness-tests.sh` runs `run.sh` itself in a sandbox with fake provision, step and
+collect commands (no Docker, no Egret): match, a diff, reordered rows (pass), an extra asset (diff),
+missing and empty golden (no stack started), a step timeout and a failing step (named in
+`steps.tsv`), a provision error and timeout, teardown after each failure, a failing teardown, the
+Airflow guard, `--record-golden`, and two concurrent projects with the same schema name.
+
+`lib/tests/run-stack-drive-tests.sh` covers the real drivers without Docker or Egret: a fake
+`docker` checks the compose file (one project per run, no fixed host port, conformance label,
+`down -v`), the missing-image guard and the stale-stack sweep (dead pid swept; live pid, foreign
+prefix, prefix-of-prefix and mixed-case project kept or swept correctly); `lib/tests/test_drive.py`
+checks the driver's decisions (a terminal `error` fails the step, unknown actions are refused,
+nodes come from `run_results.json`, `collect` writes tables as rows). The Python test runs under
+`timeout 60`, and its fake client stops after 1000 polls so a missing deadline fails fast instead
+of looping.
+
+`lib/tests/mutate.sh` breaks a copy of the harness in 24 places and requires the test files to go
+red for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a
+systemd scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance
+test` runs all three test files.
 
 ## Recording golden (described only; Airflow is not installed)
 
@@ -153,5 +200,13 @@ in PR 19 when the suite is green (to avoid a red run occupying the runner every 
 - `guard` checks Docker containers, host processes and Kubernetes pods only; it does **not** yet
   check for an Airflow metadata database (plan section 7) — TODO.
 - Nightly schedule is intentionally deferred to PR 19.
-- `provision` and `scenario` are placeholders (`not provisioned`, exit 3) until wired to existing
-  repo stacks; `make golden` is a placeholder until Airflow 3.4.1 + Cosmos 1.16.0 is installed.
+- `run` goes through a dbt **job** (`dbt build` on a staging environment), not the release →
+  deploy → pipeline path: a deployment of a production-like environment needs an approval from
+  someone other than the requester, which a throw-away stack does not have. `full_refresh` is a
+  no-op on the fresh schema each run creates.
+- A project without `publish_assets` collects `assets: []`, and `compare` refuses an empty golden,
+  so a real golden for such a project needs an asset contract first (or an explicit empty-assets
+  mode) — TODO.
+- `make golden` is still a placeholder: it needs Airflow 3.4.1 + Cosmos 1.16.0 and the project's
+  pinned `source.lock`, and must write `golden/tables.json`, `golden/nodes.json`,
+  `golden/assets.json` in the format above. Normal conformance runs never invoke Airflow.

@@ -1,26 +1,52 @@
 #!/usr/bin/env bash
-# Step 2: scenario. Runs the project's scenario on Egret and writes actual results to
-# out/<project>/actual/{tables,nodes,assets}.json. Wiring the scenario runner is a follow-up.
+# Step 3: scenario. For every step of scenario.yaml run the step command under its own timeout,
+# then run the collect command that writes out/<project>/actual/{tables,nodes,assets}.json.
+#   CONFORMANCE_STEP_CMD     (default: lib/drive step)     sees CONFORMANCE_STEP_ID / _ACTION
+#   CONFORMANCE_COLLECT_CMD  (default: lib/drive collect)  sees CONFORMANCE_ACTUAL_DIR
+# A step that fails or times out stops the scenario and is recorded under its own name.
+
 scenario() {
   local project="$1" project_dir="$2" out_dir="$3"
   local scenario_file="$project_dir/scenario.yaml"
+  local step_cmd="${CONFORMANCE_STEP_CMD:-$LIB/drive step}"
+  local collect_cmd="${CONFORMANCE_COLLECT_CMD:-$LIB/drive collect}"
+  local listing sid action tmo rc
 
   if [[ ! -f "$scenario_file" ]]; then
-    note "not provisioned: $project has no scenario.yaml yet ($scenario_file)"
-    return "$CONFORMANCE_EXIT_NOT_PROVISIONED"
+    note "scenario: $project has no scenario.yaml ($scenario_file)"
+    return "$CONFORMANCE_EXIT_USAGE"
   fi
+  listing="$(python3 "$LIB/steps" "$scenario_file" --default-timeout "${CONFORMANCE_STEP_TIMEOUT:-600}")" ||
+    return "$CONFORMANCE_EXIT_USAGE"
 
-  if [[ -n "${CONFORMANCE_SCENARIO_CMD:-}" ]]; then
-    note "running CONFORMANCE_SCENARIO_CMD for $project"
-    CONFORMANCE_OUT_DIR="$out_dir" CONFORMANCE_PROJECT_DIR="$project_dir" \
-      CONFORMANCE_ACTUAL_DIR="$out_dir/actual" bash -c "$CONFORMANCE_SCENARIO_CMD"
-    return $?
+  while IFS=$'\t' read -r sid action tmo; do
+    note "step $sid ($action, timeout ${tmo}s)"
+    set +e
+    # </dev/null: a step command must not be able to read the remaining steps off our stdin.
+    CONFORMANCE_STEP_ID="$sid" CONFORMANCE_STEP_ACTION="$action" \
+      run_with_timeout "$tmo" bash -c "$step_cmd" </dev/null
+    rc=$?
+    set -e
+    if (( rc == 124 )); then
+      record_step "$steps_file" "scenario:$sid" "$rc" "timed out after ${tmo}s"
+      note "step $sid timed out after ${tmo}s"
+      return "$CONFORMANCE_EXIT_STEP_FAILED"
+    elif (( rc != 0 )); then
+      record_step "$steps_file" "scenario:$sid" "$rc" "step failed"
+      note "step $sid failed (exit $rc)"
+      return "$CONFORMANCE_EXIT_STEP_FAILED"
+    fi
+    record_step "$steps_file" "scenario:$sid" 0 "$action"
+  done <<<"$listing"
+
+  mkdir -p "$out_dir/actual"
+  set +e
+  CONFORMANCE_ACTUAL_DIR="$out_dir/actual" run_with_timeout "${CONFORMANCE_COLLECT_TIMEOUT:-600}" bash -c "$collect_cmd" </dev/null
+  rc=$?
+  set -e
+  if (( rc != 0 )); then
+    record_step "$steps_file" "scenario:collect" "$rc" "collect nodes, assets and tables failed"
+    return "$CONFORMANCE_EXIT_STEP_FAILED"
   fi
-
-  cat >&2 <<'MSG'
-conformance: not provisioned: scenario execution is not wired yet.
-conformance: TODO(R1.5 PR 1): run projects/<project>/egret pipelines on Egret and export
-conformance: tables.json, nodes.json and assets.json into out/<project>/actual/.
-MSG
-  return "$CONFORMANCE_EXIT_NOT_PROVISIONED"
+  record_step "$steps_file" "scenario:collect" 0 "nodes, assets, tables"
 }
