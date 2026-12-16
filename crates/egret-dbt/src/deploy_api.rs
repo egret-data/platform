@@ -1706,7 +1706,7 @@ mod run_ops {
             .job_dbt_version(ws, project, job)
             .await?
             .ok_or_else(|| Error::NotFound("dbt job".into()))?;
-        if !st.supported_dbt_versions.contains(&version.as_str()) {
+        if !st.supported_job_dbt_versions.contains(&version.as_str()) {
             return Err(ApiError::Domain(DbtHttpError::DbtVersionUnavailable(
                 version,
             )));

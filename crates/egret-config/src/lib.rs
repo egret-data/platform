@@ -1070,8 +1070,9 @@ pub fn dbt_image_for<'a>(
 }
 
 impl DbtConfig {
-    /// The dbt minors this server can run: the configured pod images, except that the dev
-    /// subprocess launcher only ever runs the default image.
+    /// The dbt minors this server can run in sessions (and validate project and environment
+    /// versions against): the configured pod images, except that the dev subprocess launcher
+    /// only ever runs the default image.
     pub fn supported_dbt_versions(&self) -> Vec<&'static str> {
         if self.launcher == "subprocess" {
             return vec!["1.10"];
@@ -1080,6 +1081,17 @@ impl DbtConfig {
             return self.pod.supported_dbt_versions();
         }
         vec!["1.10"]
+    }
+
+    /// The dbt minors job runs can use: the configured pod images for the Kubernetes executor,
+    /// and only `1.10` for the dev process executor, which runs the host's own dbt. With no job
+    /// executor (`none`) there are no job runs.
+    pub fn job_supported_dbt_versions(&self) -> Vec<&'static str> {
+        match self.job_executor.as_str() {
+            "process" => vec!["1.10"],
+            "kubernetes" => self.pod.supported_dbt_versions(),
+            _ => self.supported_dbt_versions(),
+        }
     }
 
     fn validate_timing(&self) -> Result<(), String> {
@@ -5288,18 +5300,42 @@ values = { allowed-images = [] }
         let mut d = dbt_k8s();
         d.pod.image_1_12 = Some("i:12\n".into());
         assert!(d.validate().unwrap_err().contains("dbt.pod.image_1_12"));
-        // The dev subprocess launcher only ever runs 1.10, whatever images are configured.
+        // The dev subprocess launcher only ever runs 1.10, whatever images are configured, even
+        // when a Kubernetes job executor is configured with 1.12 (its job set stays the pod's).
         let sub = DbtConfig {
             launcher: "subprocess".into(),
             allow_dev_launcher: true,
             command: vec!["x".into()],
+            job_executor: "kubernetes".into(),
             pod: DbtPodConfig {
+                image: "i:10".into(),
                 image_1_12: Some("i:12".into()),
                 ..DbtPodConfig::default()
             },
             ..DbtConfig::default()
         };
         assert_eq!(sub.supported_dbt_versions(), vec!["1.10"]);
+        assert_eq!(sub.job_supported_dbt_versions(), vec!["1.10", "1.12"]);
+    }
+
+    #[test]
+    fn dbt_job_supported_versions_follow_the_job_executor() {
+        // The Kubernetes session launcher offers the configured images to sessions, but the dev
+        // process job executor only runs the host's dbt 1.10.
+        let mut d = dbt_k8s();
+        d.pod.image_1_11 = Some("i:11".into());
+        d.pod.image_1_12 = Some("i:12".into());
+        d.job_executor = "process".into();
+        d.allow_dev_launcher = true;
+        assert_eq!(d.supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+        assert_eq!(d.job_supported_dbt_versions(), vec!["1.10"]);
+        // The Kubernetes job executor runs the configured per-minor images.
+        d.job_executor = "kubernetes".into();
+        d.allow_dev_launcher = false;
+        assert_eq!(d.job_supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+        // With no job executor there are no job runs; the set follows the launcher.
+        d.job_executor = "none".into();
+        assert_eq!(d.job_supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
     }
 
     #[test]

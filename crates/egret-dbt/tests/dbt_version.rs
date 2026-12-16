@@ -3,8 +3,8 @@
 
 mod common;
 use axum::http::StatusCode;
-use common::{engine, Fixture, User};
-use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
+use common::{engine, set_pipelines, Fixture, User};
+use egret_dbt::{JobExecutor, LogLine, ProcessJobExecutor, RunPlanRow, Started, StepEnd};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -277,4 +277,170 @@ async fn a_job_start_is_refused_when_its_dbt_version_has_no_image() {
         .await
         .unwrap();
     assert_eq!(runs, 0, "no run row was created");
+}
+
+#[tokio::test]
+async fn a_job_start_uses_the_job_executor_set_not_the_session_set() {
+    // The Kubernetes session launcher offers 1.12 to sessions, but the dev process job
+    // executor runs only 1.10; a job start on 1.12 is refused before a run row exists.
+    let (fx, admin, exec) = fixture(vec!["1.10", "1.11", "1.12"]).await;
+    let fx = fx.with_job_supported_dbt_versions(vec!["1.10"]);
+    let (s, p) = create_project(&fx, &admin, "Shop", "1.12").await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let (s, e) = create_env(&fx, &admin, project, "stg", Some("1.12")).await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+    let (s, j) = create_job(&fx, &admin, project, env, "j").await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let job: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+
+    let (s, r) = fx
+        .send(
+            "POST",
+            &format!("/projects/{project}/jobs/{job}/run"),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["code"], "dbt_version_unavailable");
+    let err = r["error"].as_str().unwrap();
+    assert!(err.contains("1.12"), "{err}");
+    assert!(
+        exec.starts.lock().unwrap().is_empty(),
+        "no job pod was started"
+    );
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE job_id = $1")
+        .bind(job)
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0, "no run row was created");
+
+    // A job in an environment on 1.10 still starts on the same server.
+    let (s, e10) = create_env(&fx, &admin, project, "old", Some("1.10")).await;
+    assert_eq!(s, StatusCode::CREATED, "{e10}");
+    let env10: Uuid = e10["id"].as_str().unwrap().parse().unwrap();
+    let (s, j10) = create_job(&fx, &admin, project, env10, "j10").await;
+    assert_eq!(s, StatusCode::CREATED, "{j10}");
+    let job10: Uuid = j10["id"].as_str().unwrap().parse().unwrap();
+    let (s, r) = fx
+        .send(
+            "POST",
+            &format!("/projects/{project}/jobs/{job10}/run"),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    assert_eq!(wait_starts(&exec, 1).await, vec!["1.10".to_string()]);
+}
+
+const DAILY: &str =
+    "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:daily\n";
+
+/// L2: a pipeline run creates its row and fails at `executor.start` when the run's dbt version
+/// has no image: the run ends in error with `dbt_version_unavailable` recorded and no pod (or
+/// process) is created. Here the server's process executor gets a 1.12 run (project 1.10,
+/// environment 1.12).
+#[tokio::test]
+async fn a_pipeline_run_without_an_image_for_its_version_ends_in_error_with_no_pod() {
+    let root = std::env::temp_dir().join(format!("egret-dbt-ver-pipe-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let marker = root.join("spawned");
+    let script = root.join("fake-dbt");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let exec = Arc::new(ProcessJobExecutor::new(
+        root.join("pods"),
+        script.to_str().unwrap(),
+    ));
+    let fx = Fixture::with_executor(exec).await;
+    let fx = fx
+        .with_supported_dbt_versions(vec!["1.10", "1.12"])
+        .with_job_supported_dbt_versions(vec!["1.10"]);
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = fx
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&admin),
+            true,
+            &json!({
+                "name": "Shop",
+                "repo_url": "https://git.example.test:1/acme/shop.git",
+                "engine_database_id": eng,
+                "dev_catalog": "dbt_dev",
+                "dbt_version": "1.10",
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let sha = "a".repeat(40);
+    set_pipelines(&sha, &[("daily.yml", DAILY)]);
+    let (s, r) = fx
+        .send_json(
+            "POST",
+            &format!("/projects/{project}/releases"),
+            Some(&admin),
+            true,
+            &json!({"sha": sha}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let (s, e) = create_env(&fx, &admin, project, "stg", Some("1.12")).await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(release)
+        .bind(env)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let (s, r) = fx
+        .send_json(
+            "POST",
+            &format!("/projects/{project}/environments/{env}/pipelines/daily/runs"),
+            Some(&admin),
+            true,
+            "{}",
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let run: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let mut status = String::new();
+    let mut error: Option<String> = None;
+    for _ in 0..200 {
+        let (st, err): (String, Option<String>) =
+            sqlx::query_as("SELECT status, error FROM dbt.job_runs WHERE id = $1")
+                .bind(run)
+                .fetch_one(&fx.db.pool)
+                .await
+                .unwrap();
+        status = st;
+        error = err;
+        if matches!(
+            status.as_str(),
+            "error" | "success" | "timed_out" | "cancelled"
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(status, "error", "error: {error:?}");
+    let err = error.expect("the run recorded the error");
+    assert!(err.contains("dbt_version_unavailable"), "{err}");
+    assert!(
+        err.contains("1.12") && err.contains("dbt.job_executor"),
+        "{err}"
+    );
+    assert!(!root.join("pods").exists(), "no pod directory was created");
+    assert!(!marker.exists(), "nothing was spawned");
+    let _ = std::fs::remove_dir_all(&root);
 }
