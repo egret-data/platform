@@ -26,6 +26,8 @@ import type {
 
 import type {
   DbtApproveDesignRequest,
+  DbtAssetPartitionList,
+  DbtAssetPartitionsParams,
   DbtBackfillDto,
   DbtBackfillPage,
   DbtBackfillPlan,
@@ -61,6 +63,7 @@ import type {
   DbtCreateDesignCommentRequest,
   DbtCreateDesignRequest,
   DbtCreateEnvironmentRequest,
+  DbtCreateExternalAssetRequest,
   DbtCreateGitSecretRequest,
   DbtCreateJobRequest,
   DbtCreatePoolRequest,
@@ -82,6 +85,8 @@ import type {
   DbtEnvAccess,
   DbtEnvironmentDto,
   DbtEnvironmentStateDto,
+  DbtExternalAssetDto,
+  DbtExternalAssetList,
   DbtFileContentDto,
   DbtFileEntryDto,
   DbtFileTreeDto,
@@ -178,6 +183,8 @@ import type {
   DbtProjectHealth,
   DbtProjectHealthParams,
   DbtPromotionPolicy,
+  DbtPublishAssetRequest,
+  DbtPublishAssetResponse,
   DbtPutEnvAccessRequest,
   DbtPutGitHostRequest,
   DbtPutHostIdentityRequest,
@@ -12295,6 +12302,302 @@ export const useDbtPutEnvAccess = <TError = ErrorBody,
       > => {
       return useMutation(getDbtPutEnvAccessMutationOptions(options), queryClient);
     }
+    export type dbtAssetPartitionsResponse200 = {
+  data: DbtAssetPartitionList
+  status: 200
+}
+
+export type dbtAssetPartitionsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtAssetPartitionsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtAssetPartitionsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtAssetPartitionsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtAssetPartitionsResponseSuccess = (dbtAssetPartitionsResponse200) & {
+  headers: Headers;
+};
+export type dbtAssetPartitionsResponseError = (dbtAssetPartitionsResponse401 | dbtAssetPartitionsResponse403 | dbtAssetPartitionsResponse404 | dbtAssetPartitionsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtAssetPartitionsResponse = (dbtAssetPartitionsResponseSuccess | dbtAssetPartitionsResponseError)
+
+export const getDbtAssetPartitionsUrl = (workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/assets/${encodeURIComponent(name)}/partitions?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/assets/${encodeURIComponent(name)}/partitions`
+}
+
+/**
+ * The partitions of the asset the environment has, newest publication first; a republish updates its partition's entry. Works for an external asset and for one a pipeline publishes. Needs `dbt:read` and `dbt:run:read`.
+ * @summary Publish history of an asset
+ */
+export const dbtAssetPartitions = async (workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtAssetPartitionsResponse> => {
+
+  return customInstance<dbtAssetPartitionsResponse>(getDbtAssetPartitionsUrl(workspace,id,env,name,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtAssetPartitionsQueryKey = (workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/assets/${encodeURIComponent(name)}/partitions`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtAssetPartitionsQueryOptions = <TData = Awaited<ReturnType<typeof dbtAssetPartitions>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtAssetPartitions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtAssetPartitionsQueryKey(workspace,id,env,name,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtAssetPartitions>>> = ({ signal }) => dbtAssetPartitions(workspace,id,env,name,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && env !== null && env !== undefined && name !== null && name !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtAssetPartitions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtAssetPartitionsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtAssetPartitions>>>
+export type DbtAssetPartitionsQueryError = ErrorBody
+
+
+export function useDbtAssetPartitions<TData = Awaited<ReturnType<typeof dbtAssetPartitions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params: undefined |  DbtAssetPartitionsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtAssetPartitions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtAssetPartitions>>,
+          TError,
+          Awaited<ReturnType<typeof dbtAssetPartitions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtAssetPartitions<TData = Awaited<ReturnType<typeof dbtAssetPartitions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtAssetPartitions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtAssetPartitions>>,
+          TError,
+          Awaited<ReturnType<typeof dbtAssetPartitions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtAssetPartitions<TData = Awaited<ReturnType<typeof dbtAssetPartitions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtAssetPartitions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Publish history of an asset
+ */
+
+export function useDbtAssetPartitions<TData = Awaited<ReturnType<typeof dbtAssetPartitions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    params?: DbtAssetPartitionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtAssetPartitions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtAssetPartitionsQueryOptions(workspace,id,env,name,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtPublishExternalAssetResponse202 = {
+  data: DbtPublishAssetResponse
+  status: 202
+}
+
+export type dbtPublishExternalAssetResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtPublishExternalAssetResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtPublishExternalAssetResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtPublishExternalAssetResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtPublishExternalAssetResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtPublishExternalAssetResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtPublishExternalAssetResponseSuccess = (dbtPublishExternalAssetResponse202) & {
+  headers: Headers;
+};
+export type dbtPublishExternalAssetResponseError = (dbtPublishExternalAssetResponse401 | dbtPublishExternalAssetResponse403 | dbtPublishExternalAssetResponse404 | dbtPublishExternalAssetResponse409 | dbtPublishExternalAssetResponse422 | dbtPublishExternalAssetResponse500) & {
+  headers: Headers;
+};
+
+export type dbtPublishExternalAssetResponse = (dbtPublishExternalAssetResponseSuccess | dbtPublishExternalAssetResponseError)
+
+export const getDbtPublishExternalAssetUrl = (workspace: string,
+    id: string,
+    env: string,
+    name: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/assets/${encodeURIComponent(name)}/publish`
+}
+
+/**
+ * Records that the environment has this partition of the asset, then triggers the pipelines whose asset trigger it completes. A partition triggers each pipeline at most once, even if that run failed; a `condition:` trigger and a single `asset:` trigger follow the same once-per-partition dedupe. To run it again, use Rerun or Backfill for that partition. Republishing the same partition does not start downstream again; rerun or backfill the downstream pipeline to run it again. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts no pipeline again, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). The grant is workspace-wide: it covers every environment of every project, including production. Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.
+ * @summary Publish a partition of an external asset
+ */
+export const dbtPublishExternalAsset = async (workspace: string,
+    id: string,
+    env: string,
+    name: string,
+    dbtPublishAssetRequest: DbtPublishAssetRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtPublishExternalAssetResponse> => {
+
+  return customInstance<dbtPublishExternalAssetResponse>(getDbtPublishExternalAssetUrl(workspace,id,env,name),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtPublishAssetRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtPublishExternalAssetMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPublishExternalAsset>>, TError,{workspace: string;id: string;env: string;name: string;data: DbtPublishAssetRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtPublishExternalAsset>>, TError,{workspace: string;id: string;env: string;name: string;data: DbtPublishAssetRequest}, TContext> => {
+
+const mutationKey = ['dbtPublishExternalAsset'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtPublishExternalAsset>>, {workspace: string;id: string;env: string;name: string;data: DbtPublishAssetRequest}> = (props) => {
+          const {workspace,id,env,name,data} = props ?? {};
+
+          return  dbtPublishExternalAsset(workspace,id,env,name,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtPublishExternalAssetMutationResult = NonNullable<Awaited<ReturnType<typeof dbtPublishExternalAsset>>>
+    export type DbtPublishExternalAssetMutationBody = DbtPublishAssetRequest
+    export type DbtPublishExternalAssetMutationError = ErrorBody
+
+    /**
+ * @summary Publish a partition of an external asset
+ */
+export const useDbtPublishExternalAsset = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPublishExternalAsset>>, TError,{workspace: string;id: string;env: string;name: string;data: DbtPublishAssetRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtPublishExternalAsset>>,
+        TError,
+        {workspace: string;id: string;env: string;name: string;data: DbtPublishAssetRequest},
+        TContext
+      > => {
+      return useMutation(getDbtPublishExternalAssetMutationOptions(options), queryClient);
+    }
     export type dbtCreateDeploymentResponse201 = {
   data: DbtDeploymentDetailDto
   status: 201
@@ -13285,6 +13588,376 @@ export const useDbtSetWap = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtSetWapMutationOptions(options), queryClient);
+    }
+    export type dbtListExternalAssetsResponse200 = {
+  data: DbtExternalAssetList
+  status: 200
+}
+
+export type dbtListExternalAssetsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListExternalAssetsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListExternalAssetsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtListExternalAssetsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListExternalAssetsResponseSuccess = (dbtListExternalAssetsResponse200) & {
+  headers: Headers;
+};
+export type dbtListExternalAssetsResponseError = (dbtListExternalAssetsResponse401 | dbtListExternalAssetsResponse403 | dbtListExternalAssetsResponse404 | dbtListExternalAssetsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtListExternalAssetsResponse = (dbtListExternalAssetsResponseSuccess | dbtListExternalAssetsResponseError)
+
+export const getDbtListExternalAssetsUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/external-assets`
+}
+
+/**
+ * Assets declared in the project that no pipeline step produces. `last_published_at` is the newest publication in any environment. Needs `dbt:read`.
+ * @summary List the external assets of a project
+ */
+export const dbtListExternalAssets = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtListExternalAssetsResponse> => {
+
+  return customInstance<dbtListExternalAssetsResponse>(getDbtListExternalAssetsUrl(workspace,id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListExternalAssetsQueryKey = (workspace: string,
+    id: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/external-assets`
+    ] as const;
+    }
+
+
+export const getDbtListExternalAssetsQueryOptions = <TData = Awaited<ReturnType<typeof dbtListExternalAssets>>, TError = ErrorBody>(workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListExternalAssets>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListExternalAssetsQueryKey(workspace,id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListExternalAssets>>> = ({ signal }) => dbtListExternalAssets(workspace,id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListExternalAssets>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListExternalAssetsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListExternalAssets>>>
+export type DbtListExternalAssetsQueryError = ErrorBody
+
+
+export function useDbtListExternalAssets<TData = Awaited<ReturnType<typeof dbtListExternalAssets>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListExternalAssets>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListExternalAssets>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListExternalAssets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListExternalAssets<TData = Awaited<ReturnType<typeof dbtListExternalAssets>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListExternalAssets>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListExternalAssets>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListExternalAssets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListExternalAssets<TData = Awaited<ReturnType<typeof dbtListExternalAssets>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListExternalAssets>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List the external assets of a project
+ */
+
+export function useDbtListExternalAssets<TData = Awaited<ReturnType<typeof dbtListExternalAssets>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListExternalAssets>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListExternalAssetsQueryOptions(workspace,id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtCreateExternalAssetResponse201 = {
+  data: DbtExternalAssetDto
+  status: 201
+}
+
+export type dbtCreateExternalAssetResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCreateExternalAssetResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCreateExternalAssetResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCreateExternalAssetResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCreateExternalAssetResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtCreateExternalAssetResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCreateExternalAssetResponseSuccess = (dbtCreateExternalAssetResponse201) & {
+  headers: Headers;
+};
+export type dbtCreateExternalAssetResponseError = (dbtCreateExternalAssetResponse401 | dbtCreateExternalAssetResponse403 | dbtCreateExternalAssetResponse404 | dbtCreateExternalAssetResponse409 | dbtCreateExternalAssetResponse422 | dbtCreateExternalAssetResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCreateExternalAssetResponse = (dbtCreateExternalAssetResponseSuccess | dbtCreateExternalAssetResponseError)
+
+export const getDbtCreateExternalAssetUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/external-assets`
+}
+
+/**
+ * Declare the asset before anything publishes it or a pipeline waits for it. The name must start with `ext.` (`asset_name_invalid`). Needs `dbt:manage`. Audited as `dbt.external_asset.create`.
+ * @summary Declare an external asset
+ */
+export const dbtCreateExternalAsset = async (workspace: string,
+    id: string,
+    dbtCreateExternalAssetRequest: DbtCreateExternalAssetRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtCreateExternalAssetResponse> => {
+
+  return customInstance<dbtCreateExternalAssetResponse>(getDbtCreateExternalAssetUrl(workspace,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCreateExternalAssetRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtCreateExternalAssetMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateExternalAsset>>, TError,{workspace: string;id: string;data: DbtCreateExternalAssetRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCreateExternalAsset>>, TError,{workspace: string;id: string;data: DbtCreateExternalAssetRequest}, TContext> => {
+
+const mutationKey = ['dbtCreateExternalAsset'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCreateExternalAsset>>, {workspace: string;id: string;data: DbtCreateExternalAssetRequest}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dbtCreateExternalAsset(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCreateExternalAssetMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCreateExternalAsset>>>
+    export type DbtCreateExternalAssetMutationBody = DbtCreateExternalAssetRequest
+    export type DbtCreateExternalAssetMutationError = ErrorBody
+
+    /**
+ * @summary Declare an external asset
+ */
+export const useDbtCreateExternalAsset = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateExternalAsset>>, TError,{workspace: string;id: string;data: DbtCreateExternalAssetRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCreateExternalAsset>>,
+        TError,
+        {workspace: string;id: string;data: DbtCreateExternalAssetRequest},
+        TContext
+      > => {
+      return useMutation(getDbtCreateExternalAssetMutationOptions(options), queryClient);
+    }
+    export type dbtDeleteExternalAssetResponse204 = {
+  data: void
+  status: 204
+}
+
+export type dbtDeleteExternalAssetResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDeleteExternalAssetResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDeleteExternalAssetResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDeleteExternalAssetResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDeleteExternalAssetResponseSuccess = (dbtDeleteExternalAssetResponse204) & {
+  headers: Headers;
+};
+export type dbtDeleteExternalAssetResponseError = (dbtDeleteExternalAssetResponse401 | dbtDeleteExternalAssetResponse403 | dbtDeleteExternalAssetResponse404 | dbtDeleteExternalAssetResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDeleteExternalAssetResponse = (dbtDeleteExternalAssetResponseSuccess | dbtDeleteExternalAssetResponseError)
+
+export const getDbtDeleteExternalAssetUrl = (workspace: string,
+    id: string,
+    name: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/external-assets/${encodeURIComponent(name)}`
+}
+
+/**
+ * Removes the declaration and the partitions published for it in every environment of the project. A pipeline that still names it fails `validate` with `asset_unknown` at its next release. Needs `dbt:manage`. Audited as `dbt.external_asset.delete`.
+ * @summary Delete an external asset
+ */
+export const dbtDeleteExternalAsset = async (workspace: string,
+    id: string,
+    name: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDeleteExternalAssetResponse> => {
+
+  return customInstance<dbtDeleteExternalAssetResponse>(getDbtDeleteExternalAssetUrl(workspace,id,name),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDeleteExternalAssetMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteExternalAsset>>, TError,{workspace: string;id: string;name: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteExternalAsset>>, TError,{workspace: string;id: string;name: string}, TContext> => {
+
+const mutationKey = ['dbtDeleteExternalAsset'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtDeleteExternalAsset>>, {workspace: string;id: string;name: string}> = (props) => {
+          const {workspace,id,name} = props ?? {};
+
+          return  dbtDeleteExternalAsset(workspace,id,name,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtDeleteExternalAssetMutationResult = NonNullable<Awaited<ReturnType<typeof dbtDeleteExternalAsset>>>
+
+    export type DbtDeleteExternalAssetMutationError = ErrorBody
+
+    /**
+ * @summary Delete an external asset
+ */
+export const useDbtDeleteExternalAsset = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteExternalAsset>>, TError,{workspace: string;id: string;name: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtDeleteExternalAsset>>,
+        TError,
+        {workspace: string;id: string;name: string},
+        TContext
+      > => {
+      return useMutation(getDbtDeleteExternalAssetMutationOptions(options), queryClient);
     }
     export type dbtListFreshnessResponse200 = {
   data: DbtFreshnessPage

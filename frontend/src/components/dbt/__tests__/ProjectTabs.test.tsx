@@ -58,8 +58,8 @@ const has = (...p: string[]) => (perm: string | undefined) => !!perm && p.includ
 const ids = (can: (p: string | undefined) => boolean) => visibleProjectTabs(can).map((t) => t.id);
 
 describe("project tab visibility", () => {
-  it("shows Overview alone without a P3 permission", () => {
-    expect(ids(has("dbt:read", "dbt:develop"))).toEqual(["overview"]);
+  it("shows Overview and Assets for dbt:read alone", () => {
+    expect(ids(has("dbt:read", "dbt:develop"))).toEqual(["overview", "assets"]);
   });
   it("opens Git connection for dbt:manage alone: the host routes need it", () => {
     expect(ids(has("dbt:manage"))).toEqual(["overview", "git"]);
@@ -83,17 +83,17 @@ describe("project tab visibility", () => {
 });
 
 describe("project page tabs", () => {
-  it("has no tab strip without a P3 permission, and ignores ?tab=jobs", async () => {
+  it("with only dbt:read shows Overview and Assets, and ignores ?tab=jobs", async () => {
     renderAt("?tab=jobs", ["dbt:read", "dbt:develop"]);
     expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
-    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Assets"]);
     expect(screen.queryByText("No jobs yet")).toBeNull();
   });
 
-  it("with dbt:job:read lists the four tabs, opens one into ?tab=, and the Back state is the URL", async () => {
+  it("with dbt:job:read lists the tabs, opens one into ?tab=, and the Back state is the URL", async () => {
     renderAt("", ["dbt:read", "dbt:environment:read", "dbt:job:read", "dbt:run:read"]);
     await screen.findByText("Repository", undefined, LONG);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Environments", "Jobs", "Runs"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Assets", "Environments", "Jobs", "Runs"]);
     await userEvent.click(screen.getByRole("tab", { name: "Jobs" }));
     expect(await screen.findByText("No jobs yet", undefined, LONG)).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/dbt/${PROJECT}?tab=jobs`);
@@ -107,9 +107,9 @@ describe("project page tabs", () => {
     expect(screen.getByRole("tab", { name: "Runs" }).getAttribute("data-state")).toBe("active");
   });
 
-  it("with only dbt:environment:read shows Overview and Environments", async () => {
+  it("with only dbt:environment:read shows Overview, Assets and Environments", async () => {
     renderAt("", ["dbt:read", "dbt:environment:read"]);
     await screen.findByText("Repository", undefined, LONG);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Environments"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Assets", "Environments"]);
   });
 });

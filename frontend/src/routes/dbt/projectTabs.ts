@@ -6,7 +6,7 @@
  * Permissions follow the endpoints (P3 spec §5): each tab shows for the read
  * permission of the route it calls, so no tab opens onto a 403.
  */
-export type ProjectTabId = "overview" | "environments" | "jobs" | "runs" | "policy" | "ci" | "git";
+export type ProjectTabId = "overview" | "assets" | "environments" | "jobs" | "runs" | "policy" | "ci" | "git";
 
 export interface ProjectTab {
   id: ProjectTabId;
@@ -17,6 +17,7 @@ export interface ProjectTab {
 
 export const PROJECT_TABS: readonly ProjectTab[] = [
   { id: "overview", label: "Overview", anyOf: [] },
+  { id: "assets", label: "Assets", anyOf: ["dbt:read"] },
   { id: "environments", label: "Environments", anyOf: ["dbt:environment:read"] },
   { id: "jobs", label: "Jobs", anyOf: ["dbt:job:read"] },
   { id: "runs", label: "Runs", anyOf: ["dbt:run:read"] },

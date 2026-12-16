@@ -34,6 +34,8 @@ mod engine;
 mod engine_sql;
 mod engine_sql_starrocks;
 mod env_access;
+mod external_asset_api;
+pub mod external_asset_store;
 pub mod flow_export;
 pub mod freshness;
 mod freshness_ops;
@@ -71,6 +73,35 @@ pub mod step_wait;
 #[async_trait::async_trait]
 pub trait ReleaseHook: Send + Sync {
     async fn release_created(&self, project: uuid::Uuid, release: uuid::Uuid);
+}
+
+/// A partition of an external asset was published (G2).
+#[derive(Debug, Clone)]
+pub struct AssetPublished {
+    pub project_id: uuid::Uuid,
+    pub environment_id: uuid::Uuid,
+    /// The external asset (`ext.` first).
+    pub asset: String,
+    /// `""` for an asset without partitions.
+    pub partition_key: String,
+    /// The user or service account that published it.
+    pub published_by: uuid::Uuid,
+}
+
+/// The trigger evaluator, called by the publish route **after** the partition is stored (G2).
+///
+/// Task 4 implements it: for every pipeline of the environment with an `asset` trigger whose
+/// condition names `asset`, evaluate the condition for `partition_key` and start the pipeline once
+/// per (pipeline, partition); the unique index `dbt_job_runs_one_asset_trigger_per_partition`
+/// makes a second start fail, which the evaluator reads as "someone else started it". It answers
+/// the ids of the runs it started. The route ignores an `Err` (the publication stands; it is
+/// logged), so the evaluator must be safe to run again for the same publication.
+#[async_trait::async_trait]
+pub trait AssetPublishHook: Send + Sync {
+    async fn published(
+        &self,
+        event: &AssetPublished,
+    ) -> std::result::Result<Vec<uuid::Uuid>, String>;
 }
 mod error;
 mod git;
@@ -165,6 +196,7 @@ pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,
     ProvisionRequest, SubprocessDbtLauncher, VolumeCleanup,
 };
+pub use pipeline_assets::AssetTriggerEvaluator;
 pub use pipeline_flows::ScheduledPipelines;
 pub use process_exec::ProcessJobExecutor;
 pub use provisioner::RangerProvisioner;
@@ -208,3 +240,5 @@ pub const DBT_PIPELINE_BACKFILL: &str = "pipeline:backfill";
 pub const DBT_PIPELINE_SCRIPT: &str = "pipeline:script";
 /// Writes and releases pipelines with `dbt.run_operation` steps (`ws_admin` only).
 pub const DBT_PIPELINE_RUN_OPERATION: &str = "pipeline:run_operation";
+/// Publish a partition of an external asset (G2). `ws_admin` and `ws_editor` by default.
+pub const DBT_ASSET_PUBLISH: &str = "dbt:asset:publish";

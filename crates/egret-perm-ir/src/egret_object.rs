@@ -306,10 +306,10 @@ mod tests {
             // `dbt:deploy`, `dbt:policy:manage`) + the four P4.2 keys (`dbt:cr:read`, `dbt:cr:create`,
             // `dbt:ci:run`, `dbt:ci:preview`) + the four P4.3 keys (`dbt:review`, `dbt:merge`,
             // `dbt:gate:override`, `dbt:gate:floor`) + the two P4.4 keys (`pipeline:manage`,
-            // `pipeline:backfill`) + the R1.5 `pipeline:script` + `pipeline:run_operation` + the three design keys (`dbt:design:read`, `dbt:design:write`,
+            // `pipeline:backfill`) + the R1.5 `pipeline:script` + `pipeline:run_operation` + `dbt:asset:publish` (G2) + the three design keys (`dbt:design:read`, `dbt:design:write`,
             // `dbt:design:approve`): feature permissions like `dbt:manage`, so typed-EP, not
             // object grants.
-            95,
+            96,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

@@ -77,13 +77,15 @@ Rules:
 - `wait_asset` with a condition: polls (same interval as today) and succeeds when the condition
   evaluates true; `timed_out` at `timeout_s`; `soft_fail` and `on_failure: continue` keep G3 semantics.
   Cancel ends it `cancelled` (never softened).
-- Asset trigger with a condition: on every publication of any leaf asset, evaluate the condition for
-  that partition; start the pipeline once per (pipeline, partition) when it first becomes true
-  (dedupe key stored with the run; a second publication of the same asset/partition does not start
-  a second run). `triggered_asset` records the leaf whose publication completed the condition;
-  new column `triggered_condition jsonb` stores the snapshot of satisfied leaves.
+- Asset trigger, with or without a condition (the single `asset:` form is a one-leaf condition):
+  on every publication of any leaf asset, evaluate the condition for that partition; start the
+  pipeline once per (pipeline, partition) when it first becomes true (dedupe key stored with the
+  run; a second publication of the same asset/partition does not start a second run).
+  `triggered_asset` records the leaf whose publication completed the condition; new column
+  `triggered_condition jsonb` stores the snapshot of satisfied leaves.
 - Re-publishing an existing partition updates `published_at` and `run_id = NULL` for external
-  publishes; it does not re-trigger (same as today's dbt assets).
+  publishes; it does not re-trigger, for either trigger form. To run the pipeline again, rerun or
+  backfill the downstream partition.
 
 ## Data model (migration 0299)
 
@@ -120,7 +122,8 @@ Docs permissions table +1 (ws_admin total 54).
 
 ## Acceptance criteria
 
-1. Existing `asset:` YAML and asset triggers behave exactly as before (regression tests in both runtimes).
+1. Existing `asset:` YAML and asset triggers keep parsing and evaluating as before; like
+   `condition:` triggers they start at most one run per (pipeline, partition).
 2. AND of 2 assets: step waits until both published for the partition; OR: continues on the first.
 3. Nested `all`/`any` evaluates correctly (truth-table test over 3 leaves).
 4. External publish via API with a token holding `dbt.asset.publish` succeeds; without it → 403;

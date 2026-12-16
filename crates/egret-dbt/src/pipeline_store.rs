@@ -40,6 +40,14 @@ pub struct Prepared {
 /// Reads and checks every file. A file that does not parse is kept with its finding (and no
 /// spec): the release is still made, and the pipeline shows as `invalid` rather than vanishing.
 pub fn prepare(files: &[PipelineFile]) -> Vec<Prepared> {
+    prepare_with_external(files, &std::collections::BTreeSet::new())
+}
+
+/// [`prepare`] with the external assets declared in the project, so `ext.` leaves resolve.
+pub fn prepare_with_external(
+    files: &[PipelineFile],
+    declared_external: &std::collections::BTreeSet<String>,
+) -> Vec<Prepared> {
     files
         .iter()
         .filter_map(|f| {
@@ -72,7 +80,12 @@ pub fn prepare(files: &[PipelineFile]) -> Vec<Prepared> {
                 Some(text) => match pipeline_spec::parse_yaml(text) {
                     Err(issue) => p.errors.push(*issue),
                     Ok(parsed) => {
-                        p.errors = pipeline_spec::check(&parsed.spec, Some(&name)).errors;
+                        p.errors = pipeline_spec::check_with_external(
+                            &parsed.spec,
+                            Some(&name),
+                            declared_external,
+                        )
+                        .errors;
                         p.spec = Some(parsed.spec);
                     }
                 },
@@ -370,6 +383,21 @@ mod tests {
         assert!(p[2].spec.is_some());
         assert_eq!(p[3].errors[0].code, code::LIMIT_EXCEEDED);
         assert_eq!(p[3].source_yaml, "");
+    }
+
+    #[test]
+    fn prepare_resolves_ext_leaves_against_declared_external_assets() {
+        let text = "name: daily\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      timeout_s: 60\n      condition:\n        all:\n          - asset: ext.a\n";
+        let undeclared = prepare(&[file("daily", Some(text))]);
+        assert_eq!(undeclared[0].errors[0].code, code::ASSET_UNKNOWN);
+        assert_eq!(
+            undeclared[0].errors[0].path,
+            "steps[0].params.condition.all[0]"
+        );
+        let declared: std::collections::BTreeSet<String> =
+            ["ext.a".to_string()].into_iter().collect();
+        let ok = prepare_with_external(&[file("daily", Some(text))], &declared);
+        assert!(ok[0].errors.is_empty(), "{:?}", ok[0].errors);
     }
 
     #[test]

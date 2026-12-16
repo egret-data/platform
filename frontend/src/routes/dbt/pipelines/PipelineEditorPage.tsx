@@ -376,7 +376,7 @@ export default function PipelineEditorPage() {
                   {triggersText(spec).map((r, i) => (
                     <div key={r.label + i} className="grid grid-cols-[9rem_1fr] gap-2 px-4 py-2">
                       <dt className="text-muted-foreground">{r.label}</dt>
-                      <dd className="font-mono text-xs leading-5">{r.value}</dd>
+                      <dd className="font-mono text-xs leading-5" title={r.title}>{r.value}</dd>
                     </div>
                   ))}
                 </dl>
@@ -437,7 +437,14 @@ export default function PipelineEditorPage() {
                 <button type="button" onClick={() => jump(e)} className="flex w-full items-baseline gap-3 px-4 py-2 text-left hover:bg-accent">
                   <span className={`shrink-0 text-xs font-medium ${warn ? "text-muted-foreground" : "text-destructive"}`}>{warn ? "Note" : "Problem"}</span>
                   <span className="flex-1">{issueText(e)}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{issueWhere(e, spec)}</span>
+                  {(() => {
+                    const where = issueWhere(e, spec);
+                    return where ? (
+                      <span className="max-w-72 shrink-0 truncate text-xs text-muted-foreground" title={where}>
+                        {where}
+                      </span>
+                    ) : null;
+                  })()}
                 </button>
               </li>
             ))}

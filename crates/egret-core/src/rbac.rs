@@ -439,6 +439,12 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Workspace
     ),
     perm!(
+        "dbt:asset:publish",
+        "dbt Studio",
+        "Publish a partition of an external asset through the API, which continues the pipelines that wait for it",
+        Scope::Workspace
+    ),
+    perm!(
         "policy:read",
         "Policies",
         "View Ranger policies",

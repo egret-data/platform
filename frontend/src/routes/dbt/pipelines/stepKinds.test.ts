@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
-import { newStep, issueText, setNotifyChannel, setParam, stepSummary } from "./editorModel";
+import { issueWhere, newStep, issueText, setNotifyChannel, setParam, stepSummary } from "./editorModel";
 import {
   defaultParams, disabledText, rendersTemplates, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
   ENGINE_ISSUE_TEXT, runErrorText, WAIT_OBJECT_PERMISSIONS_DOCS_URL,
@@ -209,5 +209,24 @@ describe("step kinds", () => {
   it("gives the new notify issue codes their sentences", () => {
     expect(engineIssueText(issue("slack_not_configured", "steps[0].params.to"))).toBe("This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications.");
     expect(engineIssueText(issue("secret_not_permitted", "steps[0].params.secret"))).toBe("Using a secret needs the workflow:use_secrets permission.");
+  });
+
+  it("gives the asset condition issue codes their sentences and the YAML path", () => {
+    expect(engineIssueText(issue("asset_condition_empty", "steps[0].params.condition"))).toBe("An all or any condition needs at least one asset.");
+    expect(engineIssueText(issue("asset_condition_empty", "steps[0].params.condition.all", "`all` needs at least one condition"))).toBe("An all or any condition needs at least one asset.");
+    expect(engineIssueText(issue("asset_condition_empty", "triggers[0].condition", "give `asset` or `condition`"))).toBe("Give an asset or a condition.");
+    expect(engineIssueText(issue("asset_condition_too_deep", "steps[0].params.condition"))).toBe("A condition can nest at most four levels deep.");
+    expect(engineIssueText(issue("asset_condition_too_large", "triggers[0].condition"))).toBe("A condition can have at most 32 assets.");
+    expect(engineIssueText(issue("asset_condition_ambiguous", "steps[1].params.condition"))).toBe("Use either asset or condition, not both; a condition node is one of asset, all or any.");
+    expect(engineIssueText(issue("asset_unknown", "steps[0].params.condition.all[0]", "`ext.foo` is not a declared external asset"))).toBe("ext.foo is not a declared external asset");
+    expect(engineIssueText(issue("asset_unknown", "triggers[0].condition", "some_internal_code"))).toBe("Name an asset, or declare the external asset in this project first.");
+    for (const code of ["asset_condition_empty", "asset_condition_too_deep", "asset_condition_too_large", "asset_condition_ambiguous"]) {
+      const text = engineIssueText(issue(code, "steps[0].params.condition"))!;
+      expect(text).toBeTruthy();
+      expect(text).not.toMatch(/[`_]/);
+    }
+    const spec = { name: "p", steps: [{ id: "wait_inputs", type: "wait_asset" }, { id: "build", type: "dbt.build" }] } as never;
+    expect(issueWhere({ code: "asset_condition_empty", path: "steps[0].params.condition", message: "" }, spec)).toBe("Step wait_inputs · steps[0].params.condition");
+    expect(issueWhere({ code: "asset_condition_too_deep", path: "triggers[0].condition.all[0]", message: "" }, spec)).toBe("triggers[0].condition.all[0]");
   });
 });

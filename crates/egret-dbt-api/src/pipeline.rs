@@ -24,6 +24,15 @@ pub mod issue_codes {
     pub const TIMEZONE_INVALID: &str = "timezone_invalid";
     pub const PARTITION_REQUIRED_FOR_ASSET_TRIGGER: &str = "partition_required_for_asset_trigger";
     pub const ASSET_UNKNOWN: &str = "asset_unknown";
+    /// G2: a condition node's `all` or `any` has no children.
+    pub const ASSET_CONDITION_EMPTY: &str = "asset_condition_empty";
+    /// G2: a condition is nested deeper than the limit.
+    pub const ASSET_CONDITION_TOO_DEEP: &str = "asset_condition_too_deep";
+    /// G2: a condition has more leaves than the limit.
+    pub const ASSET_CONDITION_TOO_LARGE: &str = "asset_condition_too_large";
+    /// G2: a condition node names more than one of `asset`/`all`/`any`, or `params.asset` and
+    /// `params.condition` are both set.
+    pub const ASSET_CONDITION_AMBIGUOUS: &str = "asset_condition_ambiguous";
     pub const POOL_UNKNOWN: &str = "pool_unknown";
     pub const FULL_REFRESH_IN_CODE: &str = "full_refresh_in_code";
     /// A selector that parses but matches no model (an error; `selector_invalid` is bad syntax).
@@ -284,6 +293,73 @@ pub struct DbtPipelinePartition {
     pub partition_var: Option<String>,
 }
 
+/// G2 asset condition: a leaf, or an AND (`all`) / OR (`any`) of conditions. Serialized in the
+/// YAML sugar form: `asset: marts.orders`, `all: [...]`, `any: [...]`.
+#[derive(Debug, Clone, PartialEq, Eq, ToSchema)]
+#[schema(rename_all = "snake_case", no_recursion)]
+pub enum AssetCondition {
+    Asset(String),
+    All(Vec<AssetCondition>),
+    Any(Vec<AssetCondition>),
+}
+
+impl Serialize for AssetCondition {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(Some(1))?;
+        match self {
+            AssetCondition::Asset(name) => m.serialize_entry("asset", name)?,
+            AssetCondition::All(items) => m.serialize_entry("all", items)?,
+            AssetCondition::Any(items) => m.serialize_entry("any", items)?,
+        }
+        m.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for AssetCondition {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ConditionVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ConditionVisitor {
+            type Value = AssetCondition;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an asset condition: `asset: <name>`, `all: [...]` or `any: [...]`")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let Some(key) = map.next_key::<String>()? else {
+                    return Err(serde::de::Error::custom(
+                        "an asset condition node is exactly one of `asset`, `all` and `any`",
+                    ));
+                };
+                let out = match key.as_str() {
+                    "asset" => AssetCondition::Asset(map.next_value()?),
+                    "all" => AssetCondition::All(map.next_value()?),
+                    "any" => AssetCondition::Any(map.next_value()?),
+                    other => {
+                        return Err(serde::de::Error::custom(format!(
+                            "unknown asset condition key `{other}`; use `asset`, `all` or `any`"
+                        )))
+                    }
+                };
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    let _: serde::de::IgnoredAny = map.next_value()?;
+                    return Err(serde::de::Error::custom(
+                        "an asset condition node is exactly one of `asset`, `all` and `any`",
+                    ));
+                }
+                Ok(out)
+            }
+        }
+
+        d.deserialize_map(ConditionVisitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DbtPipelineTrigger {
@@ -293,7 +369,12 @@ pub enum DbtPipelineTrigger {
         timezone: String,
     },
     Asset {
-        asset: String,
+        /// The single asset sugar form (same as `condition: {asset: <name>}`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset: Option<String>,
+        /// G2 AND/OR condition; exactly one of `asset` and `condition` is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<AssetCondition>,
     },
 }
 

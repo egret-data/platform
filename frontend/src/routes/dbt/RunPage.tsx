@@ -24,6 +24,7 @@ import { runsListKey, RUNS_POLL_MS } from "@/routes/dbt/deploy/RunsTab";
 import { KindBadge } from "@/routes/dbt/pipelines/StepKindParts";
 import { kindOfType } from "@/routes/dbt/pipelines/stepKinds";
 import { FailedBanner, InputsList, ModelsTable, RunErrorDescription, WaitingNote } from "@/routes/dbt/runs/PipelineRunParts";
+import { ConditionChips } from "@/routes/dbt/runs/ConditionChips";
 import { isPipelineRun, stepTitle } from "@/routes/dbt/runs/runDetailModel";
 import { dayLabel, triggeredByText } from "@/routes/dbt/runs/runsModel";
 import { RUN_STATUS_LABEL, RUN_STATUS_TONE, isActiveRun, isActiveStep, stepStatusLabel, stepStatusTone, triggerText, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
@@ -217,8 +218,11 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
                 <StatusBadge tone={stepStatusTone(s.status)}>{stepStatusLabel(s.status)}</StatusBadge>
               </button>
               {isOpen ? (
-                <div id={`run-step-${s.index}`} className="flex h-64 flex-col border-t">
-                  <StepLog ws={ws} projectId={projectId} runId={run.id} step={s} />
+                <div id={`run-step-${s.index}`} className="border-t">
+                  {s.step_type === "wait_asset" && s.condition_status ? <ConditionChips status={s.condition_status} stepStatus={s.status} /> : null}
+                  <div className="flex h-64 flex-col">
+                    <StepLog ws={ws} projectId={projectId} runId={run.id} step={s} />
+                  </div>
                 </div>
               ) : null}
             </li>

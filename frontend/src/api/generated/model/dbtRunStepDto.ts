@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtConditionStatus } from './dbtConditionStatus';
 import type { DbtRunStepStatus } from './dbtRunStepStatus';
 import type { DbtStepKind } from './dbtStepKind';
 
@@ -36,4 +37,5 @@ export interface DbtRunStepDto {
   kind?: null | DbtStepKind;
   /** R1.5: how many times the engine ran the step (1 without a retry). */
   attempts?: number;
+  condition_status?: null | DbtConditionStatus;
 }

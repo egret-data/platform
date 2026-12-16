@@ -4385,6 +4385,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
         release_hook: Default::default(),
+        asset_hook: Default::default(),
         script: egret_workflow::script_step::current()
             .map(|p| p as std::sync::Arc<dyn egret_dbt_api::ports::ScriptRunPort>),
         objects: Some(object_probe.clone()),
@@ -4414,6 +4415,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     if let Some(d) = &dbt {
         d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
+        let _ = d
+            .asset_hook
+            .set(std::sync::Arc::new(egret_dbt::AssetTriggerEvaluator::new(
+                d.jobs.clone(),
+            )));
         egret_dbt::spawn_cr_reconciler(d.clone(), std::time::Duration::from_secs(300));
         // CI: commit statuses, the runner, the schema cleaner. They run only where an executor
         // exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.

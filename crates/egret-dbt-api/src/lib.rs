@@ -8,6 +8,7 @@ pub mod changes;
 pub mod deploy;
 pub mod deploy_gate;
 pub mod designs;
+pub mod external_assets;
 pub mod observability;
 pub mod pipeline;
 pub mod ports;
@@ -20,6 +21,7 @@ pub use changes::*;
 pub use deploy::*;
 pub use deploy_gate::*;
 pub use designs::*;
+pub use external_assets::*;
 pub use observability::*;
 pub use pipeline::*;
 pub use release::*;
@@ -98,6 +100,19 @@ pub mod codes {
     pub const DESIGN_COMMENT_EMPTY: &str = "design_comment_empty";
     /// 422: a comment over its limit (`details.field`).
     pub const DESIGN_COMMENT_TOO_LONG: &str = "design_comment_too_long";
+    /// 422: an external asset name does not match `^ext\.[a-z0-9_][a-z0-9_.]{0,126}$`
+    /// (`details.field`).
+    pub const ASSET_NAME_INVALID: &str = "asset_name_invalid";
+    /// 409: an external asset with this name exists in the project.
+    pub const ASSET_EXISTS: &str = "asset_exists";
+    /// 404: no such external asset in the project (`ext.` names that are not declared).
+    pub const ASSET_UNKNOWN: &str = "asset_unknown";
+    /// 409: publish named an asset that is not external (no `ext.` prefix): pipelines publish
+    /// those.
+    pub const ASSET_NOT_EXTERNAL: &str = "asset_not_external";
+    /// 422: the partition key is over 200 characters or has a control character
+    /// (`details.field`).
+    pub const PARTITION_KEY_INVALID: &str = "partition_key_invalid";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
     /// 503: dbt Studio is not enabled on this server (`dbt.launcher` / `dbt.job_executor` = none).
