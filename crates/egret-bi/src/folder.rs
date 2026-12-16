@@ -1,5 +1,6 @@
 //! Folder repository: per-type, flat folders. entity_type is 'chart'|'dashboard'|'dataset'.
 
+use axum::http::StatusCode;
 use egret_metastore::Db;
 use uuid::Uuid;
 
@@ -22,10 +23,28 @@ pub struct Folder {
 
 const COLS: &str = "id, workspace_id, entity_type, name, created_by, created_at";
 
+fn normalize_name(name: &str) -> Result<&str, BiError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(BiError::coded(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "folder_name_blank",
+            "folder name cannot be blank",
+            serde_json::json!({}),
+        ));
+    }
+    Ok(trimmed)
+}
+
 fn map_conflict_err(e: sqlx::Error) -> BiError {
     if let sqlx::Error::Database(ref dbe) = e {
         if dbe.is_unique_violation() {
-            return BiError::Conflict("a folder with that name already exists".into());
+            return BiError::coded(
+                StatusCode::CONFLICT,
+                "folder_name_taken",
+                "a folder with that name already exists",
+                serde_json::json!({}),
+            );
         }
     }
     BiError::Db(e)
@@ -58,6 +77,7 @@ impl FolderRepo {
         name: &str,
         created_by: Option<Uuid>,
     ) -> Result<Folder, BiError> {
+        let name = normalize_name(name)?;
         let sql = format!(
             "INSERT INTO analytics.folders (workspace_id, entity_type, name, created_by) \
              VALUES ($1,$2,$3,$4) RETURNING {COLS}"
@@ -73,6 +93,7 @@ impl FolderRepo {
     }
 
     pub async fn rename(&self, id: Uuid, name: &str) -> Result<Option<Folder>, BiError> {
+        let name = normalize_name(name)?;
         let sql = format!("UPDATE analytics.folders SET name=$2 WHERE id=$1 RETURNING {COLS}");
         sqlx::query_as::<_, Folder>(sqlx::AssertSqlSafe(sql))
             .bind(id)
