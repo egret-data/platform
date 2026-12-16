@@ -1,0 +1,24 @@
+# Scenario for starrocks_jaffle_shop (jaffle_shop on StarRocks).
+# The second-engine conformance project (plan section 7, G7): the same jaffle_shop dbt
+# project as basic_cosmos_dag, run on StarRocks instead of Trino.
+# Run on both sides: seed jaffle_shop, then run the DAG / pipeline once.
+name: starrocks_jaffle_shop
+engine: starrocks
+dbt_version: "1.10"
+steps:
+  - id: seed_jaffle_shop
+    action: seed
+    project: jaffle_shop
+    seeds:
+      - raw_customers
+      - raw_orders
+      - raw_payments
+  - id: run_once
+    action: run
+    target: starrocks_jaffle_shop
+    runs: 1
+    full_refresh: true
+# Top-level map of table name -> columns to ignore when comparing.
+# Row order is not part of the checksum. jaffle_shop has no timestamp, random or env-derived
+# columns in its models or seeds, so every column is deterministic.
+ignored_columns: {}

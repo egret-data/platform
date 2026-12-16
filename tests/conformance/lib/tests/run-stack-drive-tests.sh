@@ -27,6 +27,11 @@ case "$1" in
   image)
     [[ -n "${FAKE_DOCKER_MISSING:-}" && "$3" == "$FAKE_DOCKER_MISSING" ]] && exit 1
     exit 0 ;;
+  run)
+    echo "-----BEGIN CERTIFICATE-----"
+    echo "FAKECA"
+    echo "-----END CERTIFICATE-----"
+    exit 0 ;;
   ps)
     if [[ " $* " == *" label=egret.io/conformance=1 "* && -n "${FAKE_STALE_PROJECT:-}" ]]; then
       printf '%s\n' "$FAKE_STALE_PROJECT"
@@ -42,11 +47,19 @@ case "$1" in
         *) break ;;
       esac
     done
+    if [[ "${1:-}" == "up" && -n "${FAKE_COMPOSE_UP_FAIL:-}" ]]; then
+      echo "simulated compose up failure: starrocks never became healthy" >&2
+      exit 1
+    fi
     case "$1" in
       port)
         if [[ "${3:-}" == "8080" ]]; then
           if [[ "${2:-}" == "egret" ]]; then echo "127.0.0.1:41001"; else echo "127.0.0.1:41002"; fi
         fi ;;
+      logs)
+        [[ -n "${FAKE_COMPOSE_UP_FAIL:-}" ]] &&
+          echo "simulated compose up failure: starrocks never became healthy" ;;
+      *) ;;
     esac
     exit 0 ;;
 esac
@@ -65,7 +78,8 @@ setup() {
   export CONFORMANCE_PROJECT_DIR="$PROJECT"
   export CONFORMANCE_OUT_DIR="$WORK/out"
   export CONFORMANCE_SCHEMA_PREFIX="conf_proj_$$"
-  unset FAKE_DOCKER_MISSING FAKE_STALE_PROJECT CONFORMANCE_STACK_TIMEOUT
+  unset FAKE_DOCKER_MISSING FAKE_STALE_PROJECT FAKE_COMPOSE_UP_FAIL CONFORMANCE_STACK_TIMEOUT \
+    CONFORMANCE_ENGINE CONFORMANCE_STARROCKS_IMAGE
 }
 
 # 1. up: compose file, seed repo, no fixed host ports, stack.env
@@ -81,7 +95,14 @@ has "$WORK/out/stack/seed/conformance__proj/dbt_project.yml" 'name: .jaffle_shop
 has "$WORK/out/stack/seed/conformance__proj/pipelines/proj.yml" 'dbt.build'
 has "$WORK/out/stack/stack.env" 'EGRET_BASE_URL=http://127.0.0.1:41001'
 has "$WORK/out/stack/stack.env" 'TRINO_BASE_URL=http://127.0.0.1:41002'
+has "$WORK/out/stack/stack.env" 'CONFORMANCE_ENGINE=trino'
 has "$FAKE_DOCKER_LOG" 'up -d --wait --wait-timeout 30'
+has "$WORK/out/stack/githost-stub.crt" 'BEGIN CERTIFICATE'
+has "$WORK/out/stack/docker-compose.yml" 'GIT_SSL_CAINFO: /tmp/githost-stub.crt'
+# A Trino project provisions no StarRocks container and needs no StarRocks image.
+lacks "$WORK/out/stack/docker-compose.yml" 'egret-starrocks-allin1'
+lacks "$WORK/out/stack/docker-compose.yml" 'starrocks: {'
+lacks "$FAKE_DOCKER_LOG" 'egret-starrocks'
 
 # 2. down: removes the volumes with the containers
 : >"$FAKE_DOCKER_LOG"
@@ -141,6 +162,67 @@ CONFORMANCE_PROJECT="Proj-X" CONFORMANCE_STACK="egretconf-proj-x-$$" \
   FAKE_STALE_PROJECT="egretconf-proj-x-999999" "$STACK" up >/dev/null 2>&1
 eq "mixed-case project: up exits 0" "$?" 0
 has "$FAKE_DOCKER_LOG" 'label=com.docker.compose.project=egretconf-proj-x-999999'
+
+# 6b. a StarRocks project starts the patched all-in-one image, health-gated, TLS-enabled,
+# with no fixed host ports and no Trino services.
+setup
+STARROCKS_PROJECT="$SRC/projects/starrocks_jaffle_shop"
+CONFORMANCE_STACK_TIMEOUT=30 CONFORMANCE_PROJECT="starrocks_jaffle_shop" \
+  CONFORMANCE_PROJECT_DIR="$STARROCKS_PROJECT" \
+  CONFORMANCE_STACK="egretconf-starrocks-jaffle-shop-$$" \
+  CONFORMANCE_SCHEMA_PREFIX="conf_sr_$$" \
+  "$STACK" up >"$WORK/sr-up.out" 2>&1
+eq "starrocks up: exits 0" "$?" 0
+SR_COMPOSE="$WORK/out/stack/docker-compose.yml"
+has "$SR_COMPOSE" 'ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2'
+lacks "$SR_COMPOSE" 'starrocks/allin1-ubuntu'
+has "$SR_COMPOSE" 'starrocks: { condition: service_healthy }'
+has "$SR_COMPOSE" 'mysql -h127.0.0.1 -P9030 -uroot -e'
+has "$SR_COMPOSE" 'EGRET_CATALOG__PUBLIC_URL: http://egret:8080'
+has "$SR_COMPOSE" 'conformance-ssl.conf'
+lacks "$SR_COMPOSE" 'trino-demo'
+lacks "$SR_COMPOSE" 'trino-tls'
+# Only the Egret service publishes a dynamic port; StarRocks publishes no fixed host port.
+eq "starrocks: only one ports block (egret)" "$(grep -c 'ports:' "$SR_COMPOSE")" 1
+lacks "$SR_COMPOSE" '9030:'
+lacks "$SR_COMPOSE" '8030:'
+has "$WORK/out/stack/stack.env" 'CONFORMANCE_ENGINE=starrocks'
+has "$WORK/out/stack/stack.env" 'STARROCKS_ENGINE_HOST=starrocks'
+has "$WORK/out/stack/stack.env" 'STARROCKS_TLS_CERT_FILE='
+lacks "$WORK/out/stack/stack.env" 'TRINO_BASE_URL'
+[[ -s "$WORK/out/stack/starrocks/cert.pem" ]] && ok "starrocks TLS certificate generated" ||
+  bad "starrocks TLS certificate missing"
+[[ -s "$WORK/out/stack/starrocks/keystore.p12" ]] && ok "starrocks TLS keystore generated" ||
+  bad "starrocks TLS keystore missing"
+has "$WORK/out/stack/starrocks/ssl.conf" 'ssl_keystore_location'
+has "$WORK/sr-up.out" 'starrocks allin1 (healthy)'
+lacks "$FAKE_DOCKER_LOG" 'trino'
+
+# 6c. a StarRocks engine that never becomes healthy makes stack up red (exit 5) and
+# dumps the compose logs for the named failure.
+setup
+: >"$FAKE_DOCKER_LOG"
+FAKE_COMPOSE_UP_FAIL=1 CONFORMANCE_ENGINE=starrocks CONFORMANCE_STACK_TIMEOUT=30 \
+  "$STACK" up >"$WORK/sr-unhealthy.out" 2>&1
+eq "starrocks unhealthy: exit 5" "$?" 5
+has "$WORK/sr-unhealthy.out" 'could not be started'
+has "$WORK/out/stack/stack.log" 'simulated compose up failure'
+has "$FAKE_DOCKER_LOG" 'up -d --wait --wait-timeout 30'
+
+# 6d. a missing StarRocks image is refused before anything starts, and an unknown engine is
+# a usage error before any stack command.
+setup
+: >"$FAKE_DOCKER_LOG"
+FAKE_DOCKER_MISSING="ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0" \
+  CONFORMANCE_ENGINE=starrocks "$STACK" up >"$WORK/sr-missing.out" 2>&1
+eq "starrocks missing image: exit 5" "$?" 5
+lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
+setup
+: >"$FAKE_DOCKER_LOG"
+CONFORMANCE_ENGINE="duckdb" "$STACK" up >"$WORK/unknown-engine.out" 2>&1
+eq "unknown engine: stack refuses (exit 2)" "$?" 2
+has "$WORK/unknown-engine.out" "unknown engine 'duckdb'"
+lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
 
 # 6. the real project's scenario: the `seeds:` list under the first step is not another step
 eq "steps: nested seeds list is not a step" \

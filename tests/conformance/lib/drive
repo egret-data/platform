@@ -40,6 +40,17 @@ from pathlib import Path
 WORKSPACE = "default"
 ENVIRONMENT_NAME = "conformance"
 DEFAULT_PROJECT_NAME = "basic_cosmos_dag"
+DEFAULT_ENGINE = "trino"
+STARROCKS_CATALOG = "default_catalog"
+STARROCKS_HOST = "starrocks"
+STARROCKS_PORT = 9030
+STARROCKS_RANGER_PLUGIN_VERSION = "2.9.0"
+
+INT_TYPES = {"tinyint", "smallint", "int", "bigint", "largeint"}
+FLOAT_TYPES = {
+    "float", "double", "decimal", "decimalv2", "decimal32", "decimal64",
+    "decimal128", "decimal128i",
+}
 
 TERMINAL_OK = {"success"}
 TERMINAL_FAILED = {"error", "cancelled", "timed_out"}
@@ -82,6 +93,13 @@ def note(message: str) -> None:
 
 def project_name() -> str:
     return os.environ.get("CONFORMANCE_PROJECT") or DEFAULT_PROJECT_NAME
+
+
+def engine_of(env: dict[str, str]) -> str:
+    value = env.get("CONFORMANCE_ENGINE") or os.environ.get("CONFORMANCE_ENGINE") or DEFAULT_ENGINE
+    if value not in ("trino", "starrocks"):
+        raise DriveError(f"unknown engine '{value}' in the stack (expected trino or starrocks)", 2)
+    return value
 
 
 def scenario_step(path: Path, sid: str) -> dict:
@@ -243,11 +261,136 @@ def psql(env: dict[str, str], sql: str) -> None:
         "docker", "compose", "-p", env["CONFORMANCE_STACK"],
         "-f", env["CONFORMANCE_COMPOSE_FILE"],
         "exec", "-T", "postgres",
-        "psql", "-v", "ON_ERROR_STOP=1", "-q", "-U", "egret", "-d", "egret", "-c", sql,
+        "psql", "-v", "ON_ERROR_STOP=1", "-q", "-U", "egret", "-d", "egret",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, input=sql, capture_output=True, text=True)
     if result.returncode != 0:
         raise DriveError(f"psql failed: {result.stderr.strip()[:800]}")
+
+
+def starrocks_mysql(env: dict[str, str], sql: str, query: bool = False) -> list[list[str]]:
+    """Run SQL against the stack's StarRocks FE as root through compose (the harness owns it)."""
+    cmd = [
+        "docker", "compose", "-p", env["CONFORMANCE_STACK"],
+        "-f", env["CONFORMANCE_COMPOSE_FILE"],
+        "exec", "-T", "starrocks",
+        "mysql", "-h127.0.0.1", "-P9030", "-uroot", "--ssl-mode=DISABLED", "--batch", "--raw",
+    ]
+    if query:
+        cmd.append("--skip-column-names")
+    result = subprocess.run(cmd, input=sql, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise DriveError(f"starrocks mysql failed: {result.stderr.strip()[:800]}")
+    if not query:
+        return []
+    rows = []
+    for line in result.stdout.splitlines():
+        rows.append(line.split("\t"))
+    return rows
+
+
+def starrocks_link_sql(env: dict[str, str], database: str, engine: str) -> str:
+    """Enable dbt in the workspace and link the connection to the external StarRocks engine."""
+    del env
+    return f"""
+INSERT INTO workspace_features (workspace_id, feature, enabled)
+SELECT id, 'dbt', true FROM workspaces WHERE slug = '{WORKSPACE}'
+ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = true, updated_at = now();
+
+UPDATE query.databases d SET engine_id = e.id
+FROM engine_mgmt.engines e, workspaces w
+WHERE e.name = '{engine}' AND d.name = '{database}'
+  AND w.slug = '{WORKSPACE}' AND d.workspace_id = w.id;
+"""
+
+
+def starrocks_engine_name(env: dict[str, str]) -> str:
+    slug = env["CONFORMANCE_STACK"].replace("-", "_")
+    name = "conf-" + slug.replace("_", "-")
+    if len(name) > 63:
+        name = name[:63].rstrip("-")
+    return name
+
+
+def ensure_starrocks_engine(client: Client, env: dict[str, str]) -> str:
+    """Register the stack's StarRocks FE as an external engine through Egret's own API."""
+    name = starrocks_engine_name(env)
+    engine = client.find("/api/control-plane/engines", name)
+    if engine is None:
+        engine = client.post("/api/control-plane/engines/external", {
+            "name": name,
+            "type": "starrocks",
+            "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),
+            "port": int(env.get("STARROCKS_ENGINE_PORT", str(STARROCKS_PORT))),
+            "rangerPluginVersion": STARROCKS_RANGER_PLUGIN_VERSION,
+        })
+        note(f"starrocks external engine {name} registered")
+    return name
+
+
+def _dq(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _sq(value: str) -> str:
+    return value.replace("'", "''")
+
+
+def starrocks_jwt_integration_create_sql(issuer: str, jwks: str) -> str:
+    return (
+        'CREATE SECURITY INTEGRATION egret_oidc PROPERTIES('
+        f'"type"="authentication_jwt", "jwks_url"="{_dq(jwks)}", '
+        f'"principal_field"="preferred_username", "required_issuer"="{_dq(issuer)}", '
+        '"required_audience"="engine")'
+    )
+
+
+def starrocks_jwt_integration_alter_sql(issuer: str, jwks: str) -> str:
+    return (
+        'ALTER SECURITY INTEGRATION egret_oidc SET ('
+        f'"jwks_url"="{_dq(jwks)}", "principal_field"="preferred_username", '
+        f'"required_issuer"="{_dq(issuer)}", "required_audience"="engine")'
+    )
+
+
+def starrocks_jwt_properties(issuer: str, jwks: str) -> str:
+    return json.dumps({
+        "jwks_url": jwks,
+        "principal_field": "preferred_username",
+        "required_issuer": issuer,
+        "required_audience": "engine",
+    }, separators=(",", ":"))
+
+
+def starrocks_fe_setup_sql(issuer: str, jwks: str, principal: str, schema: str) -> list[str]:
+    """Idempotent SQL for the dbt run-as principal, the target database and its grants."""
+    props = _sq(starrocks_jwt_properties(issuer, jwks))
+    user = f"'{_sq(principal)}'@'%'"
+    db = f"`{schema}`"
+    return [
+        f"CREATE USER IF NOT EXISTS {user} IDENTIFIED WITH authentication_jwt AS '{props}'",
+        f"CREATE DATABASE IF NOT EXISTS {db}",
+        f"GRANT USAGE ON CATALOG {STARROCKS_CATALOG} TO USER {user}",
+        f"GRANT ALL ON DATABASE {db} TO USER {user}",
+        f"GRANT ALL ON ALL TABLES IN DATABASE {db} TO USER {user}",
+        f"GRANT ALL ON ALL VIEWS IN DATABASE {db} TO USER {user}",
+        f"GRANT ALL ON ALL MATERIALIZED VIEWS IN DATABASE {db} TO USER {user}",
+    ]
+
+
+def bootstrap_starrocks_fe(env: dict[str, str], principal: str, schema: str) -> None:
+    """Configure the StarRocks FE for dbt's per-principal JWT login and the target schema."""
+    issuer = env.get("EGRET_ISSUER", "http://egret:8080")
+    jwks = env.get("EGRET_JWKS_URL", "http://egret:8080/.well-known/jwks.json")
+    rows = starrocks_mysql(env, "SHOW SECURITY INTEGRATIONS", query=True)
+    exists = any(row and row[0] == "egret_oidc" for row in rows)
+    statements = [
+        starrocks_jwt_integration_alter_sql(issuer, jwks) if exists
+        else starrocks_jwt_integration_create_sql(issuer, jwks),
+        'ADMIN SET FRONTEND CONFIG ("authentication_chain"="native,egret_oidc")',
+        *starrocks_fe_setup_sql(issuer, jwks, principal, schema),
+    ]
+    starrocks_mysql(env, ";\n".join(statements) + ";")
 
 
 def engine_bootstrap_sql(env: dict[str, str], database: str, engine: str) -> str:
@@ -288,22 +431,42 @@ def ensure(client: Client, env: dict[str, str], state: dict) -> dict:
     """Create (idempotently) the database, engine row, git secret, project and environment."""
     slug = env["CONFORMANCE_STACK"].replace("-", "_")
     database = f"conf_{slug}"
-    engine = f"conf_{slug}"
+    engine_kind = engine_of(env)
+    catalog = STARROCKS_CATALOG if engine_kind == "starrocks" else "memory"
     ws = f"/api/ws/{WORKSPACE}"
 
     client.login(env["EGRET_ADMIN_EMAIL"], env["EGRET_ADMIN_PASSWORD"])
 
-    db = client.find(f"{ws}/databases", database)
-    if db is None:
-        db = client.post(f"{ws}/databases", {
-            "name": database,
-            "engine": "trino",
-            "host": "trino-tls",
-            "port": 8443,
-            "options": {"user": "egret", "http_scheme": "https", "catalog": "memory"},
-        })
-        note(f"database {database} created")
-    psql(env, engine_bootstrap_sql(env, database, engine))
+    if engine_kind == "starrocks":
+        engine = ensure_starrocks_engine(client, env)
+        db = client.find(f"{ws}/databases", database)
+        if db is None:
+            options: dict[str, str] = {}
+            cert_file = env.get("STARROCKS_TLS_CERT_FILE")
+            if cert_file:
+                options["tls_cert"] = Path(cert_file).read_text(encoding="utf-8")
+            db = client.post(f"{ws}/databases", {
+                "name": database,
+                "engine": "starrocks",
+                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),
+                "port": int(env.get("STARROCKS_ENGINE_PORT", str(STARROCKS_PORT))),
+                "options": options,
+            })
+            note(f"database {database} created")
+        psql(env, starrocks_link_sql(env, database, engine))
+    else:
+        engine = f"conf_{slug}"
+        db = client.find(f"{ws}/databases", database)
+        if db is None:
+            db = client.post(f"{ws}/databases", {
+                "name": database,
+                "engine": "trino",
+                "host": "trino-tls",
+                "port": 8443,
+                "options": {"user": "egret", "http_scheme": "https", "catalog": "memory"},
+            })
+            note(f"database {database} created")
+        psql(env, engine_bootstrap_sql(env, database, engine))
 
     secret = client.find(f"{ws}/dbt/git-secrets", f"conformance-{slug}")
     if secret is None:
@@ -314,36 +477,44 @@ def ensure(client: Client, env: dict[str, str], state: dict) -> dict:
             "value": "stub-token",
         })
 
-    project = client.find(f"{ws}/dbt/projects", project_name())
-    if project is None:
-        project = client.post(f"{ws}/dbt/projects", {
-            "name": project_name(),
+    project = project_name()
+    existing_project = client.find(f"{ws}/dbt/projects", project)
+    if existing_project is None:
+        existing_project = client.post(f"{ws}/dbt/projects", {
+            "name": project,
             "repo_url": env["CONFORMANCE_GIT_URL"],
             "default_branch": "main",
             "git_secret_id": secret["id"],
             "engine_database_id": db["id"],
-            "dev_catalog": "memory",
+            "dev_catalog": catalog,
         })
-        note(f"project {project_name()} {project['id']} created")
+        note(f"project {project} {existing_project['id']} created")
 
-    proj = f"{ws}/dbt/projects/{project['id']}"
+    proj = f"{ws}/dbt/projects/{existing_project['id']}"
     environment = client.find(f"{proj}/environments", ENVIRONMENT_NAME)
     if environment is None:
         environment = client.post(f"{proj}/environments", {
             "name": ENVIRONMENT_NAME,
             "deployment_type": "staging",
-            "target_catalog": "memory",
+            "target_catalog": catalog,
             "target_schema": f"{env['CONFORMANCE_SCHEMA_PREFIX']}_dev",
             "dbt_version": "1.10",
         })
         note(f"environment {ENVIRONMENT_NAME} {environment['id']} created")
 
+    target_schema = environment.get("target_schema") or f"{env['CONFORMANCE_SCHEMA_PREFIX']}_dev"
+    if engine_kind == "starrocks":
+        run_as = environment.get("run_as") or {}
+        principal = run_as.get("principal") or f"svc_dbt_{WORKSPACE}_{ENVIRONMENT_NAME}"
+        bootstrap_starrocks_fe(env, principal, target_schema)
+
     state.update({
-        "project_id": project["id"],
+        "project_id": existing_project["id"],
         "environment_id": environment["id"],
-        "target_schema": environment.get("target_schema") or f"{env['CONFORMANCE_SCHEMA_PREFIX']}_dev",
+        "target_schema": target_schema,
         "database": database,
         "engine": engine,
+        "engine_kind": engine_kind,
     })
     save_state(state)
     return state
@@ -659,6 +830,71 @@ def quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def quote_ident_sr(name: str) -> str:
+    return "`" + name.replace("`", "``") + "`"
+
+
+def sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def starrocks_value(text: str, data_type: str) -> object:
+    if text == "NULL":
+        return None
+    kind = (data_type or "").lower().split("(", 1)[0].strip()
+    try:
+        if kind in INT_TYPES:
+            return int(text)
+        if kind in ("boolean", "bool"):
+            return text.lower() in ("1", "true")
+        if kind in FLOAT_TYPES:
+            return float(text)
+    except ValueError:
+        return text
+    return text
+
+
+def starrocks_tables(env: dict[str, str], schema: str) -> list[str]:
+    rows = starrocks_mysql(
+        env,
+        "SELECT table_name FROM information_schema.tables "
+        f"WHERE table_schema = {sql_literal(schema)} ORDER BY table_name",
+        query=True,
+    )
+    return [row[0] for row in rows if row and row[0]]
+
+
+def starrocks_table_rows(env: dict[str, str], schema: str, table: str) -> list[dict]:
+    columns = starrocks_mysql(
+        env,
+        "SELECT column_name, data_type FROM information_schema.columns "
+        f"WHERE table_schema = {sql_literal(schema)} AND table_name = {sql_literal(table)} "
+        "ORDER BY ordinal_position",
+        query=True,
+    )
+    types = [row[1] if len(row) > 1 else "" for row in columns if row]
+    data = starrocks_mysql(
+        env,
+        f"SELECT * FROM {quote_ident_sr(schema)}.{quote_ident_sr(table)}",
+        query=True,
+    )
+    rows = []
+    for raw in data:
+        row = {}
+        for index, column in enumerate(columns):
+            name = column[0]
+            row[name] = starrocks_value(raw[index] if index < len(raw) else "NULL", types[index])
+        rows.append(row)
+    return rows
+
+
+def starrocks_collect_tables(env: dict[str, str], schema: str) -> dict[str, list]:
+    tables: dict[str, list] = {}
+    for name in starrocks_tables(env, schema):
+        tables[name] = starrocks_table_rows(env, schema, name)
+    return tables
+
+
 def nodes_from_models(models: list[dict]) -> dict[str, str]:
     return {m["unique_id"]: NODE_STATUS.get(m.get("status"), m.get("status")) for m in models}
 
@@ -685,6 +921,8 @@ def nodes_for_run(client: Client, state: dict, run: dict) -> dict[str, str]:
 
 def collect_tables(env: dict[str, str], state: dict) -> dict[str, list]:
     schema = state["target_schema"]
+    if engine_of(env) == "starrocks":
+        return starrocks_collect_tables(env, schema)
     _, table_rows = trino_query(
         env["TRINO_BASE_URL"],
         f"SELECT table_name FROM memory.information_schema.tables "

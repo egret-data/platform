@@ -151,6 +151,19 @@ if (( record_golden )); then
   exit "$rc"
 fi
 
+# The engine in scenario.yaml selects the stack (trino or starrocks). An unknown value is a usage
+# error before any golden check or stack start.
+set +e
+engine="$(scenario_engine "$scenario_file")"
+engine_rc=$?
+set -e
+if (( engine_rc != 0 )); then
+  record_step "$steps_file" "engine" "$CONFORMANCE_EXIT_USAGE" "unknown engine in scenario.yaml"
+  finish_report
+  exit "$CONFORMANCE_EXIT_USAGE"
+fi
+export CONFORMANCE_ENGINE="$engine"
+
 # 1. golden must exist and have content before any stack is started: never pass on empty.
 missing=()
 for f in tables nodes assets; do

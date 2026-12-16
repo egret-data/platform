@@ -25,6 +25,39 @@ conformance_slug() {
   printf '%s' "$1" | tr -c 'A-Za-z0-9' '_' | tr 'A-Z' 'a-z'
 }
 
+# Print the scenario's top-level `engine:` value, or `trino` when the key is omitted. An unknown
+# engine prints a message to stderr and returns 2 so callers can refuse before starting a stack.
+scenario_engine() {
+  local file="$1" value
+  value="$(python3 - "$file" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+if not path.is_file():
+    print("")
+    raise SystemExit(0)
+for line in path.read_text(encoding="utf-8").splitlines():
+    if line[:1] in (" ", "\t"):
+        continue
+    text = line.split("#", 1)[0].strip()
+    if text.startswith("engine:"):
+        print(text.split(":", 1)[1].strip().strip("\"'"))
+        raise SystemExit(0)
+print("")
+PY
+)" || return 2
+  [[ -n "$value" ]] || value="trino"
+  case "$value" in
+    trino|starrocks) printf '%s\n' "$value" ;;
+    *)
+      printf "conformance: unknown engine '%s' in %s (expected trino or starrocks)\n" \
+        "$value" "$file" >&2
+      return 2
+      ;;
+  esac
+}
+
 record_step() {
   local steps_file="$1" step="$2" code="$3" message="${4:-}"
   printf '%s\t%s\t%s\n' "$step" "$code" "$message" >>"$steps_file"
