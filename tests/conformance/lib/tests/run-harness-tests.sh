@@ -126,6 +126,12 @@ export CONFORMANCE_STEP_CMD='[ "$CONFORMANCE_STEP_ID" = seed ] && cat >/dev/null
 run proj
 eq "a step reading stdin: the next step still runs" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed run_once "
 
+new_case no-source-lock
+rm "$C/tests/conformance/projects/proj/source.lock"
+run proj
+eq "no source.lock: exit 3 (not provisioned)" "$RC" 3
+eq "no source.lock: no stack was started" "$(lines "$LOG/prov.log")" 0
+
 new_case provision-fails
 export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK" >>"$LOG/prov.log"; exit 9'
 run proj

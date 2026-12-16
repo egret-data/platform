@@ -178,6 +178,9 @@ INSERT INTO workspace_features (workspace_id, feature, enabled)
 SELECT id, 'dbt', true FROM workspaces WHERE slug = '{WORKSPACE}'
 ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = true, updated_at = now();
 
+-- Deliberate direct insert: the engine API does not seed an authz_service_def, and the empty
+-- definition is enough for this throw-away stack. ON CONFLICT DO NOTHING keeps an existing
+-- def; a real Ranger seed would upsert it instead.
 INSERT INTO policy.authz_service_defs (id, name, def_jsonb)
 VALUES (9001, 'trino', '{{}}'::jsonb)
 ON CONFLICT (name) DO NOTHING;

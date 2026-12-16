@@ -110,14 +110,44 @@ has "$FAKE_DOCKER_LOG" 'network ls'
 setup
 : >"$FAKE_DOCKER_LOG"
 FAKE_STALE_PROJECT="$CONFORMANCE_STACK" "$STACK" up >/dev/null 2>&1
-lacks "$FAKE_DOCKER_LOG" 'label=com.docker.compose.project=egretconf-proj-$$'
+lacks "$FAKE_DOCKER_LOG" "label=com.docker.compose.project=$CONFORMANCE_STACK"
+
+# 5b. another labelled stack whose run pid is alive is not swept either
+setup
+sleep 60 &
+live=$!
+: >"$FAKE_DOCKER_LOG"
+FAKE_STALE_PROJECT="egretconf-proj-$live" "$STACK" up >/dev/null 2>&1
+eq "live stack: up still exits 0" "$?" 0
+lacks "$FAKE_DOCKER_LOG" "label=com.docker.compose.project=egretconf-proj-$live"
+kill "$live" 2>/dev/null || true
+wait "$live" 2>/dev/null || true
+
+# 5c. a labelled stack with a foreign prefix is not swept (even with a dead pid)
+setup
+: >"$FAKE_DOCKER_LOG"
+FAKE_STALE_PROJECT="egretconf-other-999999" "$STACK" up >/dev/null 2>&1
+lacks "$FAKE_DOCKER_LOG" 'label=com.docker.compose.project=egretconf-other-999999'
+
+# 5d. a prefix that merely starts the same way (basic vs basic-cosmos-dag) is not swept
+setup
+CONFORMANCE_PROJECT="basic" CONFORMANCE_STACK="egretconf-basic-$$" \
+  FAKE_STALE_PROJECT="egretconf-basic-cosmos-dag-999999" "$STACK" up >/dev/null 2>&1
+lacks "$FAKE_DOCKER_LOG" 'label=com.docker.compose.project=egretconf-basic-cosmos-dag-999999'
+
+# 5e. an uppercase/mixed project name still sweeps its dead stack (same slug as run.sh)
+setup
+CONFORMANCE_PROJECT="Proj-X" CONFORMANCE_STACK="egretconf-proj-x-$$" \
+  FAKE_STALE_PROJECT="egretconf-proj-x-999999" "$STACK" up >/dev/null 2>&1
+eq "mixed-case project: up exits 0" "$?" 0
+has "$FAKE_DOCKER_LOG" 'label=com.docker.compose.project=egretconf-proj-x-999999'
 
 # 6. the real project's scenario: the `seeds:` list under the first step is not another step
 eq "steps: nested seeds list is not a step" \
   "$("$SRC/lib/steps" "$PROJECT/scenario.yaml" | wc -l | tr -d ' ')" 2
 
 # 7. drive decisions (terminal failure, collect, sql) with a fake client
-if ! python3 "$HERE/test_drive.py" "$SRC"; then
+if ! timeout 60 python3 "$HERE/test_drive.py" "$SRC"; then
   bad "drive unit tests"
 else
   ok "drive unit tests"

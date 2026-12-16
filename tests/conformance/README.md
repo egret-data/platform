@@ -39,8 +39,11 @@ Steps (each lives in `lib/`):
    projects that use the same schema name in their pipelines never share a container, volume or
    table. Nothing binds a fixed host port: Compose picks a free port and `lib/stack` reads it back
    into `out/<project>/stack/stack.env`. A stack left by a crashed run (the same label, a dead pid)
-   is removed by `lib/stack up`; a live parallel run is never touched. A provision error or timeout
-   is exit 5, never a skip.
+   is removed by `lib/stack up`; a live parallel run is never touched. The sweep uses the same
+   lowercase project slug as the stack name and matches `egretconf-<slug>-<pid>` exactly, so a
+   project name that merely prefixes another (`basic` vs `basic-cosmos-dag`) or another project's
+   stack is kept. A pid owned by another user is treated as alive (`ps` confirms what `kill -0`
+   reports as EPERM) and its stack is kept too. A provision error or timeout is exit 5, never a skip.
 4. `scenario` — for each step of `scenario.yaml`, runs `lib/drive step` (sees
    `CONFORMANCE_STEP_ID` / `CONFORMANCE_STEP_ACTION`) under the step's `timeout_s` (default
    `CONFORMANCE_STEP_TIMEOUT`, 600 s). `seed` runs `dbt seed`, `run` runs `dbt build`, both as a dbt
@@ -160,13 +163,17 @@ Airflow guard, `--record-golden`, and two concurrent projects with the same sche
 
 `lib/tests/run-stack-drive-tests.sh` covers the real drivers without Docker or Egret: a fake
 `docker` checks the compose file (one project per run, no fixed host port, conformance label,
-`down -v`), the missing-image guard and the dead-pid sweep; `lib/tests/test_drive.py` checks the
-driver's decisions (a terminal `error` fails the step, unknown actions are refused, nodes come from
-`run_results.json`, `collect` writes tables as rows).
+`down -v`), the missing-image guard and the stale-stack sweep (dead pid swept; live pid, foreign
+prefix, prefix-of-prefix and mixed-case project kept or swept correctly); `lib/tests/test_drive.py`
+checks the driver's decisions (a terminal `error` fails the step, unknown actions are refused,
+nodes come from `run_results.json`, `collect` writes tables as rows). The Python test runs under
+`timeout 60`, and its fake client stops after 1000 polls so a missing deadline fails fast instead
+of looping.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 18 places and requires the test files to go
-red for each one (`make -C tests/conformance mutate`). `make -C tests/conformance test` runs all
-three test files.
+`lib/tests/mutate.sh` breaks a copy of the harness in 24 places and requires the test files to go
+red for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a
+systemd scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance
+test` runs all three test files.
 
 ## Recording golden (described only; Airflow is not installed)
 

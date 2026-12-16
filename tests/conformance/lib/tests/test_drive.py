@@ -26,19 +26,26 @@ def load_drive(harness: Path):
 class FakeClient:
     """Replays a list of run statuses and records what was asked for."""
 
+    MAX_CALLS = 1000
+
     def __init__(self, statuses: list[str], run: dict | None = None):
         self.statuses = list(statuses)
         self.last = self.statuses[-1] if self.statuses else "running"
         self.run = run or {"id": "run-1"}
         self.calls: list[str] = []
 
-    def get(self, path: str, accept: str | None = None):
+    def _record(self, path: str) -> None:
         self.calls.append(path)
+        if len(self.calls) > self.MAX_CALLS:
+            raise AssertionError("poll loop without deadline")
+
+    def get(self, path: str, accept: str | None = None):
+        self._record(path)
         status = self.statuses.pop(0) if self.statuses else self.last
         return dict(self.run, status=status)
 
     def post(self, path: str, body=None):
-        self.calls.append(path)
+        self._record(path)
         return dict(self.run, id="run-1", status="queued")
 
 
@@ -101,6 +108,8 @@ def main(harness: Path) -> int:
         check("run timeout: the step fails", False, "wait_for_run returned")
     except drive.DriveError as exc:
         check("run timeout: the step fails", "still running" in str(exc), str(exc))
+    except AssertionError as exc:
+        check("run timeout: the step fails", False, str(exc))
 
     # Unknown actions are refused (the scenario must not silently do nothing).
     try:

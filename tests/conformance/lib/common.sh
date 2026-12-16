@@ -19,6 +19,12 @@ note() {
   printf 'conformance: %s\n' "$*" >&2
 }
 
+# One lowercase, identifier-safe slug for a project name, shared by stack names, schema
+# prefixes, the seed git repo and the top-level golden directory.
+conformance_slug() {
+  printf '%s' "$1" | tr -c 'A-Za-z0-9' '_' | tr 'A-Z' 'a-z'
+}
+
 record_step() {
   local steps_file="$1" step="$2" code="$3" message="${4:-}"
   printf '%s\t%s\t%s\n' "$step" "$code" "$message" >>"$steps_file"
@@ -33,7 +39,7 @@ golden_dir_for() {
   elif [[ -d "$project_dir/golden" ]]; then
     printf '%s\n' "$project_dir/golden"
   else
-    printf '%s\n' "$root/tests/conformance/golden/$project"
+    printf '%s\n' "$root/tests/conformance/golden/$(conformance_slug "$project")"
   fi
 }
 

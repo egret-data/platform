@@ -17,6 +17,9 @@ set -euo pipefail
 LIB="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$LIB/../../.." && pwd)"
 
+# shellcheck source=common.sh
+. "$LIB/common.sh"
+
 : "${CONFORMANCE_STACK:?CONFORMANCE_STACK is required (a unique compose project name)}"
 : "${CONFORMANCE_PROJECT:?CONFORMANCE_PROJECT is required}"
 : "${CONFORMANCE_PROJECT_DIR:?CONFORMANCE_PROJECT_DIR is required}"
@@ -38,7 +41,7 @@ EGRET_SECURITY_SECRET_KEY="${EGRET_SECURITY_SECRET_KEY:-Vi2XPRkbfyTLbSzhWv0VBYeO
 
 # One owner/repo in the git host stub: <owner>__<name> is the seed folder convention.
 GIT_OWNER="conformance"
-GIT_REPO="${CONFORMANCE_PROJECT//[^A-Za-z0-9]/_}"
+GIT_REPO="$(conformance_slug "$CONFORMANCE_PROJECT")"
 GIT_SEED_NAME="${GIT_OWNER}__${GIT_REPO}"
 SEED_ROOT="$CONFORMANCE_OUT_DIR/stack/seed"
 SEED_DIR="$SEED_ROOT/$GIT_SEED_NAME"
@@ -62,17 +65,23 @@ require_env() {
   command -v docker >/dev/null 2>&1 || die 5 "docker is not installed"
 }
 
+# kill -0 returns EPERM for another user's process, which looks dead; ps confirms existence then.
+pid_alive() {
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
 # A stack left behind by a crashed run: its run pid is gone, so no live harness owns it. Only
-# compose projects that carry our label and the same project prefix are touched.
+# compose projects that carry our label and match egretconf-<slug>-<pid> exactly are touched.
 sweep_stale() {
-  local prefix="egretconf-${CONFORMANCE_PROJECT//[^A-Za-z0-9]/-}-" project pid
+  local slug prefix project pid
+  slug="$(conformance_slug "$CONFORMANCE_PROJECT")"
+  prefix="egretconf-${slug//_/-}-"
   command -v docker >/dev/null 2>&1 || return 0
   while IFS= read -r project; do
     [[ -n "$project" && "$project" != "$CONFORMANCE_STACK" ]] || continue
-    [[ "$project" == "$prefix"* ]] || continue
+    [[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue
     pid="${project##*-}"
-    [[ "$pid" =~ ^[0-9]+$ ]] || continue
-    kill -0 "$pid" 2>/dev/null && continue
+    pid_alive "$pid" && continue
     note "removing leftover stack $project (run $pid is gone)"
     docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r docker rm -f >/dev/null
     docker volume ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker volume rm -f >/dev/null

@@ -81,7 +81,7 @@ report_md="$out_dir/report.md"
 
 # A unique stack and schema prefix per run: two projects (or two runs of one project) that use
 # the same schema name in their pipelines never touch each other's containers or tables.
-slug="$(printf '%s' "$project" | tr -c 'A-Za-z0-9' '_' | tr 'A-Z' 'a-z')"
+slug="$(conformance_slug "$project")"
 run_id="$$"
 export CONFORMANCE_PROJECT="$project" CONFORMANCE_PROJECT_DIR="$project_dir" CONFORMANCE_OUT_DIR="$out_dir"
 export CONFORMANCE_STACK="egretconf-${slug//_/-}-$run_id"

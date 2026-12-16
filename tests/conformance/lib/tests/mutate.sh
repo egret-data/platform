@@ -5,6 +5,18 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
+
+# Cap the whole mutation run: a broken copy that loops must not take the machine down. Re-exec
+# under a 4G systemd scope when not already in one; fall back to ulimit -v.
+in_scope() { grep -qs 'run-.*\.scope' /proc/self/cgroup 2>/dev/null; }
+if [[ -z "${CONFORMANCE_MUTATE_CAPPED:-}" ]] && ! in_scope; then
+  if command -v systemd-run >/dev/null 2>&1; then
+    exec systemd-run --user --scope -p MemoryMax=4G -- \
+      env CONFORMANCE_MUTATE_CAPPED=1 bash "$0" "$@"
+  fi
+  ulimit -v 4194304 2>/dev/null || true
+fi
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/conformance-mutate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -28,6 +40,12 @@ MUTATIONS=(
   'M15 empty golden is accepted|lib/compare|if empty:=>if False:'
   'M17 drive ignores a terminal failure|lib/drive|if status in TERMINAL_FAILED:=>if False:'
   'M18 teardown does not remove volumes|lib/stack|compose down -v --remove-orphans=>compose down --remove-orphans'
+  'X1 stale sweep removes a live stack|lib/stack|pid_alive "$pid" && continue=>true'
+  'X2 stale sweep ignores the project prefix|lib/stack|[[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue=>true'
+  'X10 poll loop has no deadline|lib/drive|if time.monotonic() >= deadline:=>if False:'
+  'X3 no source.lock is not exit 3|lib/provision|if [[ ! -f "$project_dir/source.lock" ]]; then=>if false; then'
+  'X4 sweep matches a prefix-of-prefix|lib/stack|[[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue=>[[ "$project" =~ ^${prefix} ]] || continue'
+  'X5 sweep prefix is not lowercased|lib/stack|slug="$(conformance_slug "$CONFORMANCE_PROJECT")"=>slug="${CONFORMANCE_PROJECT//[^A-Za-z0-9]/-}"'
 )
 
 run_one() {
@@ -52,13 +70,25 @@ PY
     printf 'BROKEN %s (mutation does not apply)\n' "$name"; return 2
   fi
   local out1 out2 out3 rc1=0 rc2=0 rc3=0
-  out1="$(bash "$dir/lib/tests/run-tests.sh" 2>&1)" || rc1=$?
-  out2="$(bash "$dir/lib/tests/run-harness-tests.sh" "$dir" 2>&1)" || rc2=$?
-  out3="$(bash "$dir/lib/tests/run-stack-drive-tests.sh" "$dir" 2>&1)" || rc3=$?
+  local f1 f2 f3 p1 p2 p3
+  f1="$WORK/out1.$$"; f2="$WORK/out2.$$"; f3="$WORK/out3.$$"
+  (timeout 120 bash "$dir/lib/tests/run-tests.sh" >"$f1" 2>&1) & p1=$!
+  (timeout 120 bash "$dir/lib/tests/run-harness-tests.sh" "$dir" >"$f2" 2>&1) & p2=$!
+  (timeout 120 bash "$dir/lib/tests/run-stack-drive-tests.sh" "$dir" >"$f3" 2>&1) & p3=$!
+  wait "$p1" || rc1=$?
+  wait "$p2" || rc2=$?
+  wait "$p3" || rc3=$?
+  out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"
+  rm -f "$f1" "$f2" "$f3"
   if (( rc1 != 0 || rc2 != 0 || rc3 != 0 )); then
-    local first
+    local first kind="test failure"
     first="$(printf '%s\n%s\n%s\n' "$out1" "$out2" "$out3" | grep -m1 '^FAIL' | cut -c1-90)"
-    printf 'KILLED  %-45s by: %s\n' "$name" "${first:-a test failed}"
+    if (( rc1 == 124 || rc2 == 124 || rc3 == 124 )); then
+      kind="timeout"
+    elif [[ -z "$first" ]]; then
+      first="a test failed"
+    fi
+    printf 'KILLED  %-45s by %s: %s\n' "$name" "$kind" "$first"
     return 0
   fi
   printf 'SURVIVED %s\n' "$name"
