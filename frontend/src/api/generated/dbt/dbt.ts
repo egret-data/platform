@@ -12532,7 +12532,7 @@ export const getDbtPublishExternalAssetUrl = (workspace: string,
 }
 
 /**
- * Records that the environment has this partition of the asset, then starts the pipelines whose asset trigger it completes. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts nothing, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). Not audited per call: the publication itself is the record (`GET .../partitions`).
+ * Records that the environment has this partition of the asset, then starts the pipelines whose asset trigger it completes. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts nothing, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.
  * @summary Publish a partition of an external asset
  */
 export const dbtPublishExternalAsset = async (workspace: string,
