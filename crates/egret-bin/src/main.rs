@@ -4385,6 +4385,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
         release_hook: Default::default(),
+        asset_hook: Default::default(),
         script: egret_workflow::script_step::current()
             .map(|p| p as std::sync::Arc<dyn egret_dbt_api::ports::ScriptRunPort>),
         objects: Some(object_probe.clone()),

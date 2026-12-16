@@ -72,6 +72,9 @@ pub struct DbtState {
     /// Reads rows of a CI schema for the preview; `None` keeps the preview unavailable.
     /// Set once at start-up by the process that runs CI (`None` elsewhere).
     pub release_hook: Arc<std::sync::OnceLock<Arc<dyn crate::ReleaseHook>>>,
+    /// Evaluates asset triggers after an external publish (G2). Set once at start-up; while
+    /// empty a publish starts nothing.
+    pub asset_hook: Arc<std::sync::OnceLock<Arc<dyn crate::AssetPublishHook>>>,
     /// The container runner of `script.container` steps (R1.5); `None` when this process has
     /// none (`workflow.container_runner = none`), and a file with such a step is then refused.
     pub script: Option<Arc<dyn egret_dbt_api::ports::ScriptRunPort>>,

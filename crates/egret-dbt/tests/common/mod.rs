@@ -592,6 +592,7 @@ fn mount(
         engine_sql: None,
         objects: None,
         release_hook: Default::default(),
+        asset_hook: Default::default(),
         script: None,
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),

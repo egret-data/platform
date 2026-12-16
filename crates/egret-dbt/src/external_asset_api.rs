@@ -1,6 +1,7 @@
 //! External assets (G2): declare, list and delete them per project, publish a partition of one
 //! and read its publish history. See `docs/en/specs/2026-12-16-pipelines-external-assets-design.md`.
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
@@ -12,10 +13,13 @@ use egret_workspace::context::WsContext;
 use utoipa::OpenApi;
 use uuid::Uuid;
 
-use crate::change_api::need_to;
-use crate::error::{DbtHttpError, DbtResult};
+use crate::change_api::{body_error, need_to};
+use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::external_asset_store::{
+    name_is_valid, partition_key_is_valid, ExternalAssetRepo, DESCRIPTION_MAX, PARTITION_KEY_MAX,
+};
 use crate::routes::DbtState;
-use crate::DBT_ASSET_PUBLISH;
+use crate::{AssetPublished, DBT_ASSET_PUBLISH, DBT_MANAGE, DBT_READ, DBT_RUN_READ};
 
 #[utoipa::path(
     get,
@@ -36,11 +40,14 @@ use crate::DBT_ASSET_PUBLISH;
     ),
 )]
 async fn list_external_assets(
-    State(_st): State<DbtState>,
-    WsContext(_ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtExternalAssetList>> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    need_to(&st, &ctx, DBT_READ, "list external assets").await?;
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    let items = assets(&st).list(id).await?;
+    Ok(Json(DbtExternalAssetList { items }))
 }
 
 #[utoipa::path(
@@ -65,12 +72,52 @@ async fn list_external_assets(
     ),
 )]
 async fn create_external_asset(
-    State(_st): State<DbtState>,
-    WsContext(_ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    Json(_body): Json<DbtCreateExternalAssetRequest>,
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtCreateExternalAssetRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtExternalAssetDto>)> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    need_to(&st, &ctx, DBT_MANAGE, "declare external assets").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    if !name_is_valid(&req.name) {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            codes::ASSET_NAME_INVALID,
+            "an external asset name is `ext.` and then lower case letters, digits, `_` and `.` (not starting with `.`), 131 characters at most",
+            "name",
+        ));
+    }
+    let description = req.description.unwrap_or_default();
+    if description.chars().count() > DESCRIPTION_MAX {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+            "the description is 500 characters at most",
+            "description",
+        ));
+    }
+    let made = assets(&st)
+        .create(id, &req.name, &description, ctx.principal.user_id.0)
+        .await?
+        .ok_or_else(|| {
+            refuse(
+                StatusCode::CONFLICT,
+                codes::ASSET_EXISTS,
+                "the project already has an external asset with this name",
+                "name",
+            )
+        })?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.external_asset.create",
+        "dbt_external_asset",
+        Some(made.name.clone()),
+        serde_json::json!({"project_id": id, "name": made.name}),
+    ));
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 #[utoipa::path(
@@ -93,18 +140,32 @@ async fn create_external_asset(
     ),
 )]
 async fn delete_external_asset(
-    State(_st): State<DbtState>,
-    WsContext(_ctx): WsContext,
-    Path((_ws, _id, _name)): Path<(String, Uuid, String)>,
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, name)): Path<(String, Uuid, String)>,
 ) -> DbtResult<StatusCode> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    need_to(&st, &ctx, DBT_MANAGE, "delete external assets").await?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    if !assets(&st).delete(id, &name).await? {
+        return Err(unknown());
+    }
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.external_asset.delete",
+        "dbt_external_asset",
+        Some(name.clone()),
+        serde_json::json!({"project_id": id, "name": name}),
+    ));
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/assets/{name}/publish",
     summary = "Publish a partition of an external asset",
-    description = "Records that the environment has this partition of the asset, then starts the pipelines whose asset trigger it completes. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts nothing, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). Not audited per call: the publication itself is the record (`GET .../partitions`).",
+    description = "Records that the environment has this partition of the asset, then starts the pipelines whose asset trigger it completes. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts nothing, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -126,11 +187,74 @@ async fn delete_external_asset(
 async fn publish_external_asset(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _env, _name)): Path<(String, Uuid, Uuid, String)>,
-    Json(_body): Json<DbtPublishAssetRequest>,
+    Path((_ws, id, env, name)): Path<(String, Uuid, Uuid, String)>,
+    body: Result<Json<DbtPublishAssetRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPublishAssetResponse>)> {
     need_to(&st, &ctx, DBT_ASSET_PUBLISH, "publish an external asset").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    // The project must be this workspace's, else 404 as if it did not exist.
+    st.projects.get(ws, id).await?;
+    let repo = assets(&st);
+    if !repo.env_in_project(id, env).await? {
+        return Err(egret_core::Error::NotFound("environment".into()).into());
+    }
+    if !name.starts_with("ext.") {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            codes::ASSET_NOT_EXTERNAL,
+            "only external assets (`ext.` first) are published through the API; a pipeline publishes the others",
+            "name",
+        ));
+    }
+    if !repo.exists(id, &name).await? {
+        return Err(unknown());
+    }
+    let key = req.partition_key.unwrap_or_default();
+    if !partition_key_is_valid(&key) {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            codes::PARTITION_KEY_INVALID,
+            format!(
+                "a partition key is {PARTITION_KEY_MAX} characters at most and has no control characters"
+            ),
+            "partition_key",
+        ));
+    }
+    let by = ctx.principal.user_id.0;
+    let published_at = repo.publish(env, id, &name, &key, by).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.asset.publish",
+        "dbt_external_asset",
+        Some(name.clone()),
+        serde_json::json!({"project_id": id, "environment_id": env, "partition_key": key}),
+    ));
+    // The partition is stored; evaluating the asset triggers cannot undo that.
+    let event = AssetPublished {
+        project_id: id,
+        environment_id: env,
+        asset: name.clone(),
+        partition_key: key.clone(),
+        published_by: by,
+    };
+    let started_runs = match st.asset_hook.get() {
+        Some(hook) => hook.published(&event).await.unwrap_or_else(|why| {
+            tracing::warn!(%env, asset = %name, partition = %key, %why, "dbt external asset: trigger evaluation failed after publish");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(DbtPublishAssetResponse {
+            asset: name,
+            partition_key: key,
+            published_at,
+            started_runs,
+        }),
+    ))
 }
 
 /// `GET .../partitions` query.
@@ -161,13 +285,53 @@ struct HistoryQuery {
     ),
 )]
 async fn asset_partitions(
-    State(_st): State<DbtState>,
-    WsContext(_ctx): WsContext,
-    Path((_ws, _id, _env, _name)): Path<(String, Uuid, Uuid, String)>,
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env, name)): Path<(String, Uuid, Uuid, String)>,
     Query(q): Query<HistoryQuery>,
 ) -> DbtResult<Json<DbtAssetPartitionList>> {
-    let _ = q.limit; // Task 3
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    need_to(
+        &st,
+        &ctx,
+        DBT_RUN_READ,
+        "read the publish history of an asset",
+    )
+    .await?;
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    let repo = assets(&st);
+    if !repo.env_in_project(id, env).await? {
+        return Err(egret_core::Error::NotFound("environment".into()).into());
+    }
+    let limit = i64::from(q.limit.unwrap_or(50).clamp(1, 500));
+    let items = repo.history(env, id, &name, limit).await?;
+    Ok(Json(DbtAssetPartitionList { items }))
+}
+
+fn assets(st: &DbtState) -> ExternalAssetRepo {
+    ExternalAssetRepo::new(st.projects.db())
+}
+
+fn refuse(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+    field: &str,
+) -> DbtApiError {
+    ApiError::Domain(DbtHttpError::design(
+        status,
+        code,
+        message,
+        serde_json::json!({"field": field}),
+    ))
+}
+
+fn unknown() -> DbtApiError {
+    ApiError::Domain(DbtHttpError::design(
+        StatusCode::NOT_FOUND,
+        codes::ASSET_UNKNOWN,
+        "this project has no external asset with this name",
+        serde_json::json!({"field": "name"}),
+    ))
 }
 
 pub fn external_asset_router() -> Router<DbtState> {
