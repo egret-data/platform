@@ -213,6 +213,8 @@ describe("step kinds", () => {
 
   it("gives the asset condition issue codes their sentences and the YAML path", () => {
     expect(engineIssueText(issue("asset_condition_empty", "steps[0].params.condition"))).toBe("An all or any condition needs at least one asset.");
+    expect(engineIssueText(issue("asset_condition_empty", "steps[0].params.condition.all", "`all` needs at least one condition"))).toBe("An all or any condition needs at least one asset.");
+    expect(engineIssueText(issue("asset_condition_empty", "triggers[0].condition", "give `asset` or `condition`"))).toBe("Give an asset or a condition.");
     expect(engineIssueText(issue("asset_condition_too_deep", "steps[0].params.condition"))).toBe("A condition can nest at most four levels deep.");
     expect(engineIssueText(issue("asset_condition_too_large", "triggers[0].condition"))).toBe("A condition can have at most 32 assets.");
     expect(engineIssueText(issue("asset_condition_ambiguous", "steps[1].params.condition"))).toBe("Use either asset or condition, not both; a condition node is one of asset, all or any.");

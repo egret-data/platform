@@ -28,6 +28,12 @@ async function mockApi(page: Page, server: FakeDbtServer) {
       return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
     }
     if (path === `/api/ws/${WS}/databases`) return json(server.connections);
+    if (path === `/api/ws/${WS}/members`) {
+      return json([
+        { principal_type: "user", principal_id: "u-publisher-0001", role: "ws_editor", principal_name: "publisher@example.com", granted_by_name: null, added_at: "2026-12-01T00:00:00Z", is_platform_admin: false },
+        { principal_type: "user", principal_id: "u-staging-0002", role: "ws_editor", principal_name: "staging@example.com", granted_by_name: null, added_at: "2026-12-01T00:00:00Z", is_platform_admin: false },
+      ]);
+    }
     if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
       const raw = req.postData();
       const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);

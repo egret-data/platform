@@ -1,15 +1,19 @@
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import type { DbtConditionStatus } from "@/api/generated/model";
+
+/** A missing leaf is only a failure once its step ended failed or timed out; while it waits it is neutral. */
+const missingTone = (stepStatus?: string): StatusTone =>
+  stepStatus === "timed_out" || stepStatus === "error" ? "destructive" : "neutral";
 
 /**
  * A `wait_asset` step's condition, leaf by leaf: which assets the environment has for the run's
  * partition (`satisfied`) and which it lacks (`missing`). The server sends `condition_status`
  * only for a `wait_asset` with a condition; an older server sends none and this renders nothing.
  */
-export function ConditionChips({ status }: { status: DbtConditionStatus }) {
+export function ConditionChips({ status, stepStatus }: { status: DbtConditionStatus; stepStatus?: string }) {
   const groups = [
     { key: "satisfied", label: "Satisfied", names: status.satisfied, tone: "success" as const },
-    { key: "missing", label: "Missing", names: status.missing, tone: "destructive" as const },
+    { key: "missing", label: "Missing", names: status.missing, tone: missingTone(stepStatus) },
   ].filter((g) => g.names.length > 0);
   if (groups.length === 0) return null;
   return (

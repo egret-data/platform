@@ -12,6 +12,7 @@ import { History, Layers } from "lucide-react";
 import { useDbtAssetPartitions, useDbtListEnvironments, useDbtListExternalAssets } from "@/api/generated/dbt/dbt";
 import type { DbtAssetPartitionDto } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
+import { useWorkspaceMembers } from "@/api/members";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 
 /**
@@ -23,6 +24,12 @@ export function ExternalAssetsTab({ ws, projectId }: { ws: string; projectId: st
   const [params, setParams] = useSearchParams();
   const assetsQ = useDbtListExternalAssets(ws, projectId, { query: { retry: false } });
   const envsQ = useDbtListEnvironments(ws, projectId, { query: { retry: false } });
+  const membersQ = useWorkspaceMembers(ws);
+  const memberNames = new Map(
+    (membersQ.data ?? [])
+      .filter((m) => m.principal_type === "user" && m.principal_name)
+      .map((m) => [m.principal_id, m.principal_name as string]),
+  );
   const assets = assetsQ.data?.status === 200 ? assetsQ.data.data.items : [];
   const environments = envsQ.data?.status === 200 ? envsQ.data.data : [];
 
@@ -177,7 +184,7 @@ export function ExternalAssetsTab({ ws, projectId }: { ws: string; projectId: st
                 description={`Nothing has published ${selectedAsset.name} in ${selectedEnv.name} yet.`}
               />
             ) : (
-              <HistoryTable ws={ws} projectId={projectId} items={history} />
+              <HistoryTable ws={ws} projectId={projectId} items={history} memberNames={memberNames} />
             )}
           </div>
         </section>
@@ -186,7 +193,7 @@ export function ExternalAssetsTab({ ws, projectId }: { ws: string; projectId: st
   );
 }
 
-function HistoryTable({ ws, projectId, items }: { ws: string; projectId: string; items: DbtAssetPartitionDto[] }) {
+function HistoryTable({ ws, projectId, items, memberNames }: { ws: string; projectId: string; items: DbtAssetPartitionDto[]; memberNames: Map<string, string> }) {
   return (
     <Table data-testid="asset-history-table">
       <TableHeader>
@@ -207,7 +214,7 @@ function HistoryTable({ ws, projectId, items }: { ws: string; projectId: string;
             <TableCell className="text-sm">
               {p.published_by ? (
                 <span className="break-all font-mono text-xs" title={p.published_by}>
-                  {p.published_by}
+                  {memberNames.get(p.published_by) ?? p.published_by}
                 </span>
               ) : (
                 <span className="text-muted-foreground">—</span>

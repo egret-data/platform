@@ -219,7 +219,7 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
               </button>
               {isOpen ? (
                 <div id={`run-step-${s.index}`} className="border-t">
-                  {s.step_type === "wait_asset" && s.condition_status ? <ConditionChips status={s.condition_status} /> : null}
+                  {s.step_type === "wait_asset" && s.condition_status ? <ConditionChips status={s.condition_status} stepStatus={s.status} /> : null}
                   <div className="flex h-64 flex-col">
                     <StepLog ws={ws} projectId={projectId} runId={run.id} step={s} />
                   </div>

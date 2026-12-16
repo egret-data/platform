@@ -109,4 +109,57 @@ describe("External assets tab", () => {
     const stgCalls = server.calls.filter((c) => c.path.includes(`/environments/${STG_ENV_ID}/assets/ext.sales_raw/partitions`));
     expect(stgCalls).toHaveLength(1);
   });
+
+  it("prefers the production environment by default even when it is not listed first", async () => {
+    setup(READ, (s) => {
+      s.environments.reverse();
+      expect(s.environments[0].deployment_type).toBe("staging");
+    });
+    const history = await screen.findByTestId("asset-history-table", undefined, LONG);
+    expect(within(history).getByText("2026-12-15")).toBeTruthy();
+    expect(screen.getByTestId("asset-history-scope").textContent).toBe("ext.sales_raw · prod");
+    expect(server.calls.some((c) => c.path.includes(`/environments/${PROD_ENV_ID}/assets/ext.sales_raw/partitions`))).toBe(true);
+  });
+
+  it("falls back to the first environment when the project has no production environment", async () => {
+    setup(READ, (s) => {
+      s.environments = s.environments.filter((e) => e.deployment_type !== "production");
+    });
+    const history = await screen.findByTestId("asset-history-table", undefined, LONG);
+    expect(within(history).getByText("2026-12-16")).toBeTruthy();
+    expect(screen.getByTestId("asset-history-scope").textContent).toBe("ext.sales_raw · stg");
+  });
+
+  it("links a pipeline run in history with the project and run ids", async () => {
+    setup(READ, (s) => {
+      s.setExternalAssetHistory(PROD_ENV_ID, "ext.sales_raw", [
+        { partition_key: "2026-12-15", published_at: "2026-12-15T09:00:00Z", published_by: "u-publisher", run_id: "r-linked" },
+      ]);
+    });
+    const history = await screen.findByTestId("asset-history-table", undefined, LONG);
+    const link = within(history).getByRole("link", { name: "Pipeline run" });
+    expect(link.getAttribute("href")).toBe(`/pipelines/${WS}/runs/${PROJECT}/r-linked`);
+  });
+
+  it("shows a publisher's workspace name and falls back to the id when the member is unknown", async () => {
+    setup(READ, (s) => {
+      s.members.push({
+        principal_type: "user",
+        principal_id: "u-publisher",
+        role: "ws_editor",
+        principal_name: "publisher@example.com",
+        granted_by_name: null,
+        added_at: "2026-12-01T00:00:00Z",
+        is_platform_admin: false,
+      });
+      s.setExternalAssetHistory(PROD_ENV_ID, "ext.sales_raw", [
+        { partition_key: "2026-12-15", published_at: "2026-12-15T09:00:00Z", published_by: "u-publisher", run_id: null },
+        { partition_key: "2026-12-14", published_at: "2026-12-14T09:00:00Z", published_by: "u-unknown", run_id: null },
+      ]);
+    });
+    await screen.findByText("publisher@example.com", undefined, LONG);
+    const history = await screen.findByTestId("asset-history-table", undefined, LONG);
+    expect(within(history).queryByText("u-publisher")).toBeNull();
+    expect(within(history).getByText("u-unknown")).toBeTruthy();
+  });
 });

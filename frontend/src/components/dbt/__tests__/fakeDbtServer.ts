@@ -209,6 +209,8 @@ export class FakeDbtServer {
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
+  /** Workspace members, as `GET /members` returns them (the publisher name lookup reads them). */
+  members: Record<string, any>[] = [];
   /** G2 external assets declared in the project, as `GET .../external-assets` returns them. */
   externalAssets: { name: string; description: string; created_at: string; last_published_at?: string | null }[] = [];
   /** G2 publish history by `"<environment-id>/<asset-name>"`; a missing key answers `[]`. */
@@ -1125,6 +1127,7 @@ export class FakeDbtServer {
       return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
     if (path === `/api/ws/${WS}/databases` && method === "GET") return { status: 200, body: this.connections };
+    if (path === `/api/ws/${WS}/members` && method === "GET") return { status: 200, body: this.members };
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
     if (path === `/api/ws/${WS}/dbt/projects` && method === "POST") {
       if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");

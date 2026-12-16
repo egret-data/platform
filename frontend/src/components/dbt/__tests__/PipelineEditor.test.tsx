@@ -986,6 +986,7 @@ triggers:
     condition:
       all:
 ${Array.from({ length: 33 }, (_, i) => `        - asset: marts.m_${i}`).join("\n")}
+  - kind: asset
 steps:
   - id: wait_inputs
     type: wait_asset
@@ -1006,10 +1007,12 @@ steps:
     setup(DEV, (s) => s.pipelines.setYaml(CONDITION_YAML));
     await screen.findByTestId("step-list", undefined, LONG);
     const problems = await screen.findByTestId("problems", undefined, LONG);
-    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("5 problems"), LONG);
+    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("6 problems"), LONG);
     const text = problems.textContent!;
     expect(text).toContain("An all or any condition needs at least one asset.");
     expect(text).toContain("Step wait_inputs · steps[0].params.condition");
+    expect(text).toContain("Give an asset or a condition.");
+    expect(text).toContain("triggers[2].condition");
     expect(text).toContain("Use either asset or condition, not both; a condition node is one of asset, all or any.");
     expect(text).toContain("Step wait_ambiguous · steps[1].params.condition");
     expect(text).toContain("ext.not_declared is not a declared external asset");

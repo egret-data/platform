@@ -114,4 +114,42 @@ describe("Run step condition chips", () => {
     expect(text.className).toContain("truncate");
     expect(chip.className).toContain("max-w-64");
   });
+
+  it("keeps every missing chip neutral while the step is running", async () => {
+    const missing = Array.from({ length: 32 }, (_, i) => `ext.leaf_${String(i).padStart(2, "0")}`);
+    setup(runWith({ status: "running", condition_status: { satisfied: [], missing } }));
+    const status = await screen.findByTestId("condition-status", undefined, LONG);
+    const group = within(status).getByTestId("condition-missing");
+    const chips = within(group).getAllByTitle(/^ext\.leaf_/);
+    expect(chips).toHaveLength(32);
+    expect(chips.every((c) => c.getAttribute("data-status-tone") === "neutral")).toBe(true);
+  });
+
+  it("keeps missing chips neutral while a run has not started its step", async () => {
+    setup(runWith({ status: "queued", condition_status: { satisfied: ["marts.orders"], missing: ["ext.sales_backfill"] } }));
+    const status = await screen.findByTestId("condition-status", undefined, LONG);
+    const chip = within(within(status).getByTestId("condition-missing")).getByTitle("ext.sales_backfill");
+    expect(chip.getAttribute("data-status-tone")).toBe("neutral");
+  });
+
+  it.each(["timed_out", "error"])("marks missing chips destructive when the step ended %s", async (ended) => {
+    setup(runWith({ status: ended, condition_status: { satisfied: ["marts.orders"], missing: ["ext.sales_backfill"] } }));
+    const status = await screen.findByTestId("condition-status", undefined, LONG);
+    const chip = within(within(status).getByTestId("condition-missing")).getByTitle("ext.sales_backfill");
+    expect(chip.getAttribute("data-status-tone")).toBe("destructive");
+  });
+
+  it("renders only the missing group when nothing is satisfied", async () => {
+    setup(runWith({ condition_status: { satisfied: [], missing: ["ext.only_missing"] } }));
+    const status = await screen.findByTestId("condition-status", undefined, LONG);
+    expect(within(status).queryByTestId("condition-satisfied")).toBeNull();
+    expect(within(status).getByTestId("condition-missing").textContent).toContain("ext.only_missing");
+  });
+
+  it("renders only the satisfied group when nothing is missing", async () => {
+    setup(runWith({ condition_status: { satisfied: ["marts.orders"], missing: [] } }));
+    const status = await screen.findByTestId("condition-status", undefined, LONG);
+    expect(within(status).queryByTestId("condition-missing")).toBeNull();
+    expect(within(status).getByTestId("condition-satisfied").textContent).toContain("marts.orders");
+  });
 });
