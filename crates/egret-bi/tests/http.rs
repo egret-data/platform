@@ -581,3 +581,121 @@ async fn pdp_backed_dashboard_read_gate() {
         "workspace member lacking dashboard:read must be denied"
     );
 }
+
+/// KI-076 through the HTTP layer: folder create/rename trim names, refuse blank
+/// with 422 `folder_name_blank`, and map a case-insensitive duplicate to 409
+/// `folder_name_taken` (never 500), while renaming a folder to another case of
+/// its own name is allowed.
+#[tokio::test]
+async fn folder_create_and_rename_enforce_name_rules() {
+    let Some(url) = egret_test_db::url().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+
+    let owner: Uuid =
+        sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+            .bind(format!("owner_{}@egret.local", Uuid::new_v4().simple()))
+            .fetch_one(&db.pool)
+            .await
+            .expect("insert owner");
+    let slug = format!("bi-folder-names-{}", Uuid::new_v4().simple());
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Folder Names Test', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert workspace");
+
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let st = build_state(db.clone(), pdp);
+    let sessions = st.sessions.clone();
+    let editor = member_session(&db, &sessions, ws, "ws_editor").await;
+    let app = egret_bi::folder_router().with_state(st);
+    let cookie = format!("egret_session={editor}");
+
+    let send = |method: &str, uri: String, body: &str, cookie: String| {
+        let app = app.clone();
+        let method = method.to_string();
+        let body = body.to_string();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method(method.as_str())
+                        .uri(uri)
+                        .header("Cookie", cookie)
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = http_body_util::BodyExt::collect(resp.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+
+    let base = format!("/ws/{slug}/folders/dashboards");
+    let (status, body) = send("POST", base.clone(), r#"{"name":"   "}"#, cookie.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "folder_name_blank");
+
+    let (status, body) = send(
+        "POST",
+        base.clone(),
+        r#"{"name":"  Reports  "}"#,
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Reports");
+    let reports_id = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = send(
+        "POST",
+        base.clone(),
+        r#"{"name":"reports"}"#,
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "folder_name_taken");
+
+    let item = format!("{base}/{reports_id}");
+    let (status, body) = send(
+        "PATCH",
+        item.clone(),
+        r#"{"name":"REPORTS"}"#,
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "REPORTS");
+
+    let (status, body) = send("PATCH", item.clone(), r#"{"name":"  "}"#, cookie.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "folder_name_blank");
+
+    let (status, body) = send("POST", base.clone(), r#"{"name":"Costs"}"#, cookie.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send("PATCH", item, r#"{"name":"COSTS"}"#, cookie).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "folder_name_taken");
+}

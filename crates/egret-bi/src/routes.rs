@@ -3797,6 +3797,8 @@ async fn folders_list(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing the entity kind's manage permission", body = ErrorBody),
         (status = 404, description = "Unknown entity kind", body = ErrorBody),
+        (status = 409, description = "A folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)", body = ErrorBody),
+        (status = 422, description = "The name is blank after trimming (`code: folder_name_blank`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3839,6 +3841,8 @@ async fn folders_create(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing the entity kind's manage permission", body = ErrorBody),
         (status = 404, description = "Unknown entity kind, or no such folder in this workspace", body = ErrorBody),
+        (status = 409, description = "Another folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)", body = ErrorBody),
+        (status = 422, description = "The name is blank after trimming (`code: folder_name_blank`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

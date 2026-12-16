@@ -56633,6 +56633,26 @@
               }
             }
           },
+          "409": {
+            "description": "A folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank after trimming (`code: folder_name_blank`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -56851,6 +56871,26 @@
           },
           "404": {
             "description": "Unknown entity kind, or no such folder in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank after trimming (`code: folder_name_blank`)",
             "content": {
               "application/json": {
                 "schema": {
