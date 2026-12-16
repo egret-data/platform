@@ -413,15 +413,23 @@ pub fn plan_with(
             continue;
         }
         if step.step_type == DbtStepType::SqlQuery {
+            // The connection and the catalog are the file's own words; the statement is the
+            // planned one, with a `?` for each value and the values apart.
             let p = |k: &str| step.params.get(k).and_then(Value::as_str);
             let (Some(conn), Some(catalog), Some(sql), Some(t)) = (
                 p("connection"),
                 p("catalog"),
-                p("sql"),
+                sp.get("sql").and_then(Value::as_str),
                 step.params.get("timeout_s").and_then(Value::as_i64),
             ) else {
                 return refuse(DbtHttpError::PipelineInvalid);
             };
+            let mut planned = serde_json::json!({
+                "connection": conn, "catalog": catalog, "sql": sql, "timeout_s": t
+            });
+            if let Some(b) = sp.get(crate::pipeline_sql::BINDS_KEY) {
+                planned[crate::pipeline_sql::BINDS_KEY] = b.clone();
+            }
             steps.push(PlannedStep {
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
@@ -429,9 +437,7 @@ pub fn plan_with(
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 // The text of the statement stays out of the run's command line.
                 command: format!("sql.query {conn}"),
-                params: Some(serde_json::json!({
-                    "connection": conn, "catalog": catalog, "sql": sql, "timeout_s": t
-                })),
+                params: Some(planned),
             });
             continue;
         }
@@ -555,8 +561,8 @@ pub fn plan_with(
 
 /// The string params of a step with their `{{ }}` templates rendered. The text of a statement
 /// (`sql` of `sql.query` and `wait.sql`) is never rendered: a value pasted into it is SQL, not a
-/// value. It goes to the engine as the file wrote it (a `{{` in it is refused by the validator and
-/// again by the executor), so no run value can change it.
+/// value. Each `{{ variable }}` in it becomes a `?` and the values go to the engine apart from
+/// the text, typed, under `sql_binds` (#1213); no run value can change the statement.
 fn render_params(
     step: &egret_dbt_api::DbtPipelineStepDto,
     ctx: &crate::pipeline_template::RenderCtx<'_>,
@@ -580,10 +586,24 @@ fn render_params(
         Ok(())
     };
     let mut sp = step.params.clone();
+    let statement = matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql);
+    let mut binds: Vec<crate::pipeline_bind::Bind> = Vec::new();
     if let Some(m) = sp.as_object_mut() {
+        if statement {
+            // The plan's own key: whatever a file wrote there is not kept.
+            m.remove(crate::pipeline_sql::BINDS_KEY);
+        }
         for (k, v) in m.iter_mut() {
-            if k == "sql" && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
-            {
+            if k == "sql" && statement {
+                if let Some(t) = v.as_str().filter(|t| t.contains("{{")) {
+                    match crate::pipeline_bind::compile(t, ctx) {
+                        Ok((text, b)) => {
+                            *v = Value::String(text);
+                            binds = b;
+                        }
+                        Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
+                    }
+                }
                 continue;
             }
             // A run-operation names its macro in the file: no value picks the macro. Its args
@@ -643,6 +663,17 @@ fn render_params(
                 continue;
             }
             one(k, v, false)?;
+        }
+        if !binds.is_empty() {
+            m.insert(
+                crate::pipeline_sql::BINDS_KEY.into(),
+                Value::Array(
+                    binds
+                        .iter()
+                        .map(crate::pipeline_bind::Bind::to_json)
+                        .collect(),
+                ),
+            );
         }
     }
     Ok(sp)
@@ -1074,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn the_text_of_a_statement_is_not_rendered_but_a_url_is() {
+    fn the_text_of_a_statement_is_bound_not_rendered_but_a_url_is() {
         let params = serde_json::Map::from_iter([(
             "x".to_string(),
             serde_json::json!("'; drop table t; --"),
@@ -1093,7 +1124,12 @@ mod tests {
                 ty,
                 r#"{connection: c, catalog: hive, sql: "select {{ params.x }}", timeout_s: 60, interval_s: 30}"#,
             );
-            assert_eq!(sp["sql"], "select {{ params.x }}", "{ty}");
+            assert_eq!(sp["sql"], "select ?", "{ty}");
+            assert_eq!(
+                sp["sql_binds"],
+                serde_json::json!([{"t": "text", "v": "'; drop table t; --"}]),
+                "{ty}"
+            );
         }
         // Another param of the same step is still rendered, and so is a url.
         let sp = sp_of(
@@ -1672,5 +1708,120 @@ mod tests {
         // The scheme's case is the file's own.
         let s = spec("name: n\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: HTTPS://example.com/x\n      timeout_s: 30\n");
         assert!(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).is_ok());
+    }
+
+    const SQLQ: &str = "name: n\npartition:\n  kind: daily\n  timezone: Asia/Bangkok\n  start: 2026-01-01\ninputs:\n  - name: x\n    type: string\n    default: a1\n  - name: n\n    type: int\n    default: 7\nsteps:\n  - id: q\n    type: SQLTYPE\n    params:\n      connection: wh\n      catalog: hive\n      sql: \"SQLTEXT\"\n      timeout_s: 60\n      EXTRA\n";
+
+    fn plan_sql(ty: &str, sql: &str, vars: serde_json::Value) -> DbtResult<Plan> {
+        let extra = if ty == "wait.sql" {
+            "interval_s: 30"
+        } else {
+            ""
+        };
+        let y = SQLQ
+            .replace("SQLTYPE", ty)
+            .replace("SQLTEXT", sql)
+            .replace("EXTRA", extra);
+        plan(
+            &spec(&y),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(vars);
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+    }
+
+    #[test]
+    fn a_plan_shows_the_placeholders_and_the_typed_values_never_a_pasted_value() {
+        for ty in ["sql.query", "wait.sql"] {
+            let p = plan_sql(
+                ty,
+                "select {{ ds }}, {{ params.x }}, {{ params.n }}, {{ params.x }}",
+                serde_json::json!({"x": "'; drop table t; --", "n": 5}),
+            )
+            .ok()
+            .unwrap();
+            let sp = p.steps[0].params.as_ref().unwrap();
+            assert_eq!(sp["sql"], "select ?, ?, ?, ?", "{ty}");
+            assert_eq!(
+                sp["sql_binds"],
+                serde_json::json!([
+                    {"t": "date", "v": "2026-03-01"},
+                    {"t": "text", "v": "'; drop table t; --"},
+                    {"t": "int", "v": 5},
+                    {"t": "text", "v": "'; drop table t; --"},
+                ]),
+                "{ty}: the same variable twice is two binds"
+            );
+            // The statement text and the command line never hold a value.
+            assert!(!sp["sql"].as_str().unwrap().contains("drop"));
+            assert!(!p.steps[0].command.contains("drop"));
+        }
+    }
+
+    #[test]
+    fn a_statement_without_a_template_has_no_binds() {
+        let p = plan_sql("sql.query", "select 1", serde_json::json!({}))
+            .ok()
+            .unwrap();
+        let sp = p.steps[0].params.as_ref().unwrap();
+        assert_eq!(sp["sql"], "select 1");
+        assert!(sp.get("sql_binds").is_none());
+    }
+
+    #[test]
+    fn a_missing_value_and_a_template_in_the_wrong_place_are_param_invalid() {
+        for sql in [
+            "select {{ params.nope }}",
+            "select '{{ ds }}'",
+            "select {{ secret('K') }}",
+            "select {{ ds }} where a = ?",
+        ] {
+            for ty in ["sql.query", "wait.sql"] {
+                let c = code(plan_sql(ty, sql, serde_json::json!({})));
+                assert!(
+                    c.contains("param_invalid") || c.contains("ParamInvalid"),
+                    "{ty} {sql}: {c}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_that_spells_a_secret_call_is_bound_as_text() {
+        // A statement never opens a secret; a value that looks like a call is only a value, and
+        // goes to the engine as text apart from the statement.
+        let p = plan_sql(
+            "sql.query",
+            "select {{ params.x }}",
+            serde_json::json!({"x": "{{ secret('K') }}"}),
+        )
+        .ok()
+        .unwrap();
+        let sp = p.steps[0].params.as_ref().unwrap();
+        assert_eq!(sp["sql"], "select ?");
+        assert_eq!(
+            sp["sql_binds"],
+            serde_json::json!([{"t": "text", "v": "{{ secret('K') }}"}])
+        );
+    }
+
+    #[test]
+    fn a_variable_as_a_name_is_refused_and_vars_x_is_an_unknown_variable() {
+        for sql in [
+            "select * from {{ params.x }}",
+            "select t.{{ params.x }} from t",
+        ] {
+            let c = code(plan_sql("sql.query", sql, serde_json::json!({})));
+            assert!(c.contains("where a value goes"), "{sql}: {c}");
+        }
+        let c = code(plan_sql(
+            "sql.query",
+            "select {{ vars.x }}",
+            serde_json::json!({}),
+        ));
+        assert!(c.contains("unknown variable `vars.x`"), "{c}");
     }
 }

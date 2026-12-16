@@ -22,6 +22,9 @@ pub struct WapTarget {
     pub run_as: String,
 }
 
+/// What an engine that cannot take values apart from the text answers; nothing is pasted instead.
+pub const CANNOT_BIND: &str = "this engine cannot bind query parameters";
+
 /// The statements egret sends for WAP (adopt now, drop for the GC). Separate from
 /// [`crate::EngineSql`], whose statements are the CI ones.
 #[async_trait::async_trait]
@@ -40,6 +43,26 @@ pub trait WapSql: Send + Sync {
         _max_rows: usize,
     ) -> Result<crate::engine_sql::Selected, String> {
         Err("this engine cannot answer a query".into())
+    }
+    /// [`execute`](Self::execute) of a statement with a `?` for each of `binds`, which go to the
+    /// engine apart from the text. An engine that cannot do that refuses.
+    async fn execute_bound(
+        &self,
+        _t: &WapTarget,
+        _sql: &str,
+        _binds: &[crate::pipeline_bind::Bind],
+    ) -> Result<(), String> {
+        Err(CANNOT_BIND.into())
+    }
+    /// [`query`](Self::query) of a statement with a `?` for each of `binds`.
+    async fn query_bound(
+        &self,
+        _t: &WapTarget,
+        _sql: &str,
+        _binds: &[crate::pipeline_bind::Bind],
+        _max_rows: usize,
+    ) -> Result<crate::engine_sql::Selected, String> {
+        Err(CANNOT_BIND.into())
     }
     /// Names of the tables in `schema` (lowercase).
     async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String>;

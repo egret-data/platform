@@ -16,7 +16,7 @@ use chrono::{Duration, NaiveDate, TimeZone};
 use serde_json::{Map, Value};
 
 #[derive(Debug, PartialEq)]
-enum Seg<'a> {
+pub(crate) enum Seg<'a> {
     Lit(&'a str),
     Var(Vec<&'a str>),
     /// `{{ secret('NAME') }}`, as written. Not a variable: the step that runs it opens it
@@ -31,7 +31,7 @@ fn ident(s: &str) -> bool {
         && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn parse(s: &str) -> Result<Vec<Seg<'_>>, String> {
+pub(crate) fn parse(s: &str) -> Result<Vec<Seg<'_>>, String> {
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(i) = rest.find("{{") {
@@ -123,11 +123,60 @@ fn scalar(v: &Value) -> Option<String> {
     }
 }
 
-fn day_start(d: NaiveDate, tz: chrono_tz::Tz) -> Result<String, String> {
+fn day_start_at(
+    d: NaiveDate,
+    tz: chrono_tz::Tz,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
     tz.from_local_datetime(&d.and_hms_opt(0, 0, 0).ok_or("bad date")?)
         .earliest()
-        .map(|t| t.to_rfc3339())
+        .map(|t| t.fixed_offset())
         .ok_or_else(|| "the day has no midnight in the pipeline's zone".to_string())
+}
+
+fn day_start(d: NaiveDate, tz: chrono_tz::Tz) -> Result<String, String> {
+    day_start_at(d, tz).map(|t| t.to_rfc3339())
+}
+
+/// The value a variable has for a run, typed, for a statement that binds it (`sql.query`,
+/// `wait.sql`): the partition day is a date, the interval bounds are timestamps, an input keeps
+/// the JSON type it was given. Nothing here is text that is put into a statement.
+pub(crate) fn bind_value(
+    p: &[&str],
+    c: &RenderCtx<'_>,
+) -> Result<crate::pipeline_bind::Bind, String> {
+    use crate::pipeline_bind::Bind;
+    match p {
+        [n] if PARTITION_VARS.contains(n) => {
+            let (d, tz) = c
+                .partition
+                .ok_or_else(|| format!("`{n}` needs a partitioned pipeline"))?;
+            Ok(match *n {
+                "partition" | "ds" => Bind::Date(d),
+                "data_interval_end" => Bind::Timestamp(day_start_at(d + Duration::days(1), tz)?),
+                _ => Bind::Timestamp(day_start_at(d, tz)?),
+            })
+        }
+        ["params", n] => match c.params.get(*n) {
+            Some(Value::String(s)) => Ok(Bind::Text(s.clone())),
+            Some(Value::Bool(b)) => Ok(Bind::Bool(*b)),
+            Some(Value::Null) => Ok(Bind::Null),
+            Some(Value::Number(x)) => match (x.as_i64(), x.as_u64()) {
+                (Some(i), _) => Ok(Bind::Int(i)),
+                (None, Some(_)) => Err(format!("`params.{n}` is too large for a bound number")),
+                _ => x
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(Bind::Float)
+                    .ok_or_else(|| format!("`params.{n}` is not a number")),
+            },
+            _ => Err(format!("`params.{n}` has no value")),
+        },
+        ["outputs", ..] => Err(format!(
+            "`{}` is not available: step outputs are not supported yet",
+            p.join(".")
+        )),
+        _ => Err(format!("unknown variable `{}`", p.join("."))),
+    }
 }
 
 /// Renders `s`. The error says what is wrong, for a `param_invalid` answer.

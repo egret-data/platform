@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::ci_guard::is_ci_schema_name;
 use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory};
+use crate::pipeline_bind::Bind;
 use std::sync::Arc;
 
 #[allow(clippy::too_many_arguments)]
@@ -244,6 +245,9 @@ pub(crate) struct SqlScan {
     pub separator: bool,
     /// A StarRocks optimizer hint `/*+ ... */` was seen.
     pub hint: bool,
+    /// Every word outside literals, identifiers and comments, in order, and a `?` as its own
+    /// word: where a bound value stands is where the scanner sees one.
+    pub words: Vec<String>,
 }
 
 /// One lexer for the separator check and the statement gate, following StarRocks's rules:
@@ -260,6 +264,7 @@ pub(crate) fn scan_sql(
     let mut denied: Option<&'static str> = None;
     let mut separator = false;
     let mut hint = false;
+    let mut words: Vec<String> = Vec::new();
     let mark_non_word = |first: &mut Option<String>| {
         if first.is_none() {
             *first = Some(String::new());
@@ -365,6 +370,7 @@ pub(crate) fn scan_sql(
                 i += 1;
             }
             let word = &bytes[st..i];
+            words.push(String::from_utf8_lossy(word).into_owned());
             if first.is_none() {
                 first = Some(String::from_utf8_lossy(word).to_ascii_lowercase());
             }
@@ -376,6 +382,9 @@ pub(crate) fn scan_sql(
             }
             continue;
         }
+        if c == b'?' {
+            words.push("?".into());
+        }
         mark_non_word(&mut first);
         i += 1;
     }
@@ -384,6 +393,7 @@ pub(crate) fn scan_sql(
         denied,
         separator,
         hint,
+        words,
     })
 }
 
@@ -426,6 +436,47 @@ pub(crate) fn plain(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// A bound value as the typed literal of `EXECUTE … USING`. A text is quoted with `'` doubled
+/// (Trino has no other escape in a string); every other type is spelled from the typed value, so
+/// no value can end its own literal.
+pub(crate) fn trino_literal(b: &Bind) -> Result<String, String> {
+    Ok(match b {
+        Bind::Null => "NULL".into(),
+        Bind::Bool(v) => if *v { "TRUE" } else { "FALSE" }.into(),
+        Bind::Int(i) => i.to_string(),
+        Bind::Float(f) if f.is_finite() => format!("DOUBLE '{f:e}'"),
+        Bind::Float(_) => return Err("a number to bind is not finite".into()),
+        Bind::Text(t) if t.contains('\0') => return Err("a text to bind holds a NUL".into()),
+        Bind::Text(t) => format!("'{}'", t.replace('\'', "''")),
+        Bind::Date(d) => format!("DATE '{}'", d.format("%Y-%m-%d")),
+        Bind::Timestamp(t) => format!("TIMESTAMP '{}'", t.format("%Y-%m-%d %H:%M:%S%.f %:z")),
+    })
+}
+
+/// The name Trino keeps the prepared statement under for the one request.
+const PREPARED: &str = "egret_bind";
+
+/// `(X-Trino-Prepared-Statement, body)` for a statement with a `?` for each value: the statement
+/// travels in the header as written, the values only in `USING`.
+pub(crate) fn trino_prepared(sql: &str, binds: &[Bind]) -> Result<(String, String), String> {
+    let mut enc = String::with_capacity(sql.len());
+    for b in sql.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let lits = binds
+        .iter()
+        .map(trino_literal)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((
+        format!("{PREPARED}={enc}"),
+        format!("EXECUTE {PREPARED} USING {}", lits.join(", ")),
+    ))
+}
+
 impl TrinoEngineSql {
     #[allow(clippy::too_many_arguments)]
     async fn run(
@@ -436,6 +487,26 @@ impl TrinoEngineSql {
         schema: &str,
         run_as: &str,
         sql: String,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        self.run_with(
+            workspace, database, catalog, schema, run_as, sql, None, max_rows,
+        )
+        .await
+    }
+
+    /// [`run`](Self::run); `prepared` is the `X-Trino-Prepared-Statement` header of a statement
+    /// whose `sql` is the `EXECUTE` of it.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_with(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: String,
+        prepared: Option<String>,
         max_rows: usize,
     ) -> Result<Selected, String> {
         require_runnable_engine(self.engines.pool(), workspace, database).await?;
@@ -468,12 +539,16 @@ impl TrinoEngineSql {
         let http = cb.build().map_err(|e| e.to_string())?;
         let deadline = Instant::now() + self.limit;
         let mut out = Selected::default();
-        let mut resp: Value = http
+        let mut req = http
             .post(format!("{base}/v1/statement"))
             .header("X-Trino-User", &ident.username)
             .header("X-Trino-Catalog", catalog)
             .header("X-Trino-Schema", schema)
-            .bearer_auth(&ident.token)
+            .bearer_auth(&ident.token);
+        if let Some(p) = &prepared {
+            req = req.header("X-Trino-Prepared-Statement", p);
+        }
+        let mut resp: Value = req
             .body(sql)
             .send()
             .await
@@ -635,6 +710,39 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         .await
     }
 
+    async fn execute_bound(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        sql: &str,
+        binds: &[Bind],
+    ) -> Result<(), String> {
+        self.query_bound(t, sql, binds, 0).await.map(|_| ())
+    }
+
+    async fn query_bound(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        sql: &str,
+        binds: &[Bind],
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        if !plain(&t.catalog) {
+            return Err("refusing a catalog egret did not name".into());
+        }
+        let (header, body) = trino_prepared(sql, binds)?;
+        self.run_with(
+            t.workspace,
+            t.database,
+            &t.catalog,
+            "information_schema",
+            &t.run_as,
+            body,
+            Some(header),
+            max_rows,
+        )
+        .await
+    }
+
     async fn tables_in(
         &self,
         t: &crate::wap_adopt::WapTarget,
@@ -688,5 +796,110 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         )
         .await
         .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+    use chrono::{DateTime, NaiveDate};
+
+    fn lit(b: Bind) -> String {
+        trino_literal(&b).unwrap()
+    }
+
+    #[test]
+    fn text_is_quoted_with_the_quote_doubled_and_nothing_else_changed() {
+        for (v, want) in [
+            ("a", "'a'"),
+            ("'", "''''"),
+            ("''", "''''''"),
+            ("a'b", "'a''b'"),
+            // A backslash is not an escape in Trino.
+            ("\\", "'\\'"),
+            ("\\' or 1=1 --", "'\\'' or 1=1 --'"),
+            ("a\nb", "'a\nb'"),
+            ("--", "'--'"),
+            ("/*", "'/*'"),
+            ("x /* y */ -- z", "'x /* y */ -- z'"),
+            (
+                "h\u{e9}llo \u{1F600} \u{4e2d}",
+                "'h\u{e9}llo \u{1F600} \u{4e2d}'",
+            ),
+            ("", "''"),
+        ] {
+            assert_eq!(lit(Bind::Text(v.into())), want, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_literal_is_one_literal_for_any_content() {
+        // After undoing the doubling there is exactly the value: no quote ends the literal early.
+        let big = format!("{}'{}", "x".repeat(32 * 1024), "y".repeat(32 * 1024 - 1));
+        assert_eq!(big.len(), 64 * 1024);
+        for v in ["'; drop table t; --", "''''", "a'b'c", "\\", big.as_str()] {
+            let l = lit(Bind::Text(v.into()));
+            let inner = &l[1..l.len() - 1];
+            assert!(l.starts_with('\'') && l.ends_with('\''));
+            assert!(!inner.replace("''", "").contains('\''), "{v:.40}");
+            assert_eq!(inner.replace("''", "'"), v);
+        }
+    }
+
+    #[test]
+    fn a_nul_in_a_text_is_refused() {
+        assert!(trino_literal(&Bind::Text("a\0b".into())).is_err());
+    }
+
+    #[test]
+    fn numbers_and_bools_are_spelled_from_the_typed_value() {
+        assert_eq!(lit(Bind::Null), "NULL");
+        assert_eq!(lit(Bind::Bool(true)), "TRUE");
+        assert_eq!(lit(Bind::Bool(false)), "FALSE");
+        assert_eq!(lit(Bind::Int(0)), "0");
+        assert_eq!(lit(Bind::Int(i64::MAX)), "9223372036854775807");
+        assert_eq!(lit(Bind::Int(i64::MIN)), "-9223372036854775808");
+        assert_eq!(lit(Bind::Float(1.5)), "DOUBLE '1.5e0'");
+        assert_eq!(lit(Bind::Float(-0.1)), "DOUBLE '-1e-1'");
+        // A text that looks like a number stays a quoted text.
+        assert_eq!(lit(Bind::Text("5".into())), "'5'");
+        assert_eq!(lit(Bind::Text("true".into())), "'true'");
+        assert_eq!(lit(Bind::Text("NULL".into())), "'NULL'");
+    }
+
+    #[test]
+    fn a_float_that_is_not_finite_is_refused() {
+        for f in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(trino_literal(&Bind::Float(f)).is_err(), "{f}");
+        }
+    }
+
+    #[test]
+    fn dates_and_timestamps_are_typed_literals() {
+        assert_eq!(
+            lit(Bind::Date(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap())),
+            "DATE '2026-12-16'"
+        );
+        let t = DateTime::parse_from_rfc3339("2026-12-16T00:00:00+07:00").unwrap();
+        assert_eq!(
+            lit(Bind::Timestamp(t)),
+            "TIMESTAMP '2026-12-16 00:00:00 +07:00'"
+        );
+    }
+
+    #[test]
+    fn the_statement_travels_in_the_header_and_the_values_only_in_using() {
+        let (h, body) = trino_prepared(
+            "select 1 where a = ? and b = ?",
+            &[Bind::Text("x' or '1'='1".into()), Bind::Int(7)],
+        )
+        .unwrap();
+        assert_eq!(
+            h,
+            "egret_bind=select%201%20where%20a%20%3D%20%3F%20and%20b%20%3D%20%3F"
+        );
+        assert_eq!(body, "EXECUTE egret_bind USING 'x'' or ''1''=''1', 7");
+        // One bad value refuses the whole statement: nothing is sent.
+        assert!(trino_prepared("select ?", &[Bind::Float(f64::NAN)]).is_err());
     }
 }

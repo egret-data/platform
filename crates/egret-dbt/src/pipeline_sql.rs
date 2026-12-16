@@ -1,7 +1,7 @@
 //! R1.5 PR 3: the `sql.query` step.
 //!
 //! One statement, run on a workspace connection as the environment's run-as principal (never as
-//! the author of the file). The text is sent as written: nothing is substituted into it, so no
+//! the author of the file). A `{{ variable }}` becomes a bound value (see `pipeline_bind`): nothing is substituted into the text, so no
 //! value of a run can change the statement. `outputs` holds a hash of the statement and the
 //! elapsed time, never the SQL and never a row.
 
@@ -18,9 +18,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::pipeline_bind::{self, Bind};
 use crate::pipeline_spec::step_issue;
 use crate::step_exec::{StepCtx, StepExecutor, StepOutput};
 use crate::wap_adopt::{WapSql, WapTarget};
+
+/// Where a plan keeps the typed values of a statement. It is the plan's own key: a file that
+/// writes it is refused.
+pub const BINDS_KEY: &str = "sql_binds";
 
 const MAX_SQL: usize = 20_000;
 const MAX_NAME: usize = 128;
@@ -51,6 +56,22 @@ pub(crate) fn one_statement<'a>(catalog: &str, text: &'a str) -> Result<&'a str,
     Ok(stmt)
 }
 
+/// The statement and the values to send with it: the text is checked as `one_statement` does,
+/// and holds one `?` for each value of the plan (the executors check again what the plan made).
+pub(crate) fn bound_statement<'a>(
+    catalog: &str,
+    text: &'a str,
+    params: &Value,
+) -> Result<(&'a str, Vec<Bind>), String> {
+    let stmt = one_statement(catalog, text).map_err(str::to_string)?;
+    let binds = pipeline_bind::decode(params.get(BINDS_KEY))?;
+    // No value, no `?` counted: the text goes as written, as before.
+    if !binds.is_empty() && pipeline_bind::placeholders(stmt) != Ok(binds.len()) {
+        return Err("the step's parameters are not valid".into());
+    }
+    Ok((stmt, binds))
+}
+
 /// Pure checks of `params` (the connection's existence is `connection_issues`).
 pub fn check_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelineStepDto) {
     let bad = |errors: &mut Vec<DbtPipelineIssue>, key: &str, msg: &str| {
@@ -75,6 +96,13 @@ pub fn check_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelin
             "`connection` is the name of a connection",
         ),
     }
+    if s.params.get(BINDS_KEY).is_some() {
+        bad(
+            errors,
+            BINDS_KEY,
+            "`sql_binds` is set by the plan, not by the file",
+        );
+    }
     match s.params.get("catalog").and_then(Value::as_str) {
         Some(c) if plain(c) => {}
         _ => bad(
@@ -89,17 +117,20 @@ pub fn check_params(errors: &mut Vec<DbtPipelineIssue>, i: usize, s: &DbtPipelin
             "sql",
             "`sql` is one statement of at most 20000 bytes",
         ),
-        Some(q) if q.contains("{{") || q.contains("{%") => bad(
+        Some(q) if q.contains("{%") => bad(
             errors,
             "sql",
-            "`sql` is sent as written: templating is not supported",
+            "`sql` takes `{{ params.x }}` or another run variable for a value, no other template syntax",
         ),
-        Some(q) if statement(q).contains(';') => bad(
-            errors,
-            "sql",
-            "`sql` is one statement: remove the inner `;`",
-        ),
-        Some(_) => {}
+        Some(q) => match pipeline_bind::compile_text(q) {
+            Err(why) => bad(errors, "sql", &why),
+            Ok(c) if statement(&c.sql).contains(';') => bad(
+                errors,
+                "sql",
+                "`sql` is one statement: remove the inner `;`",
+            ),
+            Ok(_) => {}
+        },
         None => bad(errors, "sql", "`sql` is required"),
     }
 }
@@ -175,9 +206,9 @@ impl StepExecutor for SqlQueryExecutor {
         else {
             return StepOutput::Failed("the step has no connection, catalog or sql".into());
         };
-        let stmt = match one_statement(catalog, text) {
+        let (stmt, binds) = match bound_statement(catalog, text, &ctx.params) {
             Ok(s) => s,
-            Err(w) => return StepOutput::Failed(w.into()),
+            Err(w) => return StepOutput::Failed(w),
         };
         let Some(database) = connection_id(&self.db, ctx.workspace, conn).await else {
             return StepOutput::Failed("the connection no longer exists".into());
@@ -189,7 +220,12 @@ impl StepExecutor for SqlQueryExecutor {
             run_as: ctx.principal.clone(),
         };
         let started = Instant::now();
-        match self.sql.execute(&target, stmt).await {
+        let done = if binds.is_empty() {
+            self.sql.execute(&target, stmt).await
+        } else {
+            self.sql.execute_bound(&target, stmt, &binds).await
+        };
+        match done {
             Ok(()) => StepOutput::Success(json!({
                 "statement_sha256": hex::encode(&Sha256::digest(stmt.as_bytes())[..8]),
                 "elapsed_ms": started.elapsed().as_millis() as u64,
@@ -263,7 +299,6 @@ mod tests {
             ("connection", json!(""), "steps[0].params.connection"),
             ("catalog", json!("a.b"), "steps[0].params.catalog"),
             ("sql", json!("   ;"), "steps[0].params.sql"),
-            ("sql", json!("select {{ x }}"), "steps[0].params.sql"),
             (
                 "connection",
                 json!("{{ params.c }}"),
@@ -280,5 +315,87 @@ mod tests {
             p[k] = v;
             assert_eq!(issues(p), vec![path.to_string()], "{k}");
         }
+    }
+
+    fn with_sql(sql: &str) -> Vec<String> {
+        let mut p = ok();
+        p["sql"] = json!(sql);
+        issues(p)
+    }
+
+    #[test]
+    fn a_variable_where_a_value_goes_passes_the_validator() {
+        assert!(with_sql("select * from t where d = {{ ds }} and n = {{ params.n }}").is_empty());
+        assert!(with_sql("select {{ ds }}, {{ ds }}").is_empty());
+    }
+
+    #[test]
+    fn a_template_in_a_string_a_name_or_a_comment_is_refused_by_the_validator() {
+        for sql in [
+            "select '{{ ds }}'",
+            "select \"{{ ds }}\"",
+            "select `{{ ds }}`",
+            "select 1 -- {{ ds }}\n",
+            "select 1 /* {{ ds }} */",
+            "select a{{ ds }}",
+        ] {
+            assert_eq!(with_sql(sql), vec!["steps[0].params.sql"], "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_secret_a_block_tag_and_a_stray_question_mark_are_refused() {
+        for sql in [
+            "select {{ secret('K') }}",
+            "select {% if x %}1{% endif %}",
+            "select {{ ds }} where a = ?",
+            "select {{ ds }} /* __egret_bind_0__ */",
+        ] {
+            assert_eq!(with_sql(sql), vec!["steps[0].params.sql"], "{sql}");
+        }
+    }
+
+    #[test]
+    fn more_than_max_binds_is_refused_by_the_validator() {
+        // The cap (32) is far below the 65535 parameters a Postgres statement could take, and
+        // it holds for every engine.
+        let n = crate::pipeline_bind::MAX_BINDS;
+        let at = format!("select {}", vec!["{{ ds }}"; n].join(","));
+        assert!(with_sql(&at).is_empty());
+        let over = format!("select {}", vec!["{{ ds }}"; n + 1].join(","));
+        assert_eq!(with_sql(&over), vec!["steps[0].params.sql"]);
+    }
+
+    #[test]
+    fn a_file_cannot_write_the_plans_own_key() {
+        let mut p = ok();
+        p[BINDS_KEY] = json!([{"t": "text", "v": "x"}]);
+        assert_eq!(issues(p), vec!["steps[0].params.sql_binds"]);
+    }
+
+    #[test]
+    fn bound_statement_needs_one_placeholder_for_each_value() {
+        let binds = json!([{"t": "int", "v": 1}, {"t": "text", "v": "a"}]);
+        let p = |sql: &str, b: &Value| json!({"sql": sql, BINDS_KEY: b});
+        let (s, b) = bound_statement("hive", "select ?, ?", &p("select ?, ?", &binds)).unwrap();
+        assert_eq!((s, b.len()), ("select ?, ?", 2));
+        for bad in ["select ?", "select ?, ?, ?", "select 1", "select '?', ?"] {
+            assert!(
+                bound_statement("hive", bad, &p(bad, &binds)).is_err(),
+                "{bad}"
+            );
+        }
+        // No value: the text goes as written, and a `?` in it is only text.
+        assert!(bound_statement("hive", "select '?'", &json!({}))
+            .unwrap()
+            .1
+            .is_empty());
+        // A bad bind is refused.
+        assert!(bound_statement(
+            "hive",
+            "select ?",
+            &p("select ?", &json!([{"t": "int", "v": "1"}]))
+        )
+        .is_err());
     }
 }
