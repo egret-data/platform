@@ -1292,6 +1292,42 @@ mod tests {
         }
     }
 
+    /// X4: `#` starts a comment to the end of the line under one reading, and the gate scans
+    /// that reading too. Here the `#`-as-comment reading hides the quote and exposes `into
+    /// outfile` on the next line, while the `#`-as-code reading swallows it in a string; the gate
+    /// must refuse because one reading refuses.
+    #[test]
+    fn a_hash_reading_starts_a_comment_to_the_end_of_the_line() {
+        let probe = "select 1 #'\n into outfile\n--'";
+        assert_eq!(is_read(probe), Err(REACHES_OUTSIDE), "{probe:?}");
+        assert_eq!(is_read("SELECT 1 # note\n"), Ok(()));
+    }
+
+    /// X5: `--x` (no space after `--`) is always a comment under one reading; the other reading
+    /// leaves it as code. QA's probe must be refused because the always-comment reading exposes
+    /// `into outfile` on the next line.
+    #[test]
+    fn a_dash_dash_without_a_space_is_always_a_comment() {
+        for probe in [
+            "select 1 --'\n into outfile\n--'",
+            "select 1 --x'\n into outfile\n--'",
+        ] {
+            assert_eq!(is_read(probe), Err(REACHES_OUTSIDE), "{probe:?}");
+        }
+    }
+
+    /// L1: `DENIED_WORDS` matches bare words (fail closed), so a column named like one is refused
+    /// unless it is quoted as an identifier with backticks.
+    #[test]
+    fn a_bare_denied_column_name_is_refused_but_a_backticked_one_passes() {
+        for word in ["task", "cache"] {
+            let bare = format!("select {word} from jobs");
+            assert_eq!(is_read(&bare), Err(REACHES_OUTSIDE), "{bare:?}");
+            let quoted = format!("select `{word}` from jobs");
+            assert_eq!(is_read(&quoted), Ok(()), "{quoted:?}");
+        }
+    }
+
     #[tokio::test]
     async fn select_within_applies_the_statement_gate_before_any_connection() {
         let sql = starrocks_sql();
