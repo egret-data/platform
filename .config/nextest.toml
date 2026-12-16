@@ -26,11 +26,32 @@ final-status-level = "fail"
 [test-groups]
 docker = { max-threads = 4 }
 keycloak = { max-threads = 2 }
+# The differential-oracle tests in this binary each build the whole ~345-flow
+# side in their own process (the OnceCell is per process under nextest) and
+# hammer the same Postgres. Run them a few at a time in the CI profile
+# (`cargo nextest run --profile ci`): 16 at once starved the 8-thread Mac runner
+# until tests exceeded the 10-minute timeout. The default profile has no
+# override below, so a plain `cargo nextest run` does not group them.
+oracle = { max-threads = 2 }
+# `view_hold_db` serialises its lock-holding and timed tests with a static
+# RwLock, which nextest's one-process-per-test model turns into a per-process
+# no-op; the view-tag advisory lock is global to the test database, so in the
+# CI profile (`cargo nextest run --profile ci`) the binary's tests run one at a
+# time. A plain `cargo nextest run` uses the default profile and does not.
+view-hold = { max-threads = 1 }
 
 [[profile.ci.overrides]]
 filter = 'binary_id(egret-auth::oidc_keycloak) | binary_id(egret-auth::backchannel_logout)'
 test-group = 'keycloak'
 slow-timeout = { period = "120s", terminate-after = 10 }
+
+[[profile.ci.overrides]]
+filter = 'binary_id(egret-workflow::executor)'
+test-group = 'oracle'
+
+[[profile.ci.overrides]]
+filter = 'binary_id(egret-catalog-engine::view_hold_db)'
+test-group = 'view-hold'
 
 [[profile.ci.overrides]]
 filter = '''
