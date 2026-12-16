@@ -395,7 +395,7 @@ impl DbtStepType {
         Self::ALL.iter().copied().find(|t| t.as_str() == s)
     }
 
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::DbtBuild,
         Self::DbtRun,
         Self::DbtTest,
