@@ -29,7 +29,8 @@ tests/conformance/lib/tests/run-tests.sh # compare fixture tests (or: make -C te
 Steps (each lives in `lib/`):
 
 1. `golden` — `golden/{tables,nodes,assets}.json` must exist and be non-empty before anything is
-   started. Otherwise exit 2 with a message that says how to record it. Never a pass on empty.
+   started. Otherwise exit 2 with a message that says how to record it. Never a pass on empty;
+   an empty `assets.json` is allowed only when `scenario.yaml` declares `expect_assets: false`.
 2. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
    has `airflow` in its name. Failure exits 4.
 3. `provision` — `lib/stack up` starts a throw-away Docker Compose project (Postgres, Trino and its
@@ -131,12 +132,15 @@ pipeline runs (`<pipeline>@<partition>#<occurrence>`) plus consumer step observa
 
 `scenario.yaml` contract (matches the `basic_cosmos_dag` project):
 
-- Valid top-level keys: **`name`**, **`engine`**, **`dbt_version`**, **`steps`**, **`ignored_columns`**.
-  Any other top-level key (for example `compare:`) is rejected by the parser with an error.
+- Valid top-level keys: **`name`**, **`engine`**, **`dbt_version`**, **`steps`**, **`ignored_columns`**,
+  **`expect_assets`**. Any other top-level key (for example `compare:`) is rejected by the parser
+  with an error.
 - `ignored_columns` is a map from table name to the list of non-deterministic columns to drop
   before checksumming. `ignored_columns: {}` is valid when every column is deterministic.
-- `compare` only parses/validates `ignored_columns`; the other valid keys describe the scenario
-  and are ignored by compare.
+- `expect_assets: false` allows an empty golden `assets.json` (`[]`) and compare still asserts that
+  actual asset events are empty too. Without it, an empty `assets.json` golden exits 2.
+- `compare` only parses/validates `ignored_columns` and `expect_assets`; the other valid keys
+  describe the scenario and are ignored by compare.
 
 ```yaml
 name: basic_cosmos_dag
@@ -164,7 +168,8 @@ conditions. Its `golden/` holds a sentinel golden validated against the Egret ru
 recording (see its `golden/README.md`).
 
 Golden must not be empty: `golden/tables.json`, `golden/nodes.json` and `golden/assets.json` must
-each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error: empty golden`).
+each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error: empty golden`),
+except `assets.json` may be `[]` when the scenario sets `expect_assets: false`.
 
 ## Tests
 
@@ -192,25 +197,46 @@ table, the four scenario outcomes and sentinel-golden compare (including the une
 mismatch). Both Python tests run under `timeout 60`, and fake clients stop after 1000 polls so a
 missing deadline fails fast instead of looping.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 27 places (including three G2 mutations:
+`lib/tests/run-golden-tests.sh` covers `lib/golden` with fake stack, Airflow and Trino (no Docker):
+a matching recording in golden format with ignored columns dropped, a failed or timed-out DAG run
+leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
+staging leftovers.
+
+`lib/tests/mutate.sh` breaks a copy of the harness in 34 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
 scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance test`
-runs all three test files.
+runs all four test files.
 
-## Recording golden (described only; Airflow is not installed)
+## Recording golden
 
-Golden is recorded once per pin by running the project on **Airflow 3.4.1 + Cosmos 1.16.0**
-against the same engine and data, in a reviewed PR:
+Golden is recorded once per pin by running the project on **Airflow 3.4.1 + Cosmos 1.16.0** and
+dbt-core 1.10.23 / dbt-trino 1.10.6 against the same engine and data, in a reviewed PR:
 
 ```sh
 make golden PROJECT=<project>
+tests/conformance/run.sh --record-golden <project>
 ```
 
-That target is only a placeholder for now (exits 3): it needs an Airflow environment and the
-project's pinned `source.lock`, and must write `golden/tables.json`, `golden/nodes.json`,
-`golden/assets.json` in the format above. Normal conformance runs never invoke Airflow.
+`lib/golden` (started only by `--record-golden`; normal runs and the nightly guard never start
+Airflow) provisions the stack through `lib/stack`, then `lib/airflow` builds the pinned image
+from `lib/airflow.Dockerfile` if missing (override with `CONFORMANCE_AIRFLOW_IMAGE`) and adds an
+Airflow service in the same Docker Compose project (`out/<project>/stack/airflow-compose.yml`), so
+Cosmos runs against the same Trino service. The project's `airflow/` DAG is copied and adapted for
+recording: its Cosmos `ProfileConfig(profile_mapping=...)` uses `profiles.yml` targeting Trino, and
+the DAG's schedule is set to `None` so the scheduler does not race the single manual trigger. It
+triggers once, polls until success with `CONFORMANCE_DAG_TIMEOUT` (900 s), then collects:
+
+- `tables.json` from Trino in a fixed recording schema `conf_<slug>_golden` (ignored columns from
+  `scenario.yaml` dropped), so checksums and asset URIs are deterministic across recordings;
+- `nodes.json` by mapping Airflow task states onto dbt unique ids from the project manifest;
+- `assets.json` from Airflow `asset_event` rows for the run (sorted; no timestamps or run ids).
+
+All three files are staged in `out/` first and moved into `golden/` only after collect succeeds; a
+failed or timed-out DAG run or collect error exits non-zero and leaves existing golden untouched.
+`CONFORMANCE_KEEP_STACK=1` leaves the stack up on exit for debugging. Teardown always runs
+otherwise, including the Airflow overlay (`down -v`). Normal conformance runs never invoke Airflow.
 
 ## CI
 
@@ -228,9 +254,6 @@ in PR 19 when the suite is green (to avoid a red run occupying the runner every 
   use the release → deploy → pipeline run path on the staging environment, whose default
   promotion policy auto-activates (no approval needed). `full_refresh` is a no-op on the fresh
   schema each run creates.
-- A project without `publish_assets` collects `assets: []`, and `compare` refuses an empty golden,
-  so a real golden for such a project needs an asset contract first (or an explicit empty-assets
-  mode) — TODO.
-- `make golden` is still a placeholder: it needs Airflow 3.4.1 + Cosmos 1.16.0 and the project's
-  pinned `source.lock`, and must write `golden/tables.json`, `golden/nodes.json`,
-  `golden/assets.json` in the format above. Normal conformance runs never invoke Airflow.
+- `basic_cosmos_dag` records 5 Airflow Asset events emitted automatically by Cosmos 1.16 for its
+  models even without dbt outlets; the Egret pipeline has no `publish_assets`, so the conformance
+  run reports them as missing (see `projects/basic_cosmos_dag/egret/GUIDE_GAPS.md` gap 7).

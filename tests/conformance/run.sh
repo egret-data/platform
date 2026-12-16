@@ -117,16 +117,21 @@ cleanup() {
   local rc=$? trc=0
   trap - EXIT
   if (( provisioned )); then
-    set +e
-    teardown
-    trc=$?
-    set -e
-    record_step "$steps_file" "teardown" "$trc" "tear down the stack"
-    if (( trc != 0 )); then
-      note "teardown failed (exit $trc): the stack $CONFORMANCE_STACK may be left behind"
-      (( rc == 0 )) && rc="$CONFORMANCE_EXIT_TEARDOWN"
+    if [[ "${CONFORMANCE_KEEP_STACK:-}" == "1" ]]; then
+      note "CONFORMANCE_KEEP_STACK=1: leaving stack $CONFORMANCE_STACK up for debugging"
+      record_step "$steps_file" "teardown" 0 "skipped (CONFORMANCE_KEEP_STACK=1)"
+    else
+      set +e
+      teardown
+      trc=$?
+      set -e
+      record_step "$steps_file" "teardown" "$trc" "tear down the stack"
+      if (( trc != 0 )); then
+        note "teardown failed (exit $trc): the stack $CONFORMANCE_STACK may be left behind"
+        (( rc == 0 )) && rc="$CONFORMANCE_EXIT_TEARDOWN"
+      fi
+      (( record_golden )) || finish_report
     fi
-    finish_report
   fi
   exit "$rc"
 }
@@ -136,8 +141,10 @@ trap 'exit 143' TERM
 
 if (( record_golden )); then
   golden_cmd="${CONFORMANCE_GOLDEN_CMD:-$LIB/golden}"
+  export CONFORMANCE_GOLDEN_DIR="$golden_dir"
+  provisioned=1
   set +e
-  bash -c "$golden_cmd"
+  run_with_timeout "${CONFORMANCE_GOLDEN_TIMEOUT:-1800}" bash -c "$golden_cmd"
   rc=$?
   set -e
   record_step "$steps_file" "record-golden" "$rc" "Airflow + Cosmos in containers"

@@ -53,7 +53,10 @@ note() { printf 'conformance: stack: %s\n' "$*" >&2; }
 die() { local code="$1"; shift; printf 'conformance: stack: %s\n' "$*" >&2; exit "$code"; }
 
 compose() {
-  docker compose -p "$CONFORMANCE_STACK" -f "$COMPOSE_FILE" "$@"
+  local files=(-f "$COMPOSE_FILE")
+  local airflow_overlay="$CONFORMANCE_OUT_DIR/stack/airflow-compose.yml"
+  [[ -f "$airflow_overlay" ]] && files+=(-f "$airflow_overlay")
+  docker compose -p "$CONFORMANCE_STACK" "${files[@]}" "$@"
 }
 
 require_env() {

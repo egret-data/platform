@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Record conformance golden results by running the project's Airflow DAG (Python stdlib only).
+
+Only `run.sh --record-golden` invokes this script. It starts a throw-away stack through
+lib/stack (same Trino engine and data as the Egret run), asks lib/airflow to run the project's
+DAG on Airflow 3.4.1 + Cosmos 1.16.0 in the same compose project, waits for the DAG run to
+finish, collects golden/{tables,nodes,assets}.json and publishes them only after all three
+files were staged. Any failure (DAG failed, timed out, collect failed) leaves the golden
+directory untouched and exits non-zero.
+
+Environment (set by run.sh):
+  CONFORMANCE_PROJECT, _PROJECT_DIR, _OUT_DIR, _STACK, _SCHEMA_PREFIX, _GOLDEN_DIR
+  CONFORMANCE_STACK_UP_CMD    default: lib/stack up
+  CONFORMANCE_AIRFLOW_CMD     default: lib/airflow   (up | trigger | state | nodes | assets)
+  CONFORMANCE_DAG_TIMEOUT     seconds to wait for the DAG run (default 900)
+  CONFORMANCE_DAG_POLL        seconds between state polls (default 5)
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent
+ROOT = LIB.parent.parent.parent
+
+EXIT_USAGE = 2
+EXIT_FAILED = 5
+TERMINAL_OK = {"success"}
+TERMINAL_FAILED = {"failed", "error", "cancelled", "upstream_failed"}
+
+
+def note(message: str) -> None:
+    print(f"conformance: golden: {message}", file=sys.stderr)
+
+
+def load_compare():
+    loader = importlib.machinery.SourceFileLoader("conformance_compare", str(LIB / "compare"))
+    spec = importlib.util.spec_from_loader("conformance_compare", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def slug(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "_", value).lower()
+
+
+def require_env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise SystemExit(f"conformance: golden: {name} is not set")
+    return value
+
+
+def resolve_golden_dir(project: str, project_dir: Path) -> Path:
+    override = os.environ.get("CONFORMANCE_GOLDEN_DIR")
+    if override:
+        return Path(override)
+    if (project_dir / "golden").is_dir():
+        return project_dir / "golden"
+    return ROOT / "tests" / "conformance" / "golden" / slug(project)
+
+
+def detect_dag_id(project: str, project_dir: Path) -> str:
+    override = os.environ.get("CONFORMANCE_DAG_ID")
+    if override:
+        return override
+    airflow_dir = project_dir / "airflow"
+    if airflow_dir.is_dir():
+        for path in sorted(airflow_dir.glob("*.py")):
+            match = re.search(r'\bdag_id\s*=\s*["\']([^"\']+)["\']', path.read_text(encoding="utf-8"))
+            if match:
+                return match.group(1)
+    return project
+
+
+def run_command(cmd: str, env: dict[str, str], timeout: float | None) -> tuple[int, str, str]:
+    """Run a shell command with its own process group so a timeout kills the whole tree."""
+    process = subprocess.Popen(
+        ["bash", "-c", cmd],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        return process.returncode, stdout, stderr
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+        return 124, stdout, stderr
+
+
+def airflow_cmd(base: str, subcommand: str, env: dict[str, str]) -> tuple[int, str, str]:
+    return run_command(f"{base} {shlex.quote(subcommand)}", env, None)
+
+
+def read_stack_env(out_dir: Path) -> dict[str, str]:
+    path = out_dir / "stack" / "stack.env"
+    if not path.is_file():
+        raise RuntimeError(f"no stack environment at {path}")
+    env: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        env[key.strip()] = value.strip()
+    return env
+
+
+def trino_query(trino_url: str, sql: str) -> tuple[list[str], list[list]]:
+    request = urllib.request.Request(
+        trino_url.rstrip("/") + "/v1/statement",
+        data=sql.encode(),
+        headers={
+            "X-Trino-User": "egret",
+            "X-Trino-Catalog": "memory",
+            "X-Trino-Schema": "information_schema",
+            "content-type": "text/plain",
+        },
+        method="POST",
+    )
+    columns: list[str] = []
+    rows: list[list] = []
+    try:
+        page = json.load(urllib.request.urlopen(request, timeout=60))
+        while True:
+            if page.get("error"):
+                raise RuntimeError(f"trino: {page['error'].get('message', page['error'])}")
+            if not columns and page.get("columns"):
+                columns = [column["name"] for column in page["columns"]]
+            rows.extend(page.get("data") or [])
+            next_uri = page.get("nextUri")
+            if not next_uri:
+                return columns, rows
+            page = json.load(urllib.request.urlopen(urllib.request.Request(next_uri), timeout=60))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise RuntimeError(f"trino query failed: {exc}") from None
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def collect_tables(trino_url: str, schema: str, ignored: dict[str, list[str]], compare) -> dict:
+    _, table_rows = trino_query(
+        trino_url,
+        "SELECT table_name FROM memory.information_schema.tables "
+        f"WHERE table_schema = '{schema.replace(chr(39), chr(39) * 2)}' ORDER BY table_name",
+    )
+    tables: dict = {}
+    for (name,) in table_rows:
+        columns, data = trino_query(
+            trino_url,
+            f"SELECT * FROM memory.{quote_ident(schema)}.{quote_ident(name)}",
+        )
+        rows = [dict(zip(columns, row)) for row in data]
+        tables[name] = {
+            "rows": len(rows),
+            "checksum": compare.table_checksum(rows, ignored.get(name, [])),
+        }
+    return tables
+
+
+def parse_json_output(stdout: str, label: str):
+    try:
+        return json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{label}: invalid JSON: {exc}") from None
+
+
+def main() -> int:
+    project = require_env("CONFORMANCE_PROJECT")
+    project_dir = Path(require_env("CONFORMANCE_PROJECT_DIR"))
+    out_dir = Path(require_env("CONFORMANCE_OUT_DIR"))
+    require_env("CONFORMANCE_STACK")
+    require_env("CONFORMANCE_SCHEMA_PREFIX")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    compare = load_compare()
+    scenario_path = project_dir / "scenario.yaml"
+    try:
+        scenario = compare.parse_scenario(scenario_path)
+    except (OSError, ValueError) as exc:
+        note(f"scenario error: {exc}")
+        return EXIT_USAGE
+    ignored = scenario["ignored_columns"]
+
+    golden_dir = resolve_golden_dir(project, project_dir)
+    dag_id = detect_dag_id(project, project_dir)
+    golden_schema = os.environ.get("CONFORMANCE_GOLDEN_SCHEMA") or f"conf_{slug(project)}_golden"
+    run_id = f"conformance_golden_{int(time.time())}_{os.getpid()}"
+
+    env = dict(os.environ)
+    env.update({
+        "CONFORMANCE_DAG_ID": dag_id,
+        "CONFORMANCE_RUN_ID": run_id,
+        "CONFORMANCE_GOLDEN_SCHEMA": golden_schema,
+    })
+
+    stack_up_cmd = os.environ.get("CONFORMANCE_STACK_UP_CMD", f"{shlex.quote(str(LIB / 'stack'))} up")
+    probe = os.environ.get("CONFORMANCE_AIRFLOW_CMD", str(LIB / "airflow"))
+    airflow = lambda subcommand: airflow_cmd(probe, subcommand, env)
+
+    stage_dir: Path | None = None
+    try:
+        note(f"provisioning the stack for {project} (DAG {dag_id})")
+        timeout = float(os.environ.get("CONFORMANCE_PROVISION_TIMEOUT", "1800") or "0")
+        rc, _, stderr = run_command(stack_up_cmd, env, timeout if timeout > 0 else None)
+        if rc != 0:
+            note(f"stack up failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+            return EXIT_FAILED
+
+        stack_env = read_stack_env(out_dir)
+        trino_url = stack_env.get("TRINO_BASE_URL", "")
+        if not trino_url:
+            note("stack.env has no TRINO_BASE_URL")
+            return EXIT_FAILED
+
+        rc, stdout, stderr = airflow("up")
+        if rc != 0:
+            note(f"Airflow up failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+            return EXIT_FAILED
+
+        rc, stdout, stderr = airflow("trigger")
+        if rc != 0:
+            note(f"triggering the DAG failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+            return EXIT_FAILED
+        if stdout.strip():
+            note(stdout.strip())
+
+        dag_timeout = float(os.environ.get("CONFORMANCE_DAG_TIMEOUT", "900"))
+        poll = float(os.environ.get("CONFORMANCE_DAG_POLL", "5"))
+        deadline = time.monotonic() + dag_timeout
+        state = ""
+        while True:
+            rc, stdout, stderr = airflow("state")
+            if rc != 0:
+                note(f"reading the DAG run state failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+                return EXIT_FAILED
+            lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+            state = (lines[-1] if lines else "").lower()
+            if state in TERMINAL_OK:
+                break
+            if state in TERMINAL_FAILED:
+                if stderr.strip():
+                    note(stderr.strip()[-4000:])
+                note(f"DAG run {run_id} ended {state}")
+                return EXIT_FAILED
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                note(f"DAG run {run_id} still {state or 'unknown'} after {dag_timeout:.0f}s")
+                return EXIT_FAILED
+            time.sleep(min(poll if poll > 0 else 0, remaining))
+
+        tables = collect_tables(trino_url, golden_schema, ignored, compare)
+
+        rc, stdout, stderr = airflow("nodes")
+        if rc != 0:
+            note(f"collecting nodes failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+            return EXIT_FAILED
+        nodes = parse_json_output(stdout, "nodes")
+        if not isinstance(nodes, dict):
+            note("nodes: expected a JSON object")
+            return EXIT_FAILED
+
+        rc, stdout, stderr = airflow("assets")
+        if rc != 0:
+            note(f"collecting assets failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+            return EXIT_FAILED
+        assets = parse_json_output(stdout, "assets")
+        if not isinstance(assets, list):
+            note("assets: expected a JSON array")
+            return EXIT_FAILED
+
+        # Stage all three files first; the golden directory is only touched after collect passed.
+        stage_dir = Path(tempfile.mkdtemp(prefix="golden-stage-", dir=out_dir))
+        payload = {"tables.json": tables, "nodes.json": nodes, "assets.json": assets}
+        for name, value in payload.items():
+            (stage_dir / name).write_text(
+                json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+
+        golden_dir.mkdir(parents=True, exist_ok=True)
+        staged = []
+        for name in payload:
+            temp = golden_dir / f".{name}.tmp.{os.getpid()}"
+            shutil.copyfile(stage_dir / name, temp)
+            staged.append((temp, golden_dir / name))
+        for temp, dest in staged:
+            os.replace(temp, dest)
+
+        note(
+            f"recorded {project}: {len(tables)} tables, {len(nodes)} nodes, "
+            f"{len(assets)} assets into {golden_dir}"
+        )
+        return 0
+    except (RuntimeError, OSError, ValueError) as exc:
+        note(str(exc))
+        return EXIT_FAILED
+    finally:
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

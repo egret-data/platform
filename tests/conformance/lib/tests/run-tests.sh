@@ -99,6 +99,18 @@ elif name == 'empty-golden-nodes':
     save(g, 'nodes.json', {})
 elif name == 'empty-golden-assets':
     save(g, 'assets.json', [])
+elif name == 'expect-assets-false-empty':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
+    save(g, 'assets.json', [])
+    save(a, 'assets.json', [])
+elif name == 'expect-assets-false-actual-nonempty':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
+    save(g, 'assets.json', [])
+elif name == 'expect-assets-invalid':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: maybe\nignored_columns:'))
 elif name == 'scenario-unknown-key':
     scenario.write_text(scenario.read_text() + 'compare: true\n')
 elif name == 'scenario-empty-ignored-map':
@@ -147,6 +159,9 @@ run_case duplicate-rows-match 0 'table customers: OK'
 run_case empty-golden-tables 2 'compare: error: empty golden'
 run_case empty-golden-nodes 2 'compare: error: empty golden'
 run_case empty-golden-assets 2 'compare: error: empty golden'
+run_case expect-assets-false-empty 0 'compare: PASS'
+run_case expect-assets-false-actual-nonempty 1 'assets: FAIL unexpected events'
+run_case expect-assets-invalid 2 "expect_assets"
 run_case scenario-unknown-key 2 "unknown top-level key 'compare'"
 
 # The report renders a mismatch into report.md.

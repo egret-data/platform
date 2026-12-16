@@ -15,21 +15,24 @@ from collections import Counter
 from pathlib import Path
 
 
-SCENARIO_TOP_LEVEL_KEYS = {"name", "engine", "dbt_version", "steps", "ignored_columns"}
+SCENARIO_TOP_LEVEL_KEYS = {"name", "engine", "dbt_version", "steps", "ignored_columns", "expect_assets"}
 
 
 def parse_scenario(path: Path) -> dict:
     """Parse the small YAML subset used by conformance scenarios.
 
-    Valid top-level keys are name, engine, dbt_version, steps and ignored_columns; any other
-    top-level key is an error (for example `compare:`). Parser-relevant shape:
+    Valid top-level keys are name, engine, dbt_version, steps, ignored_columns and
+    expect_assets; any other top-level key is an error (for example `compare:`).
+    Parser-relevant shape:
       ignored_columns:
         table_name:
           - column
         other_table: [column_a, column_b]
-    `ignored_columns: {}` is valid. This avoids a third-party YAML dependency.
+    `ignored_columns: {}` is valid. `expect_assets: false` makes an empty golden
+    assets.json valid. This avoids a third-party YAML dependency.
     """
     ignored: dict[str, list[str]] = {}
+    expect_assets = True
     in_ignored = False
     current: str | None = None
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -58,6 +61,13 @@ def parse_scenario(path: Path) -> dict:
                     raise ValueError(f"{path}:{lineno}: unsupported ignored_columns syntax")
             else:
                 in_ignored = False
+                if key == "expect_assets":
+                    value = rest.lower()
+                    if value not in ("true", "false"):
+                        raise ValueError(
+                            f"{path}:{lineno}: expect_assets must be true or false, got '{rest}'"
+                        )
+                    expect_assets = value == "true"
             continue
         if not in_ignored:
             continue
@@ -80,7 +90,7 @@ def parse_scenario(path: Path) -> dict:
             ignored[current].append(content[2:].strip().strip("\"'"))
         else:
             raise ValueError(f"{path}:{lineno}: unsupported scenario.yaml syntax")
-    return {"ignored_columns": ignored}
+    return {"ignored_columns": ignored, "expect_assets": expect_assets}
 
 
 def load_json(path: Path, kind: str):
@@ -134,7 +144,7 @@ def compare(actual_dir: Path, golden_dir: Path, scenario_path: Path) -> dict:
         empty.append("tables.json")
     if not golden_nodes:
         empty.append("nodes.json")
-    if not golden_assets:
+    if not golden_assets and scenario["expect_assets"]:
         empty.append("assets.json")
     if empty:
         raise ValueError(f"empty golden: {', '.join(empty)} has no entries")

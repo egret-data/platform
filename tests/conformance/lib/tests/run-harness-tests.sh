@@ -211,10 +211,17 @@ printf '#!/bin/sh\necho "airflow-scheduler apache/airflow:3.4.1"\n' >"$C/bin/doc
 PATH="$C/bin:$PATH" run --record-golden proj
 eq "record-golden: runs even with Airflow present (exit 0)" "$RC" 0
 eq "record-golden: the golden command ran" "$(lines "$LOG/golden.log")" 1
+eq "record-golden: teardown ran once" "$(lines "$LOG/tear.log")" 1
 eq "record-golden: no Egret stack started" "$(lines "$LOG/prov.log")" 0
 export CONFORMANCE_GOLDEN_CMD='exit 3'
 run --record-golden proj
 eq "record-golden: a failing recorder is red" "$RC" 3
+
+new_case record-golden-teardown
+export CONFORMANCE_GOLDEN_CMD='exit 7'
+run --record-golden proj
+eq "record-golden mid-way failure: recorder exit code stays" "$RC" 7
+eq "record-golden mid-way failure: teardown ran once" "$(lines "$LOG/tear.log")" 1
 
 # Two projects that use the same schema name get different stacks and schema prefixes.
 new_case collide
