@@ -496,6 +496,10 @@ export const getDashboardsDbUpdateUrl = (workspace: string,
 }
 
 /**
+ * A PUT whose body describes the same dashboard as the current state — ignoring key order,
+ * number spelling, server-managed fields and card/tab ids — returns `200` with the current
+ * dashboard and records no revision. Reverting to a revision always records a new revision, even
+ * when its content matches the current dashboard.
  * @summary Update a dashboard
  */
 export const dashboardsDbUpdate = async (workspace: string,

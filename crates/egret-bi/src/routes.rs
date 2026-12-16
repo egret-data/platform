@@ -3324,7 +3324,7 @@ async fn apply_dashboard_update(
     ),
     request_body = UpdateDashboard,
     responses(
-        (status = 200, description = "Dashboard metadata + layout replaced", body = DashboardDetailDto),
+        (status = 200, description = "Dashboard metadata + layout replaced, or the current dashboard returned unchanged (no revision recorded) when the PUT changes nothing", body = DashboardDetailDto),
         (status = 400, description = "Invalid layout (tab/card mismatch) or width not 'fixed'/'full'", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dashboard:manage permission", body = ErrorBody),
@@ -3332,6 +3332,12 @@ async fn apply_dashboard_update(
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
+/// Replace a dashboard's metadata and layout.
+///
+/// A PUT whose body describes the same dashboard as the current state — ignoring key order,
+/// number spelling, server-managed fields and card/tab ids — returns `200` with the current
+/// dashboard and records no revision. Reverting to a revision always records a new revision, even
+/// when its content matches the current dashboard.
 async fn db_update(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,

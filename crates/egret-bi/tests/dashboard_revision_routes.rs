@@ -689,9 +689,10 @@ fn text_card_on_tab(col: i32, tab_index: Option<usize>) -> String {
 }
 
 /// Every real layout field that the no-op comparison must notice records exactly one revision:
-/// dashboard `width`, `description`, `parameters`, `tabs`, and a card move to another tab
-/// (`tab_index`). Each step is a separate PUT, so a field the comparison ignored fails its own
-/// assertion instead of riding on a later change.
+/// dashboard `width`, `description`, `parameters`, `tabs` (including a tab rename that leaves
+/// every card's `tab_index` untouched), and a card move to another tab (`tab_index`). Each step
+/// is a separate PUT, so a field the comparison ignored fails its own assertion instead of
+/// riding on a later change.
 #[tokio::test]
 async fn each_real_field_change_records_exactly_one_revision() {
     let Some(fx) = setup().await else {
@@ -704,7 +705,8 @@ async fn each_real_field_change_records_exactly_one_revision() {
     assert_eq!(revs.len(), 2, "baseline + first edit");
 
     let tabs = r#"[{"name":"A","position":0},{"name":"B","position":1}]"#;
-    let steps: [(&str, String); 5] = [
+    let renamed_tabs = r#"[{"name":"A2","position":0},{"name":"B","position":1}]"#;
+    let steps: [(&str, String); 6] = [
         (
             "width",
             r#"{"name":"Rev","description":"d0","parameters":[{"a":1}],"width":"full","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#.to_string(),
@@ -728,6 +730,13 @@ async fn each_real_field_change_records_exactly_one_revision() {
             "tab_index",
             format!(
                 r#"{{"name":"Rev","description":"d1","parameters":[{{"a":2}}],"width":"full","tabs":{tabs},"cards":[{}]}}"#,
+                text_card_on_tab(0, Some(1))
+            ),
+        ),
+        (
+            "tab_name",
+            format!(
+                r#"{{"name":"Rev","description":"d1","parameters":[{{"a":2}}],"width":"full","tabs":{renamed_tabs},"cards":[{}]}}"#,
                 text_card_on_tab(0, Some(1))
             ),
         ),
