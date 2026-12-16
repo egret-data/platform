@@ -4356,6 +4356,29 @@ steps:
     }
 
     #[test]
+    fn undeclared_external_asset_in_a_sugar_trigger_is_asset_unknown_at_its_asset_path() {
+        let yaml = "\
+name: sugar
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    asset: ext.undeclared
+steps:
+  - id: a
+    type: dbt.build
+";
+        let parsed = parse_yaml(yaml).ok().unwrap().spec;
+        let c = check(&parsed, None);
+        assert_eq!(codes_of(&c), [code::ASSET_UNKNOWN]);
+        assert_eq!(c.errors[0].path, "triggers[0].asset");
+        let c = check_with_external(&parsed, None, &declared(&["ext.undeclared"]));
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
     fn evaluate_and_leaves_truth_table() {
         // (a AND b) OR c
         let cond = AssetCondition::Any(vec![
