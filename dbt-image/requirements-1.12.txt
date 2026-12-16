@@ -1,0 +1,12 @@
+# egret-dbt session image pins for dbt 1.12 (G7c). Both adapters share this minor:
+# dbt-trino 1.12.0 needs dbt-core>=1.12.0; dbt-starrocks 1.12.3 runs on it.
+dbt-core>=1.12.0,<1.13
+dbt-trino>=1.12.0,<1.13
+# StarRocks projects (G7a, decision D3): 1.12.3 is the only release with `openid_token_file` (per-user JWT
+# over the MySQL protocol). Exact pin; one requirements file per dbt minor (G7c).
+dbt-starrocks==1.12.3
+# Lint and format are exact pins: their output is user-visible, so an upgrade is a reviewed change.
+# The sqlfluff dbt templater is not installed: lint uses the jinja templater (see egret_dbt_server/lint.py).
+sqlfluff==4.6.0
+shandy-sqlfmt[jinjafmt]==0.32.0
+pyyaml>=6,<7  # parses dbt_project.yml (already a dbt-core dependency)

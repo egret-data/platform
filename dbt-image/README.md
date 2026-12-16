@@ -4,7 +4,10 @@ One container per (user, project) session. `egret_dbt_server` is a stdlib-only H
 (`EGRET_DBT_PORT`, bearer `EGRET_DBT_TOKEN`, working copy under `EGRET_DBT_WORKSPACE`) exposing
 `/init`, `/fs/*`, `/git/*`, `/info`; only egret calls it (spec section 6). `dbt/*` endpoints land in P1a-4.
 
-- `requirements.txt`: dbt-core 1.10 / dbt-trino 1.10 ranges; sqlfluff and sqlfmt are exact pins.
+- `requirements-1.10.txt`, `requirements-1.11.txt`, `requirements-1.12.txt`: one image per dbt
+  minor (G7c), selected with `--build-arg DBT_MINOR=1.10` (default `1.10`) and published as
+  `egret-dbt`, `egret-dbt-1.11` and `egret-dbt-1.12`. Every file pins `dbt-starrocks==1.12.3` and
+  its own `dbt-core`/`dbt-trino` range; sqlfluff and sqlfmt are exact pins.
 - `POST /lint` and `POST /format` (`egret_dbt_server/lint.py`): sqlfluff (jinja templater, dialect trino) and sqlfmt run as child processes on stdin/stdout. Input at most 1 MiB, 30 s deadline (`EGRET_DBT_LINT_TIMEOUT`), two runs at a time (a third waits up to 5 s, `EGRET_DBT_LINT_WAIT`, then gets 409 `session_busy`), nothing written to disk. A `.sqlfluff` in the project overrides the egret defaults in `egret_dbt_server/lint_home/.sqlfluff` (dialect trino); the child's `HOME` is that directory, so the default holds under every launcher, including `subprocess` where HOME is the developer's own and would otherwise give `No dialect was specified` (400). `--dialect` is not used because a command-line dialect would beat the project's own `.sqlfluff`. A failing tool's message is cut to its last meaningful line without paths (no traceback); the dbt templater is not used because it needs a warehouse connection and writes `target/`.
 - `packages/egret_overrides/macros`: egret-owned override of `trino__list_relations_without_caching`
   (the stock macro reads `system.metadata`, which members cannot). dbt only prefers a package's

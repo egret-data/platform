@@ -1,12 +1,14 @@
-# egret-dbt: the dbt Studio session image (the same image runs the git sidecar). Python 3.12, dbt-core 1.10.x + dbt-trino 1.10.x,
+# egret-dbt: the dbt Studio session image (the same image runs the git sidecar). Python 3.12, one image per dbt minor
+# (G7c: DBT_MINOR=1.10/1.11/1.12 selects requirements-${DBT_MINOR}.txt), each with dbt-trino and dbt-starrocks;
 # sqlfluff (jinja templater), sqlfmt, git, ssh. Non-root; the pod makes the root FS read-only
 # and mounts /workspace (PVC), /tmp and /home/egret/.dbt as writable volumes.
 FROM python:3.12-slim
+ARG DBT_MINOR=1.10
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini git openssh-client ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && test -x /usr/bin/tini
-COPY requirements.txt /tmp/requirements.txt
+COPY requirements-${DBT_MINOR}.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt \
  && pip freeze > /opt/egret-dbt-freeze.txt
 # The session server (stdlib only) and the egret-owned override of
