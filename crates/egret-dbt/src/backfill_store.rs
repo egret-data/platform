@@ -981,7 +981,7 @@ async fn advance_one(runner: &crate::job_runner::JobRunner, id: Uuid) -> DbtResu
                 }
             }
             // Somebody else's run holds the day: ask again next tick.
-            Err(Refused::PartitionRunning | Refused::Overlap) => {}
+            Err(Refused::PartitionRunning | Refused::Overlap | Refused::AlreadyTriggered) => {}
         }
     }
     settle(db, id).await?;

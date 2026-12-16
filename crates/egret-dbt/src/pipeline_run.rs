@@ -282,9 +282,11 @@ pub fn plan_with(
             }
         }
         if step.step_type == DbtStepType::WaitAsset {
-            let Some(asset) = sp.get("asset").and_then(Value::as_str) else {
+            let asset = sp.get("asset").and_then(Value::as_str);
+            let condition = sp.get("condition").cloned();
+            if asset.is_none() && condition.is_none() {
                 return refuse(DbtHttpError::PipelineInvalid);
-            };
+            }
             let previous = sp.get("partition").and_then(Value::as_str) == Some("previous");
             let key = match (&partition, previous) {
                 (Some(k), true) => parse_day(k)
@@ -300,17 +302,27 @@ pub fn plan_with(
                 .and_then(Value::as_i64)
                 .unwrap_or(3600);
             let mut planned = serde_json::json!({
-                "asset": asset, "partition": key, "timeout_s": timeout_s
+                "partition": key, "timeout_s": timeout_s
             });
+            if let Some(asset) = asset {
+                planned["asset"] = Value::String(asset.to_string());
+            }
+            if let Some(condition) = condition {
+                planned["condition"] = condition;
+            }
             if let Some(soft) = sp.get("soft_fail") {
                 planned["soft_fail"] = soft.clone();
             }
+            let command = match asset {
+                Some(asset) => format!("wait_asset {asset}"),
+                None => "wait_asset".to_string(),
+            };
             steps.push(PlannedStep {
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
-                command: format!("wait_asset {asset}"),
+                command,
                 params: Some(planned),
             });
             continue;
@@ -666,6 +678,8 @@ pub enum Refused {
     Overlap,
     /// The partition already has an active run.
     PartitionRunning,
+    /// An asset trigger for this partition already started a run (the dedupe index).
+    AlreadyTriggered,
 }
 
 /// What a rerun needs to know about the run it repeats.
@@ -770,7 +784,38 @@ impl PipelineRunRepo {
         asset: Option<&str>,
     ) -> DbtResult<Result<Uuid, Refused>> {
         self.create_with(
-            project, env, name, on_overlap, plan, by, retry_of, asset, None, engine,
+            project, env, name, on_overlap, plan, by, retry_of, asset, None, None, engine,
+        )
+        .await
+    }
+
+    /// [`create_on`](Self::create_on) for an `asset` trigger carrying a condition: the run stores
+    /// the satisfied-leaf snapshot in `triggered_condition` and the dedupe index (with
+    /// `ON CONFLICT DO NOTHING`) lets only one run exist per (environment, pipeline, partition).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_asset_triggered(
+        &self,
+        engine: bool,
+        project: Uuid,
+        env: Uuid,
+        name: &str,
+        on_overlap: DbtPipelineOverlap,
+        plan: &Plan,
+        asset: &str,
+        condition: &Value,
+    ) -> DbtResult<Result<Uuid, Refused>> {
+        self.create_with(
+            project,
+            env,
+            name,
+            on_overlap,
+            plan,
+            RunBy::Asset,
+            None,
+            Some(asset),
+            Some(condition),
+            None,
+            engine,
         )
         .await
     }
@@ -798,6 +843,7 @@ impl PipelineRunRepo {
             by,
             None,
             None,
+            None,
             Some(execution),
             true,
         )
@@ -815,6 +861,7 @@ impl PipelineRunRepo {
         by: RunBy,
         retry_of: Option<Uuid>,
         asset: Option<&str>,
+        condition: Option<&Value>,
         execution: Option<Uuid>,
         engine: bool,
     ) -> DbtResult<Result<Uuid, Refused>> {
@@ -851,40 +898,62 @@ impl PipelineRunRepo {
         {
             return Ok(Err(Refused::Overlap));
         }
-        let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
+        const INSERT_RUN: &str = "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
              triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of, \
-             triggered_asset, executor, workflow_execution_id, status, started_at, claimed_by) \
+             triggered_asset, triggered_condition, executor, workflow_execution_id, status, started_at, claimed_by) \
              SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
-               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10, \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10, $13, \
                CASE WHEN $11::uuid IS NULL AND NOT $12 THEN 'jobrunner' ELSE 'engine' END, $11, \
                CASE WHEN $11::uuid IS NULL THEN 'queued' ELSE 'running' END, \
                CASE WHEN $11::uuid IS NULL THEN NULL ELSE now() END, \
                CASE WHEN $11::uuid IS NULL THEN NULL ELSE 'engine' END \
-             FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id",
-        )
-        .bind(project)
-        .bind(env)
-        .bind(name)
-        .bind(&plan.partition)
-        .bind(match by {
-            RunBy::User(u) => Some(u),
-            RunBy::Schedule | RunBy::Asset => None,
-        })
-        .bind(&plan.vars)
-        .bind(plan.full_refresh)
-        .bind(retry_of)
-        .bind(match by {
-            RunBy::User(_) => "user",
-            RunBy::Schedule => "schedule",
-            RunBy::Asset => "asset",
-        })
-        .bind(asset)
-        .bind(execution)
-        .bind(engine)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+             FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id";
+        const INSERT_RUN_CONFLICT: &str = "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
+             triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of, \
+             triggered_asset, triggered_condition, executor, workflow_execution_id, status, started_at, claimed_by) \
+             SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10, $13, \
+               CASE WHEN $11::uuid IS NULL AND NOT $12 THEN 'jobrunner' ELSE 'engine' END, $11, \
+               CASE WHEN $11::uuid IS NULL THEN 'queued' ELSE 'running' END, \
+               CASE WHEN $11::uuid IS NULL THEN NULL ELSE now() END, \
+               CASE WHEN $11::uuid IS NULL THEN NULL ELSE 'engine' END \
+             FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 \
+             ON CONFLICT DO NOTHING RETURNING id";
+        let sql = if condition.is_some() {
+            INSERT_RUN_CONFLICT
+        } else {
+            INSERT_RUN
+        };
+        let id: Option<Uuid> = sqlx::query_scalar(sql)
+            .bind(project)
+            .bind(env)
+            .bind(name)
+            .bind(&plan.partition)
+            .bind(match by {
+                RunBy::User(u) => Some(u),
+                RunBy::Schedule | RunBy::Asset => None,
+            })
+            .bind(&plan.vars)
+            .bind(plan.full_refresh)
+            .bind(retry_of)
+            .bind(match by {
+                RunBy::User(_) => "user",
+                RunBy::Schedule => "schedule",
+                RunBy::Asset => "asset",
+            })
+            .bind(asset)
+            .bind(execution)
+            .bind(engine)
+            .bind(condition)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let Some(id) = id else {
+            if condition.is_some() {
+                return Ok(Err(Refused::AlreadyTriggered));
+            }
+            return Err(internal(sqlx::Error::RowNotFound));
+        };
         for (i, s) in plan.steps.iter().enumerate() {
             sqlx::query(
                 "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label, params, \

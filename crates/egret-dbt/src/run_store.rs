@@ -434,9 +434,10 @@ impl RunRepo {
             Option<String>,
             Option<String>,
             i32,
+            Option<serde_json::Value>,
         );
         let steps: Vec<StepRow> = sqlx::query_as(
-            "SELECT idx, command, status, step_id, step_type, label, attempt \
+            "SELECT idx, command, status, step_id, step_type, label, attempt, params \
                  FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
         )
         .bind(r.id)
@@ -480,6 +481,52 @@ impl RunRepo {
         } else {
             None
         };
+        let mut step_dtos = Vec::with_capacity(steps.len());
+        for (index, command, status, step_id, step_type, label, attempts, params) in steps {
+            let condition_status = if step_type.as_deref() == Some("wait_asset") {
+                match params
+                    .as_ref()
+                    .and_then(crate::pipeline_spec::params_condition)
+                {
+                    Some(cond) => {
+                        let wanted = crate::pipeline_spec::leaves(&cond);
+                        let satisfied = crate::pipeline_assets::satisfied_leaves(
+                            &self.db,
+                            r.environment_id,
+                            r.partition_key.as_deref().unwrap_or(""),
+                            &wanted,
+                        )
+                        .await?;
+                        Some(egret_dbt_api::DbtConditionStatus {
+                            satisfied: satisfied.iter().cloned().collect(),
+                            missing: wanted
+                                .iter()
+                                .filter(|l| !satisfied.contains(*l))
+                                .cloned()
+                                .collect(),
+                        })
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            step_dtos.push(DbtRunStepDto {
+                index,
+                command,
+                status: parse_step_status(&status),
+                invocation_id: None,
+                step_id,
+                kind: step_type
+                    .as_deref()
+                    .and_then(egret_dbt_api::DbtStepType::from_name)
+                    .map(egret_dbt_api::DbtStepType::kind),
+                step_type,
+                label,
+                attempts,
+                condition_status,
+            });
+        }
         Ok(DbtRunDto {
             id: r.id,
             job_id: r.job_id,
@@ -496,26 +543,7 @@ impl RunRepo {
             finished_at: r.finished_at,
             error: r.error,
             overlap_skipped: r.overlap_skipped,
-            steps: steps
-                .into_iter()
-                .map(
-                    |(index, command, status, step_id, step_type, label, attempts)| DbtRunStepDto {
-                        index,
-                        command,
-                        status: parse_step_status(&status),
-                        invocation_id: None,
-                        step_id,
-                        kind: step_type
-                            .as_deref()
-                            .and_then(egret_dbt_api::DbtStepType::from_name)
-                            .map(egret_dbt_api::DbtStepType::kind),
-                        step_type,
-                        label,
-                        attempts,
-                        condition_status: None,
-                    },
-                )
-                .collect(),
+            steps: step_dtos,
             artifacts: arts
                 .into_iter()
                 .map(|(name, size)| DbtRunArtifactDto { name, size })
@@ -987,13 +1015,15 @@ impl RunRepo {
             .map_err(internal)
     }
 
-    /// Whether this partition of the asset is published in the environment by a run that is still
-    /// a success (a deleted run, or one no longer successful, leaves the partition unpublished).
+    /// Whether this partition of the asset is published in the environment: by a pipeline run
+    /// that is still a success (a deleted run, or one no longer successful, leaves the partition
+    /// unpublished), or by an external publish (`published_by` set, no run).
     pub async fn asset_published(&self, env: Uuid, asset: &str, partition: &str) -> Result<bool> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM dbt.asset_partitions ap \
-              JOIN dbt.job_runs r ON r.id = ap.run_id AND r.status = 'success' \
-              WHERE ap.environment_id = $1 AND ap.asset = $2 AND ap.partition_key = $3)",
+               LEFT JOIN dbt.job_runs r ON r.id = ap.run_id \
+              WHERE ap.environment_id = $1 AND ap.asset = $2 AND ap.partition_key = $3 \
+                AND (r.status = 'success' OR (ap.run_id IS NULL AND ap.published_by IS NOT NULL)))",
         )
         .bind(env)
         .bind(asset)

@@ -940,16 +940,22 @@ pub fn evaluate(cond: &AssetCondition, satisfied: &BTreeSet<String>) -> bool {
     }
 }
 
-/// The condition of a `wait_asset` step: `params.condition`, else the single `params.asset`
+/// The condition a `wait_asset` step's params describe: `condition`, else the single `asset`
 /// sugar form.
-pub fn wait_asset_condition(s: &DbtPipelineStepDto) -> Option<AssetCondition> {
-    if let Some(v) = s.params.get("condition") {
+pub fn params_condition(params: &Value) -> Option<AssetCondition> {
+    if let Some(v) = params.get("condition") {
         return parse_condition_value(v).ok();
     }
-    s.params
+    params
         .get("asset")
         .and_then(Value::as_str)
         .map(|a| AssetCondition::Asset(a.to_string()))
+}
+
+/// The condition of a `wait_asset` step: `params.condition`, else the single `params.asset`
+/// sugar form.
+pub fn wait_asset_condition(s: &DbtPipelineStepDto) -> Option<AssetCondition> {
+    params_condition(&s.params)
 }
 
 /// The condition of an asset trigger: `condition`, else the single `asset` sugar form.
