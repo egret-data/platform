@@ -5337,6 +5337,32 @@ values = { allowed-images = [] }
     }
 
     #[test]
+    fn the_dbt_chart_renders_the_optional_minor_images() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/helm/egret");
+        let read = |p: &str| {
+            std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("cannot read {p}: {e}"))
+        };
+        let values = read("values.yaml");
+        assert!(
+            values.contains("    image_1_11: \"\"\n"),
+            "1.11 default empty"
+        );
+        assert!(
+            values.contains("    image_1_12: \"\"\n"),
+            "1.12 default empty"
+        );
+        let deployment = read("templates/backend-deployment.yaml");
+        for key in [
+            "{{- with .Values.dbt.pod.image_1_11 }}",
+            "EGRET_DBT__POD__IMAGE_1_11, value: {{ . | quote }}",
+            "{{- with .Values.dbt.pod.image_1_12 }}",
+            "EGRET_DBT__POD__IMAGE_1_12, value: {{ . | quote }}",
+        ] {
+            assert!(deployment.contains(key), "{key}");
+        }
+    }
+
+    #[test]
     fn dbt_pod_config_reads_from_toml_with_defaults() {
         use figment::providers::{Format, Toml};
         let d: DbtConfig = figment::Figment::from(Toml::string(

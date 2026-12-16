@@ -250,6 +250,9 @@ dbt:
     # (they are kept, never reaped).
     instanceId: ""
     image: ""               # empty = ghcr.io/egret-data/egret-dbt:<appVersion> (dbt-image/Dockerfile)
+    # G7c: optional images for dbt 1.11 / 1.12. Empty (or blank) = the minor is not offered.
+    image_1_11: ""
+    image_1_12: ""
     imagePullPolicy: IfNotPresent
     imagePullSecret: ""     # an existing dockerconfigjson Secret in the dbt namespace
     resources: { cpuRequest: 250m, memRequest: 512Mi, cpuLimit: "2", memLimit: 2Gi }

@@ -86,6 +86,12 @@ spec:
             - { name: EGRET_DBT__INSTANCE_ID, value: {{ .Values.dbt.instanceId | default (printf "%s-%s" .Release.Name .Release.Namespace) | quote }} }
             - { name: EGRET_DBT__POD__NAMESPACE, value: "{{ .Values.dbt.pod.namespace }}" }
             - { name: EGRET_DBT__POD__IMAGE, value: "{{ .Values.dbt.pod.image | default (include "egret.image" (dict "name" "egret-dbt" "root" $)) }}" }
+            {{- with .Values.dbt.pod.image_1_11 }}
+            - { name: EGRET_DBT__POD__IMAGE_1_11, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .Values.dbt.pod.image_1_12 }}
+            - { name: EGRET_DBT__POD__IMAGE_1_12, value: {{ . | quote }} }
+            {{- end }}
             - { name: EGRET_DBT__POD__IMAGE_PULL_POLICY, value: "{{ .Values.dbt.pod.imagePullPolicy }}" }
             - { name: EGRET_DBT__POD__CPU_REQUEST, value: "{{ .Values.dbt.pod.resources.cpuRequest }}" }
             - { name: EGRET_DBT__POD__MEM_REQUEST, value: "{{ .Values.dbt.pod.resources.memRequest }}" }
