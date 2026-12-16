@@ -4,6 +4,7 @@ SHELL := /bin/bash
 
 test:
 	./lib/tests/run-stack-drive-tests.sh
+	./lib/tests/run-golden-tests.sh
 	./lib/tests/run-harness-tests.sh
 	./lib/tests/run-tests.sh
 

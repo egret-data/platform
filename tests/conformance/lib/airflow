@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Airflow 3.4.1 + Cosmos 1.16.0 driver for golden recording (Python stdlib only).
+
+Runs in the SAME Docker Compose project as the stack from lib/stack, so the Cosmos DAG runs
+against the same Trino engine. Subcommands:
+
+  up       build the pinned image if missing, start Airflow, wait for the DAG to load
+  trigger  unpause and trigger the DAG once for CONFORMANCE_RUN_ID
+  state    print the DAG run state (success | failed | running | queued ...)
+  nodes    print {dbt node id: outcome} as JSON
+  assets   print [asset event, ...] as JSON
+
+Environment: CONFORMANCE_STACK, _PROJECT, _PROJECT_DIR, _OUT_DIR, _GOLDEN_SCHEMA,
+CONFORMANCE_DAG_ID, CONFORMANCE_RUN_ID.
+"""
+from __future__ import annotations
+
+import ast
+import base64
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent
+
+AIRFLOW_IMAGE_DEFAULT = "egret-conformance-airflow:3.4.1-cosmos1.16.0-dbt1.10"
+EXIT_FAILED = 5
+
+
+def note(message: str) -> None:
+    print(f"conformance: airflow: {message}", file=sys.stderr)
+
+
+def env_required(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise RuntimeError(f"{name} is not set")
+    return value
+
+
+def run(argv: list[str], input_text: str | None = None, check: bool = False) -> subprocess.CompletedProcess:
+    result = subprocess.run(argv, capture_output=True, text=True, input=input_text)
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[-800:]
+        raise RuntimeError(f"{' '.join(argv[:3])}... failed (exit {result.returncode}): {detail}")
+    return result
+
+
+class ConformanceAirflow:
+    def __init__(self):
+        self.stack = env_required("CONFORMANCE_STACK")
+        self.project = os.environ.get("CONFORMANCE_PROJECT", "")
+        self.project_dir = Path(env_required("CONFORMANCE_PROJECT_DIR"))
+        self.out_dir = Path(env_required("CONFORMANCE_OUT_DIR"))
+        self.base_compose = self.out_dir / "stack" / "docker-compose.yml"
+        self.overlay = self.out_dir / "stack" / "airflow-compose.yml"
+        self.dag_id = env_required("CONFORMANCE_DAG_ID")
+        self.run_id = os.environ.get("CONFORMANCE_RUN_ID", "")
+        self.golden_schema = os.environ.get("CONFORMANCE_GOLDEN_SCHEMA", "")
+        self.image = os.environ.get("CONFORMANCE_AIRFLOW_IMAGE", AIRFLOW_IMAGE_DEFAULT)
+        self.work = self.out_dir / "airflow"
+        self.dags_dir = self.work / "dags"
+        self.dbt_root = self.work / "dbt"
+        self.profiles_dir = self.work / "profiles"
+        self.dbt_name = self._dbt_name()
+
+    def compose(self, *args: str, compose_files: list[Path] | None = None, input_text: str | None = None,
+                check: bool = False) -> subprocess.CompletedProcess:
+        files = compose_files or [self.base_compose]
+        if compose_files is None and self.overlay.is_file():
+            files = [self.base_compose, self.overlay]
+        argv = ["docker", "compose", "-p", self.stack]
+        for path in files:
+            argv += ["-f", str(path)]
+        argv += list(args)
+        return run(argv, input_text=input_text, check=check)
+
+    def _dbt_name(self) -> str:
+        lock = self.project_dir / "source.lock"
+        if lock.is_file():
+            for line in lock.read_text(encoding="utf-8").splitlines():
+                if line.startswith("dbt_project:"):
+                    return Path(line.split(":", 1)[1].strip()).name or self.project
+        project_yml = self.project_dir / "dbt" / "dbt_project.yml"
+        if project_yml.is_file():
+            match = re.search(r"^name:\s*['\"]?([^'\"\s]+)", project_yml.read_text(encoding="utf-8"), re.M)
+            if match:
+                return match.group(1)
+        return self.project or "project"
+
+    def _ensure_image(self) -> None:
+        inspect = run(["docker", "image", "inspect", self.image])
+        if inspect.returncode == 0:
+            return
+        note(f"building image {self.image} from lib/airflow.Dockerfile")
+        dockerfile = LIB / "airflow.Dockerfile"
+        if not dockerfile.is_file():
+            raise RuntimeError(f"missing {dockerfile}")
+        build = run(["docker", "build", "-t", self.image, "-f", str(dockerfile), str(LIB)])
+        if build.returncode != 0:
+            detail = (build.stderr or build.stdout or "").strip()[-1200:]
+            raise RuntimeError(f"image build failed: {detail}")
+
+    def _adapt_dag(self, source: str, profiles_path: str) -> str:
+        """Point the Cosmos ProfileConfig at profiles.yml instead of the source's Postgres mapping."""
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return source
+        lines = source.splitlines(keepends=True)
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line))
+
+        def offset(lineno: int, col: int) -> int:
+            return starts[lineno - 1] + col
+
+        replacements: list[tuple[int, int, str]] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            func_name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
+            if func_name == "ProfileConfig":
+                for kw in node.keywords:
+                    if kw.arg == "profile_mapping":
+                        start = offset(kw.lineno, kw.col_offset)
+                        end = offset(kw.end_lineno, kw.end_col_offset)
+                        replacements.append((start, end, f'profiles_yml_filepath="{profiles_path}"'))
+            elif func_name in {"DbtDag", "DAG"}:
+                for kw in node.keywords:
+                    if kw.arg in {"schedule", "schedule_interval"}:
+                        value = kw.value
+                        start = offset(value.lineno, value.col_offset)
+                        end = offset(value.end_lineno, value.end_col_offset)
+                        replacements.append((start, end, "None"))
+        if not replacements:
+            return source
+        adapted = source
+        for start, end, replacement in sorted(replacements, reverse=True):
+            adapted = adapted[:start] + replacement + adapted[end:]
+        return adapted
+
+    def _prepare_files(self, profiles_path: str) -> None:
+        if self.work.exists():
+            shutil.rmtree(self.work)
+        self.dags_dir.mkdir(parents=True, exist_ok=True)
+        self.dbt_root.mkdir(parents=True, exist_ok=True)
+        self.profiles_dir.mkdir(parents=True, exist_ok=True)
+
+        airflow_src = self.project_dir / "airflow"
+        if not airflow_src.is_dir():
+            raise RuntimeError(f"{self.project} has no airflow/ directory ({airflow_src})")
+        shutil.copytree(airflow_src, self.dags_dir, dirs_exist_ok=True)
+        for dag_file in self.dags_dir.rglob("*.py"):
+            dag_file.write_text(
+                self._adapt_dag(dag_file.read_text(encoding="utf-8"), profiles_path), encoding="utf-8"
+            )
+
+        dbt_src = self.project_dir / "dbt"
+        if not dbt_src.is_dir():
+            raise RuntimeError(f"{self.project} has no dbt/ directory ({dbt_src})")
+        target = self.dbt_root / self.dbt_name
+        shutil.copytree(
+            dbt_src,
+            target,
+            ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"),
+        )
+        for path in [self.work, *self.work.rglob("*")]:
+            try:
+                if path.is_dir():
+                    os.chmod(path, 0o777)
+                elif path.is_file():
+                    os.chmod(path, path.stat().st_mode | 0o666)
+            except OSError:
+                pass
+
+        schema = self.golden_schema.replace("'", "''")
+        (self.profiles_dir / "profiles.yml").write_text(
+            "default:\n"
+            "  target: dev\n"
+            "  outputs:\n"
+            "    dev:\n"
+            "      type: trino\n"
+            "      method: none\n"
+            "      host: trino-demo\n"
+            "      port: 8080\n"
+            "      user: egret\n"
+            "      database: memory\n"
+            f"      schema: {schema}\n"
+            "      threads: 4\n",
+            encoding="utf-8",
+        )
+        os.chmod(self.profiles_dir / "profiles.yml", 0o644)
+
+    def _write_overlay(self) -> None:
+        fernet = base64.urlsafe_b64encode(os.urandom(32)).decode()
+        secret = base64.urlsafe_b64encode(os.urandom(32)).decode()
+        overlay = f"""# Generated by tests/conformance/lib/airflow for one golden recording. Do not edit.
+name: {self.stack}
+
+services:
+  airflow:
+    image: {self.image}
+    labels:
+      egret.io/conformance: "1"
+      egret.io/conformance-project: "{self.project}"
+    init: true
+    depends_on:
+      postgres: {{ condition: service_healthy }}
+      trino-demo: {{ condition: service_healthy }}
+    entrypoint: ["/bin/bash", "-lc"]
+    command:
+      - |
+        set -euo pipefail
+        cleanup() {{ chmod -R a+rwX /opt/airflow/dbt 2>/dev/null || true; }}
+        trap cleanup EXIT
+        airflow db migrate
+        airflow standalone &
+        child=$$!
+        trap 'cleanup; kill "$$child" 2>/dev/null || true; wait "$$child" 2>/dev/null || true; exit 143' TERM INT
+        wait "$$child"
+    volumes:
+      - {self.dags_dir}:/opt/airflow/dags:ro
+      - {self.dbt_root}:/opt/airflow/dbt:rw
+      - {self.profiles_dir}:/opt/airflow/profiles:ro
+    environment:
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: UTC
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "4"
+      AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "4"
+      AIRFLOW__CORE__FERNET_KEY: "{fernet}"
+      AIRFLOW__WEBSERVER__SECRET_KEY: "{secret}"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://egret:egret@postgres:5432/airflow
+      AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
+      DBT_ROOT_PATH: /opt/airflow/dbt
+      DBT_PROJECT_NAME: {self.dbt_name}
+"""
+        self.overlay.parent.mkdir(parents=True, exist_ok=True)
+        self.overlay.write_text(overlay, encoding="utf-8")
+
+    def _ensure_airflow_database(self) -> None:
+        compose = ["compose", "-p", self.stack, "-f", str(self.base_compose), "-f", str(self.overlay)]
+        check = run([
+            "docker", *compose, "exec", "-T", "postgres",
+            "psql", "-U", "egret", "-d", "egret", "-tAc",
+            "SELECT 1 FROM pg_database WHERE datname='airflow'",
+        ])
+        if check.returncode != 0:
+            raise RuntimeError(f"cannot query postgres: {(check.stderr or '').strip()[-500:]}")
+        if check.stdout.strip() != "1":
+            create = run([
+                "docker", *compose, "exec", "-T", "postgres",
+                "psql", "-U", "egret", "-d", "egret", "-v", "ON_ERROR_STOP=1",
+                "-c", "CREATE DATABASE airflow",
+            ])
+            if create.returncode != 0:
+                raise RuntimeError(f"cannot create airflow metadata DB: {(create.stderr or '').strip()[-500:]}")
+
+    def up(self) -> int:
+        if not self.base_compose.is_file():
+            raise RuntimeError(f"no base stack compose at {self.base_compose}")
+        self._ensure_image()
+        profiles_path = "/opt/airflow/profiles/profiles.yml"
+        self._prepare_files(profiles_path)
+        self._write_overlay()
+        self._ensure_airflow_database()
+        started = self.compose("up", "-d", "airflow")
+        if started.returncode != 0:
+            detail = (started.stderr or started.stdout or "").strip()[-800:]
+            raise RuntimeError(f"airflow compose up failed: {detail}")
+
+        timeout = float(os.environ.get("CONFORMANCE_AIRFLOW_START_TIMEOUT", "300"))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            probe = self.compose("exec", "-T", "airflow", "airflow", "dags", "show", self.dag_id)
+            if probe.returncode == 0:
+                note(f"DAG {self.dag_id} is loaded")
+                return 0
+            time.sleep(2)
+        logs = self.compose("logs", "--no-color", "--tail=80", "airflow")
+        note("airflow did not load the DAG before the start deadline; recent logs:")
+        print((logs.stdout or "")[-4000:], file=sys.stderr)
+        return EXIT_FAILED
+
+    def trigger(self) -> int:
+        if not self.run_id:
+            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
+        unpause = self.compose("exec", "-T", "airflow", "airflow", "dags", "unpause", self.dag_id)
+        if unpause.returncode != 0:
+            detail = (unpause.stderr or unpause.stdout or "").strip()[-600:]
+            raise RuntimeError(f"unpausing the DAG failed: {detail}")
+        result = self.compose(
+            "exec", "-T", "airflow", "airflow", "dags", "trigger",
+            "-r", self.run_id, "-o", "json", self.dag_id,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-600:]
+            raise RuntimeError(f"triggering the DAG failed: {detail}")
+        print(f"triggered {self.dag_id} run {self.run_id}")
+        return 0
+
+    def _diagnose_failure(self) -> None:
+        dag = self.dag_id.replace("'", "''")
+        states = self.compose(
+            "exec", "-T", "postgres", "psql", "-U", "egret", "-d", "airflow", "-tA",
+            "-c",
+            "SELECT task_id || ' ' || COALESCE(state, 'none') FROM task_instance "
+            f"WHERE dag_id = '{dag}' AND run_id = '{self.run_id.replace(chr(39), chr(39) * 2)}' "
+            "ORDER BY task_id",
+        )
+        if states.stdout.strip():
+            note("task states:\n" + states.stdout.strip()[-3000:])
+        logs = self.compose("logs", "--no-color", "--tail=150", "airflow")
+        if logs.stdout.strip():
+            note("airflow container logs:\n" + logs.stdout.strip()[-4000:])
+        task_logs = self.compose(
+            "exec", "-T", "airflow", "bash", "-lc",
+            "find /opt/airflow/logs -name '*.log' -type f | sort | tail -n 3 | "
+            "while read -r f; do echo \"=== $f\"; tail -n 60 \"$f\"; done",
+        )
+        if task_logs.stdout.strip():
+            note("task logs:\n" + task_logs.stdout.strip()[-6000:])
+
+    def state(self) -> int:
+        if not self.run_id:
+            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
+        result = self.compose("exec", "-T", "airflow", "airflow", "dags", "state", self.dag_id, self.run_id)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-600:]
+            note(f"dags state failed: {detail}")
+            return result.returncode
+        for line in reversed(result.stdout.splitlines()):
+            value = line.strip()
+            if value:
+                lowered = value.lower()
+                if lowered in {"failed", "error", "cancelled", "upstream_failed"}:
+                    self._diagnose_failure()
+                print(lowered)
+                return 0
+        return 0
+
+    def _psql(self, database: str, sql: str) -> str:
+        result = self.compose(
+            "exec", "-T", "postgres", "psql", "-U", "egret", "-d", database, "-tA",
+            "-v", "ON_ERROR_STOP=1", "-c", sql,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-600:]
+            raise RuntimeError(f"metadata query failed: {detail}")
+        return result.stdout.strip()
+
+    def _manifest_nodes(self) -> dict[str, dict]:
+        cmd = (
+            f"cd /opt/airflow/dbt/{shlex.quote(self.dbt_name)} && "
+            "dbt ls --output json --output-keys unique_id "
+            "--resource-type model --resource-type seed --resource-type test "
+            "--profiles-dir /opt/airflow/profiles --profile default --target dev --no-partial-parse"
+        )
+        listed = self.compose("exec", "-T", "airflow", "bash", "-lc", cmd)
+        if listed.returncode != 0:
+            detail = (listed.stderr or listed.stdout or "").strip()[-800:]
+            raise RuntimeError(f"dbt ls for node list failed: {detail}")
+        manifest = self.dbt_root / self.dbt_name / "target" / "manifest.json"
+        if not manifest.is_file():
+            raise RuntimeError(f"dbt ls did not write {manifest}")
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        self.compose(
+            "exec", "-T", "airflow", "bash", "-lc",
+            f"rm -rf /opt/airflow/dbt/{shlex.quote(self.dbt_name)}/target "
+            f"/opt/airflow/dbt/{shlex.quote(self.dbt_name)}/logs",
+        )
+        nodes = {}
+        for unique_id, entry in (data.get("nodes") or {}).items():
+            resource_type = entry.get("resource_type", "")
+            if resource_type not in {"model", "seed", "test", "snapshot"}:
+                continue
+            nodes[unique_id] = {
+                "name": entry.get("name", ""),
+                "resource_type": resource_type,
+                "attached_node": entry.get("attached_node"),
+                "depends_on": (entry.get("depends_on") or {}).get("nodes") or [],
+            }
+        return nodes
+
+    def nodes(self) -> int:
+        if not self.run_id:
+            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
+        dag = self.dag_id.replace("'", "''")
+        run = self.run_id.replace("'", "''")
+        raw = self._psql(
+            "airflow",
+            "SELECT COALESCE(json_agg(json_build_object('task_id', task_id, 'state', state) "
+            "ORDER BY task_id), '[]'::json) FROM task_instance "
+            f"WHERE dag_id = '{dag}' AND run_id = '{run}'",
+        )
+        tasks = json.loads(raw)
+        manifest = self._manifest_nodes()
+
+        by_task: dict[str, list[str]] = {}
+        for unique_id, entry in manifest.items():
+            resource_type = entry.get("resource_type", "")
+            name = entry["name"]
+            if resource_type == "test":
+                parent = entry.get("attached_node")
+                if not parent:
+                    parent = next(
+                        (dep for dep in entry.get("depends_on", []) if dep in manifest),
+                        None,
+                    )
+                if parent is None or parent not in manifest:
+                    continue
+                parent_name = manifest[parent]["name"]
+                candidates = {f"{parent_name}.test", f"{parent_name}_test"}
+            else:
+                suffix = {"model": "run", "seed": "seed", "snapshot": "snapshot"}.get(
+                    resource_type, resource_type
+                )
+                candidates = {f"{name}.{suffix}", f"{name}_{suffix}", name}
+            for task_id in candidates:
+                by_task.setdefault(task_id, []).append(unique_id)
+
+        status_map = {
+            "success": "success",
+            "pass": "success",
+            "warn": "success",
+            "failed": "fail",
+            "error": "fail",
+            "upstream_failed": "fail",
+            "skipped": "skip",
+        }
+        outcome: dict[str, str] = {}
+        for task in tasks:
+            task_id = task.get("task_id", "")
+            state = task.get("state") or ""
+            for unique_id in by_task.get(task_id, []):
+                outcome[unique_id] = status_map.get(state, state)
+        missing = sorted(set(manifest) - set(outcome))
+        if missing:
+            raise RuntimeError(f"nodes: no Airflow task mapped for {', '.join(missing[:5])}")
+        print(json.dumps(outcome, indent=2, sort_keys=True))
+        return 0
+
+    def assets(self) -> int:
+        if not self.run_id:
+            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
+        dag = self.dag_id.replace("'", "''")
+        run = self.run_id.replace("'", "''")
+        raw = self._psql(
+            "airflow",
+            "SELECT COALESCE(json_agg(json_build_object('asset', COALESCE(a.name, a.uri), "
+            "'event', 'published') ORDER BY e.id), '[]'::json) "
+            "FROM asset_event e JOIN asset a ON a.id = e.asset_id "
+            f"WHERE e.source_dag_id = '{dag}' AND e.source_run_id = '{run}'",
+        )
+        events = json.loads(raw)
+        events = sorted(events, key=lambda event: (event.get("asset", ""), event.get("event", "")))
+        print(json.dumps(events, indent=2, sort_keys=True))
+        return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[1] not in {"up", "trigger", "state", "nodes", "assets"}:
+        print("usage: lib/airflow up|trigger|state|nodes|assets", file=sys.stderr)
+        return 2
+    driver = ConformanceAirflow()
+    command = argv[1]
+    try:
+        return getattr(driver, command)()
+    except RuntimeError as exc:
+        note(str(exc))
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

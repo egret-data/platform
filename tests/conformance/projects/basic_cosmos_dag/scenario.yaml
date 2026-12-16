@@ -21,4 +21,8 @@ steps:
 # Top-level map of table name -> columns to ignore when comparing.
 # Row order is not part of the checksum. jaffle_shop has no timestamp, random or env-derived
 # columns in its models or seeds, so every column is deterministic.
+# Lead decision: keep the empty-assets mode enabled for this project.
+# The DAG declares no dbt outlets, but Cosmos 1.16 still emits model-level Airflow Asset events,
+# so the recorded golden has 5 asset events (see egret/GUIDE_GAPS.md gap 7).
+expect_assets: false
 ignored_columns: {}

@@ -49,6 +49,13 @@ MUTATIONS=(
   'G1 collect drops the no-run observation|lib/drive|    for sid, check in sorted(state.get("consumer_checks", {}).items()):\n        nodes[f"consumer_step.{sid}"] = "success" if check.get("ok") else "fail"\n=>    pass\n'
   'G2 any replaced by all in the consumer condition|projects/g2_dataset_conditions/egret/pipelines/consumer.yml|      any:\n=>      all:\n'
   'G3 consumer step ignores a run when none is expected|lib/drive|    ok = observed == expect=>    ok = True'
+  'G4 checksum includes ignored columns|lib/compare|filtered = {k: v for k, v in row.items() if k not in ignored}=>filtered = {k: v for k, v in row.items()}'
+  'G5 recorder writes golden on a failed DAG run|lib/golden|if state in TERMINAL_FAILED:\n                if stderr.strip():\n                    note(stderr.strip()[-4000:])\n                note(f"DAG run {run_id} ended {state}")\n                return EXIT_FAILED=>if state in TERMINAL_FAILED:\n                break'
+  'G6 Airflow guard skipped in nightly|run.sh|set +e\nassert_no_airflow\nrc=$?\nset -e=>set +e\nrc=0\nset -e'
+  'G7 poll deadline ignored|lib/golden|if remaining <= 0:=>if remaining < -999:'
+  'G8 empty assets accepted without expect_assets|lib/compare|if not golden_assets and scenario["expect_assets"]:=>if False:'
+  'G9 partial tables written before publish|lib/golden|        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n\n        rc, stdout, stderr = airflow("nodes")=>        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n        (golden_dir / "tables.json").write_text(json.dumps(tables))\n        rc, stdout, stderr = airflow("nodes")'
+  'G10 record mode does not arm teardown|run.sh|export CONFORMANCE_GOLDEN_DIR="$golden_dir"\n  provisioned=1=>export CONFORMANCE_GOLDEN_DIR="$golden_dir"'
 )
 
 run_one() {
@@ -72,21 +79,23 @@ PY
   then
     printf 'BROKEN %s (mutation does not apply)\n' "$name"; return 2
   fi
-  local out1 out2 out3 rc1=0 rc2=0 rc3=0
-  local f1 f2 f3 p1 p2 p3
-  f1="$WORK/out1.$$"; f2="$WORK/out2.$$"; f3="$WORK/out3.$$"
+  local out1 out2 out3 out4 rc1=0 rc2=0 rc3=0 rc4=0
+  local f1 f2 f3 f4 p1 p2 p3 p4
+  f1="$WORK/out1.$$"; f2="$WORK/out2.$$"; f3="$WORK/out3.$$"; f4="$WORK/out4.$$"
   (timeout 120 bash "$dir/lib/tests/run-tests.sh" >"$f1" 2>&1) & p1=$!
   (timeout 120 bash "$dir/lib/tests/run-harness-tests.sh" "$dir" >"$f2" 2>&1) & p2=$!
   (timeout 120 bash "$dir/lib/tests/run-stack-drive-tests.sh" "$dir" >"$f3" 2>&1) & p3=$!
+  (timeout 120 bash "$dir/lib/tests/run-golden-tests.sh" "$dir" >"$f4" 2>&1) & p4=$!
   wait "$p1" || rc1=$?
   wait "$p2" || rc2=$?
   wait "$p3" || rc3=$?
-  out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"
-  rm -f "$f1" "$f2" "$f3"
-  if (( rc1 != 0 || rc2 != 0 || rc3 != 0 )); then
+  wait "$p4" || rc4=$?
+  out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"; out4="$(cat "$f4" 2>/dev/null)"
+  rm -f "$f1" "$f2" "$f3" "$f4"
+  if (( rc1 != 0 || rc2 != 0 || rc3 != 0 || rc4 != 0 )); then
     local first kind="test failure"
-    first="$(printf '%s\n%s\n%s\n' "$out1" "$out2" "$out3" | grep -m1 '^FAIL' | cut -c1-90)"
-    if (( rc1 == 124 || rc2 == 124 || rc3 == 124 )); then
+    first="$(printf '%s\n%s\n%s\n%s\n' "$out1" "$out2" "$out3" "$out4" | grep -m1 '^FAIL' | cut -c1-90)"
+    if (( rc1 == 124 || rc2 == 124 || rc3 == 124 || rc4 == 124 )); then
       kind="timeout"
     elif [[ -z "$first" ]]; then
       first="a test failed"

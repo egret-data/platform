@@ -1,0 +1,22 @@
+[
+  {
+    "asset": "trino://trino-demo:8080/memory/conf_basic_cosmos_dag_golden/customers",
+    "event": "published"
+  },
+  {
+    "asset": "trino://trino-demo:8080/memory/conf_basic_cosmos_dag_golden/orders",
+    "event": "published"
+  },
+  {
+    "asset": "trino://trino-demo:8080/memory/conf_basic_cosmos_dag_golden/stg_customers",
+    "event": "published"
+  },
+  {
+    "asset": "trino://trino-demo:8080/memory/conf_basic_cosmos_dag_golden/stg_orders",
+    "event": "published"
+  },
+  {
+    "asset": "trino://trino-demo:8080/memory/conf_basic_cosmos_dag_golden/stg_payments",
+    "event": "published"
+  }
+]
