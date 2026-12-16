@@ -1,0 +1,70 @@
+# Scenario for g2_dataset_conditions.
+# Airflow: DAG schedule=(Dataset("raw_a") & Dataset("raw_b")) | Dataset("raw_c").
+# Egret: consumer pipeline trigger condition `any: [{all: [raw_a, raw_b]}, {asset: raw_c}]`.
+# Each `produce` step runs a producer pipeline for a partition; each `consumer` step waits
+# (bounded by timeout_s) for the consumer pipeline's runs on that partition, then settles
+# before recording how many runs exist. `expect_runs` is the expected count for that step.
+name: g2_dataset_conditions
+engine: trino
+dbt_version: "1.10"
+steps:
+  # 1. Only raw_a published on 2026-01-01 -> the consumer does NOT run.
+  - id: produce_a_2026_01_01
+    action: produce
+    target: produce_a
+    partition: "2026-01-01"
+    asset: raw_a
+    timeout_s: 300
+  - id: only_a_no_consumer
+    action: consumer
+    target: consumer
+    partition: "2026-01-01"
+    expect_runs: 0
+    settle_s: 3
+    timeout_s: 300
+
+  # 2. raw_a and raw_b published on 2026-01-01 -> the consumer runs once.
+  - id: produce_b_2026_01_01
+    action: produce
+    target: produce_b
+    partition: "2026-01-01"
+    asset: raw_b
+    timeout_s: 300
+  - id: a_and_b_consumer_once
+    action: consumer
+    target: consumer
+    partition: "2026-01-01"
+    expect_runs: 1
+    settle_s: 3
+    timeout_s: 300
+
+  # 3. Republishing raw_a for the same partition -> no second consumer run.
+  - id: republish_a_2026_01_01
+    action: produce
+    target: produce_a
+    partition: "2026-01-01"
+    asset: raw_a
+    timeout_s: 300
+  - id: republish_a_no_second_consumer
+    action: consumer
+    target: consumer
+    partition: "2026-01-01"
+    expect_runs: 1
+    settle_s: 3
+    timeout_s: 300
+
+  # 4. raw_c alone on a new partition -> the consumer runs once for that partition.
+  - id: produce_c_2026_01_02
+    action: produce
+    target: produce_c
+    partition: "2026-01-02"
+    asset: raw_c
+    timeout_s: 300
+  - id: c_alone_day2_consumer
+    action: consumer
+    target: consumer
+    partition: "2026-01-02"
+    expect_runs: 1
+    settle_s: 3
+    timeout_s: 300
+ignored_columns: {}

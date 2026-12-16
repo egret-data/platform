@@ -1,0 +1,18 @@
+{
+  "consumer": {
+    "checksum": "0afbd03d5368ea2edf582801637e767f5e7eddc00d7af55d551fa2a4ef9390fb",
+    "rows": 1
+  },
+  "raw_a": {
+    "checksum": "81ac7adc08647f1c72bef79becb4894eb607c21339c63f6c6b238e06d4381378",
+    "rows": 1
+  },
+  "raw_b": {
+    "checksum": "9a7862715ace1b6bb334710c3839e5918662b77b1618610bd1532ad1e1088d0e",
+    "rows": 1
+  },
+  "raw_c": {
+    "checksum": "c9f91cfcbc3a83a514167461de392fe4e964bc5be6301b1d6eba913435130e33",
+    "rows": 1
+  }
+}

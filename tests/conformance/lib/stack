@@ -99,7 +99,7 @@ preflight() {
 }
 
 build_seed() {
-  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml"
+  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml" pipelines_src="$CONFORMANCE_PROJECT_DIR/egret/pipelines"
   [[ -d "$dbt_src" ]] || die 5 "$CONFORMANCE_PROJECT has no dbt project ($dbt_src)"
   rm -rf "$SEED_DIR"
   mkdir -p "$SEED_DIR/pipelines"
@@ -107,7 +107,13 @@ build_seed() {
   # The stub seeds a bare repo from this folder; a checkout left over from a recording must not
   # reach the run. dbt creates these itself.
   rm -rf "$SEED_DIR/target" "$SEED_DIR/logs" "$SEED_DIR/dbt_packages"
-  if [[ -f "$pipeline_src" ]]; then
+  if [[ -d "$pipelines_src" ]]; then
+    # A project with several pipelines (e.g. asset producers + consumer) lists them by their
+    # own file names under egret/pipelines/*.yml.
+    local files=("$pipelines_src"/*.yml)
+    [[ -e "${files[0]}" ]] || die 5 "$CONFORMANCE_PROJECT has no *.yml files in $pipelines_src"
+    cp "${files[@]}" "$SEED_DIR/pipelines/"
+  elif [[ -f "$pipeline_src" ]]; then
     cp "$pipeline_src" "$SEED_DIR/pipelines/${CONFORMANCE_PROJECT}.yml"
   fi
 }

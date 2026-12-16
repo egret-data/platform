@@ -1,0 +1,12 @@
+{
+  "consumer@2026-01-01#1": "success",
+  "consumer@2026-01-02#1": "success",
+  "consumer_step.a_and_b_consumer_once": "success",
+  "consumer_step.c_alone_day2_consumer": "success",
+  "consumer_step.only_a_no_consumer": "success",
+  "consumer_step.republish_a_no_second_consumer": "success",
+  "produce_a@2026-01-01#1": "success",
+  "produce_a@2026-01-01#2": "success",
+  "produce_b@2026-01-01#1": "success",
+  "produce_c@2026-01-02#1": "success"
+}

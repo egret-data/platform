@@ -42,10 +42,13 @@ MUTATIONS=(
   'M18 teardown does not remove volumes|lib/stack|compose down -v --remove-orphans=>compose down --remove-orphans'
   'X1 stale sweep removes a live stack|lib/stack|pid_alive "$pid" && continue=>true'
   'X2 stale sweep ignores the project prefix|lib/stack|[[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue=>true'
-  'X10 poll loop has no deadline|lib/drive|if time.monotonic() >= deadline:=>if False:'
+  'X10 poll loop has no deadline|lib/drive|if time.monotonic() >= deadline:\n            raise DriveError(f"run {run['"'"'id'"'"']} still {status} after {timeout:.0f}s")=>if False:\n            raise DriveError(f"run {run['"'"'id'"'"']} still {status} after {timeout:.0f}s")'
   'X3 no source.lock is not exit 3|lib/provision|if [[ ! -f "$project_dir/source.lock" ]]; then=>if false; then'
   'X4 sweep matches a prefix-of-prefix|lib/stack|[[ "$project" =~ ^${prefix}[0-9]+$ ]] || continue=>[[ "$project" =~ ^${prefix} ]] || continue'
   'X5 sweep prefix is not lowercased|lib/stack|slug="$(conformance_slug "$CONFORMANCE_PROJECT")"=>slug="${CONFORMANCE_PROJECT//[^A-Za-z0-9]/-}"'
+  'G1 collect drops the no-run observation|lib/drive|    for sid, check in sorted(state.get("consumer_checks", {}).items()):\n        nodes[f"consumer_step.{sid}"] = "success" if check.get("ok") else "fail"\n=>    pass\n'
+  'G2 any replaced by all in the consumer condition|projects/g2_dataset_conditions/egret/pipelines/consumer.yml|      any:\n=>      all:\n'
+  'G3 consumer step ignores a run when none is expected|lib/drive|    ok = observed == expect=>    ok = True'
 )
 
 run_one() {
