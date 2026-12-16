@@ -324,11 +324,7 @@ fn normalise_number(n: &serde_json::Number) -> serde_json::Value {
         return serde_json::Value::from(i);
     }
     if let Some(u) = n.as_u64() {
-        return if u <= i64::MAX as u64 {
-            serde_json::Value::from(u as i64)
-        } else {
-            serde_json::Value::from(u as f64)
-        };
+        return serde_json::Value::from(u);
     }
     let f = n.as_f64().unwrap_or(0.0);
     if f == 0.0 {
@@ -529,5 +525,25 @@ mod tests {
             &serde_json::json!({ "a": null }),
             &serde_json::json!({})
         ));
+    }
+
+    #[test]
+    fn normalise_keeps_u64_above_i64_max_exact() {
+        use super::dashboards_equal;
+        let a = serde_json::json!({ "n": 18446744073709551615u64 });
+        let b = serde_json::json!({ "n": 18446744073709551614u64 });
+        assert!(
+            !dashboards_equal(&a, &b),
+            "u64 above i64::MAX must not lose precision through f64"
+        );
+        assert!(dashboards_equal(
+            &a,
+            &serde_json::json!({ "n": 18446744073709551615u64 })
+        ));
+
+        let p: serde_json::Value = serde_json::from_str(r#"{"n":18446744073709551615}"#).unwrap();
+        let q: serde_json::Value = serde_json::from_str(r#"{"n":18446744073709551614}"#).unwrap();
+        assert!(!dashboards_equal(&p, &q), "the raw JSON path keeps u64 too");
+        assert!(dashboards_equal(&p, &a));
     }
 }
