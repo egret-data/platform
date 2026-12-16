@@ -8,11 +8,12 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::http::{ApiError, ErrorBody};
 use egret_core::WorkspacePath;
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
+use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::change_api::{body_error, need_to};
@@ -66,8 +67,16 @@ async fn list_pipelines(
     let stored = repo.list(at.release_id).await?;
     let live = list_state(&st, &at, &stored).await?;
     let mut page = page_of(&at, &stored, &q, &live);
+    let last = match (&at.env, deployed_in_env(&at)) {
+        (Some(pin), true) => {
+            let names: Vec<String> = page.items.iter().map(|i| i.name.clone()).collect();
+            last_runs(&st.projects.db(), ws, id, pin.env.id, &names).await?
+        }
+        _ => Default::default(),
+    };
     let designs = crate::design_store::by_pipeline(&st, id).await?;
     for item in &mut page.items {
+        item.last_run = last.get(&item.name).cloned();
         item.design = designs.get(&item.name).cloned();
         item.stage = crate::design_store::stage_of(
             item.status,
@@ -2753,6 +2762,61 @@ fn item_of(at: &Resolved, s: &Stored, live: &Live) -> DbtPipelineListItem {
     }
 }
 
+#[derive(FromRow)]
+struct LastRunRow {
+    pipeline_name: String,
+    id: Uuid,
+    status: String,
+    finished_at: Option<DateTime<Utc>>,
+    partition_key: Option<String>,
+}
+
+/// The newest run of each named pipeline in one environment, in one query for the whole list.
+/// A run is scoped to the workspace, project and environment through the project join and the
+/// environment id; `queued_at` is when the run was created, and `id` breaks ties so the same row
+/// is chosen every time.
+async fn last_runs(
+    db: &egret_metastore::Db,
+    ws: Uuid,
+    project: Uuid,
+    env: Uuid,
+    names: &[String],
+) -> DbtResult<std::collections::HashMap<String, DbtPipelineLastRun>> {
+    if names.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<LastRunRow> = sqlx::query_as(
+        "SELECT DISTINCT ON (r.pipeline_name) r.pipeline_name, r.id, r.status, r.finished_at, \
+                r.partition_key \
+         FROM dbt.job_runs r \
+         JOIN dbt.projects p ON p.id = r.project_id \
+         WHERE p.workspace_id = $1 AND r.project_id = $2 AND r.environment_id = $3 \
+           AND r.pipeline_name = ANY($4) \
+         ORDER BY r.pipeline_name, r.queued_at DESC, r.id DESC",
+    )
+    .bind(ws)
+    .bind(project)
+    .bind(env)
+    .bind(names)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(|e| ApiError::from(egret_core::Error::Internal(e.into())))?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            (
+                r.pipeline_name,
+                DbtPipelineLastRun {
+                    id: r.id,
+                    status: crate::run_store::parse_status(&r.status),
+                    finished_at: r.finished_at,
+                    partition: r.partition_key,
+                },
+            )
+        })
+        .collect())
+}
+
 fn page_of(at: &Resolved, stored: &[Stored], q: &ListQuery, live: &Live) -> DbtPipelinePage {
     let all: Vec<DbtPipelineListItem> = stored.iter().map(|s| item_of(at, s, live)).collect();
     let summary = summary_of(&all, live);
@@ -2987,5 +3051,81 @@ mod tests {
             .ok()
             .unwrap();
         assert!(c.has_comments);
+    }
+
+    #[tokio::test]
+    async fn last_runs_query_is_scoped_to_the_workspace() {
+        let url = egret_test_db::url()
+            .await
+            .expect("test database (DATABASE_URL)");
+        let db = egret_metastore::Db::connect(&url, 5)
+            .await
+            .expect("connect");
+        let tag = Uuid::new_v4().simple().to_string();
+        let ws = Uuid::new_v4();
+        sqlx::query("INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $2)")
+            .bind(ws)
+            .bind(format!("lr-{tag}"))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let database: Uuid = sqlx::query_scalar(
+            "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+             VALUES ($1, 'trino', '127.0.0.1', 8080, $2) RETURNING id",
+        )
+        .bind(format!("lr-db-{tag}"))
+        .bind(ws)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+             VALUES ($1, 'Shop', 'https://example.test/r.git', $2, 'dev') RETURNING id",
+        )
+        .bind(ws)
+        .bind(database)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let release: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
+             VALUES ($1, 1, $2, '1.10', 'manual') RETURNING id",
+        )
+        .bind(project)
+        .bind("a".repeat(40))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let env: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.environments (project_id, name, deployment_type, target_catalog, \
+                 target_schema, dbt_version, run_as_principal, release_id) \
+             VALUES ($1, 'prod', 'production', 'c', 's', '1.10', 'svc', $2) RETURNING id",
+        )
+        .bind(project)
+        .bind(release)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
+                 status, triggered_kind) \
+             VALUES ($1, $2, 'daily', $3, 'success', 'user') RETURNING id",
+        )
+        .bind(project)
+        .bind(env)
+        .bind(release)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let names = vec!["daily".to_string()];
+        let here = last_runs(&db, ws, project, env, &names).await.unwrap();
+        assert_eq!(here.get("daily").map(|r| r.id), Some(run));
+        let elsewhere = last_runs(&db, Uuid::new_v4(), project, env, &names)
+            .await
+            .unwrap();
+        assert!(
+            elsewhere.is_empty(),
+            "a foreign workspace must not see this run"
+        );
     }
 }
