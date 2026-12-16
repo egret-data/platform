@@ -357,11 +357,12 @@ async fn revert_keeps_the_id_of_a_card_that_still_exists() {
     let ids = card_ids(&fx).await;
     assert_eq!(ids.len(), 2);
 
-    // An ordinary re-save: both cards re-send their ids, so THIS revision's snapshot carries them.
+    // A real re-save (second card moved) that re-sends both ids: an unchanged re-save would be a
+    // no-op and add no revision, so move the second card to make this revision exist with ids.
     assert_eq!(
         put(
             &fx,
-            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 6)])
+            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 7)])
         )
         .await,
         StatusCode::OK
@@ -433,6 +434,158 @@ async fn a_legacy_id_free_snapshot_still_reverts() {
     fx.st.dashboards.delete(fx.dash).await.unwrap();
 }
 
+async fn put_status(fx: &Fx, body: &str) -> (StatusCode, serde_json::Value) {
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/ws/{}/dashboards/{}", fx.slug, fx.dash))
+                .header("Cookie", format!("egret_session={}", fx.tok))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, v)
+}
+
+#[tokio::test]
+async fn identical_put_returns_200_and_adds_no_revision() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let body = put_body(&[text_card(0), text_card(6)]);
+    assert_eq!(put(&fx, &body).await, StatusCode::OK);
+    let before = dashboard(&fx).await;
+    let revs_before = revisions(&fx).await;
+    assert_eq!(revs_before.len(), 2, "baseline + first edit");
+
+    let (status, reply) = put_status(&fx, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["name"], before["name"]);
+    assert_eq!(
+        revisions(&fx).await.len(),
+        revs_before.len(),
+        "an unchanged PUT must not add a revision"
+    );
+    let after = dashboard(&fx).await;
+    assert_eq!(
+        after["updated_at"], before["updated_at"],
+        "an unchanged PUT must not bump updated_at"
+    );
+    assert_eq!(after["cards"], before["cards"]);
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn noop_put_ignores_key_order_float_format_and_server_fields() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let first = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{"threshold":1,"nested":{"b":2,"a":[1,2]}},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, first).await, StatusCode::OK);
+    let before = dashboard(&fx).await;
+    let revs_before = revisions(&fx).await.len();
+
+    // Reordered keys, 1.0 for 1, and server-managed fields the PUT does not own.
+    let second = r#"{"updated_at":"1999-01-01T00:00:00Z","updated_by":"someone","revision":99,"width":"fixed","parameters":[],"description":"","name":"Rev","tabs":[],"cards":[{"tab_index":null,"options":{"nested":{"a":[1.0,2.0],"b":2.0},"threshold":1.0},"size_y":4,"size_x":6,"grid_row":0,"grid_col":0,"card_type":"text","chart_id":null}]}"#;
+    let (status, _) = put_status(&fx, second).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        revisions(&fx).await.len(),
+        revs_before,
+        "formatting and server fields are not a change"
+    );
+    assert_eq!(dashboard(&fx).await["updated_at"], before["updated_at"]);
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_optional_fields_equal_their_write_defaults() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let explicit = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"chart","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, explicit).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await.len();
+
+    // Omitting the fields the API defaults on write: chart_id -> null, card_type -> "chart",
+    // options -> {}, tab_index -> null, plus description/parameters/width.
+    let minimal = r#"{"name":"Rev","cards":[{"grid_col":0,"grid_row":0,"size_x":6,"size_y":4}]}"#;
+    assert_eq!(put(&fx, minimal).await, StatusCode::OK);
+    assert_eq!(
+        revisions(&fx).await.len(),
+        revs_before,
+        "missing fields with write defaults must not look like a change"
+    );
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn stacked_array_order_is_a_real_change() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let first = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{"cols":["a","b"]},"tab_index":null}]}"#;
+    let swapped = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{"cols":["b","a"]},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, first).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await.len();
+    assert_eq!(put(&fx, swapped).await, StatusCode::OK);
+    assert_eq!(
+        revisions(&fx).await.len(),
+        revs_before + 1,
+        "array order inside options is meaningful and must be a change"
+    );
+
+    // Card order is meaningful too.
+    let two = put_body(&[text_card(0), text_card(6)]);
+    assert_eq!(put(&fx, &two).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await.len();
+    let reversed = put_body(&[text_card(6), text_card(0)]);
+    assert_eq!(put(&fx, &reversed).await, StatusCode::OK);
+    assert_eq!(
+        revisions(&fx).await.len(),
+        revs_before + 1,
+        "reordering cards must be a change"
+    );
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn noop_put_does_not_disturb_a_later_real_change() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let body = put_body(&[text_card(0)]);
+    assert_eq!(put(&fx, &body).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await.len();
+    assert_eq!(put(&fx, &body).await, StatusCode::OK);
+    assert_eq!(revisions(&fx).await.len(), revs_before);
+
+    let changed = r#"{"name":"Rev renamed","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, changed).await, StatusCode::OK);
+    assert_eq!(
+        revisions(&fx).await.len(),
+        revs_before + 1,
+        "a real change after a no-op must add exactly one revision"
+    );
+    assert_eq!(dashboard(&fx).await["name"], "Rev renamed");
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
 /// The same guarantee for a BASELINE revision, whose snapshot comes from `snapshot_current`
 /// rather than from a request body.
 ///
@@ -467,11 +620,12 @@ async fn revert_to_a_baseline_keeps_the_ids_it_snapshotted() {
     let ids = card_ids(&fx).await;
     assert_eq!(ids.len(), 2);
 
-    // First routed save: captures the baseline (the two cards above) and keeps their ids.
+    // First routed save: a real change (second card moved) so it captures the baseline (the two
+    // cards above) and keeps their ids. An identical re-save is a no-op and records nothing.
     assert_eq!(
         put(
             &fx,
-            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 6)])
+            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 7)])
         )
         .await,
         StatusCode::OK
