@@ -687,6 +687,9 @@ pub struct DbtPipelineListItem {
     /// For the requested `env`; without `env` only `not_deployed`, `invalid` or `ok`.
     pub status: DbtPipelineStatus,
     pub release_id: Option<Uuid>,
+    /// The newest run of the pipeline in `env` (queued and running included). `null` without
+    /// `env`, when the pipeline is not deployed there or has no run there, or when the caller
+    /// lacks `dbt:run:read`.
     pub last_run: Option<DbtPipelineLastRun>,
     /// The 14 newest partitions; empty when the pipeline has none.
     pub partition_summary: Vec<DbtPartitionCell>,

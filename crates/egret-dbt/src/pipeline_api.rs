@@ -30,7 +30,7 @@ use crate::{
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines",
     summary = "List pipelines of a project",
-    description = "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`.",
+    description = "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. `last_run` is filled only for a caller who also has `dbt:run:read`, like `GET /dbt/runs`; otherwise it is `null`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -67,8 +67,15 @@ async fn list_pipelines(
     let stored = repo.list(at.release_id).await?;
     let live = list_state(&st, &at, &stored).await?;
     let mut page = page_of(&at, &stored, &q, &live);
+    // `last_run` names a run (id, status, partition), so like `GET /dbt/runs` it needs
+    // `dbt:run:read`; a caller with `dbt:read` alone gets the list with `last_run: null`.
+    let with_runs = match egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ).await {
+        Ok(()) => true,
+        Err(egret_core::Error::Forbidden) => false,
+        Err(e) => return Err(e.into()),
+    };
     let last = match (&at.env, deployed_in_env(&at)) {
-        (Some(pin), true) => {
+        (Some(pin), true) if with_runs => {
             let names: Vec<String> = page.items.iter().map(|i| i.name.clone()).collect();
             last_runs(&st.projects.db(), ws, id, pin.env.id, &names).await?
         }

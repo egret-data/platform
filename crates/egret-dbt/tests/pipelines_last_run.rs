@@ -478,3 +478,32 @@ async fn same_queued_at_breaks_ties_by_id_deterministically() {
         assert_eq!(lr["status"], "success");
     }
 }
+
+#[tokio::test]
+async fn last_run_needs_dbt_run_read_like_the_runs_list() {
+    let w = world().await;
+    insert_run(
+        &w.fx,
+        Uuid::new_v4(),
+        w.project,
+        w.prod,
+        w.release,
+        "daily",
+        "success",
+        at("2026-12-15T10:00:00Z"),
+        Some(at("2026-12-15T10:05:00Z")),
+        None,
+    )
+    .await;
+    let reader = w.fx.member("dbt_d_none").await; // dbt:read only
+    let path = format!("/projects/{}/pipelines?env={}", w.project, w.prod);
+    let (s, page) = w.fx.send_json("GET", &path, Some(&reader), true, "").await;
+    assert_eq!(s, StatusCode::OK, "{page}");
+    assert!(
+        item(&page, "daily")["last_run"].is_null(),
+        "dbt:read alone must not see run ids: {page}"
+    );
+    // The same list for a caller with dbt:run:read still carries it.
+    let page = list(&w, Some(w.prod)).await;
+    assert!(item(&page, "daily")["last_run"]["id"].is_string(), "{page}");
+}

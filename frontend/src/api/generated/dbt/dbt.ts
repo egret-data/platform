@@ -15483,7 +15483,7 @@ export const getDbtListPipelinesUrl = (workspace: string,
 }
 
 /**
- * Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`.
+ * Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. `last_run` is filled only for a caller who also has `dbt:run:read`, like `GET /dbt/runs`; otherwise it is `null`.
  * @summary List pipelines of a project
  */
 export const dbtListPipelines = async (workspace: string,
