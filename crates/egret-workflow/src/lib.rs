@@ -64,6 +64,8 @@ pub mod http;
 pub mod inputs_check;
 /// W7f: execution-label merge and the backfill's label checks. Crate-private.
 pub(crate) mod labels;
+/// #1236: the legacy workflow management API is read-only.
+pub mod legacy_read_only;
 /// W11: `workflow.task_logs` -- the log vocabulary and `LogRepo`. `pub`
 /// because `tests/task_logs.rs` drives the repository directly.
 pub mod logs;
@@ -139,6 +141,7 @@ pub mod webhook_routes;
 // integration test and sees only the public API.
 pub mod worker;
 
+pub use legacy_read_only::legacy_read_only_guard;
 pub use publish::{publish, publish_gated, ScriptGate};
 pub use refs::WorkflowRefs;
 pub use repo::{
