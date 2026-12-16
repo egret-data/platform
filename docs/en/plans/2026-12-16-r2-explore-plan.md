@@ -9,7 +9,9 @@ Parent: `2026-12-16-r2-polish-plan.md`. Author: Egret Lead, 2026-12-16. Routing 
 1. Sign-off roles for Explore: **DA + biz user first-class**; DE/DG/developer walked once, findings
    triaged but do not block sign-off unless S1/S2.
 2. Workflows KI whose screen is removed: **closed by removal**, with the removing PR in the Status note.
-   Engine rows stay open until fixed or moved to Pipelines.
+   The baseline shows no row qualifies today: the Workflows screens moved to Pipelines → Legacy
+   workflows (#1207, #1215) and the API is still there. Each Workflows row is therefore triaged as a fix,
+   a move to Pipelines, or a close with proof (QA proposes closing KI-113, 115, 118, 124).
 3. Install/ops S3 rows: **deferred to R3**. That section is not an R2 area, so it does not block any
    R2 sign-off. S2 security rows (KI-360 and the rest) stay accepted risk until R3.
 
@@ -29,13 +31,27 @@ Parent: `2026-12-16-r2-polish-plan.md`. Author: Egret Lead, 2026-12-16. Routing 
 The PO's counts match. One addition: KI-015 (Data Lineage placeholder, S2) is listed in the top table,
 outside the section tables.
 
+## Baseline (QA, fresh stack, 2026-12-16)
+
+`docs/en/reviews/2026-12-16-r2-baseline-explore.md` checks the 13 rows on stack `egret-qa` (branch
+`batch/r15-all-2026-12-16` @ 13b7e0615), mostly through the API:
+- None of the 13 is gone.
+- 8 are still open: 052, 076, 097, 104, 106, 107, 108, 174.
+- KI-048 is still open but mitigated. QA proposes S2 → S3; the Lead agrees, and B1 still fixes it.
+- KI-077 is likely still open.
+- 3 need a UI or render pass: 070, 073, 090.
+- New: KI-104 answers **502** with the raw engine message for a user formula error. B2 fixes it to a
+  4xx.
+
+The other areas' baselines are in the same folder and feed those areas' plans.
+
 ## Phase A — Audit (1 report PR, docs only)
 
 - **A1 Audit** (Egret QA + Egret Frontend DS): walk SQL Lab, Datasets, Charts and Dashboards as DA,
   biz user (Viewer) and a non-admin member. Use both themes at 1440/768/390 px, on a fresh stack from main.
   - Output: `docs/en/reviews/2026-12-xx-r2-explore-audit.md`. New findings become KI rows with id,
-    severity and steps. Re-verify each of the 13 open rows above: still open, already fixed, or
-    wrong severity.
+    severity and steps. Confirm in the UI the 4 rows the baseline could not settle (070, 073,
+    077, 090) and the box plot on a >10k-row dataset; the baseline settles the rest.
   - Split: FE DS does layout, responsive and theme checks with screenshots. QA does flows, permissions
     and the data correctness of every chart type against SQL.
   - Edge cases: an empty dataset; a 10k-row result; unicode/long column names; a deleted source table
@@ -75,6 +91,8 @@ sign-off.
 
 ### B2 — KI-104 / KI-106 calculated columns
 
+- A formula error answers 422 `calculated_column_invalid` with the column named, never 502 with the
+  raw engine text (baseline finding).
 - Validate and compile a calculated column/metric by expanding referenced calculated columns
   (topological order, cycle → `calculated_column_cycle` 422, depth ≤ 8). Preview includes calculated
   columns.
