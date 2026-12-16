@@ -18,11 +18,6 @@ import FlowsList, { nsCollapseKey } from "@/routes/workflows/FlowsList";
 import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
-  LEGACY_FLOW_EDITING: true,
-  legacyGate: <T,>(e: T) => e,
-}));
 
 const ALICE = "11111111-1111-1111-1111-111111111111";
 
@@ -453,30 +448,6 @@ describe("FlowsList — the trash (KI-119)", () => {
     expect(within(table).getByText("v2")).toBeInTheDocument();
     expect(within(table).queryByText("company.team.sync")).toBeNull();
     expect(vi.mocked(api.useWorkflowListFlows)).toHaveBeenCalledWith("eng", { trashed: true }, expect.anything());
-  });
-
-  it("restores a flow", async () => {
-    const user = userEvent.setup();
-    mockTrash(TRASHED);
-    const { restore, purge } = mockMutations();
-    renderAt("?view=trash");
-    await user.click(screen.getByRole("button", { name: "Restore company.old-job" }));
-    expect(restore).toHaveBeenCalledWith({ workspace: "eng", id: TRASHED[0].id });
-    expect(purge).not.toHaveBeenCalled();
-  });
-
-  it("deletes a flow permanently only after the confirmation", async () => {
-    const user = userEvent.setup();
-    mockTrash(TRASHED);
-    const { purge } = mockMutations();
-    renderAt("?view=trash");
-    await user.click(screen.getByRole("button", { name: "Delete company.old-job permanently" }));
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("its namespace and id can be used by a new flow");
-    expect(purge).not.toHaveBeenCalled();
-    await user.type(within(dialog).getByRole("textbox"), "delete");
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
-    expect(purge).toHaveBeenCalledWith({ workspace: "eng", id: TRASHED[0].id });
   });
 
   it("says when the trash is empty", () => {

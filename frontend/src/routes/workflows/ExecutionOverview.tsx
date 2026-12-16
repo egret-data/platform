@@ -1,39 +1,18 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
-import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
-import { ChevronDown, ChevronRight, GitFork, History, ListTree, MoreHorizontal, Pencil, RotateCw, TextCursorInput, Trash2 } from "lucide-react";
-import { useWorkflowListExecutions, useWorkflowSetTaskRunState } from "@/api/generated/workflow/workflow";
+import { ChevronDown, ChevronRight, GitFork, ListTree, RotateCw, TextCursorInput } from "lucide-react";
+import { useWorkflowListExecutions } from "@/api/generated/workflow/workflow";
 import type { ExecutionDto, ExecutionListItemDto, TaskRunDto } from "@/api/generated/model";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { StateChip } from "@/components/workflows/StateChip";
 import { executionLive, formatDuration, isTerminalState } from "@/components/workflows/executionState";
-import {
-  canChangeTaskRunState,
-  canReplay,
-  isLoopIteration,
-  showsChangeTaskRunState,
-  showsReplayFromTask,
-  stateChangeRefusal,
-  type ChangeTarget,
-} from "@/components/workflows/executions/actions";
-import { ChangeStateDialog } from "@/components/workflows/executions/ChangeStateDialog";
-import { ReplayDialog } from "@/components/workflows/executions/ReplayDialog";
-import { DeleteLogsDialog } from "@/components/workflows/executions/logs/DeleteLogsDialog";
-import {
-  INSIDE_WORKING_DIRECTORY_REASON,
-  insideWorkingDirectory,
-  workingDirectoryTaskIds,
-} from "@/components/workflows/executions/workingDirectory";
-import { runExecutionAction, useRefreshExecution } from "@/components/workflows/executions/useExecutionAction";
 import { FileRow, FileRowList } from "@/components/workflows/executions/files/FileRow";
 import { findFileUris, isFileUri, pathSteps } from "@/components/workflows/executions/outputs/outputsModel";
 import { nextPollMs } from "@/components/workflows/executions/polling";
@@ -62,12 +41,10 @@ export default function ExecutionOverview({
   ws,
   execution,
   now,
-  canManage = false,
 }: {
   ws: string;
   execution: ExecutionDto;
   now: number;
-  canManage?: boolean;
 }) {
   return (
     <div className="grid gap-6">
@@ -84,7 +61,7 @@ export default function ExecutionOverview({
         <ChildExecutions ws={ws} execution={execution} now={now} />
       </Section>
       <Section title="Task runs">
-        <TaskRuns ws={ws} execution={execution} now={now} canManage={canManage} />
+        <TaskRuns ws={ws} execution={execution} now={now} />
       </Section>
     </div>
   );
@@ -371,35 +348,7 @@ function RunDuration({ run, now }: { run: TaskRunDto; now: number }) {
  * Every task run, in `run_ix` order (spec §5.3). The task id opens the Gantt
  * with that run selected (`gantt?run=<run_ix>`, spec §6.4).
  */
-function TaskRuns({ ws, execution, now, canManage }: { ws: string; execution: ExecutionDto; now: number; canManage: boolean }) {
-  const refresh = useRefreshExecution(ws, execution.id);
-  const setState = useWorkflowSetTaskRunState();
-  const [changing, setChanging] = useState<TaskRunDto | null>(null);
-  const [replaying, setReplaying] = useState<TaskRunDto | null>(null);
-  // The run stays set while the dialog closes, so its words do not change as it fades.
-  const [deletingLogs, setDeletingLogs] = useState<TaskRunDto | null>(null);
-  const [logsOpen, setLogsOpen] = useState(false);
-  // The route refuses each of these too; the page offers the action only where it can work (D11).
-  const changeable = LEGACY_FLOW_EDITING && canManage && showsChangeTaskRunState(execution) && canChangeTaskRunState(execution).ok;
-  // Replay from a task is offered where the whole replay is, and not on a loop iteration (its loop's execution replays).
-  const replayable = LEGACY_FLOW_EDITING && canManage && showsReplayFromTask(execution) && canReplay(execution).ok && !isLoopIteration(execution);
-  // A run's logs can be deleted whatever the execution's state (package 7d D8): lines written later stay.
-  const logsDeletable = LEGACY_FLOW_EDITING && canManage;
-  const hasActions = changeable || replayable || logsDeletable;
-  // The server refuses a replay from a run beneath a WorkingDirectory (`inside_working_directory`),
-  // judged on the frozen source: the item says so instead of offering a call that cannot work.
-  const workingDirectories = useMemo(() => (replayable ? workingDirectoryTaskIds(execution.source) : new Set<string>()), [replayable, execution.source]);
-
-  const runChange = (run: TaskRunDto, state: ChangeTarget) =>
-    runExecutionAction({
-      call: () => setState.mutateAsync({ workspace: ws, id: execution.id, taskRunId: run.id, data: { state } }),
-      expected: 200,
-      failure: "The task run state could not be changed. Try again.",
-      refresh,
-      refusal: (code) => stateChangeRefusal("task_run", code),
-      onSuccess: () => toast.success(`Changed ${run.task_id} to ${state.charAt(0)}${state.slice(1).toLowerCase()}`),
-    });
-
+function TaskRuns({ ws, execution, now }: { ws: string; execution: ExecutionDto; now: number }) {
   const gantt = `${legacyWorkflowsBase(ws)}/executions/${encodeURIComponent(execution.id)}/gantt`;
   if (execution.runs.length === 0) {
     return (
@@ -419,7 +368,6 @@ function TaskRuns({ ws, execution, now, canManage }: { ws: string; execution: Ex
           <TableHead>Value</TableHead>
           <TableHead>State</TableHead>
           <TableHead>Duration</TableHead>
-          {hasActions ? <TableHead className="w-0"><span className="sr-only">Actions</span></TableHead> : null}
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -437,90 +385,10 @@ function TaskRuns({ ws, execution, now, canManage }: { ws: string; execution: Ex
             <TableCell className="tabular-nums">
               <RunDuration run={run} now={now} />
             </TableCell>
-            {hasActions ? (
-              <TableCell>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button type="button" variant="ghost" size="sm" aria-label={`Actions for ${run.task_id}`}>
-                      <MoreHorizontal aria-hidden />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {changeable ? (
-                      <DropdownMenuItem onSelect={() => setChanging(run)}>
-                        <Pencil aria-hidden className="mr-2 size-4" />
-                        Change state
-                      </DropdownMenuItem>
-                    ) : null}
-                    {replayable ? (
-                      insideWorkingDirectory(run, execution.runs, workingDirectories) ? (
-                        <DropdownMenuItem disabled className="items-start">
-                          <History aria-hidden className="mr-2 mt-0.5 size-4" />
-                          <span className="flex flex-col">
-                            <span>Replay from this task</span>
-                            <span className="text-xs text-muted-foreground">{INSIDE_WORKING_DIRECTORY_REASON}</span>
-                          </span>
-                        </DropdownMenuItem>
-                      ) : (
-                        <DropdownMenuItem onSelect={() => setReplaying(run)}>
-                          <History aria-hidden className="mr-2 size-4" />
-                          Replay from this task
-                        </DropdownMenuItem>
-                      )
-                    ) : null}
-                    {logsDeletable ? (
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          setDeletingLogs(run);
-                          setLogsOpen(true);
-                        }}
-                      >
-                        <Trash2 aria-hidden className="mr-2 size-4" />
-                        Delete logs
-                      </DropdownMenuItem>
-                    ) : null}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            ) : null}
           </TableRow>
         ))}
       </TableBody>
     </Table>
-    <ChangeStateDialog
-      open={changing !== null}
-      onOpenChange={(o) => {
-        if (!o) setChanging(null);
-      }}
-      title={`Change the state of ${changing?.task_id ?? "this task run"}?`}
-      description="Sets the state of this task run's last attempt only. Earlier attempts keep theirs. The execution continues or ends from the new state."
-      current={changing?.state ?? ""}
-      onSubmit={(state) => runChange(changing as TaskRunDto, state)}
-      fallbackError="The task run state could not be changed. Try again."
-    />
-    <ReplayDialog
-      ws={ws}
-      execution={execution}
-      mode="replay"
-      taskRun={replaying}
-      open={replaying !== null}
-      onOpenChange={(o) => {
-        if (!o) setReplaying(null);
-      }}
-    />
-    {logsDeletable ? (
-      <DeleteLogsDialog
-        ws={ws}
-        executionId={execution.id}
-        filters={{ taskRunId: deletingLogs?.id }}
-        scope={deletingLogs ? `the logs of ${deletingLogs.task_id} #${deletingLogs.run_ix}` : "the logs of this task run"}
-        open={logsOpen}
-        onOpenChange={setLogsOpen}
-        onDeleted={() => {
-          if (deletingLogs) toast.success(`Deleted the logs of ${deletingLogs.task_id} #${deletingLogs.run_ix}`);
-        }}
-      />
-    ) : null}
     </>
   );
 }

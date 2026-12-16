@@ -12,11 +12,6 @@ import { renderTriggersTab } from "./renderTriggersTab";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { TRIGGERS_POLL_MS } from "@/components/workflows/triggers/FlowTriggersTab";
 
-vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
-  LEGACY_FLOW_EDITING: true,
-  legacyGate: <T,>(e: T) => e,
-}));
 
 const FLOW_TRIGGERS = `/api/ws/${WS}/workflows/flows/${FLOW_ID}/triggers`;
 const BULK = `/api/ws/${WS}/workflows/triggers/disabled`;
@@ -126,13 +121,13 @@ describe("FlowTriggersTab: the table", () => {
     const sw = await theSwitch("daily");
     expect(sw).toHaveAccessibleDescription("Disabled in the flow's YAML");
     const backfillButton = within(rowOf("daily")).getByRole("button", { name: "Backfill" });
-    expect(backfillButton).toHaveAccessibleDescription("Enable the trigger to backfill it");
-    expect(backfillButton).toHaveAttribute("title", "Enable the trigger to backfill it");
+    expect(backfillButton).toHaveAccessibleDescription("Legacy workflows are read-only. Build new jobs as pipelines.");
+    expect(backfillButton).toHaveAttribute("title", "Legacy workflows are read-only. Build new jobs as pipelines.");
     // Said once, by the Status column, one line high with the whole text as its title; the
     // reasons are not visible text in the row.
     expect(statusOf("daily")).toBe("Disabled in YAML");
     expect(within(rowOf("daily")).getByTestId("trigger-status")).toHaveAttribute("title", "Disabled in YAML");
-    for (const reason of ["Disabled in the flow's YAML", "Enable the trigger to backfill it"]) {
+    for (const reason of ["Disabled in the flow's YAML", "Legacy workflows are read-only. Build new jobs as pipelines."]) {
       const el = within(rowOf("daily")).getByText(reason);
       expect(el).toHaveClass("sr-only");
     }

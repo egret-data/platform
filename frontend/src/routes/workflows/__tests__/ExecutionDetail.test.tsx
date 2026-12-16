@@ -1,6 +1,6 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,19 +10,8 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.
 vi.mock("sonner", () => ({ toast }));
 
 import { AFTER_RUN_FOLLOW_MS } from "@/components/workflows/executionState";
-import {
-  DELETE_NOT_IDLE_REASON,
-  LABELS_NOT_IDLE_REASON,
-  PAUSE_KILLING_REASON,
-  pauseRefusal,
-} from "@/components/workflows/executions/actions";
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
 
-vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
-  LEGACY_FLOW_EDITING: true,
-  legacyGate: <T,>(e: T) => e,
-}));
 
 const WS = "eng";
 const EXEC = "5e5e5e5e-0000-4000-8000-0000000000aa";
@@ -51,8 +40,6 @@ function run(task_id: string, state: string, run_ix: number, extra: Record<strin
 }
 
 const LOG_SOURCE = "id: hello\nnamespace: company.team\ntasks:\n  - id: extract\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
-const pauseSource = (props: string) =>
-  `id: hello\nnamespace: company.team\ntasks:\n  - id: gate\n    type: io.kestra.plugin.core.flow.Pause\n${props}`;
 
 function execution(state: string, extra: Record<string, unknown> = {}) {
   const terminal = !["RUNNING", "PAUSED", "CREATED"].includes(state);
@@ -385,30 +372,7 @@ describe("ExecutionDetail: polling", () => {
   });
 });
 
-describe("ExecutionDetail: permissions", () => {
-  it("shows neither action without can_manage, paused or finished", async () => {
-    for (const state of ["PAUSED", "FAILED"]) {
-      new Server(ok(execution(state, { can_manage: false, source: pauseSource("    pauseDuration: PT1M\n") })));
-      const { unmount } = renderPage();
-      await screen.findByRole("heading", { level: 1, name: EXEC });
-      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Replay" })).toBeNull();
-      unmount();
-    }
-    // The control: the same execution with the permission shows Replay.
-    new Server(ok(execution("FAILED")));
-    renderPage();
-    expect(await screen.findByRole("button", { name: "Replay" })).toBeEnabled();
-  });
-});
-
 describe("ExecutionDetail: Resume", () => {
-  // `resume_with` as the engine writes it for that pause (`executor::Resume::wire`).
-  const paused = (props: string) =>
-    execution("PAUSED", {
-      source: pauseSource(props),
-      runs: [run("gate", "PAUSED", 0, { resume_with: props ? "TERMINAL:SUCCESS" : "NEVER", not_before_ms: props ? 60_000 : null })],
-    });
 
   it("is shown only while PAUSED", async () => {
     new Server(ok(execution("RUNNING")));
@@ -418,102 +382,13 @@ describe("ExecutionDetail: Resume", () => {
     expect(screen.getByRole("button", { name: "Kill" })).toBeInTheDocument();
   });
 
-  it("is enabled for every pause, an unbounded one included, and says what it does", async () => {
-    new Server(ok(paused("")));
-    renderPage();
-    const button = await screen.findByRole("button", { name: "Resume" });
-    expect(button).toBeEnabled();
-    expect(screen.queryByText(/cannot be resumed/)).toBeNull();
-    await userEvent.click(button);
-    const dialog = await screen.findByRole("alertdialog", { name: "Resume this execution?" });
-    expect(dialog).toHaveTextContent("Every paused task ends now as a success, whatever its duration or timeout");
-  });
 
-  it("is disabled, saying why in visible text, when only a LoopUntil waits", async () => {
-    const loopSource =
-      "id: hello\nnamespace: company.team\ntasks:\n  - id: until\n    type: io.kestra.plugin.core.flow.LoopUntil\n    condition: \"{{ false }}\"\n";
-    const server = new Server(
-      ok(
-        execution("PAUSED", {
-          source: loopSource,
-          runs: [
-            run("until", "PAUSED", 0, { resume_with: "ITERATE", not_before_ms: 3_600_000 }),
-            run("work", "SUCCESS", 1, { parent_ix: 0 }),
-          ],
-        }),
-      ),
-    );
-    renderPage();
-    const button = await screen.findByRole("button", { name: "Resume" });
-    expect(button).toBeDisabled();
-    const reason = "Waiting on a loop condition, not a Pause task";
-    expect(screen.getByText(reason)).toBeVisible();
-    expect(button).toHaveAccessibleDescription(reason);
-    await userEvent.click(button);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
-  });
 
-  it("is enabled when a Pause waits beside a waiting LoopUntil", async () => {
-    new Server(
-      ok(
-        execution("PAUSED", {
-          runs: [
-            run("until", "PAUSED", 0, { resume_with: "ITERATE", not_before_ms: 3_600_000 }),
-            run("gate", "PAUSED", 1, { resume_with: "TERMINAL:FAILED", not_before_ms: 60_000 }),
-          ],
-        }),
-      ),
-    );
-    renderPage();
-    expect(await screen.findByRole("button", { name: "Resume" })).toBeEnabled();
-    expect(screen.queryByText("Waiting on a loop condition, not a Pause task")).toBeNull();
-  });
 
-  it.each([
-    ["RUNNING", "success", "Resumed the execution"],
-    ["SUCCESS", "success", "Resumed the execution"],
-    ["FAILED", "warning", "Resumed, but the execution then ended Failed."],
-    ["PAUSED", "warning", "Resume was sent, but the execution is still paused. Refresh to see its latest state."],
-  ] as const)("asks first, resumes, refetches, and on a %s answer says so (%s)", async (answered, tone, message) => {
-    const server = new Server(ok(paused("    pauseDuration: PT1M\n")), ok(paused("    pauseDuration: PT1M\n")), ok(execution("RUNNING")));
-    server.resume = { status: 200, body: execution(answered) };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Resume" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Resume this execution?" });
-    // Nothing resumed until confirmed (the dialog only reads the inputs).
-    expect(server.calls.some((c) => c.method === "POST" && c.path === `${EXEC_PATH}/resume`)).toBe(false);
-    const readsBefore = server.executionReads();
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Resume" })).toBeEnabled());
-    await userEvent.click(within(dialog).getByRole("button", { name: "Resume" }));
-    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}/resume`)).toHaveLength(1));
-    await waitFor(() => expect(server.executionReads()).toBeGreaterThan(readsBefore));
-    await waitFor(() => expect(toast[tone]).toHaveBeenCalledWith(message));
-    expect(toast[tone === "success" ? "warning" : "success"]).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  });
 
-  it("keeps the dialog open with the server's message when resume is refused", async () => {
-    const server = new Server(ok(paused("    pauseDuration: PT1M\n")));
-    server.resume = { status: 409, body: { error: "execution x is RUNNING, not PAUSED; only a paused execution can be resumed" } };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Resume" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Resume" })).toBeEnabled());
-    await userEvent.click(within(dialog).getByRole("button", { name: "Resume" }));
-    expect(await within(dialog).findByText(/only a paused execution can be resumed/)).toBeInTheDocument();
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    expect(toast.success).not.toHaveBeenCalled();
-  });
 });
 
 describe("ExecutionDetail: Resume after a pause by hand (package 7c)", () => {
-  it("says Paused by hand in the header and offers an enabled Resume", async () => {
-    new Server(ok(execution("PAUSED", { paused_by_hand: true, runs: [] })));
-    renderPage();
-    expect(await screen.findByText("Paused by hand")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
-  });
 
   it("does not say Paused by hand for a Pause task's wait", async () => {
     new Server(ok(execution("PAUSED", { runs: [run("gate", "PAUSED", 0, { resume_with: "NEVER" })] })));
@@ -524,38 +399,8 @@ describe("ExecutionDetail: Resume after a pause by hand (package 7c)", () => {
 });
 
 describe("ExecutionDetail: Pause (package 7c)", () => {
-  it("is shown on a RUNNING execution, asks first, then pauses and says so", async () => {
-    const server = new Server(ok(execution("RUNNING")));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Pause" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Pause this execution?" });
-    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
-    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}/pause`)).toHaveLength(1));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Paused the execution"));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  });
 
-  it("keeps the dialog open with the refusal's sentence on a 409 not_running", async () => {
-    const server = new Server(ok(execution("RUNNING")));
-    server.pause = { status: 409, body: { code: "not_running", error: "execution is not running" } };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Pause" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
-    expect(await within(dialog).findByText(pauseRefusal("not_running")!)).toBeInTheDocument();
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    expect(toast.success).not.toHaveBeenCalled();
-  });
 
-  it("is disabled with its reason while the execution is being killed", async () => {
-    new Server(ok(execution("KILLING", { ended_at: null })));
-    renderPage();
-    const button = await screen.findByRole("button", { name: "Pause" });
-    expect(button).toBeDisabled();
-    expect(screen.getByText(PAUSE_KILLING_REASON)).toBeVisible();
-    expect(button).toHaveAccessibleDescription(PAUSE_KILLING_REASON);
-  });
 
   it("is not shown once the execution is PAUSED", async () => {
     new Server(ok(execution("PAUSED", { paused_by_hand: true })));
@@ -566,18 +411,6 @@ describe("ExecutionDetail: Pause (package 7c)", () => {
 });
 
 describe("ExecutionDetail: Unqueue and Force run (package 8b)", () => {
-  it("are shown on a QUEUED execution and absent on a RUNNING one", async () => {
-    new Server(ok(execution("QUEUED", { ended_at: null })));
-    renderPage();
-    expect(await screen.findByRole("button", { name: "Unqueue" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Force run" })).toBeEnabled();
-    cleanup();
-    new Server(ok(execution("RUNNING")));
-    renderPage();
-    await screen.findByRole("button", { name: "Kill" });
-    expect(screen.queryByRole("button", { name: "Unqueue" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Force run" })).toBeNull();
-  });
 
   it("Unqueue asks first, then posts with state=CANCELLED", async () => {
     const server = new Server(ok(execution("QUEUED", { ended_at: null })));
@@ -592,17 +425,6 @@ describe("ExecutionDetail: Unqueue and Force run (package 8b)", () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Unqueued the execution"));
   });
 
-  it("Force run asks first, then posts to force-run", async () => {
-    const server = new Server(ok(execution("QUEUED", { ended_at: null })));
-    server.extra[`POST ${EXEC_PATH}/force-run`] = ok(execution("RUNNING"));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Force run" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Force run this execution?" });
-    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Force run" }));
-    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}/force-run`)).toHaveLength(1));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Started the execution"));
-  });
 });
 
 describe("ExecutionDetail: Replay", () => {
@@ -614,54 +436,11 @@ describe("ExecutionDetail: Replay", () => {
     expect(screen.queryByText(/Replay is available/)).toBeNull();
   });
 
-  it("asks first, naming the frozen source and the inputs, and on 201 opens the new execution", async () => {
-    const server = new Server(ok(execution("FAILED", { inputs: { who: "world", n: 3 } })));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Replay" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Replay this execution?" });
-    expect(dialog).toHaveTextContent("Replay starts a new execution from this execution's frozen YAML and inputs.");
-    expect(dialog).toHaveTextContent("Inputs: who, n.");
-    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Replay" }));
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`${legacyWorkflowsBase(WS)}/executions/${NEW}/overview`));
-    expect(await screen.findByRole("heading", { level: 1, name: NEW })).toBeInTheDocument();
-    expect(server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}/replay`)).toHaveLength(1);
-    // Navigating to the result: no toast (FE-ACTION-2).
-    expect(toast.success).not.toHaveBeenCalled();
-  });
 
-  it.each([
-    [409, "the flow is disabled; enable it to run it"],
-    [400, "execution x is iteration 2 of a Loop in execution y, not a run of the flow, and cannot be replayed on its own; replay its loop root y"],
-  ])("shows the server's message on a %i and stays", async (status, message) => {
-    const server = new Server(ok(execution("SUCCESS")));
-    server.replay = { status, body: { error: message } };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Replay" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Replay" }));
-    expect(await within(dialog).findByText(message)).toBeInTheDocument();
-    expect(screen.getByTestId("where")).toHaveTextContent(`/executions/${EXEC}/overview`);
-  });
 });
 
 // KI-297: an execution of a flow deleted for good (`flow_id: null`) offered Replay, and pressing it
 // answered 404 "not found: flow". It is disabled now, and says why.
-describe("ExecutionDetail: Replay of a flow deleted for good (KI-297)", () => {
-  it("is disabled with the reason, and sends nothing", async () => {
-    const server = new Server(ok(execution("SUCCESS", { flow_id: null })));
-    renderPage();
-    const button = await screen.findByRole("button", { name: "Replay" });
-    expect(button).toBeDisabled();
-    const reason = "The flow was deleted permanently, so this execution cannot be replayed";
-    expect(screen.getByText(reason)).toBeVisible();
-    expect(button).toHaveAccessibleDescription(reason);
-    await userEvent.click(button);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
-  });
-});
-
 describe("ExecutionDetail: Kill (workflow kill spec §7)", () => {
   const killing = () => execution("KILLING", { ended_at: null });
   const killCalls = (server: Server) => server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}/kill`);
@@ -672,20 +451,6 @@ describe("ExecutionDetail: Kill (workflow kill spec §7)", () => {
     expect(await screen.findByRole("button", { name: "Kill" })).toBeEnabled();
   });
 
-  it("is not shown once the execution has ended, nor without can_manage", async () => {
-    for (const state of ["SUCCESS", "KILLED"]) {
-      new Server(ok(execution(state)));
-      const { unmount } = renderPage();
-      // The control: Replay is there, so the actions rendered.
-      expect(await screen.findByRole("button", { name: "Replay" })).toBeEnabled();
-      expect(screen.queryByRole("button", { name: /^Kill/ })).toBeNull();
-      unmount();
-    }
-    new Server(ok(execution("RUNNING", { can_manage: false })));
-    renderPage();
-    await screen.findByRole("heading", { level: 1, name: EXEC });
-    expect(screen.queryByRole("button", { name: /^Kill/ })).toBeNull();
-  });
 
   it("reads Killing… and is disabled, saying why, while KILLING", async () => {
     const server = new Server(ok(killing()));
@@ -808,12 +573,6 @@ describe("ExecutionDetail: Kill (workflow kill spec §7)", () => {
       expect(await screen.findByRole("button", { name: "Killing…" })).toBeDisabled();
     });
 
-    it("hides Kill again once every run has ended", async () => {
-      new Server(ok(afterRun("SUCCESS")));
-      renderPage();
-      expect(await screen.findByRole("button", { name: "Replay" })).toBeEnabled();
-      expect(screen.queryByRole("button", { name: /^Kill/ })).toBeNull();
-    });
 
     it("on a 409 kill_not_applied, says to try again inline, keeps the confirm on, and is not the execution_terminated message", async () => {
       const server = new Server(ok(afterRun("RUNNING")));
@@ -994,37 +753,6 @@ describe("ExecutionDetail: Overview", () => {
 });
 
 describe("ExecutionDetail: Restart, Change status and Change state (execution ops spec D14)", () => {
-  const posts = (server: Server, suffix: string) => server.calls.filter((c) => c.method === "POST" && c.path === `${EXEC_PATH}${suffix}`);
-  const bodyOf = (path: string) => {
-    const call = vi.mocked(fetch).mock.calls.find(([u, i]) => String(u) === path && i?.method === "POST");
-    return JSON.parse(String(call?.[1]?.body));
-  };
-
-  it("offers Restart on FAILED, not on SUCCESS, and Change status on SUCCESS, not on KILLED", async () => {
-    new Server(ok(execution("FAILED")));
-    const first = renderPage();
-    expect(await screen.findByRole("button", { name: "Restart" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Change status" })).toBeEnabled();
-    first.unmount();
-    vi.unstubAllGlobals();
-
-    new Server(ok(execution("SUCCESS")));
-    const second = renderPage();
-    expect(await screen.findByRole("button", { name: "Change status" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
-    second.unmount();
-    vi.unstubAllGlobals();
-
-    new Server(ok(execution("KILLED")));
-    renderPage();
-    await screen.findByRole("button", { name: "Replay" });
-    expect(screen.queryByRole("button", { name: "Change status" })).toBeNull();
-    // A killed execution can be replayed from a task, but no state can be changed.
-    await userEvent.click(screen.getByRole("button", { name: "Actions for extract" }));
-    expect(await screen.findByRole("menuitem", { name: "Replay from this task" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Change state" })).toBeNull();
-  });
-
   it("hides all three without can_manage", async () => {
     new Server(ok(execution("FAILED", { can_manage: false })));
     renderPage();
@@ -1032,202 +760,16 @@ describe("ExecutionDetail: Restart, Change status and Change state (execution op
     for (const name of ["Restart", "Change status", "Actions for extract"]) expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
-  it("disables them on a loop iteration, saying the loop's execution", async () => {
-    new Server(ok(execution("FAILED", { parent_execution_id: NEW, loop_index: 1 })));
-    renderPage();
-    const restart = await screen.findByRole("button", { name: "Restart" });
-    expect(restart).toBeDisabled();
-    expect(restart).toHaveAccessibleDescription(new RegExp(NEW));
-    expect(screen.getByRole("button", { name: "Change status" })).toBeDisabled();
-    // The row menu keeps Delete logs (package 7d), and offers no state change.
-    await userEvent.click(screen.getByRole("button", { name: "Actions for extract" }));
-    expect(await screen.findByRole("menuitem", { name: "Delete logs" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Change state" })).toBeNull();
-  });
 
-  it("restarts after a confirm, re-reads the execution and the list, and toasts", async () => {
-    const server = new Server(ok(execution("FAILED")), ok(execution("RUNNING")));
-    server.extra[`POST ${EXEC_PATH}/restart`] = ok(execution("RUNNING"));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Restart" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Restart this execution?" });
-    expect(posts(server, "/restart")).toHaveLength(0);
-    await waitFor(() => expect(server.listReads()).toBeGreaterThan(0));
-    const listBefore = server.listReads();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Restart" }));
-    await waitFor(() => expect(posts(server, "/restart")).toHaveLength(1));
-    await waitFor(() => expect(server.executionReads()).toBeGreaterThanOrEqual(2));
-    await waitFor(() => expect(server.listReads()).toBeGreaterThan(listBefore));
-    expect(toast.success).toHaveBeenCalledWith("Restarted the execution");
-  });
 
-  it("says in one sentence why a coded 409 refused the restart, and keeps the dialog", async () => {
-    const server = new Server(ok(execution("FAILED")));
-    server.extra[`POST ${EXEC_PATH}/restart`] = { status: 409, body: { error: "conflict: raw", code: "files_pruned" } };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Restart" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Restart" }));
-    expect(await within(dialog).findByText("The execution's files were deleted, so it cannot be re-run. Replay it instead.")).toBeInTheDocument();
-    expect(toast.success).not.toHaveBeenCalled();
-  });
 
-  it("changes the status: the select never offers the current state, the body carries the pick, and both queries are re-read", async () => {
-    const server = new Server(ok(execution("FAILED")), ok(execution("SUCCESS")));
-    server.extra[`POST ${EXEC_PATH}/status`] = ok(execution("SUCCESS"));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Change status" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Change the status of this execution?" });
-    await waitFor(() => expect(server.listReads()).toBeGreaterThan(0));
-    const listBefore = server.listReads();
-    await userEvent.click(within(dialog).getByRole("combobox", { name: "New state" }));
-    const options = (await screen.findAllByRole("option")).map((o) => o.textContent);
-    expect(options).toEqual(["Success", "Warning", "Cancelled"]);
-    await userEvent.click(screen.getByRole("option", { name: "Success" }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Change state" }));
-    await waitFor(() => expect(posts(server, "/status")).toHaveLength(1));
-    expect(bodyOf(`${EXEC_PATH}/status`)).toEqual({ state: "SUCCESS" });
-    await waitFor(() => expect(server.executionReads()).toBeGreaterThanOrEqual(2));
-    await waitFor(() => expect(server.listReads()).toBeGreaterThan(listBefore));
-    expect(toast.success).toHaveBeenCalledWith("Changed the status to Success");
-  });
 
-  it("shows the sentence of a state_unchanged 409 on the status dialog", async () => {
-    const server = new Server(ok(execution("FAILED")));
-    server.extra[`POST ${EXEC_PATH}/status`] = { status: 409, body: { error: "conflict", code: "state_unchanged" } };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Change status" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("combobox", { name: "New state" }));
-    await userEvent.click(await screen.findByRole("option", { name: "Warning" }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Change state" }));
-    expect(await within(dialog).findByText("The execution is already in that state. Pick another.")).toBeInTheDocument();
-  });
 
-  it("changes a task run's state from its row, sends the run id, and says it edits the last attempt", async () => {
-    const server = new Server(ok(execution("FAILED")), ok(execution("FAILED")));
-    server.extra[`POST ${EXEC_PATH}/task-runs/r-1/state`] = ok(execution("SUCCESS"));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for load" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Change state" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Change the state of load?" });
-    await waitFor(() => expect(server.listReads()).toBeGreaterThan(0));
-    const listBefore = server.listReads();
-    expect(dialog).toHaveTextContent("last attempt only");
-    await userEvent.click(within(dialog).getByRole("combobox", { name: "New state" }));
-    // The run is SUCCESS: the select never offers it.
-    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Warning", "Failed", "Cancelled"]);
-    await userEvent.click(screen.getByRole("option", { name: "Failed" }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Change state" }));
-    await waitFor(() => expect(posts(server, "/task-runs/r-1/state")).toHaveLength(1));
-    expect(bodyOf(`${EXEC_PATH}/task-runs/r-1/state`)).toEqual({ state: "FAILED" });
-    await waitFor(() => expect(server.executionReads()).toBeGreaterThanOrEqual(2));
-    await waitFor(() => expect(server.listReads()).toBeGreaterThan(listBefore));
-    expect(toast.success).toHaveBeenCalledWith("Changed load to Failed");
-  });
 
-  it("tells to restart the execution when the run is inside a WorkingDirectory", async () => {
-    const server = new Server(ok(execution("FAILED")));
-    server.extra[`POST ${EXEC_PATH}/task-runs/r-0/state`] = { status: 409, body: { error: "x", code: "inside_working_directory" } };
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for extract" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Change state" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("combobox", { name: "New state" }));
-    await userEvent.click(await screen.findByRole("option", { name: "Failed" }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Change state" }));
-    expect(await within(dialog).findByText(/Restart the execution instead/)).toBeInTheDocument();
-  });
-});
-
-describe("ExecutionDetail: Replay from a task (package 7b)", () => {
-  const REPLAY_PATH = `${EXEC_PATH}/replay`;
-
-  it("offers Replay from this task on a finished execution, and the dialog sends the task run", async () => {
-    const server = new Server(ok(execution("SUCCESS")));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for load" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Replay from this task" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Replay from load?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Replay" }));
-    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path === REPLAY_PATH)).toHaveLength(1));
-    const call = server.calls.find((c) => c.method === "POST" && c.path === REPLAY_PATH);
-    expect(call?.query.get("taskRunId")).toBe("r-1");
-    expect(call?.query.get("source")).toBe("frozen");
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`/executions/${NEW}/overview`));
-  });
-
-  it("shows it disabled, saying why, on a run inside a WorkingDirectory (the server refuses it)", async () => {
-    const source =
-      "id: hello\nnamespace: company.team\ntasks:\n  - id: block\n    type: io.kestra.plugin.core.flow.WorkingDirectory\n    tasks:\n" +
-      "      - id: extract\n        type: io.kestra.plugin.core.log.Log\n        message: hi\n";
-    const server = new Server(
-      ok(execution("SUCCESS", { source, runs: [run("block", "SUCCESS", 0, { type_id: null }), run("extract", "SUCCESS", 1, { parent_ix: 0 })] })),
-    );
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for extract" }));
-    const item = await screen.findByRole("menuitem", { name: /Replay from this task/ });
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveTextContent(/inside a WorkingDirectory block/);
-    await userEvent.click(item);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(server.calls.filter((c) => c.method === "POST" && c.path === REPLAY_PATH)).toHaveLength(0);
-    // The block itself can be replayed from.
-    await userEvent.keyboard("{Escape}");
-    await userEvent.click(screen.getByRole("button", { name: "Actions for block" }));
-    expect(await screen.findByRole("menuitem", { name: "Replay from this task" })).not.toHaveAttribute("aria-disabled");
-  });
-
-  it("does not offer it while the execution runs", async () => {
-    new Server(ok(execution("RUNNING")));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for extract" }));
-    expect(await screen.findByRole("menuitem", { name: "Delete logs" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Replay from this task" })).toBeNull();
-  });
-
-  it("does not offer it on a loop iteration", async () => {
-    new Server(ok(execution("SUCCESS", { parent_execution_id: NEW, loop_index: 1 })));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for extract" }));
-    expect(await screen.findByRole("menuitem", { name: "Delete logs" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Replay from this task" })).toBeNull();
-  });
-
-  it("does not offer it without can_manage, nor once the flow was deleted for good (KI-297)", async () => {
-    new Server(ok(execution("SUCCESS", { can_manage: false })));
-    const first = renderPage();
-    await screen.findByRole("region", { name: "Task runs" });
-    expect(screen.queryByRole("button", { name: /^Actions for / })).toBeNull();
-    first.unmount();
-    vi.unstubAllGlobals();
-    new Server(ok(execution("SUCCESS", { flow_id: null })));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for extract" }));
-    // The menu keeps Change state, and offers no replay.
-    expect(await screen.findByRole("menuitem", { name: "Change state" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Replay from this task" })).toBeNull();
-  });
 });
 
 describe("ExecutionDetail: Edit labels and Delete (package 7d D10)", () => {
-  it("offers both, enabled, on an idle execution", async () => {
-    new Server(ok(execution("SUCCESS")));
-    renderPage();
-    expect(await screen.findByRole("button", { name: "Edit labels" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
-  });
 
-  it("disables both, saying why, while the execution runs", async () => {
-    new Server(ok(execution("RUNNING")));
-    renderPage();
-    const labels = await screen.findByRole("button", { name: "Edit labels" });
-    expect(labels).toBeDisabled();
-    expect(labels).toHaveAccessibleDescription(LABELS_NOT_IDLE_REASON);
-    const del = screen.getByRole("button", { name: "Delete" });
-    expect(del).toBeDisabled();
-    expect(del).toHaveAccessibleDescription(DELETE_NOT_IDLE_REASON);
-  });
 
   it("disables both while an ended execution's afterExecution tasks still run", async () => {
     new Server(ok(execution("SUCCESS", { idle: false })));
@@ -1236,14 +778,6 @@ describe("ExecutionDetail: Edit labels and Delete (package 7d D10)", () => {
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });
 
-  it("disables Delete on a loop iteration, pointing at the run's first execution", async () => {
-    new Server(ok(execution("SUCCESS", { parent_execution_id: NEW, loop_index: 1 })));
-    renderPage();
-    const del = await screen.findByRole("button", { name: "Delete" });
-    expect(del).toBeDisabled();
-    expect(del).toHaveAccessibleDescription(/belongs to another execution's run\. Delete the run's first execution instead/);
-    expect(screen.getByRole("button", { name: "Edit labels" })).toBeEnabled();
-  });
 
   it("shows neither without can_manage", async () => {
     new Server(ok(execution("SUCCESS", { can_manage: false })));
@@ -1253,31 +787,5 @@ describe("ExecutionDetail: Edit labels and Delete (package 7d D10)", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   });
 
-  it("opens each dialog from its button", async () => {
-    new Server(ok(execution("SUCCESS", { effective_labels: [{ key: "team", value: "data" }] })));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Edit labels" }));
-    const labels = await screen.findByRole("dialog", { name: "Edit labels" });
-    expect(within(labels).getByRole("textbox", { name: "Key of label 1" })).toHaveValue("team");
-    await userEvent.click(within(labels).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(await screen.findByRole("alertdialog", { name: "Delete this execution?" })).toBeInTheDocument();
-  });
 });
 
-describe("ExecutionDetail: Delete logs of a task run (package 7d D8)", () => {
-  it("is in a task run's menu for a manager, and the dialog names the run", async () => {
-    const server = new Server(ok(execution("SUCCESS")));
-    renderPage();
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for load" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete logs" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Delete these logs?" });
-    expect(dialog).toHaveTextContent("Deletes the logs of load #1.");
-    server.extra[`DELETE ${EXEC_PATH}/logs`] = { status: 204, body: null };
-    await userEvent.click(within(dialog).getByRole("button", { name: "Delete logs" }));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Deleted the logs of load #1"));
-    const call = server.calls.find((c) => c.method === "DELETE" && c.path === `${EXEC_PATH}/logs`);
-    expect(call?.query.get("task_run_id")).toBe("r-1");
-  });
-});

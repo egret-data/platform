@@ -9,11 +9,6 @@ import WorkflowsRoutes from "@/routes/workflows/WorkflowsRoutes";
 import { nsCollapseKey } from "@/routes/workflows/FlowsList";
 import { NS_WS, nsExecution, nsFlow, nsRow, serveNamespaces, type NamespaceWorld } from "./fakeNamespaceServer";
 
-vi.mock("@/components/workflows/legacy", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/workflows/legacy")>()),
-  LEGACY_FLOW_EDITING: true,
-  legacyGate: <T,>(e: T) => e,
-}));
 
 /**
  * The namespace detail through the area's real routes (W7d spec §4.2): the
@@ -283,10 +278,13 @@ describe("NamespaceDetail: the Dependencies tab", () => {
 });
 
 describe("NamespaceDetail: the Files tab", () => {
-  it("gets the viewer's workflow:manage from the namespace detail: writes on", async () => {
+  it("is read-only even for a manager", async () => {
     renderAt(at("company.team", "files"), { canManage: true });
     expect(await screen.findByText("No files yet", {}, LAZY)).toBeInTheDocument();
-    for (const b of screen.getAllByRole("button", { name: "New file" })) expect(b).toBeEnabled();
+    for (const b of screen.getAllByRole("button", { name: "New file" })) {
+      expect(b).toBeDisabled();
+      expect(b).toHaveAccessibleDescription("Legacy workflows are read-only. Build new jobs as pipelines.");
+    }
   });
 
   it("gets the viewer's workflow:manage from the namespace detail: writes off, with the reason", async () => {
@@ -294,16 +292,19 @@ describe("NamespaceDetail: the Files tab", () => {
     expect(await screen.findByText("No files yet", {}, LAZY)).toBeInTheDocument();
     for (const b of screen.getAllByRole("button", { name: "New file" })) {
       expect(b).toBeDisabled();
-      expect(b).toHaveAccessibleDescription("Changing namespace files needs the workflow:manage permission");
+      expect(b).toHaveAccessibleDescription("Legacy workflows are read-only. Build new jobs as pipelines.");
     }
   });
 });
 
 describe("NamespaceDetail: the KV tab", () => {
-  it("gets the viewer's workflow:manage from the namespace detail: writes on", async () => {
+  it("is read-only even for a manager", async () => {
     renderAt(at("company.team", "kv"), { canManage: true });
     expect(await screen.findByText("No KV keys yet", {}, LAZY)).toBeInTheDocument();
-    for (const add of screen.getAllByRole("button", { name: "Add a key" })) expect(add).toBeEnabled();
+    for (const add of screen.getAllByRole("button", { name: "Add a key" })) {
+      expect(add).toBeDisabled();
+      expect(add).toHaveAccessibleDescription("Legacy workflows are read-only. Build new jobs as pipelines.");
+    }
   });
 
   it("gets the viewer's workflow:manage from the namespace detail: writes off, with the reason", async () => {
@@ -311,7 +312,7 @@ describe("NamespaceDetail: the KV tab", () => {
     expect(await screen.findByText("No KV keys yet", {}, LAZY)).toBeInTheDocument();
     for (const add of screen.getAllByRole("button", { name: "Add a key" })) {
       expect(add).toBeDisabled();
-      expect(add).toHaveAccessibleDescription("Changing KV keys needs the workflow:manage permission");
+      expect(add).toHaveAccessibleDescription("Legacy workflows are read-only. Build new jobs as pipelines.");
     }
   });
 });

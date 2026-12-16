@@ -83,4 +83,14 @@ describe("FlowDetail: legacy workflows are read-only", () => {
     renderAt("triggers");
     expect(await screen.findByRole("switch", { name: "Trigger hook enabled" })).toBeDisabled();
   });
+
+  it("a legacy edit URL shows the read-only source, never an editor", async () => {
+    server = new FakeWorkflowServer({ can_manage: true });
+    renderAt("edit");
+    const box = await screen.findByRole("textbox", { name: "Flow source" });
+    expect(box).toHaveAttribute("readonly");
+    for (const name of ["Save", "Save all files", "Create version", "Run", "Delete", "New flow"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+  });
 });

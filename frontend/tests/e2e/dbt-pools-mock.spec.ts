@@ -191,7 +191,7 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     await page.goto(`/explore/${WS}/workflows/flows?x=1#h`);
     await expect(page).toHaveURL(`${legacyWorkflowsBase(WS)}/flows?x=1#h`);
     await expect(page.getByRole("heading", { level: 1, name: "Flows" })).toBeVisible();
-    await expect(page.getByText("No flows yet")).toBeVisible();
+    await expect(page.getByText("No legacy flows")).toBeVisible();
     await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
   });
 

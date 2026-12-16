@@ -1,5 +1,5 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
-import { LEGACY_FLOW_EDITING, legacyGate } from "@/components/workflows/legacy";
+import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { lazy, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
@@ -9,11 +9,8 @@ import { ApiError } from "@/api/client";
 import {
   getWorkflowFollowExecutionUrl,
   useWorkflowGetExecution,
-  useWorkflowForceRunExecution,
   useWorkflowKillExecution,
-  useWorkflowPauseExecution,
   useWorkflowUnqueueExecution,
-  useWorkflowSetExecutionStatus,
 } from "@/api/generated/workflow/workflow";
 import type { ExecutionDto, TaskRunDto } from "@/api/generated/model";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -46,33 +43,18 @@ import { LogView } from "@/components/workflows/executions/logs/LogView";
 import ExecutionOutputsTab from "@/components/workflows/executions/outputs/ExecutionOutputsTab";
 import { OutputsTree } from "@/components/workflows/executions/outputs/OutputsTree";
 import {
-  canChangeStatus,
-  canDelete,
-  canEditLabels,
   canKill,
-  canPause,
-  canReplay,
-  canRestart,
-  canResume,
-  type ChangeTarget,
   killFeedback,
-  pauseRefusal,
   showsChangeStatus,
   showsKill,
   showsPause,
   showsReplay,
   showsRestart,
   showsResume,
-  stateChangeRefusal,
 } from "@/components/workflows/executions/actions";
-import { ChangeStateDialog } from "@/components/workflows/executions/ChangeStateDialog";
-import { DeleteExecutionDialog } from "@/components/workflows/executions/DeleteExecutionDialog";
-import { EditLabelsDialog } from "@/components/workflows/executions/EditLabelsDialog";
-import { ResumeDialog } from "@/components/workflows/executions/ResumeDialog";
 import { AverageDurationProgress } from "@/components/workflows/executions/AverageDurationProgress";
 import { useEventSourceFollow } from "@/components/workflows/executions/useEventSourceFollow";
 import { EvalPanel } from "@/components/workflows/executions/EvalPanel";
-import { ReplayDialog } from "@/components/workflows/executions/ReplayDialog";
 import { runExecutionAction, useRefreshExecution } from "@/components/workflows/executions/useExecutionAction";
 import { nextExecutionPollMs, staleNote, useNow } from "@/components/workflows/executions/polling";
 import {
@@ -254,7 +236,7 @@ function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab;
           <TabsTrigger value="metrics">Metrics</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="min-h-0 flex-1 overflow-auto p-4">
-          <ExecutionOverview ws={ws} execution={execution} now={now} canManage={execution.can_manage} />
+          <ExecutionOverview ws={ws} execution={execution} now={now} />
           <section aria-label="Evaluate an expression" className="mt-6 max-w-2xl">
             <h2 className="text-sm font-medium">Evaluate an expression</h2>
             <div className="mt-1">
@@ -416,7 +398,7 @@ function ExecutionHeader({ ws, execution, now }: { ws: string; execution: Execut
   );
 }
 
-type Pending = "resume" | "pause" | "replay" | "kill" | "restart" | "status" | "labels" | "delete" | "unqueue" | "forceRun" | null;
+type Pending = "kill" | "unqueue" | null;
 
 /** The kill route's 409 code: the execution ended before the kill reached it (workflow kill spec D3). */
 const EXECUTION_TERMINATED = "execution_terminated";
@@ -431,56 +413,33 @@ const KILL_NOT_APPLIED = "kill_not_applied";
  */
 function ExecutionActions({ ws, execution, now }: { ws: string; execution: ExecutionDto; now: number }) {
   const refresh = useRefreshExecution(ws, execution.id);
-  const pause = useWorkflowPauseExecution();
   const kill = useWorkflowKillExecution();
   const unqueue = useWorkflowUnqueueExecution();
-  const forceRun = useWorkflowForceRunExecution();
-  const setStatus = useWorkflowSetExecutionStatus();
   const [open, setOpen] = useState<Pending>(null);
   // "Also kill subflow executions": on by default, and on again each time the dialog opens.
   const [cascade, setCascade] = useState(true);
   // Set by a 409 execution_terminated: the dialog stays open to say so, with nothing left to confirm.
   const [killEnded, setKillEnded] = useState(false);
   const reasonsId = useId();
-
+  const readOnly = { ok: false as const, reason: LEGACY_READONLY_REASON };
   const pauseShown = showsPause(execution);
-  const pauseState = legacyGate(canPause(execution));
+  const pauseState = readOnly;
   const resumeShown = showsResume(execution);
-  const resumeState = legacyGate(canResume(execution));
+  const resumeState = readOnly;
   const replayShown = showsReplay(execution);
-  const replayState = legacyGate(canReplay(execution));
+  const replayState = readOnly;
   // An ended execution can only be killed in its afterExecution run.
   const afterRunKill = isTerminalState(execution.state);
   const killShown = showsKill(execution, now);
   const killState = canKill(execution);
   const restartShown = showsRestart(execution);
-  const restartState = legacyGate(canRestart(execution));
+  const restartState = readOnly;
   const statusShown = showsChangeStatus(execution);
-  const statusState = legacyGate(canChangeStatus(execution));
+  const statusState = readOnly;
   // A queued execution waits on its flow's concurrency limit: it can be dropped, or run past the limit.
   const queued = execution.state === "QUEUED";
-  const labelsState = legacyGate(canEditLabels(execution));
-  const deleteState = legacyGate(canDelete(execution));
-
-  const runPause = () =>
-    runExecutionAction({
-      call: () => pause.mutateAsync({ workspace: ws, id: execution.id }),
-      expected: 200,
-      failure: "The execution could not be paused. Try again.",
-      refresh,
-      refusal: pauseRefusal,
-      onSuccess: () => toast.success("Paused the execution"),
-    });
-
-  const runSetStatus = (state: ChangeTarget) =>
-    runExecutionAction({
-      call: () => setStatus.mutateAsync({ workspace: ws, id: execution.id, data: { state } }),
-      expected: 200,
-      failure: "The status could not be changed. Try again.",
-      refresh,
-      refusal: (code) => stateChangeRefusal("status", code),
-      onSuccess: () => toast.success(`Changed the status to ${state.charAt(0)}${state.slice(1).toLowerCase()}`),
-    });
+  const labelsState = readOnly;
+  const deleteState = readOnly;
 
   const runUnqueue = () =>
     runExecutionAction({
@@ -490,16 +449,6 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
       refresh,
       refusal: () => null,
       onSuccess: () => toast.success("Unqueued the execution"),
-    });
-
-  const runForceRun = () =>
-    runExecutionAction({
-      call: () => forceRun.mutateAsync({ workspace: ws, id: execution.id }),
-      expected: 200,
-      failure: "The execution could not be started. Try again.",
-      refresh,
-      refusal: () => null,
-      onSuccess: () => toast.success("Started the execution"),
     });
 
   const runKill = async () => {
@@ -531,37 +480,31 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
     <div className="flex flex-col items-end gap-1">
       <div className="flex flex-wrap items-center justify-end gap-2">
         {resumeShown ? (
-          <ReasonButton enablement={resumeState} reasonId={`${reasonsId}-resume`} onClick={() => setOpen("resume")}>
+          <ReasonButton enablement={resumeState} reasonId={`${reasonsId}-resume`} onClick={() => undefined}>
             <Play aria-hidden />
             Resume
           </ReasonButton>
         ) : null}
         {restartShown ? (
-          <ReasonButton enablement={restartState} reasonId={`${reasonsId}-restart`} onClick={() => setOpen("restart")}>
+          <ReasonButton enablement={restartState} reasonId={`${reasonsId}-restart`} onClick={() => undefined}>
             <RotateCcw aria-hidden />
             Restart
           </ReasonButton>
         ) : null}
         {statusShown ? (
-          <ReasonButton enablement={statusState} reasonId={`${reasonsId}-status`} variant="outline" onClick={() => setOpen("status")}>
+          <ReasonButton enablement={statusState} reasonId={`${reasonsId}-status`} variant="outline" onClick={() => undefined}>
             <Pencil aria-hidden />
             Change status
           </ReasonButton>
         ) : null}
         {replayShown ? (
-          <ReasonButton enablement={replayState} reasonId={`${reasonsId}-replay`} variant="outline" onClick={() => setOpen("replay")}>
+          <ReasonButton enablement={replayState} reasonId={`${reasonsId}-replay`} variant="outline" onClick={() => undefined}>
             <History aria-hidden />
             Replay
           </ReasonButton>
         ) : null}
         {queued ? (
           <>
-            {LEGACY_FLOW_EDITING ? (
-              <Button type="button" variant="outline" onClick={() => setOpen("forceRun")}>
-                <Play aria-hidden />
-                Force run
-              </Button>
-            ) : null}
             <Button type="button" variant="outline" onClick={() => setOpen("unqueue")}>
               <CircleStop aria-hidden />
               Unqueue
@@ -569,7 +512,7 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
           </>
         ) : null}
         {pauseShown ? (
-          <ReasonButton enablement={pauseState} reasonId={`${reasonsId}-pause`} variant="outline" onClick={() => setOpen("pause")}>
+          <ReasonButton enablement={pauseState} reasonId={`${reasonsId}-pause`} variant="outline" onClick={() => undefined}>
             <PauseIcon aria-hidden />
             Pause
           </ReasonButton>
@@ -589,11 +532,11 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
             {killState.ok ? "Kill" : "Killing…"}
           </ReasonButton>
         ) : null}
-        <ReasonButton enablement={labelsState} reasonId={`${reasonsId}-labels`} variant="outline" onClick={() => setOpen("labels")}>
+        <ReasonButton enablement={labelsState} reasonId={`${reasonsId}-labels`} variant="outline" onClick={() => undefined}>
           <Tag aria-hidden />
           Edit labels
         </ReasonButton>
-        <ReasonButton enablement={deleteState} reasonId={`${reasonsId}-delete`} variant="outline" onClick={() => setOpen("delete")}>
+        <ReasonButton enablement={deleteState} reasonId={`${reasonsId}-delete`} variant="outline" onClick={() => undefined}>
           <Trash2 aria-hidden />
           Delete
         </ReasonButton>
@@ -610,18 +553,6 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
           { id: `${reasonsId}-delete`, label: "Delete", enablement: deleteState },
         ]}
       />
-      <EditLabelsDialog ws={ws} execution={execution} open={open === "labels"} onOpenChange={(o) => setOpen(o ? "labels" : null)} />
-      <DeleteExecutionDialog ws={ws} execution={execution} open={open === "delete"} onOpenChange={(o) => setOpen(o ? "delete" : null)} />
-      <ResumeDialog ws={ws} execution={execution} open={open === "resume"} onOpenChange={(o) => setOpen(o ? "resume" : null)} />
-      <ConfirmAction
-        open={open === "pause"}
-        onOpenChange={(o) => setOpen(o ? "pause" : null)}
-        title="Pause this execution?"
-        description="Runs that are already running finish; nothing new starts until you resume."
-        confirmLabel="Pause"
-        onConfirm={runPause}
-        fallbackError="The execution could not be paused. Try again."
-      />
       <ConfirmAction
         open={open === "unqueue"}
         onOpenChange={(o) => setOpen(o ? "unqueue" : null)}
@@ -632,26 +563,6 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
         onConfirm={runUnqueue}
         fallbackError="The execution could not be unqueued. Try again."
       />
-      <ConfirmAction
-        open={open === "forceRun"}
-        onOpenChange={(o) => setOpen(o ? "forceRun" : null)}
-        title="Force run this execution?"
-        description="Starts the execution now, bypassing its flow's concurrency limit."
-        confirmLabel="Force run"
-        onConfirm={runForceRun}
-        fallbackError="The execution could not be started. Try again."
-      />
-      <ReplayDialog ws={ws} execution={execution} mode="restart" open={open === "restart"} onOpenChange={(o) => setOpen(o ? "restart" : null)} />
-      <ChangeStateDialog
-        open={open === "status"}
-        onOpenChange={(o) => setOpen(o ? "status" : null)}
-        title="Change the status of this execution?"
-        description="Sets the execution to the state you pick. Its task runs keep their own states."
-        current={execution.state}
-        onSubmit={runSetStatus}
-        fallbackError="The status could not be changed. Try again."
-      />
-      <ReplayDialog ws={ws} execution={execution} mode="replay" open={open === "replay"} onOpenChange={(o) => setOpen(o ? "replay" : null)} />
       <ConfirmAction
         open={open === "kill"}
         onOpenChange={(o) => setOpen(o ? "kill" : null)}

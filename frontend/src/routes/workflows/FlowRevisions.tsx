@@ -1,20 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
+import { useEffect, useId, useMemo, useRef } from "react";
 import type { Monaco } from "@monaco-editor/react";
 import { Link, useSearchParams } from "react-router-dom";
-import { History, Loader2, RotateCcw, RotateCw } from "lucide-react";
+import { History, RotateCw } from "lucide-react";
 import { useWorkflowListFlowVersions } from "@/api/generated/workflow/workflow";
 import type { FlowVersionDto } from "@/api/generated/model";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -24,9 +14,8 @@ import { EmptyState } from "@/components/explore/EmptyState";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import Editor from "@/components/monaco/MonacoEditor";
 import { RevisionDiff, type DiffSide } from "@/components/workflows/RevisionDiff";
-import { versionSourceOf, type Enablement } from "@/components/workflows/draftState";
+import { versionSourceOf } from "@/components/workflows/draftState";
 import { useIsDark } from "@/hooks/useIsDark";
-import { DisabledReasons, ReasonButton } from "@/components/workflows/ReasonButton";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
 /** `?compare=` value naming the saved draft rather than a version. */
@@ -59,28 +48,11 @@ export function FlowRevisions({
   ws,
   flowId,
   savedSource,
-  dirty,
-  stale,
-  saving,
-  manage,
-  onRestore,
 }: {
   ws: string;
   flowId: string;
-  /** The saved draft's text, as this editor last loaded or saved it. */
+  /** The saved draft's text. */
   savedSource: string;
-  /** The editor holds edits that are not saved. */
-  dirty: boolean;
-  /**
-   * Someone else's save was read back: the server's saved draft is not
-   * `savedSource`, so nothing here may be compared against `savedSource`.
-   */
-  stale: boolean;
-  /** A save of the page is in flight; a restore would be dropped. */
-  saving: boolean;
-  manage: boolean;
-  /** Save `source` as the draft and put it in the editor; resolves `true` when it was saved. */
-  onRestore: (version: FlowVersionDto, source: string) => Promise<boolean>;
 }) {
   const query = useWorkflowListFlowVersions(ws, flowId, { query: { queryKey: workflowsKeys.versions(flowId) } });
   const versions = query.data?.status === 200 ? query.data.data : undefined;
@@ -106,11 +78,7 @@ export function FlowRevisions({
         variant="dashed"
         icon={History}
         title="No versions yet"
-        description={
-          LEGACY_FLOW_EDITING
-            ? "A version is a snapshot of the saved draft to compare and restore. Create one with Create version on the Edit tab."
-            : "This flow has no versions. Legacy workflows are read-only, so none are created."
-        }
+        description="This flow has no versions. Legacy workflows are read-only, so none are created."
       />
     );
   }
@@ -119,11 +87,6 @@ export function FlowRevisions({
       flowId={flowId}
       versions={versions}
       savedSource={savedSource}
-      dirty={dirty}
-      stale={stale}
-      saving={saving}
-      manage={manage}
-      onRestore={onRestore}
     />
   );
 }
@@ -132,20 +95,10 @@ function RevisionsView({
   flowId,
   versions,
   savedSource,
-  dirty,
-  stale,
-  saving,
-  manage,
-  onRestore,
 }: {
   flowId: string;
   versions: FlowVersionDto[];
   savedSource: string;
-  dirty: boolean;
-  stale: boolean;
-  saving: boolean;
-  manage: boolean;
-  onRestore: (version: FlowVersionDto, source: string) => Promise<boolean>;
 }) {
   const [params, setParams] = useSearchParams();
   // Newest first, whatever order the server sent.
@@ -181,45 +134,17 @@ function RevisionsView({
   };
 
   // A version whose text equals the saved draft: content, never a timestamp (FE-STATE-4).
-  // While stale, `savedSource` is not the server's draft: nothing is said about the draft.
-  const matchesDraft = (v: FlowVersionDto) => !stale && versionSourceOf(v) === savedSource;
+
+  const matchesDraft = (v: FlowVersionDto) => versionSourceOf(v) === savedSource;
   const selectedSource = versionSourceOf(selected);
   const compareId = useId();
   const reasonsId = useId();
-
-  const [confirming, setConfirming] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const confirmRestore = async () => {
-    // The confirm closes before the save starts: a refused save opens the stale-draft dialog, and
-    // two alert dialogs opening and closing in one commit leave the second hidden from assistive tech.
-    setConfirming(false);
-    setRestoring(true);
-    try {
-      await onRestore(selected, selectedSource!);
-    } finally {
-      setRestoring(false);
-    }
-  };
-
-  let restore: Enablement = { ok: true };
-  if (restoring) restore = { ok: false, reason: "Restoring…" };
-  else if (!manage) restore = { ok: false, reason: "Restoring needs the workflow:manage permission" };
-  else if (saving) restore = { ok: false, reason: "Wait for the save to finish" };
-  else if (stale) restore = { ok: false, reason: "The flow changed on the server; reload to restore" };
-  else if (selectedSource === undefined) restore = { ok: false, reason: "This version's text is unavailable" };
-  else if (selectedSource === savedSource) restore = { ok: false, reason: "The saved draft already has this text" };
 
   let viewer;
   if (selectedSource === undefined) {
     viewer = (
       <Alert>
         <AlertDescription>v{selected.version}'s text is unavailable: its snapshot carries no source.</AlertDescription>
-      </Alert>
-    );
-  } else if (compareTarget === "draft" && stale) {
-    viewer = (
-      <Alert>
-        <AlertDescription>The current draft on the server is newer than this page's; reload the page to compare with it.</AlertDescription>
       </Alert>
     );
   } else if (compareTarget !== null) {
@@ -296,14 +221,6 @@ function RevisionsView({
       </section>
 
       <section aria-labelledby={`${reasonsId}-title`} className="flex min-h-[28rem] min-w-0 flex-1 flex-col gap-3">
-        {stale && (
-          <Alert data-testid="revisions-stale">
-            <AlertDescription>
-              The flow changed on the server; reload to compare with its draft or restore a version. Until then this tab marks no
-              version as matching the draft.
-            </AlertDescription>
-          </Alert>
-        )}
         {missingV && (
           <Alert>
             <AlertDescription>There is no version {missingV}; showing v{selected.version}, the latest.</AlertDescription>
@@ -350,35 +267,11 @@ function RevisionsView({
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex flex-col items-end gap-1">
-              <ReasonButton enablement={restore} reasonId={`${reasonsId}-restore`} variant="outline" onClick={() => setConfirming(true)}>
-                {restoring ? <Loader2 aria-hidden className="animate-spin" /> : <RotateCcw aria-hidden />}
-                Restore to draft
-              </ReasonButton>
-            </div>
           </div>
         </div>
-        <DisabledReasons actions={[{ id: `${reasonsId}-restore`, label: "Restore to draft", enablement: restore }]} />
-        {compareTarget === "draft" && dirty && (
-          <p className="text-sm text-muted-foreground">
-            The current draft is the saved one. Your unsaved edits in the editor are not part of this comparison.
-          </p>
-        )}
         <div className="min-h-0 flex-1">{viewer}</div>
       </section>
 
-      {selectedSource !== undefined && (
-        <RestoreDialog
-          open={confirming}
-          onOpenChange={setConfirming}
-          version={selected.version}
-          latestVersion={latest.version}
-          // What restoring loses: the saved draft, when no version holds its text.
-          draftLost={!stale && !sorted.some(matchesDraft)}
-          dirty={dirty}
-          onConfirm={() => void confirmRestore()}
-        />
-      )}
     </div>
   );
 }
@@ -440,60 +333,5 @@ function VersionSource({ flowId, version, source }: { flowId: string; version: n
         }}
       />
     </div>
-  );
-}
-
-/**
- * The confirm before "Restore to draft" (FE-ACTION-1). It always asks,
- * because restoring changes what runs, and it names what is lost: the saved
- * draft when no version holds its text, and the editor's unsaved edits.
- */
-function RestoreDialog({
-  open,
-  onOpenChange,
-  version,
-  latestVersion,
-  draftLost,
-  dirty,
-  onConfirm,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  version: number;
-  latestVersion: number;
-  draftLost: boolean;
-  dirty: boolean;
-  /** Closes the dialog and restores; the outcome is said by a toast or the stale-draft dialog. */
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Restore v{version} to the draft?</AlertDialogTitle>
-          <AlertDialogDescription asChild>
-            <div className="space-y-2">
-              <p>
-                v{version}'s text replaces the saved draft, and every run uses the saved draft: the next run, schedule, webhook or subflow
-                call runs v{version}. No version is created or changed.
-              </p>
-              {draftLost && (
-                <p data-testid="restore-loses-draft">
-                  The saved draft has changes since v{latestVersion} that no version keeps; restoring discards them. To keep them, cancel and
-                  use Create version first.
-                </p>
-              )}
-              {dirty && <p data-testid="restore-loses-edits">Your unsaved edits in the editor are discarded too.</p>}
-            </div>
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button variant={draftLost || dirty ? "destructive" : "default"} onClick={onConfirm}>
-            Restore v{version}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }

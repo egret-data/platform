@@ -77,7 +77,7 @@ import { entryChunkName, entryPreloadNames } from "./dist-entry.mjs";
 const DIST = "dist";
 const LIST_MARKER = "egret.wf.ns-collapsed.";
 /** The pages whose chunks must not carry a `topology` marker: their markers below. */
-const TOPOLOGY_HOSTS = ["Changes since v", "Edits made to the flow since it ran are not used."];
+const TOPOLOGY_HOSTS = ["Changes since v", "Also kill subflow executions"];
 /** The flow pages' markers (`FlowDetail.tsx`): their loads must not carry a `files` marker. */
 const FLOW_PAGE_HOSTS = ["Changes since v"];
 /** The namespace detail's marker: the chunk whose loads must not carry a `namespace-tab` marker. */
@@ -109,9 +109,8 @@ const MARKERS = [
   // The flow pages (W7a Task 5).
   ["src/routes/workflows/FlowDetail.tsx", "Changes since v", "editor"],
   // The create page (`FlowNew.tsx`) is gone (R1.5 PR8): legacy workflows are read-only.
-  ["src/components/workflows/PublishDialog.tsx", "What changed in this version", "editor"],
   ["src/components/workflows/StaleSaveDialog.tsx", "Discard and reload", "editor"],
-  ["src/components/workflows/draftState.ts", "Save first: Run uses the saved draft", "editor"],
+  ["src/components/workflows/draftState.ts", "A version is a numbered snapshot of the saved draft, to compare and restore.", "editor"],
   // The run form (W7a Task 6), opened from the flow page.
   // `RunFlow.tsx`'s own text is no longer a marker: with `LEGACY_FLOW_EDITING` off the bundler drops the
   // dialog from the flow page (R1.5 PR8); the form's pieces below are still shipped by other callers.
@@ -119,7 +118,7 @@ const MARKERS = [
   ["src/components/workflows/run/inputModel.ts", "Add at least one item.", "editor"],
   // The Revisions tab (W7a Task 7), on the flow page. Monaco's diff editor itself stays in the Monaco
   // chunk (`MonacoDiffEditor`, `assert-monaco-lazy.mjs`).
-  ["src/routes/workflows/FlowRevisions.tsx", "The saved draft already has this text", "editor"],
+  ["src/routes/workflows/FlowRevisions.tsx", "Legacy workflows are read-only, so none are created.", "editor"],
   ["src/components/workflows/RevisionDiff.tsx", "Differences between ", "editor"],
   // The executions list (W7b Task 2), in the area's own chunk with the flow list; the flow page's
   // Executions tab imports it from there. Its filter-miss sentence.
@@ -133,10 +132,10 @@ const MARKERS = [
   ["src/components/workflows/executions/polling.ts", "it keeps trying on its own."],
   // The execution detail (W7b Task 3), a lazy chunk of its own like the flow pages, which the
   // gantt, logs and outputs (Tasks 4–6) grow; flagged to stay out of the list's chunk too.
-  ["src/routes/workflows/ExecutionDetail.tsx", "Edits made to the flow since it ran are not used.", "editor"],
+  ["src/routes/workflows/ExecutionDetail.tsx", "Also kill subflow executions", "editor"],
   ["src/routes/workflows/ExecutionOverview.tsx", "No trigger started this execution, so it has no trigger variables.", "editor"],
   // `LOOP_WAIT_REASON`.
-  ["src/components/workflows/executions/actions.ts", "Waiting on a loop condition, not a Pause task", "editor"],
+  ["src/components/workflows/executions/actions.ts", "The kill was sent; a worker is stopping the running task", "editor"],
   // The Gantt tab (W7b Task 4), in the execution detail's chunk. `markerReason`'s sentence, the
   // run panel's close label, and the unknown-`?run=` note.
   ["src/components/workflows/executions/gantt/ganttModel.ts", "Cancelled before it started.", "editor"],

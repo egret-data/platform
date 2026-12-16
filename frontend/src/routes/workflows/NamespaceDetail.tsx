@@ -1,5 +1,4 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
-import { LEGACY_FLOW_EDITING } from "@/components/workflows/legacy";
 import { Fragment, lazy, Suspense, useState, type ComponentType } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { RotateCw } from "lucide-react";
@@ -208,7 +207,7 @@ function NamespaceFrame({ ws, namespace, tab }: { ws: string; namespace: string;
                 className="mt-0 min-h-0 min-w-0 flex-1 overflow-auto"
               >
                 <Suspense fallback={<ListSkeleton cols={3} />}>
-                  <Body ws={ws} namespace={namespace} detail={detail} canManage={detail.can_manage && LEGACY_FLOW_EDITING} />
+                  <Body ws={ws} namespace={namespace} detail={detail} canManage={false} />
                 </Suspense>
               </TabsContent>
             );

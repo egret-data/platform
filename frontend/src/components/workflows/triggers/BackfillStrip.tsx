@@ -1,4 +1,4 @@
-import { LEGACY_FLOW_EDITING, LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
+import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { useId, useState } from "react";
 import { Pause, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,6 @@ import { DisabledReasons, ReasonButton } from "@/components/workflows/ReasonButt
 import type { Enablement } from "@/components/workflows/draftState";
 import {
   backfillFrozen,
-  backfillRefusalText,
   backfillStatus,
   backfillWindowText,
   MANAGE_REASON,
@@ -32,12 +31,10 @@ import { StatusBadge } from "@/components/ui/status-badge";
  * (FE-ACTION-4). The caller's `workflow:manage` is checked first, as the server
  * does at its gate; then the server's own refusal.
  */
-export function backfillEnablement(row: TriggerRow, manage: boolean): Enablement {
+export function backfillEnablement(manage: boolean): Enablement {
   if (!manage) return { ok: false, reason: MANAGE_REASON };
   // A backfill starts executions: legacy workflows are read-only (R1.5 PR8). Pausing or cancelling one stays.
-  if (!LEGACY_FLOW_EDITING) return { ok: false, reason: LEGACY_READONLY_REASON };
-  if (row.can_backfill) return { ok: true };
-  return { ok: false, reason: row.backfill_refusal ? backfillRefusalText(row.backfill_refusal, row.schedule?.last_error) : "This trigger cannot be backfilled" };
+  return { ok: false, reason: LEGACY_READONLY_REASON };
 }
 
 /**
@@ -68,7 +65,7 @@ export function BackfillCell({
     );
   }
   if (!onBackfill) return <span className="text-muted-foreground">—</span>;
-  const enablement = backfillEnablement(row, manage);
+  const enablement = backfillEnablement(manage);
   return (
     <span className="inline-flex items-center gap-2">
       <Button

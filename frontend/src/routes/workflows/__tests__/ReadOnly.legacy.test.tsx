@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { LEGACY_FLOW_EDITING, LEGACY_READONLY_REASON, legacyGate } from "@/components/workflows/legacy";
+import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { MANAGE_REASON } from "@/components/workflows/namespaces/kv/kvCopy";
 import { FILES_MANAGE_REASON } from "@/components/workflows/namespaces/files/nsFilesApi";
 import { FlowsTrash } from "@/components/workflows/FlowsTrash";
@@ -10,8 +10,8 @@ import * as api from "@/api/generated/workflow/workflow";
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 
-// R1.5 PR8: with LEGACY_FLOW_EDITING off (the shipped value), execution, Trash, KV and file writes are
-// closed with one sentence; only the actions that stop work stay. No mock of legacy.ts here.
+// R1.5 PR8: legacy workflows are read-only: execution, Trash, KV and file writes are closed
+// with one sentence; only the actions that stop work stay.
 
 vi.mock("@/api/generated/workflow/workflow", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/generated/workflow/workflow")>()),
@@ -180,11 +180,6 @@ const gated = (name: string) => {
 };
 
 describe("legacy workflows are read-only (R1.5 PR8)", () => {
-  it("ships with editing off", () => {
-    expect(LEGACY_FLOW_EDITING).toBe(false);
-    expect(legacyGate({ ok: true })).toEqual({ ok: false, reason: LEGACY_READONLY_REASON });
-  });
-
   it("KV and namespace files give the read-only sentence as the reason their writes are closed", () => {
     expect(MANAGE_REASON).toBe(LEGACY_READONLY_REASON);
     expect(FILES_MANAGE_REASON).toBe(LEGACY_READONLY_REASON);
@@ -232,6 +227,16 @@ describe("legacy workflows are read-only (R1.5 PR8)", () => {
       const b = screen.getByRole("button", { name });
       expect(b).toBeDisabled();
       expect(b).toHaveAttribute("title", LEGACY_READONLY_REASON);
+    }
+  });
+
+  it("offers no enabled edit, save, delete or create control on an execution page", async () => {
+    new Server(ok(execution("FAILED")));
+    renderPage();
+    await screen.findByRole("button", { name: "Restart" });
+    for (const name of ["Restart", "Replay", "Edit labels", "Delete", "Change status", "Pause", "Resume", "Force run"]) {
+      const b = screen.queryByRole("button", { name });
+      if (b) expect(b).toBeDisabled();
     }
   });
 });
