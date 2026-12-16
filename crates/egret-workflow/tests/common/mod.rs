@@ -455,6 +455,18 @@ fn app_with_dbs_and_pdp(
     }
 }
 
+impl App {
+    /// Wrap the mounted router with the production legacy read-only guard
+    /// (#1236), exactly as `egret-server::build_router` does on the `/api`
+    /// workflow group.
+    pub fn with_legacy_read_only_guard(mut self) -> App {
+        self.router = self.router.layer(axum::middleware::from_fn(
+            egret_workflow::legacy_read_only_guard,
+        ));
+        self
+    }
+}
+
 /// The `(action, resource_id, detail)` of every audit mutation emitted since the
 /// last call, drained.
 ///
