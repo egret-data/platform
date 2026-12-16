@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Conformance driver: run the project on a real Egret and collect the results (Python stdlib only).
 
-    lib/drive step      run one scenario step (CONFORMANCE_STEP_ID / CONFORMANCE_STEP_ACTION)
+    lib/drive step      run one scenario step (CONFORMANCE_STEP_ID / _ACTION / _SELECT)
     lib/drive collect   write actual/{tables,nodes,assets}.json from the last run
     lib/drive prep      create the workspace objects without running anything (debugging)
     lib/drive status    print the run state kept for this stack
@@ -29,6 +29,7 @@ import argparse
 import http.cookiejar
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -40,6 +41,7 @@ from pathlib import Path
 WORKSPACE = "default"
 ENVIRONMENT_NAME = "conformance"
 DEFAULT_PROJECT_NAME = "basic_cosmos_dag"
+SELECT_RE = re.compile(r"^[A-Za-z0-9_.:+@*/,-]{1,500}$")
 DEFAULT_ENGINE = "trino"
 STARROCKS_CATALOG = "default_catalog"
 STARROCKS_HOST = "starrocks"
@@ -571,19 +573,32 @@ def wait_for_run(client: Client, state: dict, run: dict, timeout: float) -> dict
         run = client.get(f"{proj}/runs/{run['id']}")
 
 
-def run_step(client: Client, env: dict[str, str], state: dict, sid: str, action: str,
-             step: dict | None = None) -> dict:
+def step_command(action: str, select: str = "") -> tuple[str, str]:
+    """The dbt job name and command for one scenario action, with an optional selector."""
     if action == "seed":
-        name, steps = f"{project_name()}_seed", ["seed"]
+        name, command = f"{project_name()}_seed", "seed"
     elif action == "run":
-        name, steps = project_name(), ["build"]
-    elif action == "produce":
-        return run_produce(client, env, state, sid, step or {})
-    elif action == "consumer":
-        return run_consumer(client, env, state, sid, step or {})
+        name, command = project_name(), "build"
     else:
-        raise DriveError(f"step {sid}: unknown action '{action}' (seed, run, produce or consumer)", 2)
-    job = job_id(client, env, state, name, steps)
+        raise DriveError(f"unknown action '{action}' (seed or run)", 2)
+    if select:
+        if not SELECT_RE.fullmatch(select):
+            raise DriveError(f"invalid select '{select}'", 2)
+        command = f"{command} --select {select}"
+    return name, command
+
+
+def run_step(client: Client, env: dict[str, str], state: dict, sid: str, action: str,
+             step: dict | None = None, select: str = "") -> dict:
+    if action == "produce":
+        return run_produce(client, env, state, sid, step or {})
+    if action == "consumer":
+        return run_consumer(client, env, state, sid, step or {})
+    try:
+        name, command = step_command(action, select)
+    except DriveError as exc:
+        raise DriveError(f"step {sid}: {exc}", exc.code) from None
+    job = job_id(client, env, state, name, [command])
     proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
     started = client.post(f"{proj}/jobs/{job}/run", {})
     timeout = float(os.environ.get("CONFORMANCE_STEP_TIMEOUT", "600"))
@@ -925,11 +940,17 @@ def collect_tables(env: dict[str, str], state: dict) -> dict[str, list]:
         return starrocks_collect_tables(env, schema)
     _, table_rows = trino_query(
         env["TRINO_BASE_URL"],
-        f"SELECT table_name FROM memory.information_schema.tables "
-        f"WHERE table_schema = '{schema.replace(chr(39), chr(39) * 2)}' ORDER BY table_name",
+        "SELECT table_schema, table_name FROM memory.information_schema.tables "
+        "WHERE table_schema <> 'information_schema' ORDER BY table_schema, table_name",
     )
     tables: dict[str, list] = {}
-    for (name,) in table_rows:
+    seen: dict[str, str] = {}
+    for schema, name in table_rows:
+        if name in seen:
+            raise DriveError(
+                f"collect: table name {name!r} appears in schemas {seen[name]!r} and {schema!r}"
+            )
+        seen[name] = schema
         columns, data = trino_query(
             env["TRINO_BASE_URL"],
             f"SELECT * FROM memory.{quote_ident(schema)}.{quote_ident(name)}",
@@ -1015,7 +1036,8 @@ def main(argv: list[str]) -> int:
             project_dir = os.environ.get("CONFORMANCE_PROJECT_DIR", "")
             if project_dir:
                 step = scenario_step(Path(project_dir) / "scenario.yaml", sid)
-            run_step(client, env, state, sid, action, step)
+            select = os.environ.get("CONFORMANCE_STEP_SELECT", "")
+            run_step(client, env, state, sid, action, step, select)
             return 0
         collect(client, env, state)
         return 0

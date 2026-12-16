@@ -155,6 +155,31 @@ run proj
 eq "collect fails: exit 5" "$RC" 5
 eq "collect fails: teardown ran" "$(lines "$LOG/tear.log")" 1
 
+new_case select-passes
+sed -i 's/^    action: run$/    action: run\n    select: dim_date/' "$C/tests/conformance/projects/proj/scenario.yaml"
+export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID:$CONFORMANCE_STEP_SELECT" >>"$LOG/steps.log"'
+run proj
+eq "select: passed to the step command" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed: run_once:dim_date "
+
+# Default drivers (lib/stack) reject a lock-only project with no pinned SHA before any stack runs.
+new_case default-missing-sha
+printf 'repository: https://example.invalid/x.git\n' >"$C/tests/conformance/projects/proj/source.lock"
+unset CONFORMANCE_PROVISION_CMD CONFORMANCE_TEARDOWN_CMD CONFORMANCE_STEP_CMD CONFORMANCE_COLLECT_CMD
+run proj
+eq "default driver missing SHA: exit 3" "$RC" 3
+grep -q 'source:' <<<"$OUT"; expect "default driver missing SHA: names the source step" $?
+grep -q 'provision.3' "$C/tests/conformance/out/proj/steps.tsv"; expect "default driver missing SHA: provision step is exit 3" $?
+
+# Default drivers: a clone failure is exit 5 and names the source step.
+new_case default-clone-fails
+printf 'repository: %s\ncommit: %s\ndbt_project: dbt\n' "$C/does-not-exist.git" \
+  "0000000000000000000000000000000000000000" >"$C/tests/conformance/projects/proj/source.lock"
+unset CONFORMANCE_PROVISION_CMD CONFORMANCE_TEARDOWN_CMD CONFORMANCE_STEP_CMD CONFORMANCE_COLLECT_CMD
+run proj
+eq "default driver clone failure: exit 5" "$RC" 5
+grep -q 'source: clone' <<<"$OUT"; expect "default driver clone failure: names the source step" $?
+grep -q 'provision.5' "$C/tests/conformance/out/proj/steps.tsv"; expect "default driver clone failure: provision step is exit 5" $?
+
 # A step that reads stdin must not swallow the steps after it.
 new_case step-eats-stdin
 export CONFORMANCE_STEP_CMD='[ "$CONFORMANCE_STEP_ID" = seed ] && cat >/dev/null; echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"'

@@ -35,24 +35,33 @@ Steps (each lives in `lib/`):
    has `airflow` in its name. Failure exits 4.
 3. `provision` — `lib/stack up` starts a throw-away Docker Compose project (Postgres, Trino and its
    TLS front, the git host stub, Egret with `job_executor=process` and dbt 1.10) and waits for
-   every health check. `lib/stack down` removes the containers, network **and volumes**. Every run
-   gets its own `CONFORMANCE_STACK` and `CONFORMANCE_SCHEMA_PREFIX` (project slug + pid), so two
-   projects that use the same schema name in their pipelines never share a container, volume or
-   table. Nothing binds a fixed host port: Compose picks a free port and `lib/stack` reads it back
-   into `out/<project>/stack/stack.env`. A stack left by a crashed run (the same label, a dead pid)
-   is removed by `lib/stack up`; a live parallel run is never touched. The sweep uses the same
-   lowercase project slug as the stack name and matches `egretconf-<slug>-<pid>` exactly, so a
-   project name that merely prefixes another (`basic` vs `basic-cosmos-dag`) or another project's
-   stack is kept. A pid owned by another user is treated as alive (`ps` confirms what `kill -0`
-   reports as EPERM) and its stack is kept too. A provision error or timeout is exit 5, never a skip.
+   every health check. A project may carry its `dbt/` tree (a permissively licensed source copied
+   verbatim) or be lock-only: `source.lock` names `repository`, a full 40-character `commit` SHA
+   and `dbt_project`; `lib/source` checks that pin before any container starts, clones the
+   repository into `out/<project>/source/`, checks out that exact commit (a moved upstream HEAD
+   does not change the run) and seeds the git host from it. A missing or malformed field, or a
+   commit not reachable in the repository, exits 3 before any stack; a clone/checkout failure
+   exits 5 naming the `source` step. `lib/stack down` removes the containers, network **and
+   volumes**. Every run gets its own `CONFORMANCE_STACK` and `CONFORMANCE_SCHEMA_PREFIX` (project
+   slug + pid), so two projects that use the same schema name in their pipelines never share a
+   container, volume or table. Nothing binds a fixed host port: Compose picks a free port and
+   `lib/stack` reads it back into `out/<project>/stack/stack.env`. A stack left by a crashed run
+   (the same label, a dead pid) is removed by `lib/stack up`; a live parallel run is never
+   touched. The sweep uses the same lowercase project slug as the stack name and matches
+   `egretconf-<slug>-<pid>` exactly, so a project name that merely prefixes another (`basic` vs
+   `basic-cosmos-dag`) or another project's stack is kept. A pid owned by another user is treated
+   as alive (`ps` confirms what `kill -0` reports as EPERM) and its stack is kept too. A provision
+   error or timeout is exit 5, never a skip.
 4. `scenario` — for each step of `scenario.yaml`, runs `lib/drive step` (sees
-   `CONFORMANCE_STEP_ID` / `CONFORMANCE_STEP_ACTION`) under the step's `timeout_s` (default
-   `CONFORMANCE_STEP_TIMEOUT`, 600 s). `seed` runs `dbt seed`, `run` runs `dbt build`, both as a dbt
-   job on a staging environment; the driver polls the run until it is terminal and a failed run
-   fails the step. Then `lib/drive collect` writes `actual/{tables,nodes,assets}.json`
-   (`nodes` from the run's `run_results.json`, `tables` from the engine, `assets` are `[]` for a
-   project without `publish_assets`). A failed or timed-out step stops the scenario, is recorded in
-   `steps.tsv` as `scenario:<id>` and gives exit 5.
+   `CONFORMANCE_STEP_ID` / `CONFORMANCE_STEP_ACTION` / `CONFORMANCE_STEP_SELECT`) under the
+   step's `timeout_s` (default `CONFORMANCE_STEP_TIMEOUT`, 600 s). `seed` runs `dbt seed`, `run`
+   runs `dbt build`, both as a dbt job on a staging environment; an optional step `select`
+   becomes `--select <selector>` (one selector token). The driver polls the run until it is
+   terminal and a failed run fails the step. Then `lib/drive collect` writes
+   `actual/{tables,nodes,assets}.json` (`nodes` from the run's `run_results.json`, `tables` from
+   every non-system schema of the engine catalog, `assets` are `[]` for a project without
+   `publish_assets`). A failed or timed-out step stops the scenario, is recorded in `steps.tsv`
+   as `scenario:<id>` and gives exit 5.
 
 5. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
    mismatch, 2 on usage/input error.
@@ -73,8 +82,8 @@ tests/conformance/
   lib/                 guard, provision, scenario, compare, report, tests/
   projects/<project>/
     source.lock        pinned Git URL + commit of the Airflow project
-    airflow/           original DAGs
-    dbt/               the dbt project, copied verbatim at the pinned commit
+    airflow/           original DAGs (only when the source licence allows copying)
+    dbt/               the dbt project copied verbatim (only when the licence allows copying)
     egret/             pipelines written by hand following the G0 guide
                        (pipeline.yaml, or pipelines/*.yml for several pipelines)
     scenario.yaml      scenario description + ignored columns
@@ -134,7 +143,9 @@ pipeline runs (`<pipeline>@<partition>#<occurrence>`) plus consumer step observa
 
 - Valid top-level keys: **`name`**, **`engine`**, **`dbt_version`**, **`steps`**, **`ignored_columns`**,
   **`expect_assets`**. Any other top-level key (for example `compare:`) is rejected by the parser
-  with an error.
+  with an error. A step may carry an optional `select` key; `lib/drive` appends `--select <select>`
+  to `dbt seed` / `dbt build` for that step (one selector token accepted by the dbt job step
+  allowlist).
 - `ignored_columns` is a map from table name to the list of non-deterministic columns to drop
   before checksumming. `ignored_columns: {}` is valid when every column is deterministic.
 - `expect_assets: false` allows an empty golden `assets.json` (`[]`) **and** skips the assets section
@@ -192,11 +203,14 @@ schema name.
 `docker` checks the compose file (one project per run, no fixed host port, conformance label,
 `down -v`, and the g2 project's compose identical to the Trino default), the empty git-host
 certificate guard, the missing-image guard and the stale-stack sweep (dead pid swept; live pid,
-foreign prefix, prefix-of-prefix and mixed-case project kept or swept correctly);
-`lib/tests/test_drive.py` checks the driver's decisions (a terminal `error` fails the step, unknown
-actions are refused, nodes come from `run_results.json`, `collect` writes tables as rows, consumer
-observation mismatch and timeout, asset-flow collect, the database-create payload carries the
-non-empty pinned `tls_cert`, the JWT integration properties have all four fields with
+foreign prefix, prefix-of-prefix and mixed-case project kept or swept correctly); a local git
+fixture covers lock-only cloning (pinned SHA kept after upstream HEAD moved, runtime overlay,
+missing / malformed / unreachable pin exit 3 before any stack, clone failure exit 5 naming
+`source`); `lib/tests/test_drive.py` checks the driver's decisions (a terminal `error` fails the
+step, unknown actions are refused, scenario selectors become `--select`, nodes come from
+`run_results.json`, `collect` writes tables as rows across schemas, consumer observation mismatch
+and timeout, asset-flow collect, the database-create payload carries the non-empty pinned
+`tls_cert`, the JWT integration properties have all four fields with
 `principal_field=preferred_username`, and the FE bootstrap sets the integration,
 `authentication_chain` and the run-as user/grants). The harness tests stub `docker`, `ps` and
 `kubectl` in each sandbox, so a real Airflow container on the host cannot turn them into exit 4.
@@ -210,7 +224,7 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 50 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 57 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd

@@ -232,9 +232,99 @@ eq "unknown engine: stack refuses (exit 2)" "$?" 2
 has "$WORK/unknown-engine.out" "unknown engine 'duckdb'"
 lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
 
-# 6. the real project's scenario: the `seeds:` list under the first step is not another step
+# 6. lock-only project: clone the pinned SHA (also after upstream HEAD moved), overlay for dbt 1.10
+source_repo="$WORK/source-repo"
+mkdir -p "$source_repo/dbt/models" "$source_repo/dbt/seeds" "$source_repo/dbt/macros"
+cat >"$source_repo/dbt/dbt_project.yml" <<'YAML'
+name: demo_dwh
+require-dbt-version: [">=1.11.0", "<1.12.0"]
+YAML
+echo 'packages: []' >"$source_repo/dbt/packages.yml"
+echo 'packages: []' >"$source_repo/dbt/package-lock.yml"
+echo '-- pinned model' >"$source_repo/dbt/models/dim_date.sql"
+git -C "$source_repo" init -q -b main
+git -C "$source_repo" -c user.name=test -c user.email=test@example.invalid add -A
+git -C "$source_repo" -c user.name=test -c user.email=test@example.invalid commit -q -m pinned
+pinned_sha="$(git -C "$source_repo" rev-parse HEAD)"
+echo '-- moved HEAD' >"$source_repo/dbt/models/dim_date.sql"
+git -C "$source_repo" -c user.name=test -c user.email=test@example.invalid commit -qam moved
+
+lockproj="$WORK/lockproj"
+mkdir -p "$lockproj/egret"
+cat >"$lockproj/source.lock" <<LOCK
+repository: $source_repo
+commit: $pinned_sha
+dbt_project: dbt
+LOCK
+printf 'name: lockproj\nsteps:\n  - id: a\n    type: dbt.build\n' >"$lockproj/egret/pipeline.yaml"
+setup
+export CONFORMANCE_PROJECT="lockproj" CONFORMANCE_PROJECT_DIR="$lockproj"
+export CONFORMANCE_STACK="egretconf-lockproj-$$" CONFORMANCE_SCHEMA_PREFIX="conf_lockproj_$$"
+: >"$FAKE_DOCKER_LOG"
+CONFORMANCE_STACK_TIMEOUT=30 "$STACK" up >"$WORK/lockup.out" 2>&1
+eq "lock-only up: exits 0" "$?" 0
+eq "lock-only up: checked out the pinned SHA, not moved HEAD" \
+  "$(git -C "$WORK/out/source" rev-parse HEAD)" "$pinned_sha"
+has "$WORK/out/stack/seed/conformance__lockproj/models/dim_date.sql" 'pinned model'
+lacks "$WORK/out/stack/seed/conformance__lockproj/models/dim_date.sql" 'moved HEAD'
+has "$WORK/out/stack/seed/conformance__lockproj/dbt_project.yml" '>=1.10.0'
+[[ ! -e "$lockproj/dbt" ]]; eq "lock-only up: nothing copied into the project" "$?" 0
+[[ ! -f "$WORK/out/stack/seed/conformance__lockproj/packages.yml" ]]
+eq "lock-only up: unvendored packages.yml removed by the overlay" "$?" 0
+[[ ! -f "$WORK/out/stack/seed/conformance__lockproj/package-lock.yml" ]]
+eq "lock-only up: package-lock.yml removed too" "$?" 0
+has "$WORK/out/stack/seed/conformance__lockproj/pipelines/lockproj.yml" 'dbt.build'
+has "$FAKE_DOCKER_LOG" 'up -d --wait --wait-timeout 30'
+
+# 6b. missing / malformed / unreachable pin exits 3 before any stack is started
+lock_case() { # lock_case <name> <lock-content> <want-exit> [pattern]
+  local name="$1" content="$2" want="$3" pattern="${4:-}"
+  setup
+  local p="$WORK/$name"
+  mkdir -p "$p/egret"
+  printf '%s' "$content" >"$p/source.lock"
+  export CONFORMANCE_PROJECT="$name" CONFORMANCE_PROJECT_DIR="$p"
+  export CONFORMANCE_STACK="egretconf-$name-$$" CONFORMANCE_SCHEMA_PREFIX="conf_${name}_$$"
+  : >"$FAKE_DOCKER_LOG"
+  "$STACK" up >"$WORK/$name.out" 2>&1
+  local rc=$?
+  eq "$name: exit $want" "$rc" "$want"
+  lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
+  if [[ -n "$pattern" ]]; then has "$WORK/$name.out" "$pattern"; fi
+}
+lock_case missing-sha "repository: $source_repo
+" 3 'source'
+lock_case bad-sha "repository: $source_repo
+commit: not-a-sha
+" 3 'source'
+lock_case unreachable-sha "repository: $source_repo
+commit: 0000000000000000000000000000000000000000
+dbt_project: dbt
+" 3 'not reachable'
+lock_case clone-fails "repository: $WORK/does-not-exist.git
+commit: $pinned_sha
+dbt_project: dbt
+" 5 'source: clone'
+lock_case missing-source-dir "repository: $source_repo
+commit: $pinned_sha
+dbt_project: nope
+" 3 'missing'
+
+# 6c. the real project's scenario: the `seeds:` list under the first step is not another step
 eq "steps: nested seeds list is not a step" \
   "$("$SRC/lib/steps" "$PROJECT/scenario.yaml" | wc -l | tr -d ' ')" 2
+cat >"$WORK/scenario-select.yaml" <<'YAML'
+name: sel
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: build
+    action: run
+    select: dim_date
+ignored_columns: {}
+YAML
+eq "steps: select is emitted as the fourth field" \
+  "$("$SRC/lib/steps" "$WORK/scenario-select.yaml" | awk -F '\t' '{print $4}')" "dim_date"
 
 # 6b. g2_dataset_conditions: scenario steps, multiple pipelines seeded, compose unchanged.
 G2="$SRC/projects/g2_dataset_conditions"

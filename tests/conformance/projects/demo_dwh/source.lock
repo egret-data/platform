@@ -1,0 +1,6 @@
+# Pinned source for the demo_dwh conformance project. demo-dwh has NO licence: only this pin is
+# stored in the platform repo. tests/conformance/lib/stack clones the commit below into
+# out/demo_dwh/source at run time and never copies upstream code, DAGs or models into git.
+repository: https://github.com/viethqb/demo-dwh.git
+commit: fe9bcd7274f67f9e7d98c134c9f3d6f03367b2f1
+dbt_project: dbt

@@ -111,6 +111,16 @@ def main(harness: Path) -> int:
     except AssertionError as exc:
         check("run timeout: the step fails", False, str(exc))
 
+    # Scenario selectors become the dbt command's --select value.
+    check("step command: run with select",
+          drive.step_command("run", "dim_date") == (drive.project_name(), "build --select dim_date"))
+    check("step command: seed plain", drive.step_command("seed")[1] == "seed")
+    try:
+        drive.step_command("run", "bad;select")
+        check("step command: invalid select refused", False)
+    except drive.DriveError as exc:
+        check("step command: invalid select refused", exc.code == 2)
+
     # Unknown actions are refused (the scenario must not silently do nothing).
     try:
         drive.run_step(FakeClient([]), {}, {"project_id": "p"}, "s1", "deploy")
@@ -340,18 +350,33 @@ def main(harness: Path) -> int:
                 {"unique_id": "model.jaffle_shop.orders", "status": "error"},
             ],
         })
-        drive.trino_query = lambda url, sql: (
-            (["table_name"], [["customers"]])
-            if "information_schema" in sql
-            else (["id", "amount"], [[1, 10]])
-        )
+        queries = []
+
+        def fake_trino(url, sql):
+            queries.append(sql)
+            if "information_schema" in sql:
+                return (
+                    ["table_schema", "table_name"],
+                    [["conf_dev", "customers"], ["dim", "dim_date"]],
+                )
+            if "dim_date" in sql:
+                return (["date_day"], [["2026-01-01"]])
+            return (["id", "amount"], [[1, 10]])
+
+        drive.trino_query = fake_trino
         drive.collect(client, {"TRINO_BASE_URL": "http://trino.invalid"}, {
             "project_id": "p", "last_run": "run-1", "target_schema": "conf_dev",
         })
         tables = json.loads((Path(tmp) / "tables.json").read_text())
         nodes = json.loads((Path(tmp) / "nodes.json").read_text())
         assets = json.loads((Path(tmp) / "assets.json").read_text())
-        check("collect: tables are rows", tables == {"customers": [{"id": 1, "amount": 10}]})
+        check("collect: tables are rows", tables == {
+            "customers": [{"id": 1, "amount": 10}],
+            "dim_date": [{"date_day": "2026-01-01"}],
+        })
+        check("collect: tables across target and custom schemas",
+              "table_schema <> 'information_schema'" in queries[0]
+              and any('memory."dim"."dim_date"' in q for q in queries))
         check("collect: nodes map outcomes",
               nodes == {"model.jaffle_shop.customers": "success",
                         "model.jaffle_shop.orders": "fail"})

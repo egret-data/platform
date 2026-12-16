@@ -19,6 +19,8 @@ ROOT="$(cd "$LIB/../../.." && pwd)"
 
 # shellcheck source=common.sh
 . "$LIB/common.sh"
+# shellcheck source=source
+. "$LIB/source"
 
 : "${CONFORMANCE_STACK:?CONFORMANCE_STACK is required (a unique compose project name)}"
 : "${CONFORMANCE_PROJECT:?CONFORMANCE_PROJECT is required}"
@@ -166,14 +168,23 @@ preflight() {
 }
 
 build_seed() {
-  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml" pipelines_src="$CONFORMANCE_PROJECT_DIR/egret/pipelines"
+  local pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml" pipelines_src="$CONFORMANCE_PROJECT_DIR/egret/pipelines"
+  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" cloned=0
+  if [[ ! -d "$dbt_src" ]]; then
+    # Lock-only project: the pinned checkout was cloned into out/<project>/source by prepare_source.
+    dbt_src="$CONFORMANCE_OUT_DIR/source/$(source_dbt_subdir)"
+    cloned=1
+  fi
   [[ -d "$dbt_src" ]] || die 5 "$CONFORMANCE_PROJECT has no dbt project ($dbt_src)"
   rm -rf "$SEED_DIR"
   mkdir -p "$SEED_DIR/pipelines"
   cp -R "$dbt_src/." "$SEED_DIR/"
   # The stub seeds a bare repo from this folder; a checkout left over from a recording must not
   # reach the run. dbt creates these itself.
-  rm -rf "$SEED_DIR/target" "$SEED_DIR/logs" "$SEED_DIR/dbt_packages"
+  rm -rf "$SEED_DIR/target" "$SEED_DIR/logs" "$SEED_DIR/dbt_packages" "$SEED_DIR/.git"
+  if (( cloned )); then
+    source_overlay "$SEED_DIR"
+  fi
   if [[ -d "$pipelines_src" ]]; then
     # A project with several pipelines (e.g. asset producers + consumer) lists them by their
     # own file names under egret/pipelines/*.yml.
@@ -393,6 +404,7 @@ dump_logs() {
 up() {
   require_env
   resolve_engine
+  prepare_source
   preflight
   sweep_stale
   build_seed
@@ -429,7 +441,7 @@ case "${1:-}" in
   up) up ;;
   down) down ;;
   status) status ;;
-  print-compose) resolve_engine; build_seed; write_compose; cat "$COMPOSE_FILE" ;;
+  print-compose) require_env; resolve_engine; prepare_source; build_seed; write_compose; cat "$COMPOSE_FILE" ;;
   *)
     printf 'usage: %s up|down|status|print-compose\n' "$0" >&2
     exit 2

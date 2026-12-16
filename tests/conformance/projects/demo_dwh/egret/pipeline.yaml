@@ -1,0 +1,21 @@
+name: demo_dwh
+description: demo-dwh dbt subset (seed_market_holidays + dim_date), migrated from Airflow + Cosmos transform_trading
+partition:
+  kind: daily
+  timezone: Asia/Ho_Chi_Minh
+  start: 2026-11-01
+triggers:
+  - kind: schedule
+    cron: "0 2 * * *"
+    timezone: Asia/Ho_Chi_Minh
+on_overlap: skip
+steps:
+  - id: seed_market_holidays
+    type: dbt.seed
+    params:
+      select: seed_market_holidays
+  - id: build_dim_date
+    type: dbt.build
+    after: [seed_market_holidays]
+    params:
+      select: dim_date
