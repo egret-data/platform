@@ -34,6 +34,7 @@ mod engine;
 mod engine_sql;
 mod engine_sql_starrocks;
 mod env_access;
+mod external_asset_api;
 pub mod flow_export;
 pub mod freshness;
 mod freshness_ops;
@@ -207,3 +208,5 @@ pub const DBT_PIPELINE_BACKFILL: &str = "pipeline:backfill";
 pub const DBT_PIPELINE_SCRIPT: &str = "pipeline:script";
 /// Writes and releases pipelines with `dbt.run_operation` steps (`ws_admin` only).
 pub const DBT_PIPELINE_RUN_OPERATION: &str = "pipeline:run_operation";
+/// Publish a partition of an external asset (G2). `ws_admin` and `ws_editor` by default.
+pub const DBT_ASSET_PUBLISH: &str = "dbt:asset:publish";

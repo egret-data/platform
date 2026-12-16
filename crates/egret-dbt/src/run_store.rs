@@ -512,6 +512,7 @@ impl RunRepo {
                         step_type,
                         label,
                         attempts,
+                        condition_status: None,
                     },
                 )
                 .collect(),

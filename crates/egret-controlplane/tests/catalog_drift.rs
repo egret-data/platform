@@ -97,6 +97,8 @@ const EXTRA_FILES: &[&str] = &[
     "../egret-dbt/src/review_api.rs",
     // `pipeline:manage` and `pipeline:backfill` (dbt Studio P4.4): the same `need_to(...)` helper.
     "../egret-dbt/src/pipeline_api.rs",
+    // `dbt:asset:publish` (G2): the same `need_to(...)` helper, in the external asset routes.
+    "../egret-dbt/src/external_asset_api.rs",
     // `pipeline:script` (R1.5): `script.container` steps, gated by `authz::require` in the step.
     "../egret-dbt/src/step_script.rs",
     // `pipeline:run_operation`: `dbt.run_operation` steps, gated by `authz::require` in the step.

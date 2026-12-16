@@ -268,6 +268,13 @@ async fn seed_roles(db: &Db) {
         roles.push((only_role(p), vec!["dbt:read", p]));
         roles.push((noread_role(p), vec![p]));
     }
+    // G2: publishes external assets (`dbt_only_dbt_asset_publish`), with and without `dbt:read`;
+    // not in DEPLOY_PERMS, whose tests probe the deploy routes.
+    roles.push((
+        only_role("dbt:asset:publish"),
+        vec!["dbt:read", "dbt:asset:publish"],
+    ));
+    roles.push((noread_role("dbt:asset:publish"), vec!["dbt:asset:publish"]));
     // A manager who may also change run-as, to prove the right is separate from `manage`.
     roles.push((
         "dbt_env_manager_and_run_as".into(),

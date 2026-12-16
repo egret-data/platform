@@ -386,6 +386,10 @@ pub struct DbtRunStepDto {
     /// R1.5: how many times the engine ran the step (1 without a retry).
     #[serde(default = "one")]
     pub attempts: i32,
+    /// G2: for a `wait_asset` step with a `condition`, which assets of it the environment has for
+    /// the run's partition and which it lacks. Left out for every other step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_status: Option<crate::DbtConditionStatus>,
 }
 
 fn one() -> i32 {
