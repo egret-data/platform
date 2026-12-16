@@ -54,6 +54,15 @@ pub(crate) async fn satisfied_leaves(
     Ok(rows.into_iter().collect())
 }
 
+/// The partition a `wait_asset` step waits for: its planned `params.partition`, which already
+/// resolved the run's partition and `previous`, or `""` when the pipeline is not partitioned.
+pub(crate) fn wait_partition(params: &Value) -> &str {
+    params
+        .get("partition")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
 /// How a `wait_asset` wait ended.
 pub(crate) enum WaitEnd {
     Published,
@@ -85,10 +94,7 @@ pub(crate) async fn wait(
         .to_string();
     let cond = params_condition(params).unwrap_or_else(|| AssetCondition::Asset(single.clone()));
     let wanted = leaves(&cond);
-    let key = params
-        .get("partition")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let key = wait_partition(params);
     let secs = params
         .get("timeout_s")
         .and_then(Value::as_u64)
@@ -136,14 +142,130 @@ pub(crate) async fn wait(
     out
 }
 
+/// What one listener did when its condition was evaluated.
+enum Triggered {
+    /// A run the JobRunner drives; it needs a `tick` to start.
+    Legacy(Uuid),
+    /// A run the engine already launched.
+    Engine(Uuid),
+    /// Nothing to start: paused, already triggered, or an active run holds the partition.
+    Skipped,
+}
+
+/// Evaluates one pipeline's asset triggers for `asset` at `key`. An error belongs to this
+/// pipeline alone; the caller keeps evaluating the other listeners and aggregates them.
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_listener(
+    runner: &JobRunner,
+    project: Uuid,
+    env: Uuid,
+    name: &str,
+    spec: &DbtPipelineSpec,
+    kind: &str,
+    asset: &str,
+    key: &str,
+) -> std::result::Result<Triggered, String> {
+    let db = runner.repo.db();
+    let mut matched = None;
+    for trigger in &spec.triggers {
+        let Some(cond) = trigger_condition(trigger) else {
+            continue;
+        };
+        let cond_leaves = leaves(&cond);
+        if !cond_leaves.iter().any(|l| l == asset) {
+            continue;
+        }
+        let satisfied = satisfied_leaves(&db, env, key, &cond_leaves)
+            .await
+            .map_err(|e| format!("asset satisfaction failed: {e}"))?;
+        if evaluate(&cond, &satisfied) {
+            matched = Some(satisfied);
+            break;
+        }
+    }
+    let Some(satisfied) = matched else {
+        return Ok(Triggered::Skipped);
+    };
+    let paused = PipelineStateRepo::new(db.clone())
+        .state(env, name)
+        .await
+        .map(|s| s.paused)
+        .unwrap_or(true);
+    if paused {
+        return Ok(Triggered::Skipped);
+    }
+    let req = DbtRunPipelineRequest {
+        partition: Some(key.to_string()),
+        ..Default::default()
+    };
+    let deployment = if kind == "production" {
+        DbtDeploymentType::Production
+    } else {
+        DbtDeploymentType::Staging
+    };
+    let p = match plan(spec, &req, deployment, Utc::now()) {
+        Ok(p) => p,
+        Err(why) => {
+            ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
+            tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: plan failed, run not created");
+            return Err(format!("plan failed: {why:?}"));
+        }
+    };
+    if let Err(why) = crate::pipeline_run::allow_macros(&db, project, &p).await {
+        ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
+        tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: macro not allowed, run not created");
+        return Err(format!("macro not allowed: {why:?}"));
+    }
+    let snapshot = json!({
+        "satisfied": satisfied.iter().cloned().collect::<Vec<_>>()
+    });
+    let engine = runner.engine_route(env, name).await;
+    match PipelineRunRepo::new(db.clone())
+        .create_asset_triggered(
+            engine.is_some(),
+            project,
+            env,
+            name,
+            spec.on_overlap,
+            &p,
+            asset,
+            &snapshot,
+        )
+        .await
+    {
+        Ok(Ok(run)) => match engine {
+            Some(ws) => {
+                runner.engine_launch(ws, env, name, run).await;
+                Ok(Triggered::Engine(run))
+            }
+            None => Ok(Triggered::Legacy(run)),
+        },
+        Ok(Err(Refused::AlreadyTriggered)) => {
+            tracing::debug!(%env, pipeline = %name, partition = %key, "dbt asset trigger: already triggered for this partition");
+            Ok(Triggered::Skipped)
+        }
+        Ok(Err(Refused::Overlap | Refused::PartitionRunning)) => {
+            tracing::info!(%env, pipeline = %name, partition = %key, "dbt asset trigger: an active run holds the partition");
+            Ok(Triggered::Skipped)
+        }
+        Err(why) => {
+            ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
+            tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: run not created");
+            Err(format!("creating the run failed: {why:?}"))
+        }
+    }
+}
+
 /// Evaluates the `asset` triggers of an environment for one publication of `asset` at `key` and
 /// starts the pipelines whose condition becomes true. Used by both the external publish hook and
 /// the pipeline-run publication path.
 ///
-/// Each (pipeline, partition) starts at most one run: the insert carries the satisfied-leaf
-/// snapshot in `triggered_condition` and relies on `dbt_job_runs_one_asset_trigger_per_partition`
-/// with `ON CONFLICT DO NOTHING`. A partition key of `""` triggers nothing: the dedupe index does
-/// not cover it, so starting a run could double-fire on a second publication.
+/// Each (pipeline, partition) starts at most one run, for both the `condition:` and the single
+/// `asset:` form: the insert carries the satisfied-leaf snapshot in `triggered_condition` and
+/// relies on `dbt_job_runs_one_asset_trigger_per_partition` with `ON CONFLICT DO NOTHING`.
+///
+/// A partition key of `""` triggers nothing: an asset-trigger pipeline is always partitioned, so
+/// `plan` refuses an empty key, and the dedupe index does not cover it either.
 async fn evaluate_triggers(
     runner: &JobRunner,
     project: Uuid,
@@ -159,7 +281,8 @@ async fn evaluate_triggers(
     let listeners: Vec<(String, Value, String)> = sqlx::query_as(
         "SELECT rp.name, rp.spec, e.deployment_type FROM dbt.environments e \
            JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id AND rp.project_id = e.project_id \
-          WHERE e.id = $1 AND e.project_id = $2 AND rp.spec IS NOT NULL AND rp.errors = '[]'::jsonb",
+          WHERE e.id = $1 AND e.project_id = $2 AND rp.spec IS NOT NULL AND rp.errors = '[]'::jsonb \
+          ORDER BY rp.name",
     )
     .bind(env)
     .bind(project)
@@ -167,6 +290,7 @@ async fn evaluate_triggers(
     .await
     .map_err(db_err)?;
     let mut started = Vec::new();
+    let mut errors = Vec::new();
     let mut tick_me = false;
     for (name, spec, kind) in listeners {
         if source_pipeline == Some(name.as_str()) {
@@ -178,95 +302,24 @@ async fn evaluate_triggers(
         if spec.partition.is_none() {
             continue;
         }
-        let mut matched = None;
-        for trigger in &spec.triggers {
-            let Some(cond) = trigger_condition(trigger) else {
-                continue;
-            };
-            let cond_leaves = leaves(&cond);
-            if !cond_leaves.iter().any(|l| l == asset) {
-                continue;
-            }
-            let satisfied = satisfied_leaves(&db, env, key, &cond_leaves).await?;
-            if evaluate(&cond, &satisfied) {
-                matched = Some(satisfied);
-                break;
-            }
-        }
-        let Some(satisfied) = matched else {
-            continue;
-        };
-        let paused = PipelineStateRepo::new(db.clone())
-            .state(env, &name)
-            .await
-            .map(|s| s.paused)
-            .unwrap_or(true);
-        if paused {
-            continue;
-        }
-        let req = DbtRunPipelineRequest {
-            partition: Some(key.to_string()),
-            ..Default::default()
-        };
-        let deployment = if kind == "production" {
-            DbtDeploymentType::Production
-        } else {
-            DbtDeploymentType::Staging
-        };
-        let p = match plan(&spec, &req, deployment, Utc::now()) {
-            Ok(p) => p,
-            Err(why) => {
-                ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
-                tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: plan failed, run not created");
-                continue;
-            }
-        };
-        if let Err(why) = crate::pipeline_run::allow_macros(&db, project, &p).await {
-            ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
-            tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: macro not allowed, run not created");
-            continue;
-        }
-        let snapshot = json!({
-            "satisfied": satisfied.iter().cloned().collect::<Vec<_>>()
-        });
-        let engine = runner.engine_route(env, &name).await;
-        match PipelineRunRepo::new(db.clone())
-            .create_asset_triggered(
-                engine.is_some(),
-                project,
-                env,
-                &name,
-                spec.on_overlap,
-                &p,
-                asset,
-                &snapshot,
-            )
-            .await
-        {
-            Ok(Ok(run)) => {
+        match evaluate_listener(runner, project, env, &name, &spec, &kind, asset, key).await {
+            Ok(Triggered::Legacy(run)) => {
                 started.push(run);
-                match engine {
-                    Some(ws) => runner.engine_launch(ws, env, &name, run).await,
-                    None => tick_me = true,
-                }
+                tick_me = true;
             }
-            Ok(Err(Refused::AlreadyTriggered)) => {
-                tracing::debug!(%env, pipeline = %name, partition = %key, "dbt asset trigger: already triggered for this partition");
-            }
-            Ok(Err(Refused::Overlap | Refused::PartitionRunning)) => {
-                tracing::info!(%env, pipeline = %name, partition = %key, "dbt asset trigger: an active run holds the partition");
-            }
-            Err(why) => {
-                ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
-                tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: run not created");
-                return Err(egret_core::Error::Internal(anyhow::anyhow!(
-                    "dbt asset trigger: creating the run failed: {why:?}"
-                )));
-            }
+            Ok(Triggered::Engine(run)) => started.push(run),
+            Ok(Triggered::Skipped) => {}
+            Err(why) => errors.push(format!("{name}: {why}")),
         }
     }
     if tick_me {
         let _ = runner.tick().await;
+    }
+    if !errors.is_empty() {
+        return Err(egret_core::Error::Internal(anyhow::anyhow!(
+            "dbt asset trigger evaluation failed: {}",
+            errors.join("; ")
+        )));
     }
     Ok(started)
 }

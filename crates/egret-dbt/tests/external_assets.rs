@@ -226,7 +226,7 @@ async fn partitions_published_by_a_pipeline_keep_published_by_null() {
 }
 
 #[tokio::test]
-async fn a_condition_trigger_starts_one_run_per_partition_and_the_single_asset_trigger_is_unchanged(
+async fn a_condition_trigger_starts_one_run_per_partition_and_rows_without_snapshot_are_not_covered(
 ) {
     let w = world().await;
     let snap = json!({"satisfied": ["ext.a"]});
@@ -239,8 +239,7 @@ async fn a_condition_trigger_starts_one_run_per_partition_and_the_single_asset_t
     assert!(is_unique_violation(&e), "{e}");
     // Another partition is another run.
     w.asset_run("2026-12-17", Some(snap)).await.unwrap();
-    // Runs without a snapshot (the single `asset:` trigger, and rows from before the migration)
-    // are not covered: each publication still starts one.
+    // Rows without a snapshot (from before the migration) are not covered: each insert stands.
     w.asset_run("2026-12-16", None).await.unwrap();
     w.asset_run("2026-12-16", None).await.unwrap();
 }

@@ -484,29 +484,30 @@ impl RunRepo {
         let mut step_dtos = Vec::with_capacity(steps.len());
         for (index, command, status, step_id, step_type, label, attempts, params) in steps {
             let condition_status = if step_type.as_deref() == Some("wait_asset") {
-                match params
-                    .as_ref()
-                    .and_then(crate::pipeline_spec::params_condition)
-                {
-                    Some(cond) => {
-                        let wanted = crate::pipeline_spec::leaves(&cond);
-                        let satisfied = crate::pipeline_assets::satisfied_leaves(
-                            &self.db,
-                            r.environment_id,
-                            r.partition_key.as_deref().unwrap_or(""),
-                            &wanted,
-                        )
-                        .await?;
-                        Some(egret_dbt_api::DbtConditionStatus {
-                            satisfied: satisfied.iter().cloned().collect(),
-                            missing: wanted
-                                .iter()
-                                .filter(|l| !satisfied.contains(*l))
-                                .cloned()
-                                .collect(),
-                        })
+                if let Some(params) = params.as_ref() {
+                    match crate::pipeline_spec::params_condition(params) {
+                        Some(cond) => {
+                            let wanted = crate::pipeline_spec::leaves(&cond);
+                            let satisfied = crate::pipeline_assets::satisfied_leaves(
+                                &self.db,
+                                r.environment_id,
+                                crate::pipeline_assets::wait_partition(params),
+                                &wanted,
+                            )
+                            .await?;
+                            Some(egret_dbt_api::DbtConditionStatus {
+                                satisfied: satisfied.iter().cloned().collect(),
+                                missing: wanted
+                                    .iter()
+                                    .filter(|l| !satisfied.contains(*l))
+                                    .cloned()
+                                    .collect(),
+                            })
+                        }
+                        None => None,
                     }
-                    None => None,
+                } else {
+                    None
                 }
             } else {
                 None

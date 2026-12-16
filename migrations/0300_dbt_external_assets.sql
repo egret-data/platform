@@ -21,13 +21,14 @@ CREATE TABLE dbt.external_assets (
 -- partition a pipeline run published (`run_id` says which).
 ALTER TABLE dbt.asset_partitions ADD COLUMN published_by uuid;
 
--- The leaves that were satisfied when an asset trigger with a `condition` started the run.
+-- The leaves that were satisfied when an asset trigger started the run, for the `condition:` form
+-- and the single `asset:` sugar form alike.
 ALTER TABLE dbt.job_runs ADD COLUMN triggered_condition jsonb;
 
--- A trigger with a condition starts one run per (environment, pipeline, partition), however many
--- publications complete it (two publishers racing, a republish). Only runs that carry a
--- `triggered_condition` are covered: the single `asset:` trigger keeps starting a run on every
--- publication, as before, and rows from before this migration cannot clash.
+-- A trigger with a condition, or the single `asset:` sugar form (a one-leaf condition), starts one
+-- run per (environment, pipeline, partition), however many publications complete it (two
+-- publishers racing, a republish). Only runs that carry a `triggered_condition` are covered:
+-- rows from before this migration cannot clash.
 CREATE UNIQUE INDEX dbt_job_runs_one_asset_trigger_per_partition
     ON dbt.job_runs (environment_id, pipeline_name, partition_key)
     WHERE triggered_kind = 'asset' AND triggered_condition IS NOT NULL
