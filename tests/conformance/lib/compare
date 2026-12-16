@@ -2,8 +2,10 @@
 """Compare actual conformance results with golden results (Python stdlib only).
 
 Exit 0 on match, 1 on mismatch, 2 on usage/input error.
-Tables, nodes and asset events are all compared; tables use rows + order-independent
-checksum with non-deterministic columns ignored per scenario.yaml.
+Tables, nodes and asset events are compared; tables use rows + order-independent
+checksum with non-deterministic columns ignored per scenario.yaml. With
+`expect_assets: false` the assets section is skipped on both sides (see GUIDE_GAPS gap 7)
+and only tables + nodes decide the exit code.
 """
 from __future__ import annotations
 
@@ -29,7 +31,8 @@ def parse_scenario(path: Path) -> dict:
           - column
         other_table: [column_a, column_b]
     `ignored_columns: {}` is valid. `expect_assets: false` makes an empty golden
-    assets.json valid. This avoids a third-party YAML dependency.
+    assets.json valid and skips the assets comparison. This avoids a third-party
+    YAML dependency.
     """
     ignored: dict[str, list[str]] = {}
     expect_assets = True
@@ -216,26 +219,43 @@ def compare(actual_dir: Path, golden_dir: Path, scenario_path: Path) -> dict:
             "reason": reason,
         })
 
-    golden_events = Counter(canonical(event) for event in golden_assets)
-    actual_events = Counter(canonical(event) for event in actual_assets)
-    missing_events = sorted((golden_events - actual_events).elements())
-    unexpected_events = sorted((actual_events - golden_events).elements())
-    assets_ok = not missing_events and not unexpected_events
-
     tables_ok = all(item["ok"] for item in table_items)
     nodes_ok = all(item["ok"] for item in node_items)
-    return {
-        "ok": tables_ok and nodes_ok and assets_ok,
-        "ignored_columns": ignored_by_table,
-        "tables": {"ok": tables_ok, "items": table_items},
-        "nodes": {"ok": nodes_ok, "items": node_items},
-        "assets": {
+    if scenario["expect_assets"]:
+        golden_events = Counter(canonical(event) for event in golden_assets)
+        actual_events = Counter(canonical(event) for event in actual_assets)
+        missing_events = sorted((golden_events - actual_events).elements())
+        unexpected_events = sorted((actual_events - golden_events).elements())
+        assets_ok = not missing_events and not unexpected_events
+        assets = {
             "ok": assets_ok,
+            "skipped": False,
             "missing": missing_events,
             "unexpected": unexpected_events,
             "actual_count": len(actual_assets),
             "golden_count": len(golden_assets),
-        },
+        }
+        ok = tables_ok and nodes_ok and assets_ok
+    else:
+        # Cosmos emits model-level Airflow asset events with no Egret equivalent in a plain
+        # dbt job (GUIDE_GAPS gap 7). expect_assets: false skips assets on both sides and
+        # decides the run by tables + nodes only.
+        assets = {
+            "ok": True,
+            "skipped": True,
+            "reason": "expect_assets: false — see GUIDE_GAPS gap 7",
+            "missing": [],
+            "unexpected": [],
+            "actual_count": len(actual_assets),
+            "golden_count": len(golden_assets),
+        }
+        ok = tables_ok and nodes_ok
+    return {
+        "ok": ok,
+        "ignored_columns": ignored_by_table,
+        "tables": {"ok": tables_ok, "items": table_items},
+        "nodes": {"ok": nodes_ok, "items": node_items},
+        "assets": assets,
     }
 
 
@@ -253,7 +273,9 @@ def emit(result: dict) -> None:
         else:
             print(f"node {node}: FAIL {item['reason']}")
     assets = result["assets"]
-    if assets["ok"]:
+    if assets.get("skipped"):
+        print(f"assets: SKIPPED ({assets['reason']})")
+    elif assets["ok"]:
         print(f"assets: OK events={assets['actual_count']}")
     else:
         if assets["missing"]:

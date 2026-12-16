@@ -108,6 +108,17 @@ elif name == 'expect-assets-false-actual-nonempty':
     text = scenario.read_text()
     scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
     save(g, 'assets.json', [])
+elif name == 'expect-assets-false-nonempty-golden':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
+elif name == 'expect-assets-true-missing':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: true\nignored_columns:'))
+    save(a, 'assets.json', [])
+elif name == 'expect-assets-false-tables-differ':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
+    t = load(a, 'tables.json'); t['orders'][0]['amount'] = 999; save(a, 'tables.json', t)
 elif name == 'expect-assets-invalid':
     text = scenario.read_text()
     scenario.write_text(text.replace('ignored_columns:', 'expect_assets: maybe\nignored_columns:'))
@@ -160,9 +171,31 @@ run_case empty-golden-tables 2 'compare: error: empty golden'
 run_case empty-golden-nodes 2 'compare: error: empty golden'
 run_case empty-golden-assets 2 'compare: error: empty golden'
 run_case expect-assets-false-empty 0 'compare: PASS'
-run_case expect-assets-false-actual-nonempty 1 'assets: FAIL unexpected events'
+run_case expect-assets-false-actual-nonempty 0 'assets: SKIPPED \(expect_assets: false — see GUIDE_GAPS gap 7\)'
+run_case expect-assets-false-nonempty-golden 0 'assets: SKIPPED \(expect_assets: false — see GUIDE_GAPS gap 7\)'
+run_case expect-assets-true-missing 1 'assets: FAIL missing events'
+run_case expect-assets-false-tables-differ 1 'table orders: FAIL checksum actual='
 run_case expect-assets-invalid 2 "expect_assets"
 run_case scenario-unknown-key 2 "unknown top-level key 'compare'"
+
+# The report prints the SKIPPED assets line when expect_assets is false.
+mkdir -p "$WORK/out/skip"
+python3 "$LIB/compare" --actual "$WORK/expect-assets-false-nonempty-golden/actual" \
+  --golden "$WORK/expect-assets-false-nonempty-golden/golden" \
+  --scenario "$WORK/expect-assets-false-nonempty-golden/scenario.yaml" \
+  --json-out "$WORK/out/skip/compare.json" >/dev/null
+python3 "$LIB/report" --project fixture --out-dir "$WORK/out/skip" \
+  --golden-dir "$WORK/expect-assets-false-nonempty-golden/golden" \
+  --scenario "$WORK/expect-assets-false-nonempty-golden/scenario.yaml" \
+  --out "$WORK/out/skip/report.md" >/dev/null
+if grep -q 'assets: SKIPPED (expect_assets: false — see GUIDE_GAPS gap 7)' "$WORK/out/skip/report.md" \
+  && grep -q 'Result: \*\*PASS\*\*' "$WORK/out/skip/report.md"; then
+  printf 'PASS  report renders assets SKIPPED\n'
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL  report did not render assets SKIPPED\n' >&2
+  FAIL=$((FAIL + 1))
+fi
 
 # The report renders a mismatch into report.md.
 mkdir -p "$WORK/out/fixture"
