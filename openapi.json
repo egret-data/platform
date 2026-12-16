@@ -91598,7 +91598,7 @@
       },
       "DbtPipelineStepDto": {
         "type": "object",
-        "description": "One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,\npass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt\nvar `partition_date`), `wait_asset` `{asset, partition? \"same\"|\"previous\" (default \"same\"),\ntimeout_s 60..172800}`, `notify` `{channel \"email\"|\"slack\"|\"webhook\", to? (email, slack),\nurl? and secret? (webhook), message?, when? \"failure\"|\"success\"|\"always\"}`.",
+        "description": "One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,\npass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt\nvar `partition_date`), `wait_asset` `{asset, partition? \"same\"|\"previous\" (default \"same\"),\ntimeout_s 60..172800, soft_fail?}`, `notify` `{channel \"email\"|\"slack\"|\"webhook\", to? (email, slack),\nurl? and secret? (webhook), message?, when? \"failure\"|\"success\"|\"always\"}`;\nwait.sql `{..., soft_fail?}`, wait.http `{..., soft_fail?}`, and wait.object\n`{location, key, min_size_bytes?, interval_s, timeout_s, soft_fail?}`.",
         "required": [
           "id",
           "type"
@@ -94686,6 +94686,7 @@
           "wait.time",
           "wait.sql",
           "wait.http",
+          "wait.object",
           "script.container",
           "dbt.run_operation"
         ]
@@ -94720,7 +94721,7 @@
             "items": {
               "type": "string"
             },
-            "description": "What must be on for the step to run, each one of `engine_runtime`, `connection_access`,\n`workflow_containers`, `pipeline:script`."
+            "description": "What must be on for the step to run, each one of `engine_runtime`, `connection_access`,\n`storage_access`, `workflow_containers`, `pipeline:script`."
           },
           "enabled": {
             "type": "boolean",
