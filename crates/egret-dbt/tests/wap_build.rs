@@ -20,6 +20,8 @@ use uuid::Uuid;
 struct Seen {
     /// `start:<sha>`, `state`, `step:<command>`, `stop`.
     events: Vec<String>,
+    /// The dbt version of every pod `start` was given.
+    dbt_versions: Vec<String>,
     /// The `schema` of the profile each step got.
     schemas: Vec<String>,
 }
@@ -35,11 +37,9 @@ struct Pod {
 #[async_trait::async_trait]
 impl JobExecutor for Pod {
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
-        self.seen
-            .lock()
-            .unwrap()
-            .events
-            .push(format!("start:{git_ref}"));
+        let mut s = self.seen.lock().unwrap();
+        s.events.push(format!("start:{git_ref}"));
+        s.dbt_versions.push(run.dbt_version.clone());
         Ok(Started {
             pod_ref: format!("pod-{}", run.id),
             git_sha: git_ref.to_string(),
@@ -323,6 +323,48 @@ async fn a_model_written_outside_the_release_schema_is_refused_before_anything_i
         s.events
     );
     assert_eq!(s.events.last().unwrap(), "stop");
+}
+
+#[tokio::test]
+async fn a_deployment_builds_with_the_environments_dbt_version_then_the_projects() {
+    let c = setup().await;
+    let j = c.job().await;
+    // The release carries the project's version (1.12), the environment its own (1.11): D3 says
+    // the environment's wins.
+    sqlx::query("UPDATE dbt.projects SET dbt_version = '1.12' WHERE id = $1")
+        .bind(j.project)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.releases SET dbt_version = '1.12' WHERE id = $1")
+        .bind(j.release)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.environments SET dbt_version = '1.11' WHERE id = $1")
+        .bind(j.environment)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    c.builder(pod(&seen, "mart__r1", "pass"))
+        .write(&j)
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().dbt_versions, vec!["1.11"]);
+
+    // An empty environment version falls back to the project's.
+    sqlx::query("UPDATE dbt.environments SET dbt_version = '' WHERE id = $1")
+        .bind(j.environment)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    c.builder(pod(&seen, "mart__r1", "pass"))
+        .write(&j)
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().dbt_versions, vec!["1.12"]);
 }
 
 #[tokio::test]

@@ -783,13 +783,36 @@ impl RunRepo {
             .await
     }
 
+    /// The effective dbt version of a job's environment: the environment's, or the project's
+    /// when the environment's is empty (D3). `None` when the job does not exist in this workspace.
+    pub async fn job_dbt_version(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        job: Uuid,
+    ) -> Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT CASE WHEN btrim(e.dbt_version) = '' THEN p.dbt_version ELSE e.dbt_version END \
+               FROM dbt.jobs j JOIN dbt.environments e ON e.id = j.environment_id \
+               JOIN dbt.projects p ON p.id = j.project_id \
+              WHERE j.id = $1 AND j.project_id = $2 AND p.workspace_id = $3",
+        )
+        .bind(job)
+        .bind(project)
+        .bind(ws)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
         let row: Option<RunPlanRow> = sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, (r.purpose = 'freshness') AS freshness, r.environment_id, r.git_ref, \
              CASE WHEN r.pipeline_name IS NULL THEN COALESCE(r.steps_override, j.steps, ARRAY[]::text[]) \
                   ELSE ARRAY(SELECT s.command FROM dbt.job_run_steps s WHERE s.run_id = r.id ORDER BY s.idx) END AS steps, \
              COALESCE(j.timeout_s, 14400) AS timeout_s, COALESCE(j.generate_docs, false) AS generate_docs, \
-             e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
+             e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, \
+             CASE WHEN btrim(e.dbt_version) = '' THEN p.dbt_version ELSE e.dbt_version END AS dbt_version, \
              e.env_vars, e.secret_env, e.run_as_principal, r.release_id, CASE WHEN r.release_id IS NOT NULL THEN r.git_sha END AS pinned_sha, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
              j.defer_environment_id, j.defer_job_id \
              FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \

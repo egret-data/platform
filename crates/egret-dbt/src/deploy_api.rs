@@ -1700,6 +1700,17 @@ mod run_ops {
         if !st.jobs.enabled() {
             return Err(ApiError::Domain(DbtHttpError::NotConfigured));
         }
+        let version = st
+            .jobs
+            .repo
+            .job_dbt_version(ws, project, job)
+            .await?
+            .ok_or_else(|| Error::NotFound("dbt job".into()))?;
+        if !st.supported_dbt_versions.contains(&version.as_str()) {
+            return Err(ApiError::Domain(DbtHttpError::DbtVersionUnavailable(
+                version,
+            )));
+        }
         let git_ref = req.git_ref.as_deref().map(v::git_ref).transpose()?;
         let steps = req.steps.as_deref().map(v::steps).transpose()?;
         let created = st
