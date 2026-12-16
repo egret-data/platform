@@ -1,7 +1,8 @@
 # R2 area 1 — Explore (SQL Lab, datasets, charts, dashboards): detailed plan
 
-Parent: `2026-12-16-r2-polish-plan.md`. Author: Egret Lead, 2026-12-16. Routing per
-`docs/en/guides/bot-task-routing.md`; QA reviews every PR; DS bots add ≥2 mutations of their own;
+Parent: `2026-12-16-r2-polish-plan.md`. Author: Egret Lead, 2026-12-16. Routing: code goes to the DeepSeek bots only (user rule 2026-12-15 21:32, restated
+2026-12-16); rows that would go to Sonnet under `docs/en/guides/bot-task-routing.md` get a tighter brief and a
+QA mutation pass instead; QA reviews every PR; DS bots add ≥2 mutations of their own;
 2 failed rework rounds on a DS PR move it to Sonnet. Estimates are in PRs.
 
 ## Answers to the PO's open questions (defaults taken)
@@ -66,14 +67,14 @@ sign-off.
 
 | Batch | KI | Bot | Why | Est. |
 |---|---|---|---|---|
-| B1 Box plot quartiles in the query | KI-048 (S2) | Egret Backend (Sonnet) | SQL generation per dialect | 1 PR + docs |
-| B2 Calculated columns | KI-104, KI-106 | Egret Backend (Sonnet) | expression expansion, SQL | 1 PR + docs |
-| B3 Folder name rules | KI-076 | Egret Backend (Sonnet) | migration (case-insensitive unique) | 1 PR |
+| B1 Box plot quartiles in the query | KI-048 (S2) | Backend DS 2 | SQL generation per dialect (QA mutation focus) | 1 PR + docs |
+| B2 Calculated columns | KI-104, KI-106 | Backend DS 2 | expression expansion, SQL | 1 PR + docs |
+| B3 Folder name rules | KI-076 | Backend DS | migration (case-insensitive unique) | 1 PR |
 | B4 Dashboard no-op revision | KI-174 | Backend DS | mechanical | 1 PR |
 | B5 Dashboard UI | KI-070, KI-073, KI-077 | Frontend DS (+ Backend DS if KI-070 needs filters in the API) | mechanical UI | 1–2 PR + docs |
 | B6 Dataset UI | KI-097, KI-107, KI-108 | Frontend DS | mechanical UI | 1 PR + docs |
 | B7 SQL Lab alias autocomplete | KI-090 | Frontend DS | contained parser in the editor | 1 PR + docs |
-| B8 Chart filter builder | KI-052 | Egret Frontend (Sonnet), spec first | new editor surface, contract | spec + 1–2 PR + docs |
+| B8 Chart filter builder | KI-052 | Frontend DS, Lead spec first | new editor surface, contract | spec + 1–2 PR + docs |
 | B9+ Audit findings | from A1 | per routing | — | after PO signs A1 |
 
 ### B1 — KI-048 quartiles computed by the query
@@ -154,8 +155,8 @@ sign-off.
 
 1. Now (R1.5 still has priority): A1 (QA after the R1.5 PASS check; FE DS when it is free) ∥ B4 (Backend
    DS after #1173/#1190) ∥ B6/B7 (Frontend DS).
-2. After #1213 lands: B1 → B2 → B3 (Egret Backend, one Rust build at a time).
-3. B5 after B4. B8 after Egret Frontend finishes conformance.
+2. After #1213 lands: B1 → B2 (Backend DS 2), B3 after B4 (Backend DS); one Rust build at a time.
+3. B5 after B4. B8 after the B8 spec is approved.
 4. B9+ after the PO signs A1.
 5. Sign-off: QA re-walks on a fresh stack; Lead moves rows to Resolved; PO signs.
 
