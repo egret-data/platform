@@ -59,6 +59,9 @@ pub enum DbtHttpError {
     NotImplemented,
     /// 503: dbt Studio is not enabled on this server (no session launcher / job executor).
     NotConfigured,
+    /// 409: the stored dbt version has no image configured on this server. The message names the
+    /// version and the config key.
+    DbtVersionUnavailable(String),
     /// 404: no such pipeline at this ref, or not in this workspace.
     PipelineNotFound,
     /// 409: the environment has no release that contains this pipeline.
@@ -347,6 +350,7 @@ impl DbtHttpError {
             Self::PreviewForbidden => StatusCode::FORBIDDEN,
             Self::PreviewTimeout => StatusCode::GATEWAY_TIMEOUT,
             Self::GitHostNotConnected
+            | Self::DbtVersionUnavailable(_)
             | Self::ChangeRequestExists
             | Self::ChangeRequestMerged
             | Self::CiNotConfigured
@@ -395,6 +399,7 @@ impl DbtHttpError {
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
             Self::NotConfigured => codes::DBT_NOT_CONFIGURED,
+            Self::DbtVersionUnavailable(_) => codes::DBT_VERSION_UNAVAILABLE,
             Self::PipelineNotFound => codes::PIPELINE_NOT_FOUND,
             Self::PipelineNotDeployed => codes::PIPELINE_NOT_DEPLOYED,
             Self::PipelineInvalid => codes::PIPELINE_INVALID,
@@ -531,6 +536,7 @@ impl DbtHttpError {
             }
             Self::Validation(why) | Self::CloneFailed(why) => (*why).to_string(),
             Self::MissingPermission(msg) => msg.clone(),
+            Self::DbtVersionUnavailable(v) => egret_config::DbtPodConfig::unavailable_message(v),
             Self::Design { message, .. } => message.clone(),
             Self::DeployNotAllowedInEnv(env) => format!("You need deploy access to {env}"),
             other => other.fixed_message().to_string(),
@@ -695,6 +701,7 @@ impl DbtHttpError {
             | Self::MissingPermission(_)
             | Self::Design { .. }
             | Self::DeployNotAllowedInEnv(_)
+            | Self::DbtVersionUnavailable(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
@@ -767,6 +774,11 @@ mod tests {
         let all = [
             (DbtHttpError::NotImplemented, 501, "not_implemented"),
             (DbtHttpError::NotConfigured, 503, "dbt_not_configured"),
+            (
+                DbtHttpError::DbtVersionUnavailable("1.12".into()),
+                409,
+                "dbt_version_unavailable",
+            ),
             (DbtHttpError::PipelineNotFound, 404, "pipeline_not_found"),
             (
                 DbtHttpError::PipelineNotDeployed,

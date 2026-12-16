@@ -54,6 +54,7 @@ async fn egret_and_the_real_session_server_speak_mtls() {
         bearer: BEARER.into(),
         git_bearer: GIT_BEARER.into(),
         tls: Some(pod.clone()),
+        dbt_version: "1.10".into(),
     };
     let up = l.launch(&spec).await.expect("the server starts with TLS");
     assert!(up.endpoint.starts_with("https://dbt-s-"), "{}", up.endpoint);

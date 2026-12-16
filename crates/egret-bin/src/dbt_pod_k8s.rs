@@ -72,6 +72,8 @@ const WORKSPACE_DIR: &str = "/workspace";
 pub struct K8sDbtConfig {
     pub namespace: String,
     pub image: String,
+    pub image_1_11: Option<String>,
+    pub image_1_12: Option<String>,
     pub image_pull_policy: String,
     pub pull_secret: Option<String>,
     pub cpu_request: String,
@@ -99,6 +101,8 @@ impl K8sDbtConfig {
         Self {
             namespace: pod.namespace.clone(),
             image: pod.image.clone(),
+            image_1_11: pod.image_1_11.clone(),
+            image_1_12: pod.image_1_12.clone(),
             image_pull_policy: pod.image_pull_policy.clone(),
             pull_secret: pod.pull_secret.clone(),
             cpu_request: pod.cpu_request.clone(),
@@ -112,6 +116,16 @@ impl K8sDbtConfig {
             start_timeout: Duration::from_secs(dbt.start_timeout_secs),
             service_account: None,
         }
+    }
+
+    /// The image for a dbt minor (same lookup rule as `DbtPodConfig::image_for`).
+    pub fn image_for(&self, minor: &str) -> Option<&str> {
+        egret_config::dbt_image_for(
+            &self.image,
+            self.image_1_11.as_deref(),
+            self.image_1_12.as_deref(),
+            minor,
+        )
     }
 
     /// The job executor's view: the same image, pull secret and sizes, but its own namespace
@@ -387,8 +401,12 @@ pub(crate) fn container_security(user: Option<i64>) -> SecurityContext {
     }
 }
 
-/// The hardened Pod. Pure (unit-tested without a cluster).
-pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
+/// The hardened Pod. Pure (unit-tested without a cluster). Refuses, without building anything,
+/// when the minor has no configured image.
+pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Result<Pod, String> {
+    let image = cfg
+        .image_for(&spec.dbt_version)
+        .ok_or_else(|| egret_config::DbtPodConfig::unavailable_error(&spec.dbt_version))?;
     let name = pod_name(spec);
     let mut volumes = vec![
         Volume {
@@ -448,7 +466,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
     }
     let container = Container {
         name: "dbt".to_string(),
-        image: Some(cfg.image.clone()),
+        image: Some(image.to_string()),
         image_pull_policy: Some(cfg.image_pull_policy.clone()),
         // The image's ENTRYPOINT is `tini --` and its CMD `python -m egret_dbt_server`.
         ports: Some(vec![ContainerPort {
@@ -489,7 +507,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
     // Git runs here (#1002): same image, its own uid, the only holder of the repository credential.
     let git = Container {
         name: "gitd".to_string(),
-        image: Some(cfg.image.clone()),
+        image: Some(image.to_string()),
         image_pull_policy: Some(cfg.image_pull_policy.clone()),
         // Keeps the image's tini ENTRYPOINT; replaces its CMD.
         args: Some(
@@ -532,7 +550,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         volume_mounts: Some(git_mounts),
         ..Default::default()
     };
-    Pod {
+    Ok(Pod {
         metadata: ObjectMeta {
             name: Some(name),
             namespace: Some(cfg.namespace.clone()),
@@ -559,7 +577,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             ..Default::default()
         }),
         status: None,
-    }
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -925,6 +943,7 @@ impl KubernetesDbtLauncher {
     }
 
     async fn create(&self, spec: &LaunchSpec, name: &str) -> Result<(), String> {
+        let pod = build_pod(spec, &self.cfg)?;
         let secret = build_secret(spec, &self.cfg);
         match self.secrets().create(&PostParams::default(), &secret).await {
             Ok(_) => {}
@@ -938,11 +957,7 @@ impl KubernetesDbtLauncher {
             }
             Err(e) => return Err(api_err("create the session Secret", e)),
         }
-        let created = match self
-            .pods()
-            .create(&PostParams::default(), &build_pod(spec, &self.cfg))
-            .await
-        {
+        let created = match self.pods().create(&PostParams::default(), &pod).await {
             Ok(p) => p,
             Err(e) => {
                 self.delete_pod_and_secret(name).await;
@@ -978,6 +993,13 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
         if spec.volume_key.is_empty() || spec.bearer.is_empty() || spec.git_bearer.is_empty() {
             return Err("invalid launch spec".into());
+        }
+        // Refuse before touching the cluster: no PVC, Secret or Pod for a version whose image is
+        // not configured, and never the 1.10 image for a newer project.
+        if self.cfg.image_for(&spec.dbt_version).is_none() {
+            return Err(egret_config::DbtPodConfig::unavailable_error(
+                &spec.dbt_version,
+            ));
         }
         let name = pod_name(spec);
         self.ensure_pvc(spec).await?;
@@ -1134,6 +1156,7 @@ mod tests {
             bearer: "s3cret-bearer-value".into(),
             git_bearer: "g1t-bearer-value".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         }
     }
 
@@ -1141,6 +1164,8 @@ mod tests {
         K8sDbtConfig {
             namespace: "egret-dbt".into(),
             image: "ghcr.io/egret-data/egret-dbt:1".into(),
+            image_1_11: None,
+            image_1_12: None,
             image_pull_policy: "IfNotPresent".into(),
             pull_secret: None,
             cpu_request: "250m".into(),
@@ -1199,7 +1224,7 @@ mod tests {
             secret.string_data.unwrap()["EGRET_DBT_TOKEN"],
             "s3cret-bearer-value"
         );
-        let pod = json(&build_pod(&s, &c));
+        let pod = json(&build_pod(&s, &c).unwrap());
         let text = pod.to_string();
         assert!(
             !text.contains("s3cret-bearer-value"),
@@ -1219,7 +1244,7 @@ mod tests {
 
     #[test]
     fn the_pod_is_hardened() {
-        let pod = json(&build_pod(&spec(), &cfg()));
+        let pod = json(&build_pod(&spec(), &cfg()).unwrap());
         let ps = &pod["spec"];
         assert_eq!(ps["restartPolicy"], "Never");
         assert_eq!(ps["automountServiceAccountToken"], false);
@@ -1248,7 +1273,7 @@ mod tests {
     #[test]
     fn git_runs_in_a_sidecar_with_its_own_uid_and_the_credential_token_stays_there() {
         let (s, c) = (spec(), cfg());
-        let pod = json(&build_pod(&s, &c));
+        let pod = json(&build_pod(&s, &c).unwrap());
         let cts = pod["spec"]["containers"].as_array().unwrap();
         let (dbt, git) = (&cts[0], &cts[1]);
         assert_eq!(
@@ -1313,7 +1338,7 @@ mod tests {
     #[test]
     fn labels_port_probe_and_resources() {
         let (s, c) = (spec(), cfg());
-        let pod = json(&build_pod(&s, &c));
+        let pod = json(&build_pod(&s, &c).unwrap());
         assert_eq!(pod["metadata"]["labels"]["app"], "egret-dbt");
         assert_eq!(pod["metadata"]["labels"]["managed-by"], "egret");
         assert_eq!(pod["metadata"]["namespace"], "egret-dbt");
@@ -1367,7 +1392,7 @@ mod tests {
             .get("storageClassName")
             .is_none());
 
-        let pod = json(&build_pod(&s, &c));
+        let pod = json(&build_pod(&s, &c).unwrap());
         let vols = pod["spec"]["volumes"].as_array().unwrap();
         let ws = vols.iter().find(|v| v["name"] == "workspace").unwrap();
         assert_eq!(
@@ -1398,6 +1423,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn session_pods_use_the_image_for_the_projects_dbt_version() {
+        let mut c = cfg();
+        c.image_1_11 = Some("img:11".into());
+        c.image_1_12 = Some("img:12".into());
+        for (version, want) in [
+            ("1.10", "ghcr.io/egret-data/egret-dbt:1"),
+            ("1.11", "img:11"),
+            ("1.12", "img:12"),
+        ] {
+            let s = LaunchSpec {
+                dbt_version: version.into(),
+                ..spec()
+            };
+            let pod = json(&build_pod(&s, &c).unwrap());
+            assert_eq!(pod["spec"]["containers"][0]["image"], want, "{version}");
+            assert_eq!(pod["spec"]["containers"][1]["image"], want, "{version}");
+        }
+        // A version whose image is not configured is refused, naming version and config key.
+        let mut c = cfg();
+        c.image_1_12 = None;
+        let s = LaunchSpec {
+            dbt_version: "1.12".into(),
+            ..spec()
+        };
+        let err = build_pod(&s, &c).unwrap_err();
+        assert!(
+            err.contains("dbt_version_unavailable")
+                && err.contains("1.12")
+                && err.contains("dbt.pod.image_1_12"),
+            "{err}"
+        );
+        // Never the 1.10 image for a newer project.
+        let mut c = cfg();
+        c.image_1_11 = Some("img:11".into());
+        assert!(build_pod(
+            &LaunchSpec {
+                dbt_version: "1.12".into(),
+                ..spec()
+            },
+            &c
+        )
+        .unwrap_err()
+        .contains("dbt.pod.image_1_12"));
+    }
+
     /// The sidecar copies a pushed bundle (at most `MAX_BUNDLE` in `gitd.py`, 1 GiB) into its
     /// scratch volume: a smaller `sizeLimit` would get the pod evicted mid-push.
     #[test]
@@ -1407,7 +1478,7 @@ mod tests {
             py.contains("MAX_BUNDLE = 1024 * 1024 * 1024"),
             "gitd.py MAX_BUNDLE changed: update GITD_TMP_LIMIT_MI with it"
         );
-        let pod = json(&build_pod(&spec(), &cfg()));
+        let pod = json(&build_pod(&spec(), &cfg()).unwrap());
         let v = pod["spec"]["volumes"]
             .as_array()
             .unwrap()
@@ -1588,11 +1659,11 @@ mod tests {
     #[test]
     fn known_hosts_are_mounted_read_only_only_when_configured() {
         let s = spec();
-        let none = json(&build_pod(&s, &cfg()));
+        let none = json(&build_pod(&s, &cfg()).unwrap());
         assert!(!none.to_string().contains("known_hosts"));
         let mut c = cfg();
         c.known_hosts_configmap = Some("egret-dbt-known-hosts".into());
-        let pod = json(&build_pod(&s, &c));
+        let pod = json(&build_pod(&s, &c).unwrap());
         let v = pod["spec"]["volumes"]
             .as_array()
             .unwrap()
@@ -1620,9 +1691,9 @@ mod tests {
     fn a_pull_secret_is_referenced_by_name() {
         let mut c = cfg();
         c.pull_secret = Some("ghcr-pull".into());
-        let pod = json(&build_pod(&spec(), &c));
+        let pod = json(&build_pod(&spec(), &c).unwrap());
         assert_eq!(pod["spec"]["imagePullSecrets"][0]["name"], "ghcr-pull");
-        assert!(json(&build_pod(&spec(), &cfg()))["spec"]
+        assert!(json(&build_pod(&spec(), &cfg()).unwrap())["spec"]
             .get("imagePullSecrets")
             .is_none());
     }
@@ -1804,7 +1875,7 @@ mod tests {
     #[test]
     fn without_tls_the_pod_is_what_it_was() {
         let (s, c) = (spec(), cfg());
-        let pod = build_pod(&s, &c);
+        let pod = build_pod(&s, &c).unwrap();
         let text = serde_json::to_string(&pod).unwrap();
         assert!(!text.contains("tls") && !text.contains("egret-tls"));
         for n in ["dbt", "gitd"] {
@@ -1822,7 +1893,7 @@ mod tests {
     #[test]
     fn with_tls_both_containers_mount_only_the_tls_files_and_probe_by_handshake() {
         let (s, c) = (tls_spec(), cfg());
-        let pod = build_pod(&s, &c);
+        let pod = build_pod(&s, &c).unwrap();
         let name = pod_name(&s);
         let spec = pod.spec.as_ref().unwrap();
         // The volume projects the three TLS keys, mode 0440, and nothing else of the Secret.
@@ -1901,7 +1972,7 @@ mod tests {
         assert!(chrono::DateTime::parse_from_rfc3339(&d["EGRET_TLS_NOT_AFTER"]).is_ok());
         // dbt's container still never references the git token, and the tls volume cannot
         // expose it either (items are listed explicitly).
-        let pod = serde_json::to_string(&build_pod(&s, &c)).unwrap();
+        let pod = serde_json::to_string(&build_pod(&s, &c).unwrap()).unwrap();
         assert_eq!(
             pod.matches("EGRET_GIT_TOKEN").count(),
             2,

@@ -32,6 +32,9 @@ pub struct LaunchSpec {
     /// The pod's certificate, key and trust bundle when `dbt.pod.tls` is on (#961): the pod then
     /// serves TLS and requires egret's client certificate. `None` = plain HTTP, as before.
     pub tls: Option<crate::tls::PodTls>,
+    /// The project's dbt minor. The Kubernetes launcher starts the image built for it
+    /// (`dbt.pod.image_1_11` / `image_1_12`); the subprocess launcher runs 1.10 only.
+    pub dbt_version: String,
 }
 
 #[derive(Debug, Clone)]
@@ -320,6 +323,14 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
         if !safe_key(&spec.volume_key) {
             return Err("invalid volume key".into());
+        }
+        if spec.dbt_version != crate::validate::DEFAULT_DBT_VERSION {
+            return Err(format!(
+                "dbt_version_unavailable: dbt version {} has no image for the subprocess launcher \
+                 (dbt.launcher = \"subprocess\" runs {} only)",
+                spec.dbt_version,
+                crate::validate::DEFAULT_DBT_VERSION
+            ));
         }
         let (program, args) = self
             .command
@@ -654,6 +665,7 @@ mod tests {
             bearer: "tok-123".into(),
             git_bearer: "git-456".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         };
         let got = l.launch(&spec).await.expect("launch");
         let wd = dir.join("ws-proj-user");
@@ -729,6 +741,7 @@ mod tests {
             bearer: "t".into(),
             git_bearer: "g".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         };
         let got = l.launch(&spec).await.expect("launch");
         assert!(sock.is_file(), "the sidecar socket exists while running");
@@ -795,6 +808,7 @@ mod tests {
             bearer: "t".into(),
             git_bearer: "g".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         };
         let got = l.launch(&spec).await.expect("launch");
         let gpid = l
@@ -849,6 +863,7 @@ mod tests {
             bearer: "tok-secret-123".into(),
             git_bearer: "git-456".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         };
         let err = l.launch(&spec).await.expect_err("the server exits");
         assert!(err.contains("exited at start"), "{err}");
@@ -874,6 +889,7 @@ mod tests {
             bearer: "t".into(),
             git_bearer: "g".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         };
         let err = l.launch(&spec).await.unwrap_err();
         assert!(err.contains("did not listen"), "{err}");
@@ -929,6 +945,7 @@ mod tests {
             bearer: "t".into(),
             git_bearer: "g".into(),
             tls: None,
+            dbt_version: "1.10".into(),
         };
         let got = first.launch(&spec).await.expect("launch");
         let pid: i32 = got.pod_ref.split('|').nth(1).unwrap().parse().unwrap();
@@ -1005,6 +1022,29 @@ mod tests {
             dir.to_path_buf(),
             Duration::from_secs(1),
         )
+    }
+
+    #[tokio::test]
+    async fn the_subprocess_launcher_refuses_a_minor_other_than_1_10() {
+        let root = Tmp::new();
+        let l = launcher_in(root.path());
+        let spec = LaunchSpec {
+            session_id: Uuid::new_v4(),
+            volume_key: "k".into(),
+            bearer: "t".into(),
+            git_bearer: "g".into(),
+            tls: None,
+            dbt_version: "1.12".into(),
+        };
+        let err = l.launch(&spec).await.unwrap_err();
+        assert!(
+            err.contains("dbt_version_unavailable")
+                && err.contains("1.12")
+                && err.contains("dbt.launcher"),
+            "{err}"
+        );
+        assert!(l.children.lock().unwrap().is_empty());
+        assert!(l.git_children.lock().unwrap().is_empty());
     }
 
     #[test]

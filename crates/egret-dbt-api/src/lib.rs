@@ -117,6 +117,8 @@ pub mod codes {
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
     /// 503: dbt Studio is not enabled on this server (`dbt.launcher` / `dbt.job_executor` = none).
     pub const DBT_NOT_CONFIGURED: &str = "dbt_not_configured";
+    /// 409: the stored dbt version has no image configured on this server (see `dbt.pod.image_*`).
+    pub const DBT_VERSION_UNAVAILABLE: &str = "dbt_version_unavailable";
     /// 409: deleting an environment that jobs still run in or defer to.
     pub const ENVIRONMENT_HAS_JOBS: &str = "environment_has_jobs";
     /// 409: the project already has a production environment.
