@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
+import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 
 /**
  * Legacy workflows (R1.5 PR8) in a real browser, against the IN-MEMORY MOCK of the API: the Pipelines
@@ -121,7 +122,7 @@ async function go(page: Page, path: string, theme: "light" | "dark" = "light", w
   await page.goto(path);
 }
 const noHScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-const ENGINE = `/explore/${WS}/settings/advanced/workflow-engine`;
+const ENGINE = legacyWorkflowsBase(WS);
 
 test.describe("legacy workflows on the mock API", () => {
   test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");

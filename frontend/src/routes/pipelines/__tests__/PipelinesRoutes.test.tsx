@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 
 // The pages are not under test, the route table is: each page renders its own name.
 vi.mock("@/routes/dbt/ProjectsList", () => ({ default: () => <p>ProjectsList</p> }));
@@ -84,7 +85,7 @@ describe("PipelinesRoutes: Legacy workflows", () => {
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/pipelines/:workspace/*" element={<PipelinesRoutes />} />
-            <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows" element={<p>LegacyFlowList</p>} />
+            <Route path={`${legacyWorkflowsBase(":workspace")}/flows`} element={<p>LegacyFlowList</p>} />
           </Routes>
         </MemoryRouter>,
       );

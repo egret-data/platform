@@ -1,4 +1,5 @@
 import { lazy } from "react";
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import ProjectsList from "@/routes/dbt/ProjectsList";
 import ProjectForm from "@/routes/dbt/ProjectForm";
@@ -93,5 +94,5 @@ export default function PipelinesRoutes() {
  */
 function LegacyWorkflowsEntry() {
   const ws = useParams().workspace!;
-  return <Navigate to={`/explore/${ws}/settings/advanced/workflow-engine/flows`} replace />;
+  return <Navigate to={`${legacyWorkflowsBase(ws)}/flows`} replace />;
 }

@@ -8,6 +8,7 @@ import { FILES_MANAGE_REASON } from "@/components/workflows/namespaces/files/nsF
 import { FlowsTrash } from "@/components/workflows/FlowsTrash";
 import * as api from "@/api/generated/workflow/workflow";
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 
 // R1.5 PR8: with LEGACY_FLOW_EDITING off (the shipped value), execution, Trash, KV and file writes are
 // closed with one sentence; only the actions that stop work stay. No mock of legacy.ts here.
@@ -156,9 +157,9 @@ function renderPage(tab = "overview") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${tab}`]}>
+      <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/executions/${EXEC}/${tab}`]}>
         <Routes>
-          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path={`${legacyWorkflowsBase(":workspace")}/executions/:id/:tab`} element={<ExecutionDetail />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,

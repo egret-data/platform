@@ -10,6 +10,7 @@ vi.mock("@/lib/monacoYaml", () => ({ configureFlowYaml: vi.fn() }));
 import FlowDetail from "@/routes/workflows/FlowDetail";
 import { FakeWorkflowServer, FLOW_ID, WS } from "./fakeWorkflowServer";
 import { resetMonacoStub } from "./monacoStub";
+import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { TRIGGERS_SOURCE, webhookEntry } from "@/components/workflows/triggers/__tests__/triggerFixtures";
 
 /** The flow page as it ships (R1.5 PR8): read-only, whatever the server says the caller may do. */
@@ -30,9 +31,9 @@ function renderAt(tab = "edit") {
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/${tab}`]}>
+        <MemoryRouter initialEntries={[`${legacyWorkflowsBase(WS)}/flows/${FLOW_ID}/${tab}`]}>
           <Routes>
-            <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
+            <Route path={`${legacyWorkflowsBase(":workspace")}/flows/:id/:tab`} element={<FlowDetail />} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
