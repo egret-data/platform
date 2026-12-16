@@ -195,6 +195,7 @@ pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,
     ProvisionRequest, SubprocessDbtLauncher, VolumeCleanup,
 };
+pub use pipeline_assets::AssetTriggerEvaluator;
 pub use pipeline_flows::ScheduledPipelines;
 pub use process_exec::ProcessJobExecutor;
 pub use provisioner::RangerProvisioner;

@@ -672,6 +672,9 @@ async fn run_pipeline(
         Err(crate::pipeline_run::Refused::PartitionRunning) => {
             return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
         }
+        Err(crate::pipeline_run::Refused::AlreadyTriggered) => {
+            return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
+        }
     };
     // Variable values can carry secrets: the audit names the keys only.
     let var_keys: Vec<&String> = plan
@@ -1066,6 +1069,9 @@ async fn rerun_run(
             return Err(ApiError::Domain(DbtHttpError::PipelineOverlapSkipped))
         }
         Err(crate::pipeline_run::Refused::PartitionRunning) => {
+            return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
+        }
+        Err(crate::pipeline_run::Refused::AlreadyTriggered) => {
             return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
         }
     };

@@ -940,16 +940,22 @@ pub fn evaluate(cond: &AssetCondition, satisfied: &BTreeSet<String>) -> bool {
     }
 }
 
-/// The condition of a `wait_asset` step: `params.condition`, else the single `params.asset`
+/// The condition a `wait_asset` step's params describe: `condition`, else the single `asset`
 /// sugar form.
-pub fn wait_asset_condition(s: &DbtPipelineStepDto) -> Option<AssetCondition> {
-    if let Some(v) = s.params.get("condition") {
+pub fn params_condition(params: &Value) -> Option<AssetCondition> {
+    if let Some(v) = params.get("condition") {
         return parse_condition_value(v).ok();
     }
-    s.params
+    params
         .get("asset")
         .and_then(Value::as_str)
         .map(|a| AssetCondition::Asset(a.to_string()))
+}
+
+/// The condition of a `wait_asset` step: `params.condition`, else the single `params.asset`
+/// sugar form.
+pub fn wait_asset_condition(s: &DbtPipelineStepDto) -> Option<AssetCondition> {
+    params_condition(&s.params)
 }
 
 /// The condition of an asset trigger: `condition`, else the single `asset` sugar form.
@@ -4346,6 +4352,29 @@ steps:
         assert_eq!(codes_of(&c), [code::ASSET_UNKNOWN]);
         assert_eq!(c.errors[0].path, "triggers[0].condition.any[0]");
         let c = check_with_external(&s, None, &declared(&["ext.a"]));
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn undeclared_external_asset_in_a_sugar_trigger_is_asset_unknown_at_its_asset_path() {
+        let yaml = "\
+name: sugar
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    asset: ext.undeclared
+steps:
+  - id: a
+    type: dbt.build
+";
+        let parsed = parse_yaml(yaml).ok().unwrap().spec;
+        let c = check(&parsed, None);
+        assert_eq!(codes_of(&c), [code::ASSET_UNKNOWN]);
+        assert_eq!(c.errors[0].path, "triggers[0].asset");
+        let c = check_with_external(&parsed, None, &declared(&["ext.undeclared"]));
         assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
     }
 

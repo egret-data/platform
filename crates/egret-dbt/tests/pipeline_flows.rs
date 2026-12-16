@@ -7360,3 +7360,1168 @@ async fn a_cancel_racing_a_wait_asset_completion_ends_the_step_cancelled() {
     let (st, _, _) = step_full(&w, run, "w").await;
     assert_eq!(st, "cancelled");
 }
+
+// ── G2 Task 4: asset conditions, external publishes, wait_asset and both runtimes ─────────────
+
+fn real_asset_hook(w: &W) -> Arc<egret_dbt::AssetTriggerEvaluator> {
+    let hook = Arc::new(egret_dbt::AssetTriggerEvaluator::new(
+        w.fx.state.jobs.clone(),
+    ));
+    assert!(
+        w.fx.state.asset_hook.set(hook.clone()).is_ok(),
+        "hook set once"
+    );
+    hook
+}
+
+async fn pin_staging_release(w: &W, release: Uuid) {
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(release)
+        .bind(w.staging)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+/// Shortens a stored release's wait timeout without re-validating the file (which requires
+/// `timeout_s >= 60`).
+async fn set_release_step_timeout(
+    w: &W,
+    release: Uuid,
+    pipeline: &str,
+    step: &str,
+    timeout_s: u64,
+) {
+    let raw: Value = sqlx::query_scalar(
+        "SELECT spec FROM dbt.release_pipelines WHERE release_id=$1 AND name=$2",
+    )
+    .bind(release)
+    .bind(pipeline)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let mut spec = raw;
+    for s in spec["steps"].as_array_mut().unwrap() {
+        if s["id"] == step {
+            s["params"]["timeout_s"] = json!(timeout_s);
+        }
+    }
+    sqlx::query("UPDATE dbt.release_pipelines SET spec=$3 WHERE release_id=$1 AND name=$2")
+        .bind(release)
+        .bind(pipeline)
+        .bind(&spec)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn declare_ext(w: &W, name: &str) {
+    let (s, b) = api(
+        w,
+        &w.admin,
+        "POST",
+        "/external-assets",
+        json!({"name": name}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+}
+
+async fn publish_ext(w: &W, env: Uuid, name: &str, key: Option<&str>) -> (StatusCode, Value) {
+    let body = match key {
+        Some(k) => json!({"partition_key": k}),
+        None => json!({}),
+    };
+    api(
+        w,
+        &w.admin,
+        "POST",
+        &format!("/environments/{env}/assets/{name}/publish"),
+        body,
+    )
+    .await
+}
+
+async fn get_run(w: &W, run: Uuid) -> Value {
+    let (s, b) = api(w, &w.admin, "GET", &format!("/runs/{run}"), json!(null)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b
+}
+
+fn run_step<'a>(run: &'a Value, id: &str) -> &'a Value {
+    run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["step_id"] == id)
+        .unwrap_or_else(|| panic!("step {id} in {run}"))
+}
+
+async fn condition_runs(w: &W, env: Uuid, pipeline: &str, partition: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1 \
+           AND pipeline_name = $2 AND partition_key = $3 AND triggered_kind = 'asset'",
+    )
+    .bind(env)
+    .bind(pipeline)
+    .bind(partition)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn wait_asset_condition_all_times_out_when_a_leaf_is_missing_and_the_trigger_never_fires() {
+    let (w, _rec) = world().await;
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condand
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      condition:
+        all:
+          - asset: ext.a
+          - asset: ext.b
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "condand", yaml).await;
+    pin_staging_release(&w, release).await;
+    set_release_step_timeout(&w, release, "condand", "w", 1).await;
+    // One leaf in staging: the AND trigger does not fire and the wait has one missing leaf.
+    let (s, b) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-01")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"], json!([]));
+    // The other leaf published in another environment (the old release there) is ignored: the
+    // staging wait stays missing it.
+    let (s, b) = publish_ext(&w, w.production, "ext.b", Some("2026-06-01")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(
+        condition_runs(&w, w.staging, "condand", "2026-06-01").await,
+        0,
+        "the AND trigger with one leaf never fires"
+    );
+
+    let run = run_now(&w, w.staging, "condand", "2026-06-01").await;
+    assert_eq!(finished(&w, run).await, "timed_out");
+    let body = get_run(&w, run).await;
+    let step = run_step(&body, "w");
+    assert_eq!(step["status"], "timed_out");
+    assert_eq!(
+        step["condition_status"],
+        json!({"satisfied": ["ext.a"], "missing": ["ext.b"]})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asset_trigger_or_completing_from_two_publications_at_once_starts_exactly_one_run() {
+    let (w, _rec) = world().await;
+    let w = Arc::new(w);
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condor
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      any:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condor", yaml).await;
+    pin_staging_release(&w, release).await;
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mut tasks = Vec::new();
+    for name in ["ext.a", "ext.b"] {
+        let (w, barrier, name) = (w.clone(), barrier.clone(), name.to_string());
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            publish_ext(&w, w.staging, &name, Some("2026-06-02")).await
+        }));
+    }
+    let mut started = 0;
+    for task in tasks {
+        let (s, b) = task.await.unwrap();
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        started += b["started_runs"].as_array().unwrap().len();
+    }
+    assert_eq!(started, 1, "only one publication completes the OR trigger");
+    assert_eq!(
+        condition_runs(&w, w.staging, "condor", "2026-06-02").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn publishing_the_same_asset_twice_never_starts_a_second_run_even_after_failure() {
+    use egret_dbt::AssetPublishHook as _;
+    let (w, _rec) = world().await;
+    let hook = real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    let yaml = "\
+name: condsingle
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    asset: ext.a
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condsingle", yaml).await;
+    pin_staging_release(&w, release).await;
+    let (s, b) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-03")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let started = b["started_runs"].as_array().unwrap();
+    assert_eq!(started.len(), 1, "{b}");
+    let run: Uuid = started[0].as_str().unwrap().parse().unwrap();
+    let snapshot: Value =
+        sqlx::query_scalar("SELECT triggered_condition FROM dbt.job_runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        snapshot,
+        json!({"satisfied": ["ext.a"]}),
+        "a single `asset:` trigger is a one-leaf condition snapshot"
+    );
+    let _ = finished(&w, run).await;
+    // The first run failed: the same partition still starts no second run.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'error', finished_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-03")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"], json!([]));
+    assert_eq!(
+        condition_runs(&w, w.staging, "condsingle", "2026-06-03").await,
+        1
+    );
+    // The evaluator itself is safe to call again for the same publication (returns Ok, empty).
+    let event = egret_dbt::AssetPublished {
+        project_id: w.project,
+        environment_id: w.staging,
+        asset: "ext.a".into(),
+        partition_key: "2026-06-03".into(),
+        published_by: w.admin.id,
+    };
+    let again = hook
+        .published(&event)
+        .await
+        .expect("a repeat evaluation is Ok, not an error");
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(
+        condition_runs(&w, w.staging, "condsingle", "2026-06-03").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn another_partitions_or_environments_publication_does_not_fire_an_asset_condition() {
+    let (w, _rec) = world().await;
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condpart
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condpart", yaml).await;
+    pin_staging_release(&w, release).await;
+    // Both environments have the release with the trigger; production publications stay in
+    // production and never start a run in staging.
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(release)
+        .bind(w.production)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    for name in ["ext.a", "ext.b"] {
+        let (s, b) = publish_ext(&w, w.production, name, Some("2026-06-04")).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    }
+    assert_eq!(
+        condition_runs(&w, w.production, "condpart", "2026-06-04").await,
+        1,
+        "production's own publication starts its production run"
+    );
+    assert_eq!(
+        condition_runs(&w, w.staging, "condpart", "2026-06-04").await,
+        0
+    );
+    // The two leaves on different partitions in staging do not complete each other.
+    let (s, _) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-05")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, b) = publish_ext(&w, w.staging, "ext.b", Some("2026-06-06")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"], json!([]));
+    assert_eq!(
+        condition_runs(&w, w.staging, "condpart", "2026-06-06").await,
+        0
+    );
+    // Ext.a in staging and ext.b in production on the same partition: still nothing in staging.
+    let (s, _) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-07")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _) = publish_ext(&w, w.production, "ext.b", Some("2026-06-07")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    assert_eq!(
+        condition_runs(&w, w.staging, "condpart", "2026-06-07").await,
+        0
+    );
+    // Both leaves in the same staging partition complete the condition once.
+    let (s, b) = publish_ext(&w, w.staging, "ext.b", Some("2026-06-06")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let (s, b) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-06")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(
+        b["started_runs"].as_array().unwrap().len(),
+        1,
+        "ext.b was already there, ext.a completes it"
+    );
+    assert_eq!(
+        condition_runs(&w, w.staging, "condpart", "2026-06-06").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_unpartitioned_external_asset_publish_starts_no_asset_trigger() {
+    let (w, _rec) = world().await;
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    let yaml = "\
+name: condnokey
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    asset: ext.a
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condnokey", yaml).await;
+    pin_staging_release(&w, release).await;
+    // `partition_key` omitted is stored as '': the dedupe index does not cover it, so the
+    // evaluator never triggers a run for it (a second publish would otherwise start a second).
+    let (s, b) = publish_ext(&w, w.staging, "ext.a", None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"], json!([]));
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE pipeline_name = 'condnokey' \
+           AND environment_id = $1 AND triggered_kind = 'asset'",
+    )
+    .bind(w.staging)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0, "an empty partition key starts nothing");
+    // A real partition key starts the run once.
+    let (s, b) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-12")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_on_a_wait_asset_condition_is_cancelled() {
+    let (w, _rec) = world().await;
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condcancel
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      condition:
+        all:
+          - asset: ext.a
+          - asset: ext.b
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "condcancel", yaml).await;
+    pin_staging_release(&w, release).await;
+    let run = run_now(&w, w.staging, "condcancel", "2026-06-08").await;
+    wait_until("the conditional wait step to be running", || async {
+        let (st, _, _) = step_full(&w, run, "w").await;
+        st == "running"
+    })
+    .await;
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, run).await, "cancelled");
+    let (st, err, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "cancelled");
+    assert_ne!(err.as_deref(), Some("wait_timed_out"));
+}
+
+#[tokio::test]
+async fn soft_fail_applies_to_a_wait_asset_condition_timeout() {
+    let (w, _rec) = world().await;
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condsoft
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      soft_fail: true
+      condition:
+        any:
+          - asset: ext.a
+          - asset: ext.b
+  - id: dep
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "condsoft", yaml).await;
+    pin_staging_release(&w, release).await;
+    set_release_step_timeout(&w, release, "condsoft", "w", 1).await;
+    let run = run_now(&w, w.staging, "condsoft", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    let (st, err, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("wait_timed_out"));
+    let (st, _, _) = step_full(&w, run, "dep").await;
+    assert_eq!(st, "skipped");
+    let body = get_run(&w, run).await;
+    assert_eq!(
+        run_step(&body, "w")["condition_status"],
+        json!({"satisfied": [], "missing": ["ext.a", "ext.b"]})
+    );
+}
+
+#[tokio::test]
+async fn nested_any_inside_all_waits_for_both_levels_and_reports_satisfied_and_missing() {
+    let (w, _rec) = world().await;
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    declare_ext(&w, "ext.c").await;
+    let yaml = "\
+name: condnested
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      condition:
+        all:
+          - asset: ext.a
+          - any:
+              - asset: ext.b
+              - asset: ext.c
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "condnested", yaml).await;
+    pin_staging_release(&w, release).await;
+    let run = run_now(&w, w.staging, "condnested", "2026-06-10").await;
+    wait_until("the nested wait step to be running", || async {
+        let (st, _, _) = step_full(&w, run, "w").await;
+        st == "running"
+    })
+    .await;
+    let (s, _) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-10")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    assert_eq!(status(&w, run).await, "running");
+    let body = get_run(&w, run).await;
+    assert_eq!(
+        run_step(&body, "w")["condition_status"],
+        json!({"satisfied": ["ext.a"], "missing": ["ext.b", "ext.c"]})
+    );
+    // ext.b would also satisfy the `any` branch, but ext.c is the one published here and the
+    // nested `any` inside `all` is satisfied while ext.b stays missing.
+    let (s, _) = publish_ext(&w, w.staging, "ext.c", Some("2026-06-10")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    assert_eq!(finished(&w, run).await, "success");
+    let body = get_run(&w, run).await;
+    assert_eq!(
+        run_step(&body, "w")["condition_status"],
+        json!({"satisfied": ["ext.a", "ext.c"], "missing": ["ext.b"]})
+    );
+    let (st, _, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "success");
+}
+
+#[tokio::test]
+async fn wait_asset_and_asset_trigger_conditions_work_on_both_runtimes() {
+    for on in [false, true] {
+        let (w, _rec) = engine_world().await;
+        real_asset_hook(&w);
+        declare_ext(&w, "ext.a").await;
+        declare_ext(&w, "ext.b").await;
+        let yaml = "\
+name: condboth
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      any:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      condition:
+        all:
+          - asset: ext.a
+          - asset: ext.b
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+        let release = release_yaml(&w, &w.admin, "condboth", yaml).await;
+        pin_staging_release(&w, release).await;
+        switch(&w, w.staging, on).await;
+        let (s, b) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-11")).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "on={on}: {b}");
+        let started = b["started_runs"].as_array().unwrap();
+        assert_eq!(started.len(), 1, "on={on}: {b}");
+        let run: Uuid = started[0].as_str().unwrap().parse().unwrap();
+        assert_eq!(
+            driver(&w, run).await.0,
+            if on { "engine" } else { "jobrunner" },
+            "on={on}"
+        );
+        let snapshot: Value =
+            sqlx::query_scalar("SELECT triggered_condition FROM dbt.job_runs WHERE id = $1")
+                .bind(run)
+                .fetch_one(&w.fx.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(snapshot, json!({"satisfied": ["ext.a"]}), "on={on}");
+        wait_until("the wait_asset condition step to be running", || async {
+            let (st, _, _) = step_full(&w, run, "w").await;
+            st == "running"
+        })
+        .await;
+        // The second leaf completes the wait condition; the trigger does not start a second run.
+        let (s, b) = publish_ext(&w, w.staging, "ext.b", Some("2026-06-11")).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "on={on}: {b}");
+        assert_eq!(b["started_runs"], json!([]), "on={on}");
+        assert_eq!(finished(&w, run).await, "success", "on={on}");
+        let body = get_run(&w, run).await;
+        assert_eq!(
+            run_step(&body, "w")["condition_status"],
+            json!({"satisfied": ["ext.a", "ext.b"], "missing": []}),
+            "on={on}"
+        );
+        assert_eq!(
+            condition_runs(&w, w.staging, "condboth", "2026-06-11").await,
+            1,
+            "on={on}"
+        );
+    }
+}
+
+/// Two concurrent publications of the last missing leaf for the same partition, with the real
+/// hook/evaluator, across 20 partitions: exactly one run each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_publications_of_the_last_leaf_start_exactly_one_run_across_partitions() {
+    let (w, _rec) = world().await;
+    let w = Arc::new(w);
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condrace
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condrace", yaml).await;
+    pin_staging_release(&w, release).await;
+    let rounds = 20;
+    let mut keys = Vec::new();
+    for i in 0..rounds {
+        let key = format!("2026-05-{:02}", i + 1);
+        let (s, b) = publish_ext(&w, w.staging, "ext.a", Some(&key)).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{key}: {b}");
+        assert_eq!(
+            b["started_runs"],
+            json!([]),
+            "{key}: one leaf is not enough"
+        );
+        keys.push(key);
+    }
+    for key in keys {
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let (w, barrier, key) = (w.clone(), barrier.clone(), key.clone());
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                publish_ext(&w, w.staging, "ext.b", Some(&key)).await
+            }));
+        }
+        let mut started = 0;
+        for task in tasks {
+            let (s, b) = task.await.unwrap();
+            assert_eq!(s, StatusCode::ACCEPTED, "{key}: {b}");
+            started += b["started_runs"].as_array().unwrap().len();
+        }
+        assert_eq!(started, 1, "{key}: exactly one publication started the run");
+        assert_eq!(
+            condition_runs(&w, w.staging, "condrace", &key).await,
+            1,
+            "{key}: one run row"
+        );
+    }
+}
+
+#[tokio::test]
+async fn condition_status_uses_the_steps_resolved_previous_partition() {
+    let (w, _rec) = world().await;
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condprev
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2025-01-01
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      partition: previous
+      condition:
+        all:
+          - asset: ext.a
+          - asset: ext.b
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "condprev", yaml).await;
+    pin_staging_release(&w, release).await;
+    set_release_step_timeout(&w, release, "condprev", "w", 1).await;
+    // Run on 1 January: `previous` is 31 December of the prior year.
+    let (s, _) = publish_ext(&w, w.staging, "ext.a", Some("2025-12-31")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _) = publish_ext(&w, w.staging, "ext.b", Some("2026-01-01")).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let run = run_now(&w, w.staging, "condprev", "2026-01-01").await;
+    assert_eq!(finished(&w, run).await, "timed_out");
+    let body = get_run(&w, run).await;
+    assert_eq!(
+        run_step(&body, "w")["condition_status"],
+        json!({"satisfied": ["ext.a"], "missing": ["ext.b"]})
+    );
+}
+
+async fn set_partition_start(w: &W, release: Uuid, pipeline: &str, start: &str) {
+    let raw: Value = sqlx::query_scalar(
+        "SELECT spec FROM dbt.release_pipelines WHERE release_id=$1 AND name=$2",
+    )
+    .bind(release)
+    .bind(pipeline)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let mut spec = raw;
+    spec["partition"]["start"] = json!(start);
+    sqlx::query("UPDATE dbt.release_pipelines SET spec=$3 WHERE release_id=$1 AND name=$2")
+        .bind(release)
+        .bind(pipeline)
+        .bind(&spec)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn condition_status_uses_the_default_run_partition_when_no_override_is_given() {
+    let (w, _rec) = world().await;
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: conddef
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2025-01-01
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      condition:
+        all:
+          - asset: ext.a
+          - asset: ext.b
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "conddef", yaml).await;
+    pin_staging_release(&w, release).await;
+    for name in ["ext.a", "ext.b"] {
+        let (s, _) = publish_ext(&w, w.staging, name, Some("2026-06-30")).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+    }
+    let run = run_now(&w, w.staging, "conddef", "2026-06-30").await;
+    assert_eq!(finished(&w, run).await, "success");
+    let body = get_run(&w, run).await;
+    assert_eq!(
+        run_step(&body, "w")["condition_status"],
+        json!({"satisfied": ["ext.a", "ext.b"], "missing": []})
+    );
+}
+
+#[tokio::test]
+async fn nested_condition_with_previous_partition_reports_the_previous_day() {
+    let (w, _rec) = world().await;
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    declare_ext(&w, "ext.c").await;
+    let yaml = "\
+name: condprevnested
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2025-01-01
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      partition: previous
+      condition:
+        all:
+          - asset: ext.a
+          - any:
+              - asset: ext.b
+              - asset: ext.c
+  - id: b
+    type: dbt.build
+    after: [w]
+";
+    let release = release_yaml(&w, &w.admin, "condprevnested", yaml).await;
+    pin_staging_release(&w, release).await;
+    let run = run_now(&w, w.staging, "condprevnested", "2026-03-02").await;
+    wait_until("the previous-partition wait step to be running", || async {
+        let (st, _, _) = step_full(&w, run, "w").await;
+        st == "running"
+    })
+    .await;
+    for (name, key) in [("ext.a", "2026-03-01"), ("ext.c", "2026-03-01")] {
+        let (s, _) = publish_ext(&w, w.staging, name, Some(key)).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+    }
+    assert_eq!(finished(&w, run).await, "success");
+    let body = get_run(&w, run).await;
+    assert_eq!(
+        run_step(&body, "w")["condition_status"],
+        json!({"satisfied": ["ext.a", "ext.c"], "missing": ["ext.b"]})
+    );
+}
+
+#[tokio::test]
+async fn a_single_asset_trigger_starts_once_per_partition_and_again_for_another_partition() {
+    let (w, _rec) = world().await;
+    let first = run_now(&w, w.staging, "raw", "2026-03-05").await;
+    assert_eq!(finished(&w, first).await, "success");
+    wait_until("the first mart run", || async {
+        !asset_runs(&w, w.staging, "mart").await.is_empty()
+    })
+    .await;
+    let mart = asset_runs(&w, w.staging, "mart").await[0].0;
+    assert_eq!(finished(&w, mart).await, "success");
+
+    let second = run_now(&w, w.staging, "raw", "2026-03-05").await;
+    assert_eq!(finished(&w, second).await, "success");
+    wait_until(
+        "the raw partition to be published by the second run",
+        || async {
+            let run_id: Option<Uuid> = sqlx::query_scalar(
+                "SELECT run_id FROM dbt.asset_partitions WHERE environment_id = $1 \
+               AND asset = 'raw.orders' AND partition_key = '2026-03-05'",
+            )
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+            run_id == Some(second)
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        asset_runs(&w, w.staging, "mart").await.len(),
+        1,
+        "a republish of the same partition does not start mart again"
+    );
+
+    let third = run_now(&w, w.staging, "raw", "2026-03-06").await;
+    assert_eq!(finished(&w, third).await, "success");
+    wait_until("the mart run for the next partition", || async {
+        asset_runs(&w, w.staging, "mart").await.len() == 2
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_paused_pipeline_with_an_asset_condition_trigger_is_not_started() {
+    let (w, _rec) = world().await;
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let yaml = "\
+name: condpaused
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2025-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condpaused", yaml).await;
+    pin_staging_release(&w, release).await;
+    assert_eq!(
+        post(&w, w.staging, "condpaused", "pause").await,
+        StatusCode::OK
+    );
+    for name in ["ext.a", "ext.b"] {
+        let (s, b) = publish_ext(&w, w.staging, name, Some("2026-06-22")).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        assert_eq!(b["started_runs"], json!([]), "{b}");
+    }
+    assert_eq!(
+        condition_runs(&w, w.staging, "condpaused", "2026-06-22").await,
+        0
+    );
+    assert_eq!(
+        post(&w, w.staging, "condpaused", "resume").await,
+        StatusCode::OK
+    );
+    let (s, b) = publish_ext(&w, w.staging, "ext.b", Some("2026-06-22")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"].as_array().unwrap().len(), 1, "{b}");
+    assert_eq!(
+        condition_runs(&w, w.staging, "condpaused", "2026-06-22").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_pipeline_is_not_triggered_by_an_asset_it_published_itself() {
+    let (w, _rec) = world().await;
+    let yaml = "\
+name: selfpub
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2025-01-01
+triggers:
+  - kind: asset
+    asset: self.asset
+steps:
+  - id: a
+    type: dbt.build
+    publish_assets: [self.asset]
+";
+    let release = release_yaml(&w, &w.admin, "selfpub", yaml).await;
+    pin_staging_release(&w, release).await;
+    let run = run_now(&w, w.staging, "selfpub", "2026-06-20").await;
+    assert_eq!(finished(&w, run).await, "success");
+    wait_until("self.asset to be recorded", || async {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM dbt.asset_partitions WHERE environment_id = $1 \
+               AND asset = 'self.asset' AND partition_key = '2026-06-20'",
+        )
+        .bind(w.staging)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+        n == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        condition_runs(&w, w.staging, "selfpub", "2026-06-20").await,
+        0,
+        "the publishing pipeline is skipped as its own listener"
+    );
+}
+
+#[tokio::test]
+async fn one_failing_listener_does_not_stop_a_healthy_listener_and_errors_are_aggregated() {
+    use egret_dbt::AssetPublishHook as _;
+    let (w, _rec) = world().await;
+    let hook = real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    declare_ext(&w, "ext.b").await;
+    let failing = "\
+name: aaafail
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: a
+    type: dbt.build
+";
+    let healthy = "\
+name: zzok
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: a
+    type: dbt.build
+";
+    let sha = format!("{}{}", Uuid::new_v4().simple(), "a".repeat(8));
+    set_pipelines(&sha, &[("aaafail.yml", failing), ("zzok.yml", healthy)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/releases", w.project),
+            Some(&w.admin),
+            true,
+            &json!({"sha": sha}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    pin_staging_release(&w, release).await;
+    // A future start makes this listener's plan fail while its condition is true.
+    set_partition_start(&w, release, "aaafail", "2099-01-01").await;
+    for name in ["ext.a", "ext.b"] {
+        let (s, b) = publish_ext(&w, w.staging, name, Some("2026-06-21")).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    }
+    assert_eq!(
+        condition_runs(&w, w.staging, "aaafail", "2026-06-21").await,
+        0
+    );
+    let healthy_runs = asset_runs(&w, w.staging, "zzok").await;
+    assert_eq!(healthy_runs.len(), 1, "{healthy_runs:?}");
+    assert_eq!(finished(&w, healthy_runs[0].0).await, "success");
+    let event = egret_dbt::AssetPublished {
+        project_id: w.project,
+        environment_id: w.staging,
+        asset: "ext.b".into(),
+        partition_key: "2026-06-21".into(),
+        published_by: w.admin.id,
+    };
+    let why = hook
+        .published(&event)
+        .await
+        .expect_err("the failing listener is reported");
+    assert!(why.contains("aaafail"), "{why}");
+    assert_eq!(condition_runs(&w, w.staging, "zzok", "2026-06-21").await, 1);
+}
+
+#[tokio::test]
+async fn two_projects_in_one_workspace_each_start_once_for_the_same_external_asset() {
+    let (w, _rec) = world().await;
+    real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    let yaml = "\
+name: condtwo
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2025-01-01
+triggers:
+  - kind: asset
+    condition:
+      all:
+        - asset: ext.a
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "condtwo", yaml).await;
+    pin_staging_release(&w, release).await;
+    let engine_id: Uuid =
+        sqlx::query_scalar("SELECT engine_database_id FROM dbt.projects WHERE id = $1")
+            .bind(w.project)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    let (s, p) =
+        w.fx.send_json(
+            "POST",
+            "/projects",
+            Some(&w.admin),
+            true,
+            &json!({"name": "Shop Two", "repo_url": "https://git.example.test:1/acme/shop2.git",
+                    "engine_database_id": engine_id, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project2: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let (s, b) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{project2}/external-assets"),
+            Some(&w.admin),
+            true,
+            &json!({"name": "ext.a"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let sha = format!("{}{}", Uuid::new_v4().simple(), "b".repeat(8));
+    set_pipelines(&sha, &[("condtwo.yml", yaml)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{project2}/releases"),
+            Some(&w.admin),
+            true,
+            &json!({"sha": sha}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let release2: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let (s, e) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{project2}/environments"),
+            Some(&w.admin),
+            true,
+            &json!({"name": "staging", "deployment_type": "staging",
+                    "target_catalog": "analytics", "target_schema": "p2staging"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env2: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+        .bind(release2)
+        .bind(env2)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    for (project, env) in [(w.project, w.staging), (project2, env2)] {
+        for _ in 0..2 {
+            let (s, b) =
+                w.fx.send_json(
+                    "POST",
+                    &format!("/projects/{project}/environments/{env}/assets/ext.a/publish"),
+                    Some(&w.admin),
+                    true,
+                    &json!({"partition_key": "2026-06-25"}).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        }
+    }
+    assert_eq!(
+        condition_runs(&w, w.staging, "condtwo", "2026-06-25").await,
+        1
+    );
+    let run2: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1 \
+           AND pipeline_name = 'condtwo' AND triggered_kind = 'asset'",
+    )
+    .bind(env2)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(run2, 1, "the second project starts its own pipeline once");
+}

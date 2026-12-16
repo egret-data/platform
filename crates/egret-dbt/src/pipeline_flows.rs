@@ -429,6 +429,9 @@ impl DbtPipelinePort for ScheduledPipelines {
             Err(Refused::PartitionRunning) => {
                 Ok(ScheduledStart::NotRunnable("partition_running".into()))
             }
+            Err(Refused::AlreadyTriggered) => {
+                Ok(ScheduledStart::NotRunnable("partition_running".into()))
+            }
         }
     }
 
@@ -531,6 +534,10 @@ impl DbtEngineRunPort for ScheduledPipelines {
                 why: "pipeline_overlap_skipped".into(),
             }),
             Err(Refused::PartitionRunning) => Ok(RunStart::Skipped {
+                run: None,
+                why: "partition_running".into(),
+            }),
+            Err(Refused::AlreadyTriggered) => Ok(RunStart::Skipped {
                 run: None,
                 why: "partition_running".into(),
             }),
