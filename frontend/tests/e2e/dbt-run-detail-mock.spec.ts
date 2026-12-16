@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
-import { skippedRunDto } from "../../src/components/dbt/__tests__/fakePipelineRuns";
+import { skippedRunDto, waitObjectErrorRunDto } from "../../src/components/dbt/__tests__/fakePipelineRuns";
 
 /**
  * The pipeline run detail in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
@@ -90,6 +90,19 @@ test.describe("dbt pipeline run detail on the mock API", () => {
       await expect(steps.getByText("Skipped").first()).toBeVisible();
       expect(await noHScroll(page)).toBe(true);
       await page.screenshot({ path: `${SHOTS}/run-skipped-${theme}.png`, fullPage: true });
+    });
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`wait.object error: ${theme}`, async ({ page }) => {
+      const server = fresh();
+      server.runs.unshift(waitObjectErrorRunDto("location_not_permitted") as never);
+      await mockApi(page, server);
+      await go(page, `runs/${PROJECT}/r-wait-error`, theme);
+      await expect(page.getByTestId("run-error-code").first()).toHaveText("location_not_permitted");
+      await expect(page.getByRole("link", { name: "Storage permissions for wait.object" }).first()).toBeVisible();
+      expect(await noHScroll(page)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/run-wait-object-error-${theme}.png`, fullPage: true });
     });
   }
 

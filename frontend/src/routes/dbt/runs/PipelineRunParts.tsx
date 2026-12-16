@@ -13,6 +13,27 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { canRetryFromFailed, failedTitle, failedWhere, rerunBlockText, varsText } from "./runDetailModel";
 import { dayLabel, waitingText } from "./runsModel";
+import { runErrorText } from "../pipelines/stepKinds";
+
+/** A run's error in words: a known wait.object code becomes a sentence, else the server's text remains; keeps the raw code for support. */
+export function RunErrorDescription({ error }: { error: string | null | undefined }) {
+  const info = runErrorText(error);
+  if (!info) return null;
+  return (
+    <>
+      <span className="break-words">{info.text}</span>
+      {info.known ? <code className="ml-1 font-mono text-xs text-muted-foreground" data-testid="run-error-code">{info.code}</code> : null}
+      {info.docsUrl ? (
+        <>
+          {" "}
+          <a href={info.docsUrl} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-2" data-testid="run-error-docs">
+            Storage permissions for wait.object
+          </a>
+        </>
+      ) : null}
+    </>
+  );
+}
 
 /** Why a waiting run has not started, in words (the pool and its place in the queue, or the asset). Not an error. */
 export function WaitingNote({ run }: { run: DbtRunDto }) {
@@ -83,7 +104,7 @@ export function FailedBanner({ ws, projectId, run, runBase }: { ws: string; proj
     <Alert variant="destructive" className="mb-4" data-testid="run-failed">
       <AlertTitle>{f ? failedTitle(f) : run.status === "timed_out" ? "The run took too long and was stopped" : "The run failed"}</AlertTitle>
       <AlertDescription className="space-y-2">
-        {f?.message || run.error ? <p className="break-words">{f?.message ?? run.error}</p> : null}
+        {f?.message || run.error ? <p className="break-words"><RunErrorDescription error={f?.message || run.error} /></p> : null}
         {f ? (
           <p className="text-xs">
             {failedWhere(f)}{failedWhere(f) ? " · " : ""}<RelativeTime iso={f.at} />

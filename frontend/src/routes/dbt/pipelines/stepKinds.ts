@@ -64,6 +64,33 @@ const LOCATION_NOT_PERMITTED_TEXT = {
   key: "This key is inside a prefix the platform keeps for its own data. Use another key.",
 };
 
+/** The docs section on `wait.object` storage permissions. */
+export const WAIT_OBJECT_PERMISSIONS_DOCS_URL = "https://egret-data.github.io/docs/platform/explore/dbt-studio/pipelines#storage-permissions-for-waitobject";
+
+/** The codes a `wait.object` step can fail with at run time, in words. Validation shares `location_unknown` and `key_invalid`. */
+export const WAIT_OBJECT_RUN_ERROR_TEXT: Record<string, string> = {
+  location_not_permitted: "The run-as service account of this environment lacks the platform storage:read permission. A platform admin must grant it (for example the data_steward role).",
+  location_unknown: ENGINE_ISSUE_TEXT.location_unknown,
+  key_invalid: ENGINE_ISSUE_TEXT.key_invalid,
+  storage_unavailable: "The storage could not be reached after three tries. Check the storage connection, then rerun.",
+};
+
+export interface RunErrorText {
+  text: string;
+  code: string;
+  known: boolean;
+  docsUrl?: string;
+}
+
+/** A run's error in words, keeping the raw code for support (`null` when there is none). An unknown code stays the server's own text. */
+export function runErrorText(error: string | null | undefined): RunErrorText | null {
+  const code = error?.trim();
+  if (!code) return null;
+  const known = WAIT_OBJECT_RUN_ERROR_TEXT[code];
+  if (!known) return { text: code, code, known: false };
+  return { text: known, code, known: true, ...(code === "location_not_permitted" ? { docsUrl: WAIT_OBJECT_PERMISSIONS_DOCS_URL } : {}) };
+}
+
 /** A sentence for an issue of one of the new codes; `null` when the code is not one of them. */
 export function engineIssueText(issue: DbtPipelineIssue): string | null {
   if (issue.code === "location_not_permitted") return issue.path.endsWith("params.key") ? LOCATION_NOT_PERMITTED_TEXT.key : LOCATION_NOT_PERMITTED_TEXT.location;
