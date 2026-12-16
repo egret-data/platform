@@ -5,8 +5,9 @@
 
 use egret_core::Error;
 
-/// dbt-core minors the session image supports (spec section 4).
-pub const SUPPORTED_DBT_VERSIONS: &[&str] = &["1.10"];
+/// dbt-core minors the code knows how to run (D2); which ones this server offers is runtime
+/// (`DbtState::supported_dbt_versions`, from the configured pod images).
+pub const KNOWN_DBT_VERSIONS: &[&str] = &["1.10", "1.11", "1.12"];
 pub const DEFAULT_DBT_VERSION: &str = "1.10";
 pub const DEFAULT_BRANCH: &str = "main";
 
@@ -188,14 +189,13 @@ pub fn dev_catalog(raw: &str) -> Result<String, Error> {
     }
 }
 
-pub fn dbt_version(raw: &str) -> Result<String, Error> {
-    let v = raw.trim();
-    if SUPPORTED_DBT_VERSIONS.contains(&v) {
-        Ok(v.to_string())
+pub fn dbt_version(raw: &str, supported: &[&'static str]) -> Result<String, Error> {
+    if supported.contains(&raw) {
+        Ok(raw.to_string())
     } else {
         Err(bad(&format!(
             "dbt_version must be one of: {}",
-            SUPPORTED_DBT_VERSIONS.join(", ")
+            supported.join(", ")
         )))
     }
 }
@@ -286,7 +286,20 @@ mod tests {
         assert_eq!(name("  Shop  ").unwrap(), "Shop");
         assert!(name("").is_err());
         assert!(name(&"x".repeat(65)).is_err());
-        assert_eq!(dbt_version("1.10").unwrap(), "1.10");
-        assert!(dbt_version("1.9").is_err());
+        assert_eq!(dbt_version("1.10", KNOWN_DBT_VERSIONS).unwrap(), "1.10");
+        assert_eq!(dbt_version("1.11", KNOWN_DBT_VERSIONS).unwrap(), "1.11");
+        assert_eq!(dbt_version("1.12", &["1.10", "1.12"]).unwrap(), "1.12");
+        for bad in ["1.9", "1.13", "1.10.2", " 1.10", "1.10 ", "", "1.11"] {
+            assert!(dbt_version(bad, &["1.10"]).is_err(), "{bad:?}");
+        }
+        let e = dbt_version("1.11", &["1.10"]).unwrap_err().to_string();
+        assert!(
+            e.contains("dbt_version must be one of: 1.10"),
+            "the error lists the runtime set: {e}"
+        );
+        let e = dbt_version("1.11", &["1.10", "1.12"])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("1.10, 1.12"), "{e}");
     }
 }

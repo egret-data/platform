@@ -207,6 +207,7 @@ pub use runs::{reclaim_orphans, Runs};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};
 pub use store::ProjectRepo;
+pub use validate::KNOWN_DBT_VERSIONS;
 pub use webhook::Hooks;
 
 /// See `egret-core::rbac` for the catalog entries.

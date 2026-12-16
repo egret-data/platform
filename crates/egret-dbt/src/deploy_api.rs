@@ -962,7 +962,7 @@ mod environments {
         let target_catalog = v::identifier("target_catalog", &req.target_catalog)?;
         let target_schema = v::identifier("target_schema", &req.target_schema)?;
         let dbt_version = match req.dbt_version.as_deref() {
-            Some(x) => validate::dbt_version(x)?,
+            Some(x) => validate::dbt_version(x, &st.supported_dbt_versions)?,
             None => proj.dbt_version.clone(),
         };
         let env_vars = v::env_vars(&req.env_vars.unwrap_or_default())?;
@@ -1123,7 +1123,7 @@ mod environments {
         let dbt_version = match req.dbt_version.as_deref() {
             Some(x) => {
                 changed.push("dbt_version");
-                validate::dbt_version(x)?
+                validate::dbt_version(x, &st.supported_dbt_versions)?
             }
             None => cur.dbt_version.clone(),
         };
