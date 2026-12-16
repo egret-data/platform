@@ -166,7 +166,7 @@ pub(super) async fn guarded(
         // swallowed at the call site" — described nothing. The log is the
         // caller's decision (the artifact makes it in `WorkerTaskCallable.kill`,
         // the caller of `task.kill()`), so it lives here and `kill` reports.
-        let killed = kill(reg, task).await;
+        let killed = kill(reg, task, super::CancelReason::Timeout).await;
         asked.set(Asked::DONE);
         match killed {
             Killed::Stopped => {}
@@ -205,8 +205,12 @@ pub(super) async fn guarded(
 /// kill failure from `logger.warn`). Appending would also be a divergence the
 /// oracle cannot see — `golden.json` records no failure message — which is the
 /// shape this programme has shipped by accident before.
-pub(super) async fn kill(reg: &dyn Registry, task: &TaskInput) -> Killed {
-    match reg.cancel(task).await {
+pub(super) async fn kill(
+    reg: &dyn Registry,
+    task: &TaskInput,
+    reason: super::CancelReason,
+) -> Killed {
+    match reg.cancel_with_reason(task, reason).await {
         Ok(()) => Killed::Stopped,
         Err(e) => Killed::Refused(e.to_string()),
     }
@@ -369,7 +373,7 @@ mod tests {
         let task = input("test.endless", serde_json::json!({}));
 
         assert_eq!(
-            kill(&reg, &task).await,
+            kill(&reg, &task, super::super::CancelReason::Timeout).await,
             Killed::Refused("this handler holds something it cannot stop".to_string()),
             "the refusal must reach the caller carrying the handler's own reason"
         );
@@ -401,8 +405,12 @@ mod tests {
     #[tokio::test]
     async fn an_unregistered_type_refuses_the_kill_and_names_itself() {
         let reg = Handlers::new();
-        let Killed::Refused(reason) =
-            kill(&reg, &input("test.absent", serde_json::json!({}))).await
+        let Killed::Refused(reason) = kill(
+            &reg,
+            &input("test.absent", serde_json::json!({})),
+            super::super::CancelReason::Timeout,
+        )
+        .await
         else {
             panic!("a registry with no handler must not report a task as stopped");
         };

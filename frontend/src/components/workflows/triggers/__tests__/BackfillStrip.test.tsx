@@ -83,7 +83,7 @@ describe("BackfillCell (W7f §4.1)", () => {
     expect(screen.getByText("Paused")).toBeInTheDocument();
   });
 
-  it("disables Backfill with the server's refusal in words", () => {
+  it("disables Backfill with the read-only reason", () => {
     render(
       <BackfillCell
         row={{ ...scheduleEntry({ can_backfill: false, backfill_refusal: "off_queue" }, { off_queue: true, last_error: "bad cron" }), flow_uuid: "f" }}
@@ -92,7 +92,8 @@ describe("BackfillCell (W7f §4.1)", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Backfill" })).toBeDisabled();
-    expect(screen.getByText("Off the queue: bad cron")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Backfill" })).toHaveAttribute("title", "Legacy workflows are read-only. Build new jobs as pipelines.");
+    expect(screen.getByText("Legacy workflows are read-only. Build new jobs as pipelines.")).toBeInTheDocument();
   });
 
   it("shows a dash when no create form is wired here", () => {

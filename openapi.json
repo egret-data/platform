@@ -49489,7 +49489,7 @@
           "dbt"
         ],
         "summary": "List pipelines of a project",
-        "description": "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`.",
+        "description": "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. `last_run` is filled only for a caller who also has `dbt:run:read`, like `GET /dbt/runs`; otherwise it is `null`.",
         "operationId": "list_pipelines",
         "parameters": [
           {
@@ -57243,6 +57243,26 @@
               }
             }
           },
+          "409": {
+            "description": "A folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank after trimming (`code: folder_name_blank`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -57461,6 +57481,26 @@
           },
           "404": {
             "description": "Unknown entity kind, or no such folder in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank after trimming (`code: folder_name_blank`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -92046,7 +92086,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/DbtPipelineLastRun"
+                "$ref": "#/components/schemas/DbtPipelineLastRun",
+                "description": "The newest run of the pipeline in `env` (queued and running included). `null` without\n`env`, when the pipeline is not deployed there or has no run there, or when the caller\nlacks `dbt:run:read`."
               }
             ]
           },

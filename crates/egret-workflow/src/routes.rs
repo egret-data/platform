@@ -10696,6 +10696,14 @@ impl axum::response::IntoResponse for DependenciesRouteError {
 /// The Workflow management router. Mount under `/api` so the live paths are
 /// `/api/ws/{workspace}/workflows/...` — see this module's doc comment for
 /// the feature-gate convention that depends on it.
+///
+/// **Read-only (#1236):** the shipped app wraps this router with
+/// [`crate::legacy_read_only::legacy_read_only_guard`] when it nests it under
+/// `/api` (`egret-server::build_router`). A new production mount must apply
+/// that guard too. The router itself stays unguarded so this crate's route
+/// tests can keep driving handlers directly; the composed-router test in
+/// `egret-server/tests/legacy_workflows_read_only_mount.rs` is what proves the
+/// shipped mount carries the layer.
 pub fn management_router() -> Router<WorkflowState> {
     Router::new()
         .route("/ws/{workspace}/workflows/schema", get(get_flow_schema))

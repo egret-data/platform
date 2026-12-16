@@ -791,7 +791,7 @@ fn check_templates(
                     out.push((
                         path,
                         code::TEMPLATE_NOT_RENDERED_HERE,
-                        "a variable is rendered in a text param of the step, not inside a list or an object such as `headers`; only `secret()` is allowed here".into(),
+                        "a variable is filled in only in a top-level text value of the step, a line of `commands` or a value of `env`; inside any other list or map such as `headers` only `{{ secret('NAME') }}` is allowed".into(),
                     ));
                 }
             }
@@ -1757,7 +1757,7 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
                 "catalog": {"type": "string", "minLength": 1, "maxLength": 128,
                     "pattern": "^[A-Za-z0-9_-]+$"},
                 "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
-                    "description": "One statement, written as it runs: `{{ }}` is refused, nothing is substituted into it. It should be idempotent: a retry runs it again. Cancelling the run does not stop the statement on the engine. No rows are kept."},
+                    "description": "One statement. A template such as `{{ params.x }}` or `{{ ds }}` stands where one value goes (not in a string, a quoted name, a comment or a table/column name) and is sent as a prepared-statement parameter, never pasted into the text; `secret()` and unknown names such as `{{ vars.x }}` are refused. It should be idempotent: a retry runs it again. Cancelling the run does not stop the statement on the engine. No rows are kept."},
                 "timeout_s": timeout
             },
             "additionalProperties": false
@@ -1797,7 +1797,7 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
                 "catalog": {"type": "string", "minLength": 1, "maxLength": 128,
                     "pattern": "^[A-Za-z0-9_-]+$"},
                 "sql": {"type": "string", "minLength": 1, "maxLength": 20000,
-                    "description": "One read-only statement, sent as written (`{{ }}` is refused). Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept."},
+                    "description": "One read-only statement. A template such as `{{ params.x }}` or `{{ ds }}` stands where one value goes (not in a string, a quoted name, a comment or a table/column name) and is sent as a prepared-statement parameter on every poll, never pasted into the text; `secret()` and unknown names such as `{{ vars.x }}` are refused. Done when it returns a row whose first cell is not null, false, 0 or empty. No rows are kept."},
                 "interval_s": {"type": "integer", "minimum": 30, "maximum": 86400,
                     "description": "seconds between two probes; at most timeout_s"},
                 "timeout_s": timeout,
@@ -1850,7 +1850,7 @@ fn engine_kind_schema(t: DbtStepType) -> Value {
                     "description": "must be on the workspace's image allowlist"},
                 "commands": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                 "env": {"type": "object", "additionalProperties": {"type": "string"},
-                    "description": "values may be `{{ secret('NAME') }}`; no warehouse credential is added"},
+                    "description": "a value of `env` may be `{{ secret('NAME') }}` or hold a run variable such as `{{ ds }}`; no warehouse credential is added. A run variable is filled in only in a top-level text value, in a line of `commands` and in a value of `env`; any other list or map and `secret()` in `commands` are refused"},
                 "timeout_s": timeout
             },
             "additionalProperties": false

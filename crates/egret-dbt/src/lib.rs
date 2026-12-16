@@ -47,6 +47,7 @@ mod observability;
 mod observability_api;
 mod pipeline_api;
 mod pipeline_assets;
+pub mod pipeline_bind;
 pub mod pipeline_notify;
 pub mod pipeline_run;
 mod pipeline_soft_fail;

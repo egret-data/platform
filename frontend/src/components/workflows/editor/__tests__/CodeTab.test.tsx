@@ -322,7 +322,7 @@ describe("CodeTab", () => {
 
   it("is read-only with a banner that says why for a viewer without workflow:manage", () => {
     render(<CodeTab ctx={makeEditorContext({ modelKey: "f-1", readOnly: true })} />);
-    expect(screen.getByRole("note")).toHaveTextContent("Read only. Editing a flow needs the workflow:manage permission.");
+    expect(screen.getByRole("note")).toHaveTextContent("Read only. Legacy workflows are no longer edited here; build new jobs as pipelines.");
     const opts = fake.state.props!.options as { readOnly: boolean; domReadOnly: boolean };
     expect(opts.readOnly).toBe(true);
     expect(opts.domReadOnly).toBe(true);

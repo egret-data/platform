@@ -14,7 +14,7 @@ use chrono::Utc;
 use egret_core::Result;
 use egret_dbt_api::ports::{
     DbtEngineRunPort, ExecutionEnd, PipelineFlowRetry, PipelineFlowStep, RunStart, StepRequest,
-    StepResult,
+    StepResult, StepStopReason,
 };
 use egret_dbt_api::ports::{
     DbtPipelinePort, PipelineFlowPort, PipelineFlowSpec, RunProgress, ScheduledStart,
@@ -548,8 +548,8 @@ impl DbtEngineRunPort for ScheduledPipelines {
         self.runner.engine_step(req).await
     }
 
-    async fn cancel_step(&self, _ws: Uuid, run: Uuid) -> Result<()> {
-        self.runner.engine_cancel_step(run).await
+    async fn cancel_step(&self, _ws: Uuid, run: Uuid, reason: StepStopReason) -> Result<()> {
+        self.runner.engine_cancel_step(run, reason).await
     }
 
     async fn finish_run(

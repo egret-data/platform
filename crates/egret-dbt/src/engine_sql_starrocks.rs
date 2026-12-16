@@ -26,7 +26,9 @@ use crate::engine::{Adapter, DbtEngineTokens, EngineDirectory, EngineIdentity};
 use crate::engine_sql::{
     has_statement_separator, plain, scan_sql, DashDashMode, EngineSql, Selected, TrinoEngineSql,
 };
+use crate::pipeline_bind::Bind;
 use crate::wap_adopt::{WapSql, WapTarget};
+use chrono::{Datelike, Timelike};
 
 /// The internal catalog: `DROP … FORCE` is only spelled there.
 const INTERNAL_CATALOG: &str = "default_catalog";
@@ -239,6 +241,37 @@ fn cell(v: My, ty: ColumnType) -> Value {
     }
 }
 
+/// The values of a statement as MySQL binary-protocol parameters: each keeps its type (a date is
+/// a DATE, a number a number, NULL is NULL) and none is ever written into the statement text.
+pub(crate) fn mysql_params(binds: &[Bind]) -> Result<mysql_async::Params, String> {
+    let mut out = Vec::with_capacity(binds.len());
+    for b in binds {
+        out.push(match b {
+            Bind::Null => My::NULL,
+            Bind::Bool(v) => My::Int(i64::from(*v)),
+            Bind::Int(i) => My::Int(*i),
+            Bind::Float(f) if f.is_finite() => My::Double(*f),
+            Bind::Float(_) => return Err("a number to bind is not finite".into()),
+            Bind::Text(t) => My::Bytes(t.clone().into_bytes()),
+            Bind::Date(d) => My::Date(d.year() as u16, d.month() as u8, d.day() as u8, 0, 0, 0, 0),
+            // The wall clock of the pipeline's zone: DATETIME has no zone.
+            Bind::Timestamp(t) => {
+                let n = t.naive_local();
+                My::Date(
+                    n.year() as u16,
+                    n.month() as u8,
+                    n.day() as u8,
+                    n.hour() as u8,
+                    n.minute() as u8,
+                    n.second() as u8,
+                    n.nanosecond() / 1000,
+                )
+            }
+        });
+    }
+    Ok(mysql_async::Params::Positional(out))
+}
+
 fn type_name(ty: ColumnType) -> String {
     format!("{ty:?}")
         .trim_start_matches("MYSQL_TYPE_")
@@ -436,7 +469,7 @@ impl MySession {
 #[async_trait::async_trait]
 impl Session for MySession {
     async fn exec(&mut self, sql: &str, max_rows: usize) -> Result<Selected, String> {
-        StarRocksEngineSql::query(&mut self.conn, sql, max_rows, &self.token).await
+        StarRocksEngineSql::query_with(&mut self.conn, sql, &[], max_rows, &self.token).await
     }
 
     async fn close(self) {
@@ -494,13 +527,32 @@ impl StarRocksEngineSql {
         max_rows: usize,
         limit: Duration,
     ) -> Result<Selected, String> {
+        self.run_with(t, catalog, run_as, statements, &[], max_rows, limit)
+            .await
+    }
+
+    /// [`run`](Self::run); the last statement is prepared and run with `binds`.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_with(
+        &self,
+        t: (Uuid, Uuid),
+        catalog: &str,
+        run_as: &str,
+        statements: Vec<String>,
+        binds: &[Bind],
+        max_rows: usize,
+        limit: Duration,
+    ) -> Result<Selected, String> {
         let (opts, ident) = self.identity(t, catalog, run_as, limit).await?;
         let token = ident.token.clone();
         let work = async {
             let mut conn = mysql_async::Conn::new(opts)
                 .await
                 .map_err(|e| format!("engine unreachable: {}", short(&e.to_string(), &token)))?;
-            let r = Self::in_session(&mut conn, catalog, statements, max_rows, limit, &token).await;
+            let r = Self::in_session_with(
+                &mut conn, catalog, statements, binds, max_rows, limit, &token,
+            )
+            .await;
             let _ = conn.disconnect().await;
             r
         };
@@ -509,10 +561,24 @@ impl StarRocksEngineSql {
             .map_err(|_| "the engine did not finish the statement in time".to_string())?
     }
 
+    #[cfg(test)]
     async fn in_session(
         conn: &mut mysql_async::Conn,
         catalog: &str,
         statements: Vec<String>,
+        max_rows: usize,
+        limit: Duration,
+        token: &str,
+    ) -> Result<Selected, String> {
+        Self::in_session_with(conn, catalog, statements, &[], max_rows, limit, token).await
+    }
+
+    /// [`in_session`](Self::in_session); the last statement is a prepared one with `binds`.
+    async fn in_session_with(
+        conn: &mut mysql_async::Conn,
+        catalog: &str,
+        statements: Vec<String>,
+        binds: &[Bind],
         max_rows: usize,
         limit: Duration,
         token: &str,
@@ -526,8 +592,10 @@ impl StarRocksEngineSql {
             .await
             .map_err(fail)?;
         let mut last = Selected::default();
-        for sql in statements {
-            let out = Self::query(conn, &sql, max_rows, token).await?;
+        let n = statements.len();
+        for (i, sql) in statements.into_iter().enumerate() {
+            let b: &[Bind] = if i + 1 == n { binds } else { &[] };
+            let out = Self::query_with(conn, &sql, b, max_rows, token).await?;
             if out.truncated {
                 return Ok(out);
             }
@@ -537,14 +605,32 @@ impl StarRocksEngineSql {
     }
 
     /// One statement: its columns and at most `max_rows` rows (`truncated` when there were more).
-    async fn query(
+    async fn query_with(
         conn: &mut mysql_async::Conn,
         sql: &str,
+        binds: &[Bind],
         max_rows: usize,
         token: &str,
     ) -> Result<Selected, String> {
         let fail = |e: mysql_async::Error| short(&e.to_string(), token);
-        let mut res = conn.query_iter(sql).await.map_err(fail)?;
+        if !binds.is_empty() {
+            let params = mysql_params(binds)?;
+            let res = conn.exec_iter(sql, params).await.map_err(fail)?;
+            return Self::collect(res, max_rows, token).await;
+        }
+        let res = conn.query_iter(sql).await.map_err(fail)?;
+        Self::collect(res, max_rows, token).await
+    }
+
+    async fn collect<'a, 't: 'a, P>(
+        mut res: mysql_async::QueryResult<'a, 't, P>,
+        max_rows: usize,
+        token: &str,
+    ) -> Result<Selected, String>
+    where
+        P: mysql_async::prelude::Protocol,
+    {
+        let fail = |e: mysql_async::Error| short(&e.to_string(), token);
         let columns: Vec<(String, String)> = res
             .columns_ref()
             .iter()
@@ -688,6 +774,35 @@ impl WapSql for StarRocksEngineSql {
             &t.catalog,
             &t.run_as,
             vec![sql.to_string()],
+            max_rows,
+            self.limit,
+        )
+        .await
+    }
+
+    async fn execute_bound(&self, t: &WapTarget, sql: &str, _binds: &[Bind]) -> Result<(), String> {
+        // `execute` here only runs the housekeeping statements egret builds itself, which take no
+        // value from a file; a prepared statement may not do what an unprepared one may not.
+        let _ = (t, sql);
+        Err("refusing a statement egret did not build".into())
+    }
+
+    async fn query_bound(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        binds: &[Bind],
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        if !plain(&t.catalog) || sql.trim_end().trim_end_matches(';').contains(';') {
+            return Err("refusing a statement egret did not build".into());
+        }
+        self.run_with(
+            (t.workspace, t.database),
+            &t.catalog,
+            &t.run_as,
+            vec![sql.to_string()],
+            binds,
             max_rows,
             self.limit,
         )
@@ -844,6 +959,26 @@ impl WapSql for AdaptiveEngineSql {
         match self.adapter(t.workspace, t.database).await? {
             Adapter::StarRocks => self.starrocks.query(t, sql, max_rows).await,
             Adapter::Trino => self.trino.query(t, sql, max_rows).await,
+        }
+    }
+
+    async fn execute_bound(&self, t: &WapTarget, sql: &str, binds: &[Bind]) -> Result<(), String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.execute_bound(t, sql, binds).await,
+            Adapter::Trino => self.trino.execute_bound(t, sql, binds).await,
+        }
+    }
+
+    async fn query_bound(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        binds: &[Bind],
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.query_bound(t, sql, binds, max_rows).await,
+            Adapter::Trino => self.trino.query_bound(t, sql, binds, max_rows).await,
         }
     }
 
@@ -1289,6 +1424,42 @@ mod tests {
             "/* */ SeLeCt 1; DROP TABLE t",
         ] {
             assert_eq!(is_read(bad), Err(STATEMENT_SEPARATOR), "{bad:?}");
+        }
+    }
+
+    /// X4: `#` starts a comment to the end of the line under one reading, and the gate scans
+    /// that reading too. Here the `#`-as-comment reading hides the quote and exposes `into
+    /// outfile` on the next line, while the `#`-as-code reading swallows it in a string; the gate
+    /// must refuse because one reading refuses.
+    #[test]
+    fn a_hash_reading_starts_a_comment_to_the_end_of_the_line() {
+        let probe = "select 1 #'\n into outfile\n--'";
+        assert_eq!(is_read(probe), Err(REACHES_OUTSIDE), "{probe:?}");
+        assert_eq!(is_read("SELECT 1 # note\n"), Ok(()));
+    }
+
+    /// X5: `--x` (no space after `--`) is always a comment under one reading; the other reading
+    /// leaves it as code. QA's probe must be refused because the always-comment reading exposes
+    /// `into outfile` on the next line.
+    #[test]
+    fn a_dash_dash_without_a_space_is_always_a_comment() {
+        for probe in [
+            "select 1 --'\n into outfile\n--'",
+            "select 1 --x'\n into outfile\n--'",
+        ] {
+            assert_eq!(is_read(probe), Err(REACHES_OUTSIDE), "{probe:?}");
+        }
+    }
+
+    /// L1: `DENIED_WORDS` matches bare words (fail closed), so a column named like one is refused
+    /// unless it is quoted as an identifier with backticks.
+    #[test]
+    fn a_bare_denied_column_name_is_refused_but_a_backticked_one_passes() {
+        for word in ["task", "cache"] {
+            let bare = format!("select {word} from jobs");
+            assert_eq!(is_read(&bare), Err(REACHES_OUTSIDE), "{bare:?}");
+            let quoted = format!("select `{word}` from jobs");
+            assert_eq!(is_read(&quoted), Ok(()), "{quoted:?}");
         }
     }
 
@@ -2591,5 +2762,101 @@ mod tests {
             .await
             .unwrap();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn mysql_params_keep_each_type_and_never_become_text() {
+        use crate::pipeline_bind::Bind;
+        use chrono::{DateTime, NaiveDate};
+        let ts = DateTime::parse_from_rfc3339("2026-12-16T13:14:15.250+07:00").unwrap();
+        let p = mysql_params(&[
+            Bind::Null,
+            Bind::Bool(true),
+            Bind::Bool(false),
+            Bind::Int(i64::MIN),
+            Bind::Int(i64::MAX),
+            Bind::Float(1.5),
+            // A decimal arrives as text and stays text: the engine casts it.
+            Bind::Text("12345678901234567890.123456789".into()),
+            Bind::Text("it's -- /* \\ \n".into()),
+            Bind::Date(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()),
+            Bind::Timestamp(ts),
+        ])
+        .unwrap();
+        let mysql_async::Params::Positional(v) = p else {
+            panic!("positional")
+        };
+        assert_eq!(
+            v,
+            vec![
+                My::NULL,
+                My::Int(1),
+                My::Int(0),
+                My::Int(i64::MIN),
+                My::Int(i64::MAX),
+                My::Double(1.5),
+                My::Bytes(b"12345678901234567890.123456789".to_vec()),
+                My::Bytes("it's -- /* \\ \n".as_bytes().to_vec()),
+                My::Date(2026, 12, 16, 0, 0, 0, 0),
+                // The wall clock of the zone the timestamp carries.
+                My::Date(2026, 12, 16, 13, 14, 15, 250_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn mysql_params_refuse_a_float_that_is_not_finite() {
+        use crate::pipeline_bind::Bind;
+        for f in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                mysql_params(&[Bind::Int(1), Bind::Float(f)]).is_err(),
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_injection_payload_is_one_byte_string_parameter() {
+        use crate::pipeline_bind::Bind;
+        let payload = "'; DROP TABLE x; --";
+        let p = mysql_params(&[Bind::Text(payload.into())]).unwrap();
+        assert_eq!(
+            p,
+            mysql_async::Params::Positional(vec![My::Bytes(payload.as_bytes().to_vec())])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bound_query_on_starrocks_checks_the_text_but_never_pastes_a_value() {
+        use crate::pipeline_bind::Bind;
+        let sql = starrocks_sql();
+        let target = WapTarget {
+            workspace: Uuid::new_v4(),
+            database: Uuid::new_v4(),
+            catalog: "lake".into(),
+            run_as: "svc_dbt_w_prod".into(),
+        };
+        let bad = sql
+            .query_bound(&target, "select 1; select 2", &[Bind::Int(1)], 1)
+            .await
+            .unwrap_err();
+        assert_eq!(bad, "refusing a statement egret did not build");
+        // The bind path accepts one plain statement and goes on to the run-as identity.
+        let ok = sql
+            .query_bound(
+                &target,
+                "select * from t where x = ?",
+                &[Bind::Text("'; DROP TABLE x; --".into())],
+                1,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(ok, "the run-as principal cannot be used");
+        // User SQL cannot reach the WAP execute path on StarRocks, bound or not.
+        let refused = sql
+            .execute_bound(&target, "select * from t where x = ?", &[Bind::Int(1)])
+            .await
+            .unwrap_err();
+        assert_eq!(refused, "refusing a statement egret did not build");
     }
 }

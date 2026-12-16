@@ -216,6 +216,16 @@ export type foldersFoldersCreateResponse404 = {
   status: 404
 }
 
+export type foldersFoldersCreateResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type foldersFoldersCreateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type foldersFoldersCreateResponse500 = {
   data: ErrorBody
   status: 500
@@ -224,7 +234,7 @@ export type foldersFoldersCreateResponse500 = {
 export type foldersFoldersCreateResponseSuccess = (foldersFoldersCreateResponse200) & {
   headers: Headers;
 };
-export type foldersFoldersCreateResponseError = (foldersFoldersCreateResponse401 | foldersFoldersCreateResponse403 | foldersFoldersCreateResponse404 | foldersFoldersCreateResponse500) & {
+export type foldersFoldersCreateResponseError = (foldersFoldersCreateResponse401 | foldersFoldersCreateResponse403 | foldersFoldersCreateResponse404 | foldersFoldersCreateResponse409 | foldersFoldersCreateResponse422 | foldersFoldersCreateResponse500) & {
   headers: Headers;
 };
 
@@ -431,6 +441,16 @@ export type foldersFoldersRenameResponse404 = {
   status: 404
 }
 
+export type foldersFoldersRenameResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type foldersFoldersRenameResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type foldersFoldersRenameResponse500 = {
   data: ErrorBody
   status: 500
@@ -439,7 +459,7 @@ export type foldersFoldersRenameResponse500 = {
 export type foldersFoldersRenameResponseSuccess = (foldersFoldersRenameResponse200) & {
   headers: Headers;
 };
-export type foldersFoldersRenameResponseError = (foldersFoldersRenameResponse401 | foldersFoldersRenameResponse403 | foldersFoldersRenameResponse404 | foldersFoldersRenameResponse500) & {
+export type foldersFoldersRenameResponseError = (foldersFoldersRenameResponse401 | foldersFoldersRenameResponse403 | foldersFoldersRenameResponse404 | foldersFoldersRenameResponse409 | foldersFoldersRenameResponse422 | foldersFoldersRenameResponse500) & {
   headers: Headers;
 };
 

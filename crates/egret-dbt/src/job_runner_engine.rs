@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egret_core::Result;
-use egret_dbt_api::ports::{ExecutionEnd, PipelineFlowPort, StepRequest, StepResult};
+use egret_dbt_api::ports::{
+    ExecutionEnd, PipelineFlowPort, StepRequest, StepResult, StepStopReason,
+};
 use egret_dbt_api::DbtRunStatus;
 use serde_json::json;
 use uuid::Uuid;
@@ -646,23 +648,21 @@ impl JobRunner {
     }
 
     /// The engine stopped a step: its budget ran out (`timeout:` on the task) or the execution
-    /// was killed. Either way stop its command in the pod. A budget that ran out is told from a
-    /// kill by the run: nobody asked it to cancel and its execution is still `RUNNING`. Then the
-    /// step is `timed_out` (and so the run, see `engine_finish`), not `cancelled`.
+    /// was killed. Either way stop its command in the pod. Only a caller that says `Timeout` marks
+    /// the running step `timed_out` (and so the run, see `engine_finish`); a `Cancel` never does,
+    /// even while the execution is still `RUNNING` and nobody set the cancel flag.
     ///
-    /// Assumes only two callers: a timeout (no cancel flag, execution still `RUNNING`) and a
-    /// cancel (the cancel flag is set and/or the execution is leaving `RUNNING`). The steps of a
-    /// run also go one after the other (the Workflows flow is sequential), so the only step that
-    /// is `running` is the one whose budget ran out and `steps_timed_out` marks just that one.
-    ///
-    /// A third caller would be misclassified. If the engine one day cancels the other branches of
-    /// a parallel flow when one branch fails, while the execution is still `RUNNING` and nobody
-    /// asked to cancel the run, this check would mark every running branch `timed_out`; that path
-    /// needs the engine to name the failed branch (or tell a timeout from a branch cancel) instead
-    /// of inferring it from the execution state.
-    pub async fn engine_cancel_step(&self, run: Uuid) -> Result<()> {
+    /// The steps of a run also go one after the other (the Workflows flow is sequential), so the
+    /// only step that is `running` is the one whose budget ran out and `steps_timed_out` marks
+    /// just that one. A future third caller (for example the engine cancelling the sibling
+    /// branches of a parallel flow when one branch fails) must pass `Cancel`; it cannot be
+    /// mis-tagged from the execution state.
+    pub async fn engine_cancel_step(&self, run: Uuid, reason: StepStopReason) -> Result<()> {
         let asked = self.repo.cancel_requested(run).await.unwrap_or(false);
-        if !asked && self.repo.engine_execution_state(run).await?.as_deref() == Some("RUNNING") {
+        if reason == StepStopReason::Timeout
+            && !asked
+            && self.repo.engine_execution_state(run).await?.as_deref() == Some("RUNNING")
+        {
             self.repo.steps_timed_out(run).await?;
         }
         if let (Some(exec), Some(pod)) = (&self.exec, self.repo.pod_of(run).await?) {
