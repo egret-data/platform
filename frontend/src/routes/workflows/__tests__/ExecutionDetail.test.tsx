@@ -12,7 +12,6 @@ vi.mock("sonner", () => ({ toast }));
 import { AFTER_RUN_FOLLOW_MS } from "@/components/workflows/executionState";
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
 
-
 const WS = "eng";
 const EXEC = "5e5e5e5e-0000-4000-8000-0000000000aa";
 const NEW = "5e5e5e5e-0000-4000-8000-0000000000bb";
@@ -382,10 +381,6 @@ describe("ExecutionDetail: Resume", () => {
     expect(screen.getByRole("button", { name: "Kill" })).toBeInTheDocument();
   });
 
-
-
-
-
 });
 
 describe("ExecutionDetail: Resume after a pause by hand (package 7c)", () => {
@@ -399,8 +394,6 @@ describe("ExecutionDetail: Resume after a pause by hand (package 7c)", () => {
 });
 
 describe("ExecutionDetail: Pause (package 7c)", () => {
-
-
 
   it("is not shown once the execution is PAUSED", async () => {
     new Server(ok(execution("PAUSED", { paused_by_hand: true })));
@@ -436,7 +429,6 @@ describe("ExecutionDetail: Replay", () => {
     expect(screen.queryByText(/Replay is available/)).toBeNull();
   });
 
-
 });
 
 // KI-297: an execution of a flow deleted for good (`flow_id: null`) offered Replay, and pressing it
@@ -450,7 +442,6 @@ describe("ExecutionDetail: Kill (workflow kill spec §7)", () => {
     renderPage();
     expect(await screen.findByRole("button", { name: "Kill" })).toBeEnabled();
   });
-
 
   it("reads Killing… and is disabled, saying why, while KILLING", async () => {
     const server = new Server(ok(killing()));
@@ -572,7 +563,6 @@ describe("ExecutionDetail: Kill (workflow kill spec §7)", () => {
       renderPage();
       expect(await screen.findByRole("button", { name: "Killing…" })).toBeDisabled();
     });
-
 
     it("on a 409 kill_not_applied, says to try again inline, keeps the confirm on, and is not the execution_terminated message", async () => {
       const server = new Server(ok(afterRun("RUNNING")));
@@ -760,16 +750,9 @@ describe("ExecutionDetail: Restart, Change status and Change state (execution op
     for (const name of ["Restart", "Change status", "Actions for extract"]) expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
-
-
-
-
-
-
 });
 
 describe("ExecutionDetail: Edit labels and Delete (package 7d D10)", () => {
-
 
   it("disables both while an ended execution's afterExecution tasks still run", async () => {
     new Server(ok(execution("SUCCESS", { idle: false })));
@@ -777,7 +760,6 @@ describe("ExecutionDetail: Edit labels and Delete (package 7d D10)", () => {
     expect(await screen.findByRole("button", { name: "Edit labels" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });
-
 
   it("shows neither without can_manage", async () => {
     new Server(ok(execution("SUCCESS", { can_manage: false })));
@@ -788,4 +770,3 @@ describe("ExecutionDetail: Edit labels and Delete (package 7d D10)", () => {
   });
 
 });
-

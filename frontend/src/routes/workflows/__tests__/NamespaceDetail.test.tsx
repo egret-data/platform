@@ -9,7 +9,6 @@ import WorkflowsRoutes from "@/routes/workflows/WorkflowsRoutes";
 import { nsCollapseKey } from "@/routes/workflows/FlowsList";
 import { NS_WS, nsExecution, nsFlow, nsRow, serveNamespaces, type NamespaceWorld } from "./fakeNamespaceServer";
 
-
 /**
  * The namespace detail through the area's real routes (W7d spec §4.2): the
  * frame is a lazy chunk, which vitest transforms on first import. `beforeAll` imports it and its

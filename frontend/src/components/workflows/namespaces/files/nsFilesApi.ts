@@ -122,7 +122,7 @@ export function fileErrorMessage(e: unknown, what: string): string {
   if (e instanceof ApiError) {
     switch (e.status) {
       case 403:
-        return `${what}: ${server || "permission denied"}. ${FILES_MANAGE_REASON}; ask a workspace admin for it.`;
+        return `${what}: ${server || "permission denied"}. ${FILES_MANAGE_REASON}`;
       case 400:
         return `${what}: ${server}. Correct it and try again.`;
       case 404:

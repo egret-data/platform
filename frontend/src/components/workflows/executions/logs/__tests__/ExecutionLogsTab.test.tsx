@@ -11,7 +11,6 @@ vi.mock("sonner", () => ({ toast }));
 import ExecutionDetail from "@/routes/workflows/ExecutionDetail";
 import { EXEC, line, LogServer, WS } from "./logServer";
 
-
 /**
  * The Logs tab and the Gantt's run panel, through the real execution page,
  * its orval hooks and the log route served from memory (FE-TEST-1).

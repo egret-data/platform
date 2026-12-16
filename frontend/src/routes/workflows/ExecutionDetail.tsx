@@ -421,6 +421,7 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
   // Set by a 409 execution_terminated: the dialog stays open to say so, with nothing left to confirm.
   const [killEnded, setKillEnded] = useState(false);
   const reasonsId = useId();
+  const readOnlyId = `${reasonsId}-read-only`;
   const readOnly = { ok: false as const, reason: LEGACY_READONLY_REASON };
   const pauseShown = showsPause(execution);
   const pauseState = readOnly;
@@ -480,25 +481,25 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
     <div className="flex flex-col items-end gap-1">
       <div className="flex flex-wrap items-center justify-end gap-2">
         {resumeShown ? (
-          <ReasonButton enablement={resumeState} reasonId={`${reasonsId}-resume`} onClick={() => undefined}>
+          <ReasonButton enablement={resumeState} reasonId={readOnlyId}>
             <Play aria-hidden />
             Resume
           </ReasonButton>
         ) : null}
         {restartShown ? (
-          <ReasonButton enablement={restartState} reasonId={`${reasonsId}-restart`} onClick={() => undefined}>
+          <ReasonButton enablement={restartState} reasonId={readOnlyId}>
             <RotateCcw aria-hidden />
             Restart
           </ReasonButton>
         ) : null}
         {statusShown ? (
-          <ReasonButton enablement={statusState} reasonId={`${reasonsId}-status`} variant="outline" onClick={() => undefined}>
+          <ReasonButton enablement={statusState} reasonId={readOnlyId} variant="outline">
             <Pencil aria-hidden />
             Change status
           </ReasonButton>
         ) : null}
         {replayShown ? (
-          <ReasonButton enablement={replayState} reasonId={`${reasonsId}-replay`} variant="outline" onClick={() => undefined}>
+          <ReasonButton enablement={replayState} reasonId={readOnlyId} variant="outline">
             <History aria-hidden />
             Replay
           </ReasonButton>
@@ -512,7 +513,7 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
           </>
         ) : null}
         {pauseShown ? (
-          <ReasonButton enablement={pauseState} reasonId={`${reasonsId}-pause`} variant="outline" onClick={() => undefined}>
+          <ReasonButton enablement={pauseState} reasonId={readOnlyId} variant="outline">
             <PauseIcon aria-hidden />
             Pause
           </ReasonButton>
@@ -532,25 +533,19 @@ function ExecutionActions({ ws, execution, now }: { ws: string; execution: Execu
             {killState.ok ? "Kill" : "Killing…"}
           </ReasonButton>
         ) : null}
-        <ReasonButton enablement={labelsState} reasonId={`${reasonsId}-labels`} variant="outline" onClick={() => undefined}>
+        <ReasonButton enablement={labelsState} reasonId={readOnlyId} variant="outline">
           <Tag aria-hidden />
           Edit labels
         </ReasonButton>
-        <ReasonButton enablement={deleteState} reasonId={`${reasonsId}-delete`} variant="outline" onClick={() => undefined}>
+        <ReasonButton enablement={deleteState} reasonId={readOnlyId} variant="outline">
           <Trash2 aria-hidden />
           Delete
         </ReasonButton>
       </div>
       <DisabledReasons
         actions={[
-          ...(resumeShown ? [{ id: `${reasonsId}-resume`, label: "Resume", enablement: resumeState }] : []),
-          ...(restartShown ? [{ id: `${reasonsId}-restart`, label: "Restart", enablement: restartState }] : []),
-          ...(statusShown ? [{ id: `${reasonsId}-status`, label: "Change status", enablement: statusState }] : []),
-          ...(replayShown ? [{ id: `${reasonsId}-replay`, label: "Replay", enablement: replayState }] : []),
-          ...(pauseShown ? [{ id: `${reasonsId}-pause`, label: "Pause", enablement: pauseState }] : []),
+          { id: readOnlyId, label: "", enablement: readOnly },
           ...(killShown ? [{ id: `${reasonsId}-kill`, label: "Kill", enablement: killState }] : []),
-          { id: `${reasonsId}-labels`, label: "Edit labels", enablement: labelsState },
-          { id: `${reasonsId}-delete`, label: "Delete", enablement: deleteState },
         ]}
       />
       <ConfirmAction

@@ -166,7 +166,6 @@ function renderPage(tab = "overview") {
   );
 }
 
-
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -177,6 +176,9 @@ const gated = (name: string) => {
   const b = screen.getByRole("button", { name });
   expect(b).toBeDisabled();
   expect(b).toHaveAccessibleDescription(LEGACY_READONLY_REASON);
+  const describedBy = b.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy!)?.textContent).toBe(LEGACY_READONLY_REASON);
 };
 
 describe("legacy workflows are read-only (R1.5 PR8)", () => {
@@ -190,6 +192,7 @@ describe("legacy workflows are read-only (R1.5 PR8)", () => {
     renderPage();
     expect(await screen.findByRole("button", { name: "Restart" })).toBeDisabled();
     for (const name of ["Restart", "Replay", "Edit labels", "Delete"]) gated(name);
+    expect(screen.getAllByText(LEGACY_READONLY_REASON)).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
   });
 
@@ -227,6 +230,10 @@ describe("legacy workflows are read-only (R1.5 PR8)", () => {
       const b = screen.getByRole("button", { name });
       expect(b).toBeDisabled();
       expect(b).toHaveAttribute("title", LEGACY_READONLY_REASON);
+      expect(b).toHaveAccessibleDescription(LEGACY_READONLY_REASON);
+      const describedBy = b.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(document.getElementById(describedBy!)?.textContent).toBe(LEGACY_READONLY_REASON);
     }
   });
 

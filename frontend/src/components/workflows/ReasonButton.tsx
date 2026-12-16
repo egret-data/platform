@@ -23,7 +23,7 @@ export function ReasonButton({
 }: {
   enablement: Enablement;
   reasonId: string;
-  onClick: () => void;
+  onClick?: () => void;
   children: ReactNode;
   variant?: ComponentProps<typeof Button>["variant"];
   /**
@@ -44,7 +44,7 @@ export function ReasonButton({
       title={enablement.ok ? undefined : enablement.reason}
       aria-describedby={enablement.ok ? undefined : reasonId}
       onClick={() => {
-        if (!busy) onClick();
+        if (!busy) onClick?.();
       }}
     >
       {children}
@@ -65,7 +65,7 @@ export function DisabledReasons({ actions }: { actions: { id: string; label: str
     <p className="flex flex-wrap justify-end gap-x-3 text-xs text-muted-foreground">
       {off.map((a) => (
         <span key={a.id} id={a.id}>
-          <span aria-hidden>{a.label}: </span>
+          {a.label ? <span aria-hidden>{a.label}: </span> : null}
           {a.enablement.ok ? null : a.enablement.reason}
         </span>
       ))}

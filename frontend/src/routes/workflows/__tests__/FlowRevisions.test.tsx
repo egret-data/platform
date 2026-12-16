@@ -15,7 +15,6 @@ import FlowDetail from "@/routes/workflows/FlowDetail";
 import { FakeWorkflowServer, FLOW_ID, flowSource, WS } from "./fakeWorkflowServer";
 import { resetMonacoStub, stub } from "./monacoStub";
 
-
 /**
  * The Revisions tab (W7a Task 7), through the real flow page, its orval hooks
  * and the fake server (FE-TEST-1): restore is the page's save path, so the

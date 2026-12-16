@@ -19,7 +19,6 @@ import { serveFiles, type FilesRequest, type FilesWorld } from "@/components/wor
 import { FakeWorkflowServer, FLOW_ID, WS } from "./fakeWorkflowServer";
 import { resetMonacoStub } from "./monacoStub";
 
-
 /**
  * THE FLOW EDITOR'S FILES (W7d spec §4.3, "In the flow editor"): the Files
  * tab, and one `file:<path>` tab per open namespace file, through the real
@@ -101,7 +100,6 @@ const fileBox = (name: string) => screen.findByRole("textbox", { name: `Contents
 const flowBox = () => screen.findByRole("textbox", { name: "Flow source" });
 const type = (box: HTMLElement, text: string) => fireEvent.change(box, { target: { value: text } });
 const panelOf = (tabName: string | RegExp) => screen.getByRole("tabpanel", { name: tabName });
-
 
 async function openFromPlus(user: ReturnType<typeof userEvent.setup>, panel: number, item: string) {
   screen.getByRole("button", { name: `Reopen a tab in panel ${panel}` }).focus();

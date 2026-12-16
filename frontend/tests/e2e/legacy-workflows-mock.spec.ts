@@ -194,6 +194,8 @@ test.describe("legacy workflows on the mock API", () => {
     const restore = page.getByRole("button", { name: "Restore ops.old-job" });
     await expect(restore).toBeDisabled();
     await expect(restore).toHaveAttribute("title", "Legacy workflows are read-only. Build new jobs as pipelines.");
+    await expect(restore).toHaveAccessibleDescription("Legacy workflows are read-only. Build new jobs as pipelines.");
+    await expect(restore).toHaveAttribute("aria-describedby", /.+/);
     await expect(page.getByRole("button", { name: "Delete ops.old-job permanently" })).toBeDisabled();
     await page.screenshot({ path: `${SHOTS}/legacy-trash-light-1440.png` });
   });

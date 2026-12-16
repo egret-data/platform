@@ -8,7 +8,6 @@ import type { ExecutionListItemDto } from "@/api/generated/model";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
 
-
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
@@ -138,7 +137,6 @@ describe("destructive confirmation and errors", () => {
   });
 
 });
-
 
 describe("refusal overflow and the select-all offer", () => {
 

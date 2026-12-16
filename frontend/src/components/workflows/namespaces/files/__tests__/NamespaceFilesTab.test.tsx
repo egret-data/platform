@@ -7,7 +7,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import NamespaceFilesTab from "@/components/workflows/namespaces/NamespaceFilesTab";
 import { FILES_WS, serveFiles, type FilesRequest, type FilesStore, type FilesWorld } from "./fakeFilesServer";
 
-
 /**
  * A stand-in for the lazy Monaco wrapper: a text box named by the editor's
  * `ariaLabel`, carrying the language it was given, typed into like Monaco
@@ -687,7 +686,7 @@ describe("saving", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(
       await screen.findByText(
-        "The file was not saved: missing permission workflow:manage. Legacy workflows are read-only. Build new jobs as pipelines.; ask a workspace admin for it.",
+        "The file was not saved: missing permission workflow:manage. Legacy workflows are read-only. Build new jobs as pipelines.",
       ),
     ).toBeInTheDocument();
   });
@@ -791,7 +790,7 @@ describe("errors", () => {
   });
 });
 
-describe("a read-only viewer (no workflow:manage)", () => {
+describe("a viewer without workflow:manage", () => {
   const REASON = "Legacy workflows are read-only. Build new jobs as pipelines.";
 
   it("sees every file and the export, and every write is disabled with its reason", async () => {

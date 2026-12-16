@@ -1,4 +1,5 @@
 import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
+import { useId } from "react";
 import { ArchiveRestore, Trash2 } from "lucide-react";
 import { useWorkflowListFlows } from "@/api/generated/workflow/workflow";
 import type { FlowListItemDto } from "@/api/generated/model";
@@ -18,6 +19,7 @@ const nameOf = (f: Pick<FlowListItemDto, "namespace" | "flow_id">) => `${f.names
  */
 export function FlowsTrash({ ws }: { ws: string }) {
   const params = { trashed: true };
+  const reasonId = useId();
   const query = useWorkflowListFlows(ws, params, { query: { queryKey: workflowsKeys.flows(ws, params) } });
   const flows: FlowListItemDto[] | undefined = query.data?.status === 200 ? query.data.data : undefined;
 
@@ -34,6 +36,9 @@ export function FlowsTrash({ ws }: { ws: string }) {
       <div className="mb-3" data-testid="flows-trash-summary">
         <SummaryStrip items={[{ label: "flows in the trash", singular: "flow in the trash", value: flows?.length ?? 0 }]} />
       </div>
+      <p id={reasonId} className="sr-only">
+        {LEGACY_READONLY_REASON}
+      </p>
       <Table data-testid="flows-trash">
         <TableHeader>
           <TableRow>
@@ -60,6 +65,7 @@ export function FlowsTrash({ ws }: { ws: string }) {
                     aria-label={`Restore ${nameOf(f)}`}
                     disabled
                     title={LEGACY_READONLY_REASON}
+                    aria-describedby={reasonId}
                   >
                     <ArchiveRestore aria-hidden />
                     Restore
@@ -71,6 +77,7 @@ export function FlowsTrash({ ws }: { ws: string }) {
                     aria-label={`Delete ${nameOf(f)} permanently`}
                     disabled
                     title={LEGACY_READONLY_REASON}
+                    aria-describedby={reasonId}
                   >
                     <Trash2 aria-hidden />
                     Delete permanently

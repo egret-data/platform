@@ -112,8 +112,8 @@ const MARKERS = [
   ["src/components/workflows/StaleSaveDialog.tsx", "Discard and reload", "editor"],
   ["src/components/workflows/draftState.ts", "A version is a numbered snapshot of the saved draft, to compare and restore.", "editor"],
   // The run form (W7a Task 6), opened from the flow page.
-  // `RunFlow.tsx`'s own text is no longer a marker: with `LEGACY_FLOW_EDITING` off the bundler drops the
-  // dialog from the flow page (R1.5 PR8); the form's pieces below are still shipped by other callers.
+  // `RunFlow.tsx`'s own text is no longer a marker: legacy workflows are read-only (R1.5 PR8),
+  // so its dialog is gone from the flow page; the form's pieces below are still shipped by other callers.
   ["src/components/workflows/run/inputControls.tsx", "This input depends on other inputs", "editor"],
   ["src/components/workflows/run/inputModel.ts", "Add at least one item.", "editor"],
   // The Revisions tab (W7a Task 7), on the flow page. Monaco's diff editor itself stays in the Monaco

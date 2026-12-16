@@ -18,7 +18,6 @@ import { FakeWorkflowServer, FLOW_ID, flowSource, WS } from "./fakeWorkflowServe
 import { resetMonacoStub } from "./monacoStub";
 import { TRIGGERS_SOURCE, webhookEntry } from "@/components/workflows/triggers/__tests__/triggerFixtures";
 
-
 const FLOW_PATH = `/api/ws/${WS}/workflows/flows/${FLOW_ID}`;
 
 let server: FakeWorkflowServer;
