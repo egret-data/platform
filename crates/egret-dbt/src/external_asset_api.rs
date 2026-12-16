@@ -222,7 +222,9 @@ async fn publish_external_asset(
         ));
     }
     let by = ctx.principal.user_id.0;
-    let published_at = repo.publish(env, id, &name, &key, by).await?;
+    let Some(published_at) = repo.publish(env, id, &name, &key, by).await? else {
+        return Err(unknown());
+    };
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),

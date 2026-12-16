@@ -139,7 +139,7 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
                 && spec
                     .triggers
                     .iter()
-                    .any(|t| matches!(t, DbtPipelineTrigger::Asset { asset: a } if *a == asset));
+                    .any(|t| matches!(t, DbtPipelineTrigger::Asset { asset: Some(a), .. } if *a == asset));
             if !listens || source.as_deref() == Some(name.as_str()) {
                 continue;
             }

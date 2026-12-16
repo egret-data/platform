@@ -910,10 +910,197 @@ fn check_retry(r: &DbtPipelineRetry, at: &str, errors: &mut Vec<DbtPipelineIssue
     }
 }
 
+/// G2: how deep `all`/`any` may nest, and how many leaves a condition may have.
+pub const MAX_CONDITION_DEPTH: usize = 4;
+pub const MAX_CONDITION_LEAVES: usize = 32;
+
+/// Every leaf of a condition, sorted and each once.
+pub fn leaves(cond: &AssetCondition) -> Vec<String> {
+    fn walk(c: &AssetCondition, out: &mut BTreeSet<String>) {
+        match c {
+            AssetCondition::Asset(name) => {
+                out.insert(name.clone());
+            }
+            AssetCondition::All(kids) | AssetCondition::Any(kids) => {
+                kids.iter().for_each(|k| walk(k, out))
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(cond, &mut out);
+    out.into_iter().collect()
+}
+
+/// Evaluates a condition over the set of satisfied asset names.
+pub fn evaluate(cond: &AssetCondition, satisfied: &BTreeSet<String>) -> bool {
+    match cond {
+        AssetCondition::Asset(name) => satisfied.contains(name),
+        AssetCondition::All(kids) => kids.iter().all(|k| evaluate(k, satisfied)),
+        AssetCondition::Any(kids) => kids.iter().any(|k| evaluate(k, satisfied)),
+    }
+}
+
+/// The condition of a `wait_asset` step: `params.condition`, else the single `params.asset`
+/// sugar form.
+pub fn wait_asset_condition(s: &DbtPipelineStepDto) -> Option<AssetCondition> {
+    if let Some(v) = s.params.get("condition") {
+        return parse_condition_value(v).ok();
+    }
+    s.params
+        .get("asset")
+        .and_then(Value::as_str)
+        .map(|a| AssetCondition::Asset(a.to_string()))
+}
+
+/// The condition of an asset trigger: `condition`, else the single `asset` sugar form.
+pub fn trigger_condition(t: &DbtPipelineTrigger) -> Option<AssetCondition> {
+    match t {
+        DbtPipelineTrigger::Asset { asset, condition } => condition
+            .clone()
+            .or_else(|| asset.clone().map(AssetCondition::Asset)),
+        DbtPipelineTrigger::Schedule { .. } => None,
+    }
+}
+
+/// The leaves of an asset trigger's condition; empty for a schedule trigger.
+pub fn trigger_leaves(t: &DbtPipelineTrigger) -> Vec<String> {
+    trigger_condition(t).map(|c| leaves(&c)).unwrap_or_default()
+}
+
+enum CondParseError {
+    Ambiguous(String),
+    Invalid(String),
+}
+
+fn parse_condition_value(v: &Value) -> Result<AssetCondition, CondParseError> {
+    let Some(map) = v.as_object() else {
+        return Err(CondParseError::Invalid(
+            "a condition node is an object with one of `asset`, `all` and `any`".into(),
+        ));
+    };
+    if map.len() > 1 {
+        return Err(CondParseError::Ambiguous(
+            "a condition node is exactly one of `asset`, `all` and `any`".into(),
+        ));
+    }
+    let Some((key, val)) = map.iter().next() else {
+        return Err(CondParseError::Invalid(
+            "a condition node is exactly one of `asset`, `all` and `any`".into(),
+        ));
+    };
+    match key.as_str() {
+        "asset" => match val.as_str() {
+            Some(a) => Ok(AssetCondition::Asset(a.to_string())),
+            None => Err(CondParseError::Invalid("`asset` is a string".into())),
+        },
+        "all" => Ok(AssetCondition::All(parse_condition_list(key, val)?)),
+        "any" => Ok(AssetCondition::Any(parse_condition_list(key, val)?)),
+        other => Err(CondParseError::Invalid(format!(
+            "unknown condition key `{other}`; use `asset`, `all` or `any`"
+        ))),
+    }
+}
+
+fn parse_condition_list(key: &str, v: &Value) -> Result<Vec<AssetCondition>, CondParseError> {
+    let arr = v
+        .as_array()
+        .ok_or_else(|| CondParseError::Invalid(format!("`{key}` is a list of condition nodes")))?;
+    arr.iter().map(parse_condition_value).collect()
+}
+
+struct CondIssue {
+    suffix: String,
+    code: &'static str,
+    message: String,
+}
+
+fn leaf_count(cond: &AssetCondition) -> usize {
+    match cond {
+        AssetCondition::Asset(_) => 1,
+        AssetCondition::All(kids) | AssetCondition::Any(kids) => kids.iter().map(leaf_count).sum(),
+    }
+}
+
+fn condition_issues(cond: &AssetCondition, declared: &BTreeSet<String>) -> Vec<CondIssue> {
+    fn walk(
+        cond: &AssetCondition,
+        rel: &str,
+        above: usize,
+        declared: &BTreeSet<String>,
+        out: &mut Vec<CondIssue>,
+    ) {
+        match cond {
+            AssetCondition::Asset(name) => {
+                if name.trim().is_empty() {
+                    out.push(CondIssue {
+                        suffix: rel.to_string(),
+                        code: code::ASSET_UNKNOWN,
+                        message: "name the asset".into(),
+                    });
+                } else if name.starts_with("ext.") && !declared.contains(name) {
+                    out.push(CondIssue {
+                        suffix: rel.to_string(),
+                        code: code::ASSET_UNKNOWN,
+                        message: format!("`{name}` is not a declared external asset"),
+                    });
+                }
+            }
+            AssetCondition::All(kids) | AssetCondition::Any(kids) => {
+                let key = if matches!(cond, AssetCondition::All(_)) {
+                    "all"
+                } else {
+                    "any"
+                };
+                let depth = above + 1;
+                if depth > MAX_CONDITION_DEPTH {
+                    out.push(CondIssue {
+                        suffix: rel.to_string(),
+                        code: code::ASSET_CONDITION_TOO_DEEP,
+                        message: format!(
+                            "a condition nests at most {MAX_CONDITION_DEPTH} levels deep"
+                        ),
+                    });
+                    return;
+                }
+                if kids.is_empty() {
+                    out.push(CondIssue {
+                        suffix: rel.to_string(),
+                        code: code::ASSET_CONDITION_EMPTY,
+                        message: format!("`{key}` needs at least one condition"),
+                    });
+                }
+                for (i, kid) in kids.iter().enumerate() {
+                    walk(kid, &format!("{rel}.{key}[{i}]"), depth, declared, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if leaf_count(cond) > MAX_CONDITION_LEAVES {
+        out.push(CondIssue {
+            suffix: String::new(),
+            code: code::ASSET_CONDITION_TOO_LARGE,
+            message: format!("a condition has at most {MAX_CONDITION_LEAVES} leaves"),
+        });
+    }
+    walk(cond, "", 0, declared, &mut out);
+    out
+}
+
 /// Checks a spec. `file_name` is the name of the file it was read from (without `.yml`), when it
 /// came from one: the two must agree. Pool and asset names are checked against the workspace by
-/// the caller that knows it, not here.
+/// the caller that knows it, not here; `check` treats every `ext.` leaf as undeclared.
 pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
+    check_with_external(spec, file_name, &BTreeSet::new())
+}
+
+/// Checks a spec against the external assets declared in its project. `ext.` leaves not in
+/// `declared_external` are `asset_unknown`.
+pub fn check_with_external(
+    spec: &DbtPipelineSpec,
+    file_name: Option<&str>,
+    declared_external: &BTreeSet<String>,
+) -> Checked {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -988,7 +1175,7 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                     ));
                 }
             }
-            DbtPipelineTrigger::Asset { asset } => {
+            DbtPipelineTrigger::Asset { asset, condition } => {
                 if spec.partition.is_none() {
                     errors.push(issue(
                         format!("triggers[{i}]"),
@@ -996,12 +1183,41 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                         "an asset trigger needs the pipeline to be partitioned",
                     ));
                 }
-                if asset.trim().is_empty() {
-                    errors.push(issue(
-                        format!("triggers[{i}].asset"),
-                        code::ASSET_UNKNOWN,
-                        "name the asset",
-                    ));
+                match (asset, condition) {
+                    (Some(_), Some(_)) => errors.push(issue(
+                        format!("triggers[{i}].condition"),
+                        code::ASSET_CONDITION_AMBIGUOUS,
+                        "use `asset` or `condition`, not both",
+                    )),
+                    (None, None) => errors.push(issue(
+                        format!("triggers[{i}].condition"),
+                        code::ASSET_CONDITION_EMPTY,
+                        "give `asset` or `condition`",
+                    )),
+                    (Some(a), None) => {
+                        if a.trim().is_empty() {
+                            errors.push(issue(
+                                format!("triggers[{i}].asset"),
+                                code::ASSET_UNKNOWN,
+                                "name the asset",
+                            ));
+                        } else if a.starts_with("ext.") && !declared_external.contains(a) {
+                            errors.push(issue(
+                                format!("triggers[{i}].asset"),
+                                code::ASSET_UNKNOWN,
+                                format!("`{a}` is not a declared external asset"),
+                            ));
+                        }
+                    }
+                    (None, Some(c)) => {
+                        for f in condition_issues(c, declared_external) {
+                            errors.push(issue(
+                                format!("triggers[{i}].condition{}", f.suffix),
+                                f.code,
+                                f.message,
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1094,19 +1310,68 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
         } else if s.step_type.is_engine_kind() {
             check_engine_kind(&mut errors, i, s);
         } else if s.step_type == DbtStepType::WaitAsset {
-            let asset_ok = s
-                .params
-                .get("asset")
-                .and_then(Value::as_str)
-                .is_some_and(|a| !a.trim().is_empty());
-            if !asset_ok {
-                errors.push(step_issue(
+            let asset = s.params.get("asset");
+            let condition = s.params.get("condition");
+            match (asset, condition) {
+                (Some(_), Some(_)) => errors.push(step_issue(
+                    i,
+                    s,
+                    "params.condition",
+                    code::ASSET_CONDITION_AMBIGUOUS,
+                    "use `params.asset` or `params.condition`, not both".into(),
+                )),
+                (None, None) => errors.push(step_issue(
                     i,
                     s,
                     "params.asset",
                     code::ASSET_UNKNOWN,
-                    "name the asset to wait for".into(),
-                ));
+                    "name the asset to wait for, or set a condition".into(),
+                )),
+                (Some(a), None) => {
+                    let name = a.as_str().map(str::trim).filter(|a| !a.is_empty());
+                    match name {
+                        None => errors.push(step_issue(
+                            i,
+                            s,
+                            "params.asset",
+                            code::ASSET_UNKNOWN,
+                            "name the asset to wait for".into(),
+                        )),
+                        Some(a) if a.starts_with("ext.") && !declared_external.contains(a) => {
+                            errors.push(step_issue(
+                                i,
+                                s,
+                                "params.asset",
+                                code::ASSET_UNKNOWN,
+                                format!("`{a}` is not a declared external asset"),
+                            ))
+                        }
+                        Some(_) => {}
+                    }
+                }
+                (None, Some(v)) => match parse_condition_value(v) {
+                    Ok(c) => {
+                        for f in condition_issues(&c, declared_external) {
+                            errors.push(step_issue(
+                                i,
+                                s,
+                                &format!("params.condition{}", f.suffix),
+                                f.code,
+                                f.message,
+                            ));
+                        }
+                    }
+                    Err(CondParseError::Ambiguous(m)) => errors.push(step_issue(
+                        i,
+                        s,
+                        "params.condition",
+                        code::ASSET_CONDITION_AMBIGUOUS,
+                        m,
+                    )),
+                    Err(CondParseError::Invalid(m)) => {
+                        errors.push(step_issue(i, s, "params.condition", code::PARAM_INVALID, m))
+                    }
+                },
             }
             let t = s.params.get("timeout_s").and_then(Value::as_i64);
             if !t.is_some_and(|t| (60..=172_800).contains(&t)) {
@@ -1123,7 +1388,7 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 &mut errors,
                 i,
                 s,
-                &["asset", "partition", "timeout_s", "soft_fail"],
+                &["asset", "condition", "partition", "timeout_s", "soft_fail"],
             );
         } else {
             if s.params
@@ -1832,7 +2097,8 @@ steps:
         let mut s = good();
         s.partition = None;
         s.triggers = vec![DbtPipelineTrigger::Asset {
-            asset: "raw.orders".into(),
+            asset: Some("raw.orders".into()),
+            condition: None,
         }];
         assert_eq!(
             codes_of(&check(&s, None)),
@@ -3786,5 +4052,332 @@ steps:
                 "timeout_s is 60 to 172800"
             )])
         );
+    }
+
+    fn declared(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn wait_asset_spec(params: Value) -> DbtPipelineSpec {
+        let mut s = good();
+        s.steps = vec![DbtPipelineStepDto {
+            step_type: DbtStepType::WaitAsset,
+            params,
+            ..step("w", &[])
+        }];
+        s
+    }
+
+    fn nested(levels: usize, leaf: &str) -> Value {
+        let mut v = json!({"asset": leaf});
+        for _ in 0..levels {
+            v = json!({"all": [v]});
+        }
+        v
+    }
+
+    #[test]
+    fn condition_yaml_keeps_the_sugar_form_and_round_trips() {
+        let sugar = "\
+name: sugar
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    asset: raw.orders
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      asset: marts.orders
+      timeout_s: 60
+";
+        let parsed = parse_yaml(sugar).ok().unwrap().spec;
+        assert!(matches!(
+            &parsed.triggers[0],
+            DbtPipelineTrigger::Asset { asset: Some(a), condition: None } if a == "raw.orders"
+        ));
+        assert_eq!(
+            wait_asset_condition(&parsed.steps[0]),
+            Some(AssetCondition::Asset("marts.orders".into()))
+        );
+        assert_eq!(
+            trigger_condition(&parsed.triggers[0]),
+            Some(AssetCondition::Asset("raw.orders".into()))
+        );
+        assert_eq!(trigger_leaves(&parsed.triggers[0]), ["raw.orders"]);
+        let y = to_yaml(&parsed);
+        assert!(y.contains("asset: raw.orders"), "{y}");
+        assert!(y.contains("asset: marts.orders"), "{y}");
+        assert!(!y.contains("condition"), "the sugar form is kept: {y}");
+        let back = parse_yaml(&y).ok().unwrap().spec;
+        assert_eq!(to_yaml(&back), y);
+
+        let nested_yaml = "\
+name: nested
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      any:
+        - asset: ext.a
+        - asset: ext.b
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 600
+      condition:
+        all:
+          - asset: marts.orders
+          - any:
+              - asset: ext.a
+              - asset: ext.b
+";
+        let spec = parse_yaml(nested_yaml).ok().unwrap().spec;
+        let want = AssetCondition::All(vec![
+            AssetCondition::Asset("marts.orders".into()),
+            AssetCondition::Any(vec![
+                AssetCondition::Asset("ext.a".into()),
+                AssetCondition::Asset("ext.b".into()),
+            ]),
+        ]);
+        assert_eq!(wait_asset_condition(&spec.steps[0]), Some(want.clone()));
+        assert_eq!(
+            trigger_condition(&spec.triggers[0]),
+            Some(AssetCondition::Any(vec![
+                AssetCondition::Asset("ext.a".into()),
+                AssetCondition::Asset("ext.b".into()),
+            ]))
+        );
+        let y = to_yaml(&spec);
+        assert!(y.contains("condition:"), "{y}");
+        let back = parse_yaml(&y).ok().unwrap().spec;
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+        assert_eq!(to_yaml(&back), y);
+        // Validating with ext.a and ext.b declared accepts the condition.
+        let c = check_with_external(&spec, Some("nested"), &declared(&["ext.a", "ext.b"]));
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn condition_node_with_both_asset_and_all_is_refused() {
+        let bad = json!({"asset": "raw.orders", "all": [{"asset": "marts.orders"}]});
+        let s = wait_asset_spec(json!({"timeout_s": 60, "condition": bad.clone()}));
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_AMBIGUOUS]);
+        assert_eq!(c.errors[0].path, "steps[0].params.condition");
+        // In a trigger condition, serde refuses the node when the YAML is parsed.
+        let yaml = format!(
+            "name: bad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\ntriggers:\n  - kind: asset\n    condition: {}\nsteps:\n  - id: a\n    type: dbt.build\n",
+            serde_json::to_string(&bad).unwrap()
+        );
+        let e = parse_yaml(&yaml).err().unwrap();
+        assert_eq!(e.code, code::YAML_SYNTAX);
+    }
+
+    #[test]
+    fn condition_limits_empty_depth_and_leaf_count() {
+        // Empty all / any.
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"all": []}})),
+            None,
+        );
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_EMPTY]);
+        assert_eq!(c.errors[0].path, "steps[0].params.condition");
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"any": [{"all": []}]}})),
+            None,
+        );
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_EMPTY]);
+        assert_eq!(c.errors[0].path, "steps[0].params.condition.any[0]");
+
+        // Depth 4 is allowed; 5 is refused.
+        let ok = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": nested(4, "marts.orders")})),
+            None,
+        );
+        assert!(ok.errors.is_empty(), "{:?}", codes_of(&ok));
+        let deep = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": nested(5, "marts.orders")})),
+            None,
+        );
+        assert_eq!(codes_of(&deep), [code::ASSET_CONDITION_TOO_DEEP]);
+        assert!(
+            deep.errors[0]
+                .path
+                .starts_with("steps[0].params.condition.all[0]"),
+            "{}",
+            deep.errors[0].path
+        );
+
+        // 32 leaves are allowed; 33 are refused.
+        let leaves32: Vec<Value> = (0..32)
+            .map(|i| json!({"asset": format!("raw.a{i}")}))
+            .collect();
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"all": leaves32}})),
+            None,
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+        let mut leaves33 = leaves32;
+        leaves33.push(json!({"asset": "raw.a32"}));
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"all": leaves33}})),
+            None,
+        );
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_TOO_LARGE]);
+        assert_eq!(c.errors[0].path, "steps[0].params.condition");
+    }
+
+    #[test]
+    fn condition_leaves_duplicates_ext_and_dbt_names() {
+        // Duplicate leaf: accepted, counted once in leaves(), evaluates once.
+        let cond = AssetCondition::All(vec![
+            AssetCondition::Asset("marts.orders".into()),
+            AssetCondition::Asset("marts.orders".into()),
+        ]);
+        assert_eq!(leaves(&cond), ["marts.orders"]);
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"all": [
+                {"asset": "marts.orders"}, {"asset": "marts.orders"}
+            ]}})),
+            None,
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+
+        // Non-ext dbt asset leaf is accepted without any declaration.
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"all": [
+                {"asset": "marts.orders"}, {"asset": "marts.customers"}
+            ]}})),
+            None,
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+
+        // ext. name must be declared; the path points at that leaf.
+        let ext = wait_asset_spec(json!({"timeout_s": 60, "condition": {"all": [
+            {"asset": "ext.sales_raw"}, {"asset": "ext.missing"}
+        ]}}));
+        let c = check_with_external(&ext, None, &declared(&["ext.sales_raw"]));
+        assert_eq!(codes_of(&c), [code::ASSET_UNKNOWN]);
+        assert_eq!(c.errors[0].path, "steps[0].params.condition.all[1]");
+        // Moving the single asset sugar to an undeclared ext. name is refused too.
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "asset": "ext.missing"})),
+            None,
+        );
+        assert_eq!(codes_of(&c), [code::ASSET_UNKNOWN]);
+        assert_eq!(c.errors[0].path, "steps[0].params.asset");
+        let c = check_with_external(
+            &wait_asset_spec(json!({"timeout_s": 60, "asset": "ext.sales_raw"})),
+            None,
+            &declared(&["ext.sales_raw"]),
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn wait_asset_asset_and_condition_are_mutually_exclusive() {
+        let s = wait_asset_spec(json!({
+            "asset": "raw.orders",
+            "timeout_s": 60,
+            "condition": {"asset": "marts.orders"}
+        }));
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_AMBIGUOUS]);
+        assert_eq!(c.errors[0].path, "steps[0].params.condition");
+        // Any with one leaf is valid, and a leaf condition sugar is valid.
+        let c = check(
+            &wait_asset_spec(
+                json!({"timeout_s": 60, "condition": {"any": [{"asset": "marts.orders"}]}}),
+            ),
+            None,
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+        let c = check(
+            &wait_asset_spec(json!({"timeout_s": 60, "condition": {"asset": "marts.orders"}})),
+            None,
+        );
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn trigger_condition_is_validated_and_has_exactly_one_form() {
+        let mut s = good();
+        s.triggers = vec![DbtPipelineTrigger::Asset {
+            asset: None,
+            condition: Some(AssetCondition::All(vec![])),
+        }];
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_EMPTY]);
+        assert_eq!(c.errors[0].path, "triggers[0].condition");
+
+        s.triggers = vec![DbtPipelineTrigger::Asset {
+            asset: Some("raw.orders".into()),
+            condition: Some(AssetCondition::Asset("marts.orders".into())),
+        }];
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_AMBIGUOUS]);
+        assert_eq!(c.errors[0].path, "triggers[0].condition");
+
+        s.triggers = vec![DbtPipelineTrigger::Asset {
+            asset: None,
+            condition: None,
+        }];
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_EMPTY]);
+
+        s.triggers = vec![DbtPipelineTrigger::Asset {
+            asset: None,
+            condition: Some(AssetCondition::Any(vec![AssetCondition::Asset(
+                "ext.a".into(),
+            )])),
+        }];
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::ASSET_UNKNOWN]);
+        assert_eq!(c.errors[0].path, "triggers[0].condition.any[0]");
+        let c = check_with_external(&s, None, &declared(&["ext.a"]));
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+    }
+
+    #[test]
+    fn evaluate_and_leaves_truth_table() {
+        // (a AND b) OR c
+        let cond = AssetCondition::Any(vec![
+            AssetCondition::All(vec![
+                AssetCondition::Asset("ext.a".into()),
+                AssetCondition::Asset("ext.b".into()),
+            ]),
+            AssetCondition::Asset("ext.c".into()),
+        ]);
+        assert_eq!(leaves(&cond), ["ext.a", "ext.b", "ext.c"]);
+        let set = |names: &[&str]| declared(names);
+        assert!(!evaluate(&cond, &set(&[])));
+        assert!(evaluate(&cond, &set(&["ext.c"])));
+        assert!(!evaluate(&cond, &set(&["ext.a"])));
+        assert!(!evaluate(&cond, &set(&["ext.b"])));
+        assert!(evaluate(&cond, &set(&["ext.a", "ext.c"])));
+        assert!(evaluate(&cond, &set(&["ext.a", "ext.b"])));
+        assert!(evaluate(&cond, &set(&["ext.a", "ext.b", "ext.c"])));
+        // any with one leaf
+        let any1 = AssetCondition::Any(vec![AssetCondition::Asset("ext.a".into())]);
+        assert!(!evaluate(&any1, &set(&[])));
+        assert!(evaluate(&any1, &set(&["ext.a"])));
+        // all over two leaves needs both
+        let all2 = AssetCondition::All(vec![
+            AssetCondition::Asset("ext.a".into()),
+            AssetCondition::Asset("ext.b".into()),
+        ]);
+        assert!(!evaluate(&all2, &set(&["ext.a"])));
+        assert!(evaluate(&all2, &set(&["ext.a", "ext.b"])));
     }
 }

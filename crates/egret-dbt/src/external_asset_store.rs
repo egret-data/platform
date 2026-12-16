@@ -109,6 +109,17 @@ impl ExternalAssetRepo {
         .map_err(db_err)
     }
 
+    /// The names of every external asset declared in the project, sorted.
+    pub async fn names(&self, project: Uuid) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT name FROM dbt.external_assets WHERE project_id = $1 ORDER BY name",
+        )
+        .bind(project)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(db_err)
+    }
+
     /// Removes the declaration and what was published for it in every environment of the project.
     /// `false` when it was not declared.
     pub async fn delete(&self, project: Uuid, name: &str) -> Result<bool> {
@@ -148,7 +159,9 @@ impl ExternalAssetRepo {
 
     /// Record the partition. One statement on the primary key, so two publishers of the same
     /// partition end with one row and both succeed; a republish moves `published_at` and
-    /// `published_by` and detaches the partition from any run (`run_id` NULL).
+    /// `published_by` and detaches the partition from any run (`run_id` NULL). The insert is
+    /// conditional on the asset still being declared, so a publish racing a delete writes
+    /// nothing and answers `None`.
     pub async fn publish(
         &self,
         env: Uuid,
@@ -156,11 +169,13 @@ impl ExternalAssetRepo {
         asset: &str,
         key: &str,
         by: Uuid,
-    ) -> Result<DateTime<Utc>> {
+    ) -> Result<Option<DateTime<Utc>>> {
         sqlx::query_scalar(
             "INSERT INTO dbt.asset_partitions \
                  (environment_id, project_id, asset, partition_key, run_id, published_by) \
-             VALUES ($1, $2, $3, $4, NULL, $5) \
+             SELECT $1, $2, $3, $4, NULL, $5 \
+              WHERE EXISTS (SELECT 1 FROM dbt.external_assets a \
+                             WHERE a.project_id = $2 AND a.name = $3) \
              ON CONFLICT (environment_id, asset, partition_key) \
                DO UPDATE SET published_at = now(), published_by = EXCLUDED.published_by, run_id = NULL \
              RETURNING published_at",
@@ -170,7 +185,7 @@ impl ExternalAssetRepo {
         .bind(asset)
         .bind(key)
         .bind(by)
-        .fetch_one(&self.db.pool)
+        .fetch_optional(&self.db.pool)
         .await
         .map_err(db_err)
     }

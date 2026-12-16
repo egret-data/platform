@@ -979,3 +979,130 @@ async fn two_concurrent_publishes_of_one_partition_make_one_row_and_one_run() {
         "the evaluator ran for each publication"
     );
 }
+
+#[tokio::test]
+async fn history_of_a_foreign_environment_is_404() {
+    let w = world().await;
+    let other = world().await;
+    w.declare_api("ext.mine").await;
+    let (s, b) =
+        w.fx.send(
+            "GET",
+            &format!(
+                "/projects/{}/environments/{}/assets/ext.mine/partitions",
+                w.project, other.staging
+            ),
+            Some(&w.admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}
+
+#[tokio::test]
+async fn publish_after_delete_is_404_and_writes_no_partition() {
+    let w = world().await;
+    w.declare_api("ext.a").await;
+    let (s, b) = w
+        .publish(&w.admin, "ext.a", json!({"partition_key": "p"}))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let (s, b) =
+        w.fx.send(
+            "DELETE",
+            &format!("/projects/{}/external-assets/ext.a", w.project),
+            Some(&w.admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(w.rows("ext.a").await, 0);
+    let (s, b) = w
+        .publish(&w.admin, "ext.a", json!({"partition_key": "p"}))
+        .await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::NOT_FOUND, "asset_unknown"),
+        "{b}"
+    );
+    assert_eq!(w.rows("ext.a").await, 0);
+}
+
+#[tokio::test]
+async fn validate_resolves_declared_external_assets_in_step_and_trigger_conditions() {
+    let w = world().await;
+    w.declare_api("ext.a").await;
+    let yaml = "\
+name: etl
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      any:
+        - asset: ext.a
+steps:
+  - id: w
+    type: wait_asset
+    params:
+      timeout_s: 60
+      condition:
+        all:
+          - asset: marts.orders
+          - asset: ext.a
+";
+    let path = format!("/projects/{}/pipelines/validate", w.project);
+    let (s, b) = w.api("POST", &path, &w.admin, json!({"yaml": yaml})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["valid"], true, "{b}");
+
+    let bad = yaml.replace("ext.a", "ext.b");
+    let (s, b) = w.api("POST", &path, &w.admin, json!({"yaml": bad})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["valid"], false, "{b}");
+    let mut found: Vec<(String, String)> = b["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["code"].as_str().unwrap().to_string(),
+                e["path"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            (
+                "asset_unknown".to_string(),
+                "steps[0].params.condition.all[1]".to_string()
+            ),
+            (
+                "asset_unknown".to_string(),
+                "triggers[0].condition.any[0]".to_string()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_publish_insert_checks_the_declaration_in_the_same_statement() {
+    let w = world().await;
+    w.declare_api("ext.a").await;
+    sqlx::query("DELETE FROM dbt.external_assets WHERE project_id = $1 AND name = 'ext.a'")
+        .bind(w.project)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let repo = egret_dbt::external_asset_store::ExternalAssetRepo::new(w.fx.db.clone());
+    let got = repo
+        .publish(w.staging, w.project, "ext.a", "p", w.admin.id)
+        .await
+        .unwrap();
+    assert_eq!(got, None, "an undeclared asset publishes nothing");
+    assert_eq!(w.rows("ext.a").await, 0);
+}

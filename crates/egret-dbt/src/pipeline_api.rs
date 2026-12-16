@@ -177,7 +177,13 @@ async fn validate_pipeline(
             .and_then(|y| pipeline_spec::parse_yaml(y).ok())
             .map(|p| p.spec)
     });
-    let mut out = validate_request(req.spec, req.yaml.as_deref());
+    let declared: std::collections::BTreeSet<String> =
+        crate::external_asset_store::ExternalAssetRepo::new(st.projects.db())
+            .names(id)
+            .await?
+            .into_iter()
+            .collect();
+    let mut out = validate_request(req.spec, req.yaml.as_deref(), &declared);
     if let Some(spec) = spec {
         out.warnings
             .extend(crate::step_issues::runtime_issues(&st, id, &spec).await);
@@ -2436,6 +2442,7 @@ pub fn pipeline_router() -> Router<DbtState> {
         DbtRerunState,
         DbtPartitionKind,
         DbtPipelinePartition,
+        AssetCondition,
         DbtPipelineTrigger,
         DbtStepType,
         DbtPipelineStepDto,
@@ -2698,11 +2705,11 @@ fn trigger_infos(spec: &DbtPipelineSpec, live: bool) -> Vec<DbtPipelineTriggerIn
                     .then(|| crate::deploy_store::next_run_at(Some(cron), Some(timezone)))
                     .flatten(),
             },
-            DbtPipelineTrigger::Asset { asset } => DbtPipelineTriggerInfo {
+            DbtPipelineTrigger::Asset { asset, .. } => DbtPipelineTriggerInfo {
                 kind: "asset".into(),
                 cron: None,
                 timezone: None,
-                asset: Some(asset.clone()),
+                asset: asset.clone(),
                 next_run_at: None,
             },
         })
@@ -2851,6 +2858,7 @@ fn detail_of(
 fn validate_request(
     spec: Option<DbtPipelineSpec>,
     yaml: Option<&str>,
+    declared_external: &std::collections::BTreeSet<String>,
 ) -> DbtValidatePipelineResponse {
     let empty = || DbtPipelineGraph {
         nodes: vec![],
@@ -2873,7 +2881,7 @@ fn validate_request(
         },
         (None, None) => unreachable!("one_of checked"),
     };
-    let mut c = pipeline_spec::check(&spec, None);
+    let mut c = pipeline_spec::check_with_external(&spec, None, declared_external);
     // Selectors are counted against a manifest, which a ref gets from CI `parse`; none is read
     // here yet, so say so rather than show counts that are not there.
     if spec.steps.iter().any(|s| s.params.get("select").is_some()) {
@@ -2959,7 +2967,7 @@ mod tests {
 
     #[test]
     fn validate_a_yaml_that_does_not_parse_is_a_finding_not_an_error() {
-        let r = validate_request(None, Some("name: ["));
+        let r = validate_request(None, Some("name: ["), &std::collections::BTreeSet::new());
         assert!(!r.valid);
         assert_eq!(r.errors[0].code, "yaml_syntax");
         assert!(r.graph.nodes.is_empty());
@@ -2967,7 +2975,7 @@ mod tests {
 
     #[test]
     fn validate_warns_that_selectors_were_not_counted() {
-        let r = validate_request(None, Some(Y));
+        let r = validate_request(None, Some(Y), &std::collections::BTreeSet::new());
         assert!(r.valid, "{:?}", r.errors);
         assert!(r.warnings.iter().any(|w| w.code == "manifest_unavailable"));
         assert!(r.selector_matches.is_none());

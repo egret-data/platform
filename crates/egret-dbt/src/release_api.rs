@@ -317,7 +317,14 @@ async fn create_release(
             change_request: crate::git::change_requests(&[s]).first().copied(),
         })
         .collect();
-    let mut pipelines = crate::pipeline_store::prepare(&report.pipelines);
+    let declared_external: std::collections::BTreeSet<String> =
+        crate::external_asset_store::ExternalAssetRepo::new(st.projects.db())
+            .names(id)
+            .await?
+            .into_iter()
+            .collect();
+    let mut pipelines =
+        crate::pipeline_store::prepare_with_external(&report.pipelines, &declared_external);
     let may_query = egret_core::authz::require(&*st.pdp, &ctx, "query:run")
         .await
         .is_ok();
