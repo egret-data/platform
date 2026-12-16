@@ -23,7 +23,7 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { runsListKey, RUNS_POLL_MS } from "@/routes/dbt/deploy/RunsTab";
 import { KindBadge } from "@/routes/dbt/pipelines/StepKindParts";
 import { kindOfType } from "@/routes/dbt/pipelines/stepKinds";
-import { FailedBanner, InputsList, ModelsTable, WaitingNote } from "@/routes/dbt/runs/PipelineRunParts";
+import { FailedBanner, InputsList, ModelsTable, RunErrorDescription, WaitingNote } from "@/routes/dbt/runs/PipelineRunParts";
 import { isPipelineRun, stepTitle } from "@/routes/dbt/runs/runDetailModel";
 import { dayLabel, triggeredByText } from "@/routes/dbt/runs/runsModel";
 import { RUN_STATUS_LABEL, RUN_STATUS_TONE, isActiveRun, isActiveStep, stepStatusLabel, stepStatusTone, triggerText, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
@@ -148,9 +148,9 @@ export default function RunPage() {
           Rerun of <Link to={`${runBase}/${run.retry_of}`} state={loc.state} className="underline underline-offset-2">run {run.retry_of.slice(0, 8)}</Link>.
         </p>
       ) : null}
-      {run.error && !(pipelineRun && run.failed) ? (
+      {run.error && !(pipelineRun && (run.status === "error" || run.status === "timed_out")) ? (
         <Alert variant="destructive" className="mb-4">
-          <AlertDescription>{run.error}</AlertDescription>
+          <AlertDescription><RunErrorDescription error={run.error} /></AlertDescription>
         </Alert>
       ) : null}
       {run.overlap_skipped ? (

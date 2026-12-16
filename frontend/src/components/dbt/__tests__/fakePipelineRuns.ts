@@ -59,6 +59,16 @@ export function skippedRunDto(): Record<string, unknown> {
   });
 }
 
+/** A failed run whose wait.object step ended with a raw error code, as the engine reports it. */
+export function waitObjectErrorRunDto(code: string | null): Record<string, unknown> {
+  return base("r-wait-error", "error", {
+    pipeline: "daily_sales", finished_at: ago(25), error: code, failed: null, rerun: null,
+    steps: [
+      { index: 0, command: "wait.object", status: "error", step_id: "landing_ready", step_type: "wait.object", label: "Wait for landing_ready", kind: "wait", attempts: 4 },
+    ],
+  });
+}
+
 /** A failed run with steps of the R1.5 kinds: the second step needed three attempts. */
 export function engineRunDto(): Record<string, unknown> {
   return base("r-engine", "error", {

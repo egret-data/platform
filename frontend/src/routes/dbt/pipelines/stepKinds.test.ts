@@ -3,6 +3,7 @@ import { ENGINE_TYPES } from "@/components/dbt/__tests__/fakePipelines";
 import { newStep, issueText, setNotifyChannel, setParam, stepSummary } from "./editorModel";
 import {
   defaultParams, disabledText, rendersTemplates, engineIssueText, engineSummary, groupTypes, integerProblem, kindOfType, linesToList, linesToMap, mapToLines, schemaFields, timeoutBounds,
+  ENGINE_ISSUE_TEXT, runErrorText, WAIT_OBJECT_PERMISSIONS_DOCS_URL,
 } from "./stepKinds";
 
 const schema = (type: string) => ENGINE_TYPES.find((t) => t.type === type)!.params_schema;
@@ -176,6 +177,33 @@ describe("step kinds", () => {
     expect(webhook).toBe("Webhook h.test, always");
     expect(webhook).not.toContain("T0K3N");
     expect(stepSummary({ type: "notify", params: { channel: "email", to: "ops@x.test", when: "success" } } as never)).toBe("Email ops@x.test, on success");
+  });
+
+  it("gives the wait.object run error codes their sentences, keeps the raw code, and leaves other errors alone", () => {
+    const permitted = runErrorText("location_not_permitted")!;
+    expect(permitted).toMatchObject({
+      text: "The run-as service account of this environment lacks the platform storage:read permission. A platform admin must grant it (for example the data_steward role).",
+      code: "location_not_permitted",
+      known: true,
+      docsUrl: WAIT_OBJECT_PERMISSIONS_DOCS_URL,
+    });
+    expect(permitted.docsUrl).toContain("dbt-studio/pipelines#storage-permissions-for-waitobject");
+    expect(runErrorText("location_unknown")).toMatchObject({ text: ENGINE_ISSUE_TEXT.location_unknown, code: "location_unknown", known: true });
+    expect(runErrorText("key_invalid")).toMatchObject({ text: ENGINE_ISSUE_TEXT.key_invalid, code: "key_invalid", known: true });
+    expect(runErrorText("storage_unavailable")).toMatchObject({
+      text: "The storage could not be reached after three tries. Check the storage connection, then rerun.",
+      code: "storage_unavailable",
+      known: true,
+    });
+    expect(runErrorText("location_unknown")!.docsUrl).toBeUndefined();
+    expect(runErrorText("storage_unavailable")!.docsUrl).toBeUndefined();
+  });
+
+  it("keeps an unknown run error code as its text, and treats an empty or null error as none", () => {
+    expect(runErrorText("  some FNORD smell ")).toEqual({ text: "some FNORD smell", code: "some FNORD smell", known: false });
+    expect(runErrorText("some_unknown_code")).toEqual({ text: "some_unknown_code", code: "some_unknown_code", known: false });
+    expect(runErrorText("some_unknown_code")!.docsUrl).toBeUndefined();
+    for (const empty of ["", "   ", null, undefined]) expect(runErrorText(empty), String(empty)).toBeNull();
   });
 
   it("gives the new notify issue codes their sentences", () => {

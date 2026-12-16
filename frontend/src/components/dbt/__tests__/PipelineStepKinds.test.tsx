@@ -13,7 +13,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { engineRunDto, skippedRunDto } from "./fakePipelineRuns";
+import { engineRunDto, skippedRunDto, waitObjectErrorRunDto } from "./fakePipelineRuns";
 import { FIXED_NOW } from "./fakeWorkspaceRuns";
 
 const LONG = { timeout: 6000 };
@@ -288,6 +288,26 @@ describe("Run detail", () => {
     for (const badge of badges) expect(badge.getAttribute("data-status-tone")).toBe("neutral");
     expect(screen.getByTestId("steps-skipped").textContent).toBe("2 steps skipped");
     expect(screen.queryByTestId("run-failed")).toBeNull();
+  });
+
+  it("shows a wait.object run error as a sentence, keeps the raw code, and links the docs", async () => {
+    setup(`${PROJECT}/runs/r-wait-error`, ["dbt:read", "dbt:run:read"], (s) => s.runs.unshift(waitObjectErrorRunDto("location_not_permitted") as never));
+    const sentence = "The run-as service account of this environment lacks the platform storage:read permission. A platform admin must grant it (for example the data_steward role).";
+    const shown = await screen.findAllByText(sentence, undefined, LONG);
+    expect(shown).toHaveLength(1);
+    const codes = screen.getAllByTestId("run-error-code");
+    expect(codes).toHaveLength(1);
+    expect(codes[0].textContent).toBe("location_not_permitted");
+    const docs = screen.getAllByRole("link", { name: "Storage permissions for wait.object" });
+    expect(docs).toHaveLength(1);
+    expect(docs[0].getAttribute("href")).toContain("dbt-studio/pipelines#storage-permissions-for-waitobject");
+  });
+
+  it("keeps an unknown run error as the server's text", async () => {
+    setup(`${PROJECT}/runs/r-wait-error`, ["dbt:read", "dbt:run:read"], (s) => s.runs.unshift(waitObjectErrorRunDto("storage exploded") as never));
+    const shown = await screen.findAllByText("storage exploded", undefined, LONG);
+    expect(shown).toHaveLength(1);
+    expect(screen.queryByTestId("run-error-code")).toBeNull();
   });
 });
 
