@@ -269,7 +269,8 @@ use std::sync::{Arc, Mutex};
 
 /// Stands in for the trigger evaluator Task 4 writes: records every event, notes whether the
 /// partition was already stored when it was called, and starts a run the way the evaluator must,
-/// through the dedupe index.
+/// through the dedupe index. The run is already `succeeded` so only that index (not the older
+/// one-active-run-per-partition index) can refuse the second.
 struct Recorder {
     pool: sqlx::PgPool,
     release: Uuid,
@@ -298,7 +299,7 @@ impl AssetPublishHook for Recorder {
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
                  release_id, status, triggered_kind, triggered_asset, triggered_condition) \
-             VALUES ($1, $2, 'etl', $3, $4, 'queued', 'asset', $5, '{}'::jsonb) \
+             VALUES ($1, $2, 'etl', $3, $4, 'succeeded', 'asset', $5, '{}'::jsonb) \
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(e.project_id)
