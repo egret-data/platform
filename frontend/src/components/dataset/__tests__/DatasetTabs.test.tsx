@@ -18,7 +18,7 @@ vi.mock("@/api/datasets", () => ({
   }),
   useSetDatasetCertification: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
-// MetricsTab reads the session to decide whether to offer the certify switch (0109). These
+// MetricsTab reads the session to decide whether to offer the certify control (0109). These
 // tests are about rendering rows, so grant it: a steward sees the fullest markup, which is the
 // stricter thing to assert against.
 vi.mock("@/auth/useAuth", () => ({
@@ -128,14 +128,14 @@ test("ColumnsTab: '+ Calculated column' button renders", () => {
  * The values, not the labels: the API compares the `value`, and every reader (`map.tsx`,
  * `PreviewTab`) compares it with `===`. A label may be re-worded freely.
  */
-test("ColumnsTab: the Role select offers exactly the server's semantic_type vocabulary", async () => {
+test("ColumnsTab: the Role select offers exactly the active vocabulary, without legacy Category/Country", async () => {
   const user = userEvent.setup();
   updateColumn.mockReset();
   updateColumn.mockResolvedValue(undefined);
   // The picker does not put values in the DOM, so each option is picked and the value it SAVES is
   // read off the mutation. A pick of the option already selected saves nothing, so every option is
   // picked from a row whose role is a different one.
-  const labels = ["—", "Category", "Country", "Currency", "Email", "URL", "Image", "Latitude", "Longitude"];
+  const labels = ["—", "Currency", "Email", "URL", "Image", "Latitude", "Longitude"];
   const saved: unknown[] = [];
   for (const label of labels) {
     const start = label === "Latitude" ? "longitude" : "latitude";
@@ -150,13 +150,36 @@ test("ColumnsTab: the Role select offers exactly the server's semantic_type voca
     unmount();
   }
   expect(saved).toStrictEqual([
-    "", "category", "country", "currency", "email", "url", "image", "latitude", "longitude",
+    "", "currency", "email", "url", "image", "latitude", "longitude",
   ]);
   // If this failed, update `SEMANTIC_TYPES` in crates/egret-analytics-api/src/bi.rs, the literal in
   // its `the_allow_list_is_exactly_the_editor_vocabulary` test, and migration 0104's CHECK — all
   // three, or the new value is a 400 the moment someone picks it.
-  // Nine render-open-pick rounds: past the 5s default on a loaded machine.
+  // Seven render-open-pick rounds: past the 5s default on a loaded machine.
 }, 20_000);
+
+test("ColumnsTab: a column already set to Country still shows it; others cannot pick it (KI-097)", async () => {
+  const user = userEvent.setup();
+  updateColumn.mockReset();
+  const { unmount } = renderWithProviders(
+    <ColumnsTab ws="eng" datasetId="ds1" columns={[{ ...physicalColumn, semantic_type: "country" }]} />,
+  );
+  const role = screen.getByRole("combobox", { name: `Role ${physicalColumn.column_name}` });
+  expect(role).toHaveTextContent("Country");
+  await user.click(role);
+  expect(screen.getAllByRole("option").map((o) => o.textContent)).toStrictEqual([
+    "—", "Country", "Currency", "Email", "URL", "Image", "Latitude", "Longitude",
+  ]);
+  const country = screen.getByRole("option", { name: "Country" });
+  expect(country.getAttribute("aria-disabled") === "true" || country.hasAttribute("data-disabled")).toBe(true);
+  unmount();
+
+  renderWithProviders(
+    <ColumnsTab ws="eng" datasetId="ds1" columns={[physicalColumn]} />,
+  );
+  await user.click(screen.getByRole("combobox", { name: `Role ${physicalColumn.column_name}` }));
+  expect(screen.queryByRole("option", { name: /^(Category|Country)$/ })).toBeNull();
+});
 
 test("MetricsTab: metric row renders with correct metric_name", () => {
   renderWithProviders(

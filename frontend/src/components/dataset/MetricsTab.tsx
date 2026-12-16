@@ -48,6 +48,9 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
   const { me } = useAuth();
   const canCertify = !!me && (me.platform_roles.includes("platform_admin") || me.permissions.includes("dataset:certify"));
   const [editing, setEditing] = useState<Editing>(null);
+  // Certification dialog for one metric (KI-107). The details note is sent through the metric
+  // certification endpoint's `details` field instead of echoing the stored value back.
+  const [certFor, setCertFor] = useState<{ metric: DatasetMetric; certified: boolean; details: string } | null>(null);
   // The metric being deleted. `charts` is null until the server has refused the plain delete
   // because charts use the metric (KI-099): the dialog then names them and asks for the metric's
   // name instead of the word "delete", which is what the server checks.
@@ -74,6 +77,22 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
       // here is how an editor used to certify a metric, and name someone else as the certifier.
       body: { metric_name: m.metric_name, expression: m.expression, verbose_name: m.verbose_name, description: m.description, format: m.format, ...patch },
     }).catch((e) => toast.error(errorText(e)));
+
+  async function saveCertification() {
+    if (!certFor) return;
+    const { metric, certified, details } = certFor;
+    try {
+      await setCertification.mutateAsync({
+        certified,
+        details: certified ? details : "",
+        metricId: metric.id,
+      });
+      setCertFor(null);
+      toast.success(certified ? "Metric certified" : "Certification removed");
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+  }
 
   async function save() {
     if (!editing) return;
@@ -134,14 +153,22 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
                       {m.metric_name}
                       <Badge variant="secondary" className="text-[10px]">{m.type_generic}</Badge>
                     </span>
+                    {m.certified && m.certification_details && (
+                      <span className="mt-0.5 block max-w-md whitespace-pre-wrap break-words text-xs font-normal text-muted-foreground">
+                        {m.certification_details}
+                      </span>
+                    )}
                   </td>
                   <td className="px-2 py-1.5 font-mono text-xs text-muted-foreground">{m.expression}</td>
                   <td className="px-2 py-1.5">
                     <FormatPicker type={m.data_type} value={m.format} onChange={(v) => { if (v !== m.format) patchMetric(m, { format: v }); }} />
                   </td>
                   <td className="px-2 py-1.5 text-center">{canCertify ? (
-                    <Switch checked={m.certified} aria-label={`Certified ${m.metric_name}`}
-                      onCheckedChange={(v) => setCertification.mutateAsync({ certified: v, details: m.certification_details, metricId: m.id }).catch((e) => toast.error(errorText(e)))} />
+                    <Button size="sm" variant="outline" className="h-7 px-2 text-xs"
+                      aria-label={`${m.certified ? "Certification" : "Certify"} ${m.metric_name}`}
+                      onClick={() => setCertFor({ metric: m, certified: true, details: m.certification_details })}>
+                      {m.certified ? "Certification" : "Certify"}
+                    </Button>
                   ) : (
                     // A reader still SEES the badge in the name column; what they lose is the
                     // ability to set it. An empty cell keeps the column aligned.
@@ -208,6 +235,33 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
               <div className="flex justify-end gap-2">
                 <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
                 <Button onClick={save} disabled={addMetric.isPending || updateMetric.isPending}>Save</Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={certFor != null} onOpenChange={(o) => { if (!o) setCertFor(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Certification — <span className="font-mono">{certFor?.metric.metric_name}</span></DialogTitle>
+          </DialogHeader>
+          {certFor && (
+            <div className="space-y-4 pt-1">
+              <p className="text-sm text-muted-foreground">Mark this metric as trusted and official so people know it's vetted.</p>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={certFor.certified} onCheckedChange={(v) => setCertFor((c) => (c ? { ...c, certified: v } : c))} /> Certified
+              </label>
+              {certFor.certified && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="metric-cert-det">Details <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                  <Textarea id="metric-cert-det" placeholder="Why it's trusted" value={certFor.details}
+                    onChange={(e) => setCertFor((c) => (c ? { ...c, details: e.target.value } : c))} />
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setCertFor(null)}>Cancel</Button>
+                <Button onClick={saveCertification} disabled={setCertification.isPending}>{setCertification.isPending ? "Saving…" : "Save"}</Button>
               </div>
             </div>
           )}

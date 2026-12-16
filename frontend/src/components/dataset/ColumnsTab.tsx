@@ -26,6 +26,10 @@ interface Props {
  *  stores for "no role", so the picker shows this and saves `""` in its place. */
 const NO_ROLE = "__no_role__";
 
+/** Roles the API still accepts, but the picker no longer offers. A column that already carries
+ *  one keeps showing it (and it cannot be chosen again after changing away). */
+const LEGACY_ROLES: Record<string, string> = { category: "Category", country: "Country" };
+
 function classIcon(g: string) {
   if (g === "temporal") return <Clock className="h-3.5 w-3.5 text-muted-foreground" />;
   if (g === "numeric") return <Hash className="h-3.5 w-3.5 text-muted-foreground" />;
@@ -136,8 +140,12 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
                     <SelectTrigger size="sm" className="w-28 px-2 text-xs" aria-label={`Role ${c.column_name}`}><SelectValue /></SelectTrigger>
                     <SelectContent>
                     <SelectItem value={NO_ROLE}>—</SelectItem>
-                    <SelectItem value="category">Category</SelectItem>
-                    <SelectItem value="country">Country</SelectItem>
+                    {/* Category and Country no longer have a consumer, so the picker does not
+                        offer them (KI-097). A column that already carries one shows it here but
+                        cannot be newly given it. */}
+                    {LEGACY_ROLES[c.semantic_type] && (
+                      <SelectItem value={c.semantic_type} disabled>{LEGACY_ROLES[c.semantic_type]}</SelectItem>
+                    )}
                     <SelectItem value="currency">Currency</SelectItem>
                     <SelectItem value="email">Email</SelectItem>
                     <SelectItem value="url">URL</SelectItem>
@@ -160,7 +168,9 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
                         here without adding it there now gets a 400 the moment a user picks it, so
                         the two are pinned from BOTH sides: a test in `DatasetTabs.test.tsx` asserts
                         this select's option values, and a Rust test asserts the constant. Neither
-                        can see the other's file, which is why it takes two. */}
+                        can see the other's file, which is why it takes two. `category` and
+                        `country` remain in the server vocabulary but are deliberately not offered
+                        here (KI-097): only a column that already carries one shows it, disabled. */}
                     <SelectItem value="latitude">Latitude</SelectItem>
                     <SelectItem value="longitude">Longitude</SelectItem>
                     </SelectContent>
