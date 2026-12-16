@@ -85,6 +85,14 @@ pub struct Metric {
     pub certification_details: String,
 }
 
+/// A dashboard that holds at least one chart of a dataset (Usage view).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DashboardChartUsage {
+    pub id: Uuid,
+    pub name: String,
+    pub chart_ids: Vec<Uuid>,
+}
+
 /// A chart that references a dataset (Usage view, and the list a refused delete answers with).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct DatasetUsage {
@@ -563,6 +571,32 @@ impl DatasetRepo {
              WHERE dataset_id = $1 ORDER BY (deleted_at IS NOT NULL), updated_at DESC",
         )
         .bind(dataset_id)
+        .fetch_all(&self.db.pool)
+        .await?)
+    }
+
+    /// Dashboards in `workspace_id` that place at least one of `chart_ids` on a chart card.
+    /// Live dashboards only, matching `GET /dashboards`. One query joining the cards, and
+    /// nothing at all when no chart was given.
+    pub async fn dashboards_using_charts(
+        &self,
+        workspace_id: Uuid,
+        chart_ids: &[Uuid],
+    ) -> Result<Vec<DashboardChartUsage>, BiError> {
+        if chart_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_as::<_, DashboardChartUsage>(
+            "SELECT d.id, d.name, array_agg(DISTINCT c.chart_id ORDER BY c.chart_id) AS chart_ids \
+             FROM analytics.dashboards d \
+             JOIN analytics.dashboard_cards c ON c.dashboard_id = d.id \
+             WHERE d.workspace_id = $1 AND d.deleted_at IS NULL AND c.card_type = 'chart' \
+               AND c.chart_id = ANY($2) \
+             GROUP BY d.id, d.name \
+             ORDER BY d.name ASC, d.id ASC",
+        )
+        .bind(workspace_id)
+        .bind(chart_ids)
         .fetch_all(&self.db.pool)
         .await?)
     }

@@ -34824,7 +34824,7 @@
         "tags": [
           "datasets"
         ],
-        "summary": "List the charts that use a dataset",
+        "summary": "List the charts and dashboards that use a dataset",
         "operationId": "ds_usage",
         "parameters": [
           {
@@ -34866,14 +34866,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Charts that use this dataset, live ones first",
+            "description": "Charts built on this dataset and the live dashboards showing them",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DatasetUsageDto"
-                  }
+                  "$ref": "#/components/schemas/DatasetUsageResponse"
                 }
               }
             }
@@ -83253,6 +83250,30 @@
           }
         }
       },
+      "DatasetDashboardUsageDto": {
+        "type": "object",
+        "description": "A dashboard holding at least one chart built on a dataset (dataset Usage view).",
+        "required": [
+          "id",
+          "name",
+          "chart_ids"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "chart_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the dataset's charts placed on the dashboard, sorted."
+          }
+        }
+      },
       "DatasetDataBody": {
         "type": "object",
         "description": "Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.\nThere is deliberately NO client SQL field — the endpoint always runs\n`SELECT * FROM <the dataset's own source>`, so a shared reader can preview\nonly the dataset its grant covers. Unknown fields are ignored.",
@@ -83487,6 +83508,29 @@
           "trashed": {
             "type": "boolean",
             "description": "The chart is in the trash (listed only with `include_trashed`)."
+          }
+        }
+      },
+      "DatasetUsageResponse": {
+        "type": "object",
+        "description": "The charts that use a dataset, and the dashboards that show them.",
+        "required": [
+          "charts",
+          "dashboards"
+        ],
+        "properties": {
+          "charts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetUsageDto"
+            }
+          },
+          "dashboards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetDashboardUsageDto"
+            },
+            "description": "Empty when `dashboard:read` is missing, so dashboard names never leak."
           }
         }
       },

@@ -24,10 +24,11 @@ use crate::model::{
     AddColumnBody, CardInput, ChartDataBody, ChartDataResponse, ChartDto, ChartRunResponse,
     ConfirmQuery, CreateChart, CreateDashboard, CreateDataset, CreateFolder, CreateSource,
     DashboardCardDto, DashboardDetailDto, DashboardRevisionDto, DashboardSummaryDto,
-    DashboardTabDto, DatasetColumnDto, DatasetDetailDto, DatasetRefreshDto, DatasetSummaryDto,
-    DuplicateDataset, FolderDto, MetricBody, MetricDto, NewTabInput, RenameFolder, SaveQuery,
-    SavedQueryDto, SchemaColumn, SetDashboardCertification, SetDatasetCertification, SetFolder,
-    UpdateChart, UpdateColumnBody, UpdateDashboard, UpdateDataset,
+    DashboardTabDto, DatasetColumnDto, DatasetDashboardUsageDto, DatasetDetailDto,
+    DatasetRefreshDto, DatasetSummaryDto, DatasetUsageDto, DatasetUsageResponse, DuplicateDataset,
+    FolderDto, MetricBody, MetricDto, NewTabInput, RenameFolder, SaveQuery, SavedQueryDto,
+    SchemaColumn, SetDashboardCertification, SetDatasetCertification, SetFolder, UpdateChart,
+    UpdateColumnBody, UpdateDashboard, UpdateDataset,
 };
 use crate::saved::SavedQueryRepo;
 use crate::schema::SchemaService;
@@ -1911,7 +1912,7 @@ async fn ds_update_column(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/datasets/{id}/usage",
-    summary = "List the charts that use a dataset",
+    summary = "List the charts and dashboards that use a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1919,7 +1920,7 @@ async fn ds_update_column(
         ("include_trashed" = Option<bool>, Query, description = "Also list charts in the trash: every chart a delete of the dataset would delete with it"),
     ),
     responses(
-        (status = 200, description = "Charts that use this dataset, live ones first", body = Vec<crate::model::DatasetUsageDto>),
+        (status = 200, description = "Charts built on this dataset and the live dashboards showing them", body = DatasetUsageResponse),
         (status = 403, description = "Missing dataset:read permission", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
     ),
@@ -1929,7 +1930,7 @@ async fn ds_usage(
     WsContext(ctx): WsContext,
     Path((_w, id)): Path<(String, Uuid)>,
     AxQuery(q): AxQuery<UsageQuery>,
-) -> Result<Json<Vec<crate::model::DatasetUsageDto>>, BiApiError> {
+) -> Result<Json<DatasetUsageResponse>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dataset", id).await?;
     egret_core::authz::require_object(&*st.pdp, &ctx, DS_READ, obj)
         .await
@@ -1940,17 +1941,39 @@ async fn ds_usage(
         st.datasets.usage(id).await
     }
     .map_err(BiApiError::from)?;
-    Ok(Json(
-        items
+    let charts: Vec<DatasetUsageDto> = items
+        .into_iter()
+        .map(|u| DatasetUsageDto {
+            id: u.id.to_string(),
+            name: u.name,
+            viz_type: u.viz_type,
+            trashed: u.trashed,
+        })
+        .collect();
+    let dashboards = if charts.is_empty()
+        || egret_core::authz::require(&*st.pdp, &ctx, DB_READ)
+            .await
+            .is_err()
+    {
+        Vec::new()
+    } else {
+        let chart_ids: Vec<Uuid> = charts
+            .iter()
+            .filter_map(|c| Uuid::parse_str(&c.id).ok())
+            .collect();
+        st.datasets
+            .dashboards_using_charts(ctx.workspace_id.0, &chart_ids)
+            .await
+            .map_err(BiApiError::from)?
             .into_iter()
-            .map(|u| crate::model::DatasetUsageDto {
-                id: u.id.to_string(),
-                name: u.name,
-                viz_type: u.viz_type,
-                trashed: u.trashed,
+            .map(|d| DatasetDashboardUsageDto {
+                id: d.id.to_string(),
+                name: d.name,
+                chart_ids: d.chart_ids.into_iter().map(|id| id.to_string()).collect(),
             })
-            .collect(),
-    ))
+            .collect()
+    };
+    Ok(Json(DatasetUsageResponse { charts, dashboards }))
 }
 
 #[utoipa::path(
@@ -3981,6 +4004,8 @@ async fn require_folder(
         AddColumnBody,
         UpdateColumnBody,
         crate::model::DatasetUsageDto,
+        DatasetDashboardUsageDto,
+        DatasetUsageResponse,
         DatasetDataBody,
         ChartRunResponse,
         egret_core::ColumnMeta,

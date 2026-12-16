@@ -33,7 +33,7 @@ import type {
   DatasetDetailDto,
   DatasetRefreshDto,
   DatasetSummaryDto,
-  DatasetUsageDto,
+  DatasetUsageResponse,
   DatasetsDsDeleteColumnByQueryParams,
   DatasetsDsDeleteMetricParams,
   DatasetsDsListParams,
@@ -2583,7 +2583,7 @@ export const useDatasetsDsTrash = <TError = ErrorBody,
       return useMutation(getDatasetsDsTrashMutationOptions(options), queryClient);
     }
     export type datasetsDsUsageResponse200 = {
-  data: DatasetUsageDto[]
+  data: DatasetUsageResponse
   status: 200
 }
 
@@ -2624,7 +2624,7 @@ export const getDatasetsDsUsageUrl = (workspace: string,
 }
 
 /**
- * @summary List the charts that use a dataset
+ * @summary List the charts and dashboards that use a dataset
  */
 export const datasetsDsUsage = async (workspace: string,
     id: string,
@@ -2707,7 +2707,7 @@ export function useDatasetsDsUsage<TData = Awaited<ReturnType<typeof datasetsDsU
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary List the charts that use a dataset
+ * @summary List the charts and dashboards that use a dataset
  */
 
 export function useDatasetsDsUsage<TData = Awaited<ReturnType<typeof datasetsDsUsage>>, TError = ErrorBody>(

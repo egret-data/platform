@@ -18,11 +18,11 @@ pub use egret_analytics_api::bi::{
     AddColumnBody, CardInput, ChartDataResponse, ChartDto, ChartRunResponse, ConfirmQuery,
     CreateChart, CreateDashboard, CreateDataset, CreateFolder, CreateSource, DashboardCardDto,
     DashboardDetailDto, DashboardRevisionDto, DashboardSummaryDto, DashboardTabDto,
-    DatasetColumnDto, DatasetDetailDto, DatasetRefreshDto, DatasetSummaryDto, DatasetUsageDto,
-    DuplicateDataset, FolderDto, MetricBody, MetricDto, NewTabInput, RenameFolder, SaveQuery,
-    SavedQueryDto, SchemaColumn, SearchHit, SetDashboardCertification, SetDatasetCertification,
-    SetFolder, SnippetBody, SnippetDto, UpdateChart, UpdateColumnBody, UpdateDashboard,
-    UpdateDataset,
+    DatasetColumnDto, DatasetDashboardUsageDto, DatasetDetailDto, DatasetRefreshDto,
+    DatasetSummaryDto, DatasetUsageDto, DatasetUsageResponse, DuplicateDataset, FolderDto,
+    MetricBody, MetricDto, NewTabInput, RenameFolder, SaveQuery, SavedQueryDto, SchemaColumn,
+    SearchHit, SetDashboardCertification, SetDatasetCertification, SetFolder, SnippetBody,
+    SnippetDto, UpdateChart, UpdateColumnBody, UpdateDashboard, UpdateDataset,
 };
 
 pub fn folder_dto(f: crate::folder::Folder) -> FolderDto {
