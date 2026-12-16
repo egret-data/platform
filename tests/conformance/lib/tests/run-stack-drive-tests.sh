@@ -28,6 +28,7 @@ case "$1" in
     [[ -n "${FAKE_DOCKER_MISSING:-}" && "$3" == "$FAKE_DOCKER_MISSING" ]] && exit 1
     exit 0 ;;
   run)
+    [[ -n "${FAKE_DOCKER_EMPTY_CA:-}" ]] && exit 0
     echo "-----BEGIN CERTIFICATE-----"
     echo "FAKECA"
     echo "-----END CERTIFICATE-----"
@@ -78,8 +79,8 @@ setup() {
   export CONFORMANCE_PROJECT_DIR="$PROJECT"
   export CONFORMANCE_OUT_DIR="$WORK/out"
   export CONFORMANCE_SCHEMA_PREFIX="conf_proj_$$"
-  unset FAKE_DOCKER_MISSING FAKE_STALE_PROJECT FAKE_COMPOSE_UP_FAIL CONFORMANCE_STACK_TIMEOUT \
-    CONFORMANCE_ENGINE CONFORMANCE_STARROCKS_IMAGE
+  unset FAKE_DOCKER_MISSING FAKE_DOCKER_EMPTY_CA FAKE_STALE_PROJECT FAKE_COMPOSE_UP_FAIL \
+    CONFORMANCE_STACK_TIMEOUT CONFORMANCE_ENGINE CONFORMANCE_STARROCKS_IMAGE
 }
 
 # 1. up: compose file, seed repo, no fixed host ports, stack.env
@@ -115,6 +116,13 @@ setup
 FAKE_DOCKER_MISSING="egret-demo-egret-dbt:dev" "$STACK" up >"$WORK/missing.out" 2>&1
 eq "missing image: exit 5" "$?" 5
 has "$WORK/missing.out" 'missing'
+lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
+
+# 3b. an empty extracted git host certificate is refused, before anything is started
+setup
+FAKE_DOCKER_EMPTY_CA=1 "$STACK" up >"$WORK/empty-ca.out" 2>&1
+eq "empty extracted CA: exit 5" "$?" 5
+has "$WORK/empty-ca.out" 'is empty'
 lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
 
 # 4. a stack whose run pid is gone is removed by label, never a live one

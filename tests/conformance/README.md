@@ -190,27 +190,34 @@ schema name.
 
 `lib/tests/run-stack-drive-tests.sh` covers the real drivers without Docker or Egret: a fake
 `docker` checks the compose file (one project per run, no fixed host port, conformance label,
-`down -v`, and the g2 project's compose identical to the Trino default), the missing-image guard
-and the stale-stack sweep (dead pid swept; live pid, foreign prefix, prefix-of-prefix and
-mixed-case project kept or swept correctly); `lib/tests/test_drive.py` checks the driver's
-decisions (a terminal `error` fails the step, unknown actions are refused, nodes come from
-`run_results.json`, `collect` writes tables as rows, consumer observation mismatch and timeout,
-asset-flow collect). `lib/tests/test_g2_project.py` checks the consumer pipeline condition truth
-table, the four scenario outcomes and sentinel-golden compare (including the unexpected-run
-mismatch). Both Python tests run under `timeout 60`, and fake clients stop after 1000 polls so a
-missing deadline fails fast instead of looping.
+`down -v`, and the g2 project's compose identical to the Trino default), the empty git-host
+certificate guard, the missing-image guard and the stale-stack sweep (dead pid swept; live pid,
+foreign prefix, prefix-of-prefix and mixed-case project kept or swept correctly);
+`lib/tests/test_drive.py` checks the driver's decisions (a terminal `error` fails the step, unknown
+actions are refused, nodes come from `run_results.json`, `collect` writes tables as rows, consumer
+observation mismatch and timeout, asset-flow collect, the database-create payload carries the
+non-empty pinned `tls_cert`, the JWT integration properties have all four fields with
+`principal_field=preferred_username`, and the FE bootstrap sets the integration,
+`authentication_chain` and the run-as user/grants). The harness tests stub `docker`, `ps` and
+`kubectl` in each sandbox, so a real Airflow container on the host cannot turn them into exit 4.
+`lib/tests/test_g2_project.py` checks the consumer pipeline condition truth table, the four
+scenario outcomes and sentinel-golden compare (including the unexpected-run mismatch). Both Python
+tests run under `timeout 60`, and fake clients stop after 1000 polls so a missing deadline fails
+fast instead of looping.
 
 `lib/tests/run-golden-tests.sh` covers `lib/golden` with fake stack, Airflow and Trino (no Docker):
 a matching recording in golden format with ignored columns dropped, a failed or timed-out DAG run
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 44 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 49 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
-scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance test`
-runs all four test files.
+scope, or `ulimit -v`) and wraps each test script in a 120 s timeout; a test timeout is reported as
+`TIMEOUT`, never counted as a killed mutation. `mutate.sh --batch N/M` runs one slice of the list
+(for example `--batch 1/4`), so each invocation stays under a 300 s cap; `make -C tests/conformance
+mutate` runs `MUTATE_BATCHES=4` batches. `make -C tests/conformance test` runs all four test files.
 
 ## Engines
 

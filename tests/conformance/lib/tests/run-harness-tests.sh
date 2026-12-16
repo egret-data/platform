@@ -27,6 +27,14 @@ new_case() {
   cp -r "$SRC/lib" "$C/tests/conformance/lib"
   rm -rf "$C/tests/conformance/lib/tests"
   local p="$C/tests/conformance/projects/proj"
+  # Hermetic guard stubs: a real Airflow container on the host must not turn these cases into
+  # exit 4. Every case gets clean docker/ps/kubectl stubs; the airflow-guard case overrides docker.
+  mkdir -p "$C/bin"
+  printf '#!/bin/sh\nexit 0\n' >"$C/bin/docker"
+  printf '#!/bin/sh\nprintf "1 init\\n"\n' >"$C/bin/ps"
+  printf '#!/bin/sh\nexit 1\n' >"$C/bin/kubectl"
+  chmod +x "$C/bin/docker" "$C/bin/ps" "$C/bin/kubectl"
+  export PATH="$C/bin:$PATH"
   echo "repository: https://example.invalid/x.git" >"$p/source.lock"
   cp "$FIX/golden/"*.json "$p/golden/"
   cat >"$p/scenario.yaml" <<'YAML'

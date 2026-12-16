@@ -1,10 +1,27 @@
 #!/usr/bin/env bash
 # Mutation check of the harness tests: every mutation breaks a copy of the harness in one place,
-# and run-tests.sh + run-harness-tests.sh must go red. A mutation that stays green is a gap in the
-# tests, and this script exits non-zero. Usage: mutate.sh [id ...]   (default: all)
+# and run-tests.sh + run-harness-tests.sh + run-stack-drive-tests.sh must go red. A mutation that
+# stays green is a gap in the tests, and this script exits non-zero.
+#   mutate.sh [--batch N/M] [id ...]   (default: every mutation; --batch 1/4 picks one quarter,
+#   so each invocation fits a 300 s cap)
+# A test timeout is printed as TIMEOUT and never counted as a killed mutation.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
+
+batch_idx=0
+batch_count=1
+if [[ "${1:-}" == "--batch" ]]; then
+  [[ $# -ge 2 ]] || { echo "usage: mutate.sh [--batch N/M] [id ...]" >&2; exit 2; }
+  spec="$2"
+  shift 2
+  [[ "$spec" =~ ^([0-9]+)/([0-9]+)$ ]] ||
+    { echo "mutate: --batch wants N/M (for example 1/4), got '$spec'" >&2; exit 2; }
+  batch_idx="${BASH_REMATCH[1]}"; batch_count="${BASH_REMATCH[2]}"
+  if (( batch_count < 1 || batch_idx < 1 || batch_idx > batch_count )); then
+    echo "mutate: --batch N/M needs 1 <= N <= M" >&2; exit 2
+  fi
+fi
 
 # Cap the whole mutation run: a broken copy that loops must not take the machine down. Re-exec
 # under a 4G systemd scope when not already in one; fall back to ulimit -v.
@@ -66,6 +83,11 @@ MUTATIONS=(
   'X7 starrocks collect drops tables|lib/drive|        tables = starrocks_collect_tables(env, schema)=>        tables = {}'
   'X8 unknown engine accepted|lib/common.sh|      return 2\n      ;;=>      return 0\n      ;;'
   'X9 starrocks jwt audience wrong|lib/drive|        "required_audience": "engine",=>        "required_audience": "starrocks",'
+  'Y2 empty extracted CA accepted|lib/stack|[[ -s "$GITHOST_CA_FILE" ]] ||\n    die 5 "the git host certificate from $GITHOST_IMAGE is empty"=>true ||\n    die 5 "the git host certificate from $GITHOST_IMAGE is empty"'
+  'Y3 starrocks jwt principal is sub|lib/drive|        "principal_field": "preferred_username",=>        "principal_field": "sub",'
+  'Y7 starrocks database drops tls_cert pin|lib/drive|                options["tls_cert"] = Path(cert_file).read_text(encoding="utf-8")=>                pass'
+  'Z1 starrocks authentication_chain not set|lib/drive|        '"'"'ADMIN SET FRONTEND CONFIG ("authentication_chain"="native,egret_oidc")'"'"',=>        '"'"'SELECT 1'"'"','
+  'Z2 starrocks database uses Trino engine|lib/drive|                "engine": "starrocks",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),=>                "engine": "trino",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),'
 )
 
 run_one() {
@@ -102,15 +124,15 @@ PY
   wait "$p4" || rc4=$?
   out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"; out4="$(cat "$f4" 2>/dev/null)"
   rm -f "$f1" "$f2" "$f3" "$f4"
+  if (( rc1 == 124 || rc2 == 124 || rc3 == 124 || rc4 == 124 )); then
+    printf 'TIMEOUT %-45s test script hit the 120s timeout (not a kill)\n' "$name"
+    return 1
+  fi
   if (( rc1 != 0 || rc2 != 0 || rc3 != 0 || rc4 != 0 )); then
-    local first kind="test failure"
+    local first
     first="$(printf '%s\n%s\n%s\n%s\n' "$out1" "$out2" "$out3" "$out4" | grep -m1 '^FAIL' | cut -c1-90)"
-    if (( rc1 == 124 || rc2 == 124 || rc3 == 124 || rc4 == 124 )); then
-      kind="timeout"
-    elif [[ -z "$first" ]]; then
-      first="a test failed"
-    fi
-    printf 'KILLED  %-45s by %s: %s\n' "$name" "$kind" "$first"
+    [[ -z "$first" ]] && first="a test failed"
+    printf 'KILLED  %-45s by test failure: %s\n' "$name" "$first"
     return 0
   fi
   printf 'SURVIVED %s\n' "$name"
@@ -120,7 +142,17 @@ PY
 want=("$@")
 status=0
 broken=0
+total=${#MUTATIONS[@]}
+start=$(( total * (batch_idx - 1) / batch_count ))
+end=$(( total * batch_idx / batch_count ))
+if (( batch_count > 1 )); then
+  printf 'batch %d/%d: mutations %d-%d of %d\n' "$batch_idx" "$batch_count" \
+    "$(( start + 1 ))" "$end" "$total"
+fi
+index=0
 for m in "${MUTATIONS[@]}"; do
+  index=$(( index + 1 ))
+  if (( batch_count > 1 && ( index <= start || index > end ) )); then continue; fi
   id="${m%% *}"
   if (( ${#want[@]} )) && [[ ! " ${want[*]} " == *" $id "* ]]; then continue; fi
   run_one "$m"

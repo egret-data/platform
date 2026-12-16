@@ -146,7 +146,17 @@ def main(harness: Path) -> int:
           'authentication_jwt' in create_sql
           and '"jwks_url"="http://egret:8080/.well-known/jwks.json"' in create_sql
           and '"required_issueer"' not in create_sql
-          and '"required_issuer"="http://egret:8080"' in create_sql)
+          and '"required_issuer"="http://egret:8080"' in create_sql
+          and '"principal_field"="preferred_username"' in create_sql)
+    props = json.loads(drive.starrocks_jwt_properties(
+        "http://egret:8080", "http://egret:8080/.well-known/jwks.json"))
+    check("sr integration properties: all four fields",
+          props == {
+              "jwks_url": "http://egret:8080/.well-known/jwks.json",
+              "principal_field": "preferred_username",
+              "required_issuer": "http://egret:8080",
+              "required_audience": "engine",
+          }, repr(props))
     setup_sql = drive.starrocks_fe_setup_sql(
         "http://egret:8080", "http://egret:8080/.well-known/jwks.json",
         "svc_dbt_default_conformance", "conf_sr_dev")
@@ -158,6 +168,8 @@ def main(harness: Path) -> int:
           and "GRANT ALL ON ALL TABLES IN DATABASE `conf_sr_dev`" in joined
           and "GRANT USAGE ON CATALOG default_catalog" in joined)
     check("sr setup: jwt audience is engine", '"required_audience":"engine"' in joined)
+    check("sr setup: jwt principal is preferred_username",
+          '"principal_field":"preferred_username"' in joined)
     link_sql = drive.starrocks_link_sql({}, "conf_db", "conf-engine")
     check("sr link sql: engine row linked and dbt enabled",
           "engine_id = e.id" in link_sql and "conf-engine" in link_sql
@@ -190,6 +202,104 @@ def main(harness: Path) -> int:
           body["type"] == "starrocks" and body["host"] == "starrocks"
           and body["port"] == 9030 and body["rangerPluginVersion"] == "2.9.0")
     check("sr engine registration: name returned", name == body["name"])
+
+    # ensure(): the database-create payload pins the extracted FE certificate (tls_cert) and
+    # nothing drops it; the certificate must be non-empty.
+    with tempfile.TemporaryDirectory() as tmp:
+        cert_pem = "-----BEGIN CERTIFICATE-----\nconformance-ca\n-----END CERTIFICATE-----\n"
+        cert_path = Path(tmp) / "cert.pem"
+        cert_path.write_text(cert_pem)
+
+        class EnsureClient:
+            def __init__(self):
+                self.posts = []
+                self.logged_in = False
+
+            def login(self, email, password):
+                self.logged_in = True
+
+            def find(self, path, name):
+                if path.endswith("/databases") or path == "/api/control-plane/engines":
+                    return None
+                if path.endswith("/git-secrets"):
+                    return {"id": "secret-1"}
+                if path.endswith("/dbt/projects"):
+                    return {"id": "project-1"}
+                if path.endswith("/environments"):
+                    return {
+                        "id": "env-1",
+                        "target_schema": "conf_sr_dev",
+                        "run_as": {"principal": "svc_dbt_default_conformance"},
+                    }
+                return None
+
+            def post(self, path, body=None):
+                self.posts.append((path, body))
+                return {"id": "new-1", **(body or {})}
+
+        ensure_client = EnsureClient()
+        ensure_env = {
+            "CONFORMANCE_STACK": "egretconf-starrocks-jaffle-shop-1234",
+            "CONFORMANCE_SCHEMA_PREFIX": "conf_sr_1234",
+            "CONFORMANCE_ENGINE": "starrocks",
+            "CONFORMANCE_OUT_DIR": tmp,
+            "CONFORMANCE_PROJECT": "starrocks_jaffle_shop",
+            "CONFORMANCE_GIT_URL": "https://githost-stub:8443/x.git",
+            "STARROCKS_ENGINE_HOST": "starrocks",
+            "STARROCKS_ENGINE_PORT": "9030",
+            "STARROCKS_TLS_CERT_FILE": str(cert_path),
+            "EGRET_ADMIN_EMAIL": "admin@egret.local",
+            "EGRET_ADMIN_PASSWORD": "pw",
+        }
+        bootstraps = []
+        old_psql = drive.psql
+        old_bootstrap = drive.bootstrap_starrocks_fe
+        old_environ = os.environ.copy()
+        try:
+            drive.psql = lambda env, sql: None
+            drive.bootstrap_starrocks_fe = lambda env, principal, schema: bootstraps.append(
+                (principal, schema))
+            os.environ.update(ensure_env)
+            drive.ensure(ensure_client, ensure_env, {})
+        finally:
+            drive.psql = old_psql
+            drive.bootstrap_starrocks_fe = old_bootstrap
+            os.environ.clear()
+            os.environ.update(old_environ)
+        db_body = next(body for path, body in ensure_client.posts
+                       if path.endswith("/databases") and body)
+        check("sr database create: engine is starrocks", db_body.get("engine") == "starrocks")
+        pinned = (db_body.get("options") or {}).get("tls_cert", "")
+        check("sr database create: carries non-empty tls_cert pin",
+              pinned == cert_pem and bool(pinned.strip()), repr(pinned[:40]))
+        check("sr ensure: bootstraps with the run-as principal",
+              bootstraps == [("svc_dbt_default_conformance", "conf_sr_dev")])
+
+    # bootstrap_starrocks_fe: the FE gets the JWT integration, the auth chain and the user/grants.
+    with tempfile.TemporaryDirectory() as tmp:
+        calls = []
+        old_mysql = drive.starrocks_mysql
+        try:
+            def fake_mysql(env, sql, query=False):
+                calls.append((sql, query))
+                return []
+            drive.starrocks_mysql = fake_mysql
+            drive.bootstrap_starrocks_fe({
+                "EGRET_ISSUER": "http://egret:8080",
+                "EGRET_JWKS_URL": "http://egret:8080/.well-known/jwks.json",
+            }, "svc_dbt_default_conformance", "conf_sr_dev")
+        finally:
+            drive.starrocks_mysql = old_mysql
+        bootstrap_sql = calls[-1][0]
+        check("sr bootstrap: creates the JWT integration",
+              "CREATE SECURITY INTEGRATION egret_oidc" in bootstrap_sql
+              and 'authentication_jwt' in bootstrap_sql)
+        check("sr bootstrap: sets authentication_chain",
+              '"authentication_chain"="native,egret_oidc"' in bootstrap_sql)
+        check("sr bootstrap: creates the run-as user and grants",
+              "CREATE USER IF NOT EXISTS 'svc_dbt_default_conformance'@'%' "
+              "IDENTIFIED WITH authentication_jwt" in bootstrap_sql
+              and "GRANT ALL ON ALL TABLES IN DATABASE `conf_sr_dev`" in bootstrap_sql)
 
     # StarRocks collect reads tables/columns over the MySQL port and writes rows as JSON.
     with tempfile.TemporaryDirectory() as tmp:
