@@ -1212,7 +1212,7 @@ export class FakeDbtServer {
     this.backfills.addRun = (r) => { this.runs.unshift(r as never); };
     const bf = this.backfills.handle(method, rel, query, b, this.permissions);
     if (bf) return bf;
-    const pl = this.pipelines.handle(method, rel, query, b, this.permissions);
+    const pl = this.pipelines.handle(method, rel, query, b, this.permissions, (this.rg.policy?.effective as { run_operations?: string[] } | undefined)?.run_operations ?? []);
     if (pl) return pl;
     const deploy = this.deploy(method, rel, query, b);
     if (deploy) return deploy;

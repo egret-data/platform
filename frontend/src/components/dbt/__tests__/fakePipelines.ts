@@ -66,7 +66,136 @@ function selectorRefusal(box: "select" | "exclude", text: string): string | null
 
 const issue = (path: string, code: string, message: string, extra: Record<string, unknown> = {}) => ({ path, code, message, line: null, ...extra });
 
-export function validateSpec(spec: Spec, engineKinds = false) {
+const MACRO_SHAPE = "macro must be a plain macro name: lowercase letters, digits and _ (no package prefix)";
+const BAD_VALUE = "an args value must be a string, an integer, a boolean or a list of those";
+
+/** `crates/egret-dbt/src/step_http.rs` `parse_call`: `{{ secret('NAME') }}`. */
+function isSecretCall(inner: string): boolean {
+  const t = inner.trim();
+  if (!t.startsWith("secret")) return false;
+  const rest = t.slice(6).trimStart();
+  if (!rest.startsWith("(") || !rest.endsWith(")")) return false;
+  const arg = rest.slice(1, -1).trim();
+  const q = arg[0];
+  if (q !== "'" && q !== '"') return false;
+  if (!arg.endsWith(q)) return false;
+  const name = arg.slice(1, -1);
+  return name !== "" && !name.includes(q);
+}
+
+/** `crates/egret-dbt/src/pipeline_template.rs` `holds_secret_call`: a `{{ secret(...) }}` segment. */
+function holdsSecretCall(s: string): boolean {
+  let rest = s;
+  while (true) {
+    const i = rest.indexOf("{{");
+    if (i < 0) return false;
+    const after = rest.slice(i + 2);
+    const j = after.indexOf("}}");
+    if (j < 0) return false;
+    if (isSecretCall(after.slice(0, j))) return true;
+    rest = after.slice(j + 2);
+  }
+}
+
+/** `char::is_control` of Rust: C0 (U+0000–U+001F) and C1 (U+007F–U+009F). */
+function isControl(c: string): boolean {
+  const n = c.charCodeAt(0);
+  return n <= 0x1f || (n >= 0x7f && n <= 0x9f);
+}
+
+/** `crates/egret-dbt/src/run_operation.rs` `encode_args`: compact, sorted keys, whitespace and control chars as `\uXXXX`. */
+function encodeArgs(args: Record<string, unknown>): string {
+  const sorted = Object.fromEntries(Object.entries(args).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  let out = "";
+  for (const c of JSON.stringify(sorted)) {
+    out += /\s/.test(c) || isControl(c) ? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}` : c;
+  }
+  return out;
+}
+
+function argsStringProblem(s: string): string | null {
+  if (Array.from(s).length > 1024) return "an args string is at most 1024 characters";
+  if (s.includes("{") || s.includes("}")) return "an args value cannot hold { or }";
+  if (Array.from(s).some(isControl)) return "an args value cannot hold a control character";
+  return null;
+}
+
+function argsScalarProblem(v: unknown): string | null {
+  if (typeof v === "string") return argsStringProblem(v);
+  if (typeof v === "boolean") return null;
+  if (typeof v === "number" && Number.isSafeInteger(v)) return null;
+  return BAD_VALUE;
+}
+
+function argsValueProblem(v: unknown): string | null {
+  if (Array.isArray(v)) {
+    if (v.length > 100) return "an args list has at most 100 items";
+    for (const x of v) {
+      const p = argsScalarProblem(x);
+      if (p) return p;
+    }
+    return null;
+  }
+  return argsScalarProblem(v);
+}
+
+/** The spec's "Shared format" for `dbt.run_operation`, with its messages word for word (crates/egret-dbt/src/pipeline_spec.rs). */
+function runOperationIssues(i: number, s: Step, p: Record<string, any>, allowed: string[]) {
+  const out: any[] = [];
+  const at = (k: string, code: string, m: string) => out.push(issue(`steps[${i}].${k}`, code, m, { step_id: s.id }));
+  for (const k of Object.keys(p).filter((k) => k !== "macro" && k !== "args").sort()) at(`params.${k}`, "param_invalid", `\`${k}\` is not a parameter of \`dbt.run_operation\``);
+  if (typeof p.macro === "string" && holdsSecretCall(p.macro)) at("params.macro", "param_invalid", "secret() cannot be used in a run_operation");
+  else if (typeof p.macro === "string" && /^[a-z_][a-z0-9_]{0,63}$/.test(p.macro)) {
+    if (!allowed.includes(p.macro)) at("params.macro", "macro_not_allowed", "macro is not listed in run_operations of egret.yml");
+  } else if (typeof p.macro === "string") at("params.macro", "param_invalid", MACRO_SHAPE);
+  else at("params.macro", "param_invalid", "macro is required");
+  if (p.args === undefined || p.args === null) return out;
+  if (typeof p.args !== "object" || Array.isArray(p.args)) {
+    at("params.args", "param_invalid", "args must be an object");
+    return out;
+  }
+  // A template string is checked as its empty rendered word, after secret() is refused.
+  const secretAt: string[] = [];
+  const standIn: Record<string, unknown> = {};
+  const stand = (v: unknown, path: string): unknown => {
+    if (typeof v === "string" && v.includes("{{")) {
+      if (holdsSecretCall(v)) secretAt.push(path);
+      return "";
+    }
+    return v;
+  };
+  for (const [k, v] of Object.entries(p.args as Record<string, unknown>)) {
+    if (Array.isArray(v)) standIn[k] = v.map((x, n) => stand(x, `params.args.${k}[${n}]`));
+    else standIn[k] = stand(v, `params.args.${k}`);
+  }
+  for (const path of secretAt) at(path, "param_invalid", "secret() cannot be used in a run_operation");
+  if (secretAt.length > 0) return out;
+  const entries = Object.entries(standIn);
+  if (entries.length > 32) {
+    at("params.args", "param_invalid", "args has at most 32 keys");
+    return out;
+  }
+  let bad: { path: string; message: string } | null = null;
+  for (const [k, v] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) {
+      bad = { path: "params.args", message: "an args name must be letters, digits and _" };
+      break;
+    }
+    const problem = argsValueProblem(v);
+    if (problem) {
+      bad = { path: `params.args.${k}`, message: problem };
+      break;
+    }
+  }
+  if (bad) {
+    at(bad.path, "param_invalid", bad.message);
+    return out;
+  }
+  if (new TextEncoder().encode(encodeArgs(standIn)).length > 16 * 1024) at("params.args", "param_invalid", "args are over 16 KiB");
+  return out;
+}
+
+export function validateSpec(spec: Spec, engineKinds = false, runOperations: string[] = []) {
   const errors: any[] = [];
   const warnings: any[] = [];
   const ids = new Set<string>();
@@ -79,7 +208,8 @@ export function validateSpec(spec: Spec, engineKinds = false) {
       if (!ids.has(a)) errors.push(issue(`steps[${i}].after`, "step_id_unknown_after", `This step waits for ${a}, but there is no step with that name.`, { step_id: s.id }));
     }
     const p = s.params ?? {};
-    if (s.type.startsWith("dbt.")) {
+    if (s.type === "dbt.run_operation") errors.push(...runOperationIssues(i, s, p, runOperations));
+    else if (s.type.startsWith("dbt.")) {
       if (p.full_refresh) errors.push(issue(`steps[${i}].params.full_refresh`, "full_refresh_in_code", "Full refresh cannot be set in the file. Choose it when you run the pipeline.", { step_id: s.id }));
       if (typeof p.select === "string" && p.select && !SELECTOR.test(p.select)) errors.push(issue(`steps[${i}].params.select`, "selector_invalid", `"${p.select}" is not a dbt selector.`, { step_id: s.id }));
     }
@@ -126,7 +256,7 @@ export function validateSpec(spec: Spec, engineKinds = false) {
   if (dbt.length > 1 && dbt.every((s) => !s.after?.length)) warnings.push(issue("steps", "steps_serialized", "No step waits for another, so they all start together."));
   const matches: Record<string, unknown> = {};
   spec.steps.forEach((s) => {
-    if (!s.type.startsWith("dbt.")) return;
+    if (!s.type.startsWith("dbt.") || s.type === "dbt.run_operation") return;
     const m = matchSelector(String(s.params?.select ?? ""), String(s.params?.exclude ?? ""));
     if (m) matches[s.id] = { count: m.length, unit: s.type === "dbt.test" ? "tests" : "models", truncated: false };
   });
@@ -198,7 +328,7 @@ export class FakePipelines {
   yaml = toYaml(DAILY_SALES);
   setYaml(text: string) { this.yaml = text; }
 
-  handle(method: string, rel: string, query: URLSearchParams, b: Record<string, any>, perms: string[]): PReply | null {
+  handle(method: string, rel: string, query: URLSearchParams, b: Record<string, any>, perms: string[], runOperations: string[] = []): PReply | null {
     const need = (p: string): PReply | null => (perms.includes(p) ? null : err(403, "forbidden", `You need the ${p} permission.`));
     if (rel === "/pipelines/step-types" && method === "GET") {
       const d = need("dbt:read");
@@ -207,6 +337,27 @@ export class FakePipelines {
       return { status: 200, body: { items: [
         dbt("dbt.build", "dbt build"), dbt("dbt.run", "dbt run"), dbt("dbt.test", "dbt test"), dbt("dbt.seed", "dbt seed"), dbt("dbt.snapshot", "dbt snapshot"),
         dbt("dbt.source_freshness", "Source freshness"),
+        { type: "dbt.run_operation", label: "dbt run-operation", kind: "dbt", requires: ["pipeline:run_operation"], enabled: true, params_schema: {
+          type: "object",
+          required: ["macro"],
+          properties: {
+            macro: { type: "string", pattern: "^[a-z_][a-z0-9_]{0,63}$", description: "a project macro, listed in `run_operations` of egret.yml; no package prefix, no template" },
+            args: {
+              type: "object", maxProperties: 32,
+              propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" },
+              additionalProperties: { oneOf: [
+                { type: "string", maxLength: 1024, description: "no { or }, no control character; may use {{ var }}" },
+                { type: "integer" },
+                { type: "boolean" },
+                { type: "array", maxItems: 100, items: { oneOf: [
+                  { type: "string", maxLength: 1024 }, { type: "integer" }, { type: "boolean" },
+                ] } },
+              ] },
+              description: "at most 16 KiB once encoded; no nested object, no float, no null; secret() is refused",
+            },
+          },
+          additionalProperties: false,
+        } },
         { type: "wait_asset", label: "Wait for asset", kind: "asset", requires: [], enabled: true, params_schema: { type: "object", properties: { soft_fail: SOFT_FAIL } } },
         { type: "notify", label: "Notify", kind: "notify", requires: [], enabled: true, params_schema: {
           type: "object",
@@ -248,7 +399,7 @@ export class FakePipelines {
         spec = r.spec;
       }
       if (!spec) return err(422, "invalid_request", "Send a spec or a yaml.");
-      return { status: 200, body: validateSpec(spec, this.engineKinds) };
+      return { status: 200, body: validateSpec(spec, this.engineKinds, runOperations) };
     }
     if (rel === "/pipelines/convert" && method === "POST") {
       const d = need("dbt:develop");

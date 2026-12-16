@@ -1,6 +1,7 @@
 import { ApiError } from "@/api/client";
 import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
 import { defaultParams, engineIssueText, engineSummary } from "./stepKinds";
+import { RUN_OPERATION_TYPE } from "./runOperationModel";
 
 /** Pure helpers of the pipeline editor: no React, no network. */
 
@@ -11,6 +12,7 @@ export const STEP_LABEL: Record<string, string> = {
   "dbt.seed": "dbt seed",
   "dbt.snapshot": "dbt snapshot",
   "dbt.source_freshness": "Source freshness",
+  "dbt.run_operation": "dbt run-operation",
   wait_asset: "Wait for asset",
   notify: "Notify",
   "sql.query": "SQL query",
@@ -23,6 +25,8 @@ export const STEP_LABEL: Record<string, string> = {
 };
 
 export const isDbtStep = (t: string) => t.startsWith("dbt.");
+/** A dbt command that takes Select and Exclude: every dbt step but run-operation, which has a macro and args instead. */
+export const takesSelector = (t: string) => isDbtStep(t) && t !== RUN_OPERATION_TYPE;
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -33,6 +37,7 @@ export function stepSummary(step: DbtPipelineStepDto): string {
     const h = typeof p.timeout_s === "number" ? ` up to ${p.timeout_s % 3600 === 0 ? `${p.timeout_s / 3600} h` : `${Math.round(p.timeout_s / 60)} min`}` : "";
     return `${str(p.asset) || "no asset yet"}${h}`;
   }
+  if (step.type === RUN_OPERATION_TYPE) return str(p.macro) ? `macro ${str(p.macro)}` : "no macro yet";
   if (step.type === "notify") {
     const channel = str(p.channel);
     const when = str(p.when) || "failure";
@@ -211,7 +216,7 @@ export const timeoutMinutes = (seconds: number) => Math.max(MIN_WAIT_MIN, Math.c
 
 /** The params that survive a change of command: select and exclude stay between dbt commands, the rest go. */
 export function keptParams(from: string, to: string, params: Record<string, unknown>): Record<string, unknown> {
-  if (isDbtStep(from) && isDbtStep(to)) return { ...params };
+  if (takesSelector(from) && takesSelector(to)) return { ...params };
   return from === to ? { ...params } : {};
 }
 
