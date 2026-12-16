@@ -205,12 +205,36 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 38 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 44 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
 scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance test`
 runs all four test files.
+
+## Engines
+
+`scenario.yaml`'s top-level `engine:` selects the stack and the driver's setup. Unknown values
+are exit 2 before any stack starts; a scenario without the key is Trino.
+
+- **Trino** (default, `basic_cosmos_dag`): unchanged stack (Trino and its TLS front, Postgres,
+  git host stub, Egret). No StarRocks container is provisioned.
+- **StarRocks** (`starrocks_jaffle_shop`): `lib/stack` starts one all-in-one container from
+  egret's patched image (`ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea4228...`,
+  from `deploy/docker-compose.dev.yml` on main; never an upstream image, overridable with
+  `CONFORMANCE_STARROCKS_IMAGE`), health-gated (`depends_on: condition: service_healthy` plus
+  `compose up --wait`), with TLS enabled on the MySQL query port from a generated self-signed
+  certificate mounted into FE conf (the connection pins it as `tls_cert`). No fixed host ports are
+  published; `lib/drive` queries StarRocks through `docker compose exec`. The stack sets
+  `EGRET_CATALOG__PUBLIC_URL=http://egret:8080` so the engine JWT issuer and JWKS URL are
+  reachable from the StarRocks container.
+  `lib/drive` registers the FE through Egret's external-engine API
+  (`POST /api/control-plane/engines/external`, type `starrocks`), creates the workspace connection
+  as `engine: starrocks` with the pinned certificate, configures the FE's `authentication_jwt`
+  security integration (`egret_oidc`, `authentication_chain=native,egret_oidc`) and the
+  environment's run-as principal user/grants, then runs `dbt seed` and `dbt build` as jobs.
+  The conformance stack needs an Egret image built after G7a with `dbt-starrocks==1.12.3`; the
+  local `egret-demo-egret-dbt:dev` image is overridable with `CONFORMANCE_EGRET_IMAGE`.
 
 ## Recording golden
 

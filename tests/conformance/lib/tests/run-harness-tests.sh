@@ -200,6 +200,26 @@ printf 'name: x\nengine: trino\nignored_columns: {}\n' >"$C/tests/conformance/pr
 run proj
 eq "scenario without steps: exit 2" "$RC" 2
 
+new_case unknown-engine
+sed -i 's/^engine: trino$/engine: duckdb/' "$C/tests/conformance/projects/proj/scenario.yaml"
+run proj
+eq "unknown engine: exit 2" "$RC" 2
+grep -q "unknown engine 'duckdb'" <<<"$OUT"; expect "unknown engine: names the value" $?
+grep -q $'engine\t2\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "unknown engine: recorded as the engine step" $?
+eq "unknown engine: no stack was started" "$(lines "$LOG/prov.log")" 0
+eq "unknown engine: no teardown ran" "$(lines "$LOG/tear.log")" 0
+
+new_case starrocks-never-healthy
+sed -i 's/^engine: trino$/engine: starrocks/' "$C/tests/conformance/projects/proj/scenario.yaml"
+export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK $CONFORMANCE_ENGINE" >>"$LOG/prov.log"; exit 5'
+run proj
+eq "starrocks never healthy: provision fails (exit 5)" "$RC" 5
+grep -q $'provision\t5\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "starrocks never healthy: named provision step failed" $?
+grep -q 'Result: \*\*NOT COMPLETED (step provision exited 5)\*\*' <<<"$(report)"; expect "starrocks never healthy: report names the step" $?
+grep -q 'starrocks' "$LOG/prov.log"; expect "starrocks never healthy: the provision command saw the engine" $?
+eq "starrocks never healthy: teardown still ran" "$(lines "$LOG/tear.log")" 1
+eq "starrocks never healthy: no scenario step ran" "$(lines "$LOG/steps.log")" 0
+
 new_case unknown-project
 run nope
 eq "unknown project: exit 2" "$RC" 2
@@ -236,6 +256,28 @@ eq "two concurrent projects: both exit 0" "$r1$r2" 00
 eq "two concurrent projects: two distinct stacks" "$(awk '{print $1}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
 eq "two concurrent projects: two distinct schema prefixes" "$(awk '{print $2}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
 eq "two concurrent projects: each stack torn down" "$(sort -u "$LOG/tear.log" | wc -l | tr -d ' ')" 2
+
+# Two projects on different engines in parallel keep their own stack name, schema prefix and
+# engine (a StarRocks project never shares a Trino project's stack namespace).
+new_case engines-parallel
+cp -r "$C/tests/conformance/projects/proj" "$C/tests/conformance/projects/proj-sr"
+sed -i 's/^engine: trino$/engine: starrocks/' "$C/tests/conformance/projects/proj-sr/scenario.yaml"
+export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK $CONFORMANCE_SCHEMA_PREFIX $CONFORMANCE_ENGINE" >>"$LOG/prov.log"'
+export CONFORMANCE_STEP_CMD='sleep 1'
+"$C/tests/conformance/run.sh" proj >"$C/o1" 2>&1 &
+p1=$!
+"$C/tests/conformance/run.sh" proj-sr >"$C/o2" 2>&1 &
+p2=$!
+wait $p1; r1=$?; wait $p2; r2=$?
+eq "different engines in parallel: both exit 0" "$r1$r2" 00
+eq "different engines in parallel: two distinct stacks" \
+  "$(awk '{print $1}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
+eq "different engines in parallel: two distinct schema prefixes" \
+  "$(awk '{print $2}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
+eq "different engines in parallel: each got its own engine" \
+  "$(awk '{print $3}' "$LOG/prov.log" | sort | tr '\n' ' ')" "starrocks trino "
+eq "different engines in parallel: each stack torn down" \
+  "$(sort -u "$LOG/tear.log" | wc -l | tr -d ' ')" 2
 
 printf '\nharness tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -124,6 +124,99 @@ def main(harness: Path) -> int:
     check("engine sql: dbt feature on", "'dbt', true" in sql)
     check("engine sql: engine linked to the database", "SET engine_id = e.id" in sql)
 
+    # The engine key selects the engine; an unknown value is a usage error.
+    check("engine: trino by default", drive.engine_of({"CONFORMANCE_ENGINE": "trino"}) == "trino")
+    check("engine: starrocks", drive.engine_of({"CONFORMANCE_ENGINE": "starrocks"}) == "starrocks")
+    try:
+        drive.engine_of({"CONFORMANCE_ENGINE": "duckdb"})
+        check("engine: unknown refused", False, "engine_of returned")
+    except drive.DriveError as exc:
+        check("engine: unknown refused", exc.code == 2, str(exc))
+
+    # StarRocks: external engine name, JWT integration, run-as principal SQL and type mapping.
+    env_sr = {"CONFORMANCE_STACK": "egretconf-starrocks-jaffle-shop-1234"}
+    check("sr engine name: dashed and bounded",
+          drive.starrocks_engine_name(env_sr) == "conf-egretconf-starrocks-jaffle-shop-1234")
+    long_env = {"CONFORMANCE_STACK": "x" * 100}
+    check("sr engine name: at most 63 chars",
+          len(drive.starrocks_engine_name(long_env)) <= 63)
+    create_sql = drive.starrocks_jwt_integration_create_sql(
+        "http://egret:8080", "http://egret:8080/.well-known/jwks.json")
+    check("sr integration: authentication_jwt and JWKS",
+          'authentication_jwt' in create_sql
+          and '"jwks_url"="http://egret:8080/.well-known/jwks.json"' in create_sql
+          and '"required_issueer"' not in create_sql
+          and '"required_issuer"="http://egret:8080"' in create_sql)
+    setup_sql = drive.starrocks_fe_setup_sql(
+        "http://egret:8080", "http://egret:8080/.well-known/jwks.json",
+        "svc_dbt_default_conformance", "conf_sr_dev")
+    joined = "\n".join(setup_sql)
+    check("sr setup: run-as JWT user", "IDENTIFIED WITH authentication_jwt" in joined
+          and "svc_dbt_default_conformance" in joined)
+    check("sr setup: target database and grants",
+          "CREATE DATABASE IF NOT EXISTS `conf_sr_dev`" in joined
+          and "GRANT ALL ON ALL TABLES IN DATABASE `conf_sr_dev`" in joined
+          and "GRANT USAGE ON CATALOG default_catalog" in joined)
+    check("sr setup: jwt audience is engine", '"required_audience":"engine"' in joined)
+    link_sql = drive.starrocks_link_sql({}, "conf_db", "conf-engine")
+    check("sr link sql: engine row linked and dbt enabled",
+          "engine_id = e.id" in link_sql and "conf-engine" in link_sql
+          and "'dbt', true" in link_sql)
+    check("sr values: int, decimal, null, date",
+          drive.starrocks_value("42", "bigint") == 42
+          and drive.starrocks_value("10.50", "decimal(10,2)") == 10.5
+          and drive.starrocks_value("NULL", "varchar") is None
+          and drive.starrocks_value("2018-01-01", "date") == "2018-01-01")
+
+    # The external engine is registered through the control-plane API (never a direct INSERT).
+    class EngineClient:
+        def __init__(self):
+            self.posts = []
+
+        def find(self, path, name):
+            assert path == "/api/control-plane/engines", path
+            return None
+
+        def post(self, path, body):
+            self.posts.append((path, body))
+            return {"id": "engine-1", **body}
+
+    engine_client = EngineClient()
+    sr_env = dict(env_sr, STARROCKS_ENGINE_HOST="starrocks", STARROCKS_ENGINE_PORT="9030")
+    name = drive.ensure_starrocks_engine(engine_client, sr_env)
+    path, body = engine_client.posts[0]
+    check("sr engine registration: API path", path == "/api/control-plane/engines/external", path)
+    check("sr engine registration: type and host",
+          body["type"] == "starrocks" and body["host"] == "starrocks"
+          and body["port"] == 9030 and body["rangerPluginVersion"] == "2.9.0")
+    check("sr engine registration: name returned", name == body["name"])
+
+    # StarRocks collect reads tables/columns over the MySQL port and writes rows as JSON.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["CONFORMANCE_ACTUAL_DIR"] = tmp
+        client = FakeClient([], run={"id": "run-sr", "status": "success",
+                                     "models": [{"unique_id": "model.jaffle_shop.customers",
+                                                 "status": "success"}]})
+        old_tables = drive.starrocks_collect_tables
+        old_trino = drive.trino_query
+        try:
+            drive.starrocks_collect_tables = lambda env, schema: {
+                "customers": [{"customer_id": 1, "first_name": "Michael"}]
+            }
+            drive.trino_query = lambda *a, **k: (_ for _ in ()).throw(AssertionError("trino used"))
+            drive.collect(client, {"CONFORMANCE_ENGINE": "starrocks"}, {
+                "project_id": "p", "last_run": "run-sr", "target_schema": "conf_sr_dev",
+            })
+        finally:
+            drive.starrocks_collect_tables = old_tables
+            drive.trino_query = old_trino
+        tables = json.loads((Path(tmp) / "tables.json").read_text())
+        nodes = json.loads((Path(tmp) / "nodes.json").read_text())
+        check("sr collect: tables are rows",
+              tables == {"customers": [{"customer_id": 1, "first_name": "Michael"}]})
+        check("sr collect: nodes map outcomes",
+              nodes == {"model.jaffle_shop.customers": "success"})
+
     # collect writes the three files compare reads, tables as row objects.
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["CONFORMANCE_ACTUAL_DIR"] = tmp
