@@ -1,5 +1,300 @@
 #!/usr/bin/env bash
-# Default stack driver: filled in by a later commit. Until then it says so and exits 3, so a run
-# without CONFORMANCE_*_CMD is red ("not provisioned"), never a pass.
-echo "conformance: not provisioned: lib/stack is not wired yet" >&2
-exit 3
+# Real stack driver for the conformance harness: a throw-away Egret + Trino + Postgres +
+# GitHub-compatible git host, one Docker Compose project per run.
+#
+#   lib/stack up     build the compose file and the seed repo, start it, wait for healthy,
+#                    write out/<project>/stack/stack.env (EGRET_BASE_URL, TRINO_BASE_URL)
+#   lib/stack down   remove the containers, network and volumes of this run
+#   lib/stack status docker compose ps of this run
+#
+# The harness already gives every run a unique CONFORMANCE_STACK (compose project) and
+# CONFORMANCE_SCHEMA_PREFIX, so two runs never share a container, volume or schema. Nothing is
+# published on a fixed host port: compose picks a free one and `docker compose port` reads it back.
+#
+# Images are the demo ones (built by `just demo-dbt-up`); override them with CONFORMANCE_*_IMAGE.
+set -euo pipefail
+
+LIB="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$LIB/../../.." && pwd)"
+
+: "${CONFORMANCE_STACK:?CONFORMANCE_STACK is required (a unique compose project name)}"
+: "${CONFORMANCE_PROJECT:?CONFORMANCE_PROJECT is required}"
+: "${CONFORMANCE_PROJECT_DIR:?CONFORMANCE_PROJECT_DIR is required}"
+: "${CONFORMANCE_OUT_DIR:?CONFORMANCE_OUT_DIR is required}"
+: "${CONFORMANCE_SCHEMA_PREFIX:?CONFORMANCE_SCHEMA_PREFIX is required}"
+
+EGRET_IMAGE="${CONFORMANCE_EGRET_IMAGE:-egret-demo-egret-dbt:dev}"
+TRINO_TLS_IMAGE="${CONFORMANCE_TRINO_TLS_IMAGE:-egret-demo-trino-tls:dev}"
+TRINO_IMAGE="${CONFORMANCE_TRINO_IMAGE:-trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534}"
+POSTGRES_IMAGE="${CONFORMANCE_POSTGRES_IMAGE:-postgres:16}"
+GITHOST_IMAGE="${CONFORMANCE_GITHOST_IMAGE:-egret-demo-githost-stub:dev}"
+WAIT_TIMEOUT="${CONFORMANCE_STACK_TIMEOUT:-600}"
+
+# The demo's public development values. They are not secrets: this stack is local and throw-away.
+EGRET_ADMIN_EMAIL="${EGRET_ADMIN_EMAIL:-admin@egret.local}"
+EGRET_ADMIN_PASSWORD="${EGRET_ADMIN_PASSWORD:-Admin12345!}"
+EGRET_SECRETS_MASTER_KEY="${EGRET_SECRETS_MASTER_KEY:-q1IaZ2X7N3i/um/U/aJ2lsmVrRE5pTZChAVG9ezDKPw=}"
+EGRET_SECURITY_SECRET_KEY="${EGRET_SECURITY_SECRET_KEY:-Vi2XPRkbfyTLbSzhWv0VBYeOozGGoUnVSL3pIx2Oy1kbBphJyL0CXpomCNKdrYndzYnOX8MH0oaxhcY6Bt/x8g==}"
+
+# One owner/repo in the git host stub: <owner>__<name> is the seed folder convention.
+GIT_OWNER="conformance"
+GIT_REPO="${CONFORMANCE_PROJECT//[^A-Za-z0-9]/_}"
+GIT_SEED_NAME="${GIT_OWNER}__${GIT_REPO}"
+SEED_ROOT="$CONFORMANCE_OUT_DIR/stack/seed"
+SEED_DIR="$SEED_ROOT/$GIT_SEED_NAME"
+COMPOSE_FILE="$CONFORMANCE_OUT_DIR/stack/docker-compose.yml"
+STACK_ENV="$CONFORMANCE_OUT_DIR/stack/stack.env"
+STACK_LOG="$CONFORMANCE_OUT_DIR/stack/stack.log"
+
+note() { printf 'conformance: stack: %s\n' "$*" >&2; }
+die() { local code="$1"; shift; printf 'conformance: stack: %s\n' "$*" >&2; exit "$code"; }
+
+compose() {
+  docker compose -p "$CONFORMANCE_STACK" -f "$COMPOSE_FILE" "$@"
+}
+
+require_env() {
+  local var
+  for var in CONFORMANCE_STACK CONFORMANCE_PROJECT CONFORMANCE_PROJECT_DIR CONFORMANCE_OUT_DIR \
+    CONFORMANCE_SCHEMA_PREFIX; do
+    [[ -n "${!var:-}" ]] || die 5 "$var is not set"
+  done
+  command -v docker >/dev/null 2>&1 || die 5 "docker is not installed"
+}
+
+# A stack left behind by a crashed run: its run pid is gone, so no live harness owns it. Only
+# compose projects that carry our label and the same project prefix are touched.
+sweep_stale() {
+  local prefix="egretconf-${CONFORMANCE_PROJECT//[^A-Za-z0-9]/-}-" project pid
+  command -v docker >/dev/null 2>&1 || return 0
+  while IFS= read -r project; do
+    [[ -n "$project" && "$project" != "$CONFORMANCE_STACK" ]] || continue
+    [[ "$project" == "$prefix"* ]] || continue
+    pid="${project##*-}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    kill -0 "$pid" 2>/dev/null && continue
+    note "removing leftover stack $project (run $pid is gone)"
+    docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r docker rm -f >/dev/null
+    docker volume ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker volume rm -f >/dev/null
+    docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r docker network rm >/dev/null 2>&1 || true
+  done < <(docker ps -a --filter "label=egret.io/conformance=1" \
+    --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | sort -u)
+}
+
+preflight() {
+  local image
+  for image in "$POSTGRES_IMAGE" "$TRINO_IMAGE" "$TRINO_TLS_IMAGE" "$GITHOST_IMAGE" "$EGRET_IMAGE"; do
+    docker image inspect "$image" >/dev/null 2>&1 ||
+      die 5 "image $image is missing; build the demo stack first: just demo-dbt-up"
+  done
+}
+
+build_seed() {
+  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml"
+  [[ -d "$dbt_src" ]] || die 5 "$CONFORMANCE_PROJECT has no dbt project ($dbt_src)"
+  rm -rf "$SEED_DIR"
+  mkdir -p "$SEED_DIR/pipelines"
+  cp -R "$dbt_src/." "$SEED_DIR/"
+  # The stub seeds a bare repo from this folder; a checkout left over from a recording must not
+  # reach the run. dbt creates these itself.
+  rm -rf "$SEED_DIR/target" "$SEED_DIR/logs" "$SEED_DIR/dbt_packages"
+  if [[ -f "$pipeline_src" ]]; then
+    cp "$pipeline_src" "$SEED_DIR/pipelines/${CONFORMANCE_PROJECT}.yml"
+  fi
+}
+
+write_compose() {
+  mkdir -p "$(dirname "$COMPOSE_FILE")"
+  cat >"$COMPOSE_FILE" <<YAML
+# Generated by tests/conformance/lib/stack for one conformance run. Do not edit.
+name: $CONFORMANCE_STACK
+
+x-conformance-labels: &conformance-labels
+  egret.io/conformance: "1"
+  egret.io/conformance-project: "$CONFORMANCE_PROJECT"
+
+services:
+  postgres:
+    image: $POSTGRES_IMAGE
+    labels: *conformance-labels
+    environment:
+      POSTGRES_USER: egret
+      POSTGRES_PASSWORD: egret
+      POSTGRES_DB: egret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U egret -d egret"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  trino-demo:
+    image: $TRINO_IMAGE
+    labels: *conformance-labels
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xmx1g"
+    volumes:
+      - $ROOT/deploy/demo/trino/config.properties:/etc/trino/config.properties:ro
+      - $ROOT/deploy/demo/trino/catalog:/etc/trino/catalog:ro
+    ports:
+      - "127.0.0.1::8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/v1/info | grep -q '\"starting\":false'"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  # dbt-trino sends the engine JWT, and it does that only over https; the demo Trino is plain http.
+  trino-tls:
+    image: $TRINO_TLS_IMAGE
+    labels: *conformance-labels
+    depends_on:
+      trino-demo: { condition: service_healthy }
+
+  githost-stub:
+    image: $GITHOST_IMAGE
+    labels: *conformance-labels
+    environment:
+      STUB_SEED_DIR: /seed
+    volumes:
+      - $SEED_ROOT:/seed:ro
+      - githost:/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/__stub/state', timeout=3)\""]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  egret:
+    image: $EGRET_IMAGE
+    labels: *conformance-labels
+    init: true
+    depends_on:
+      postgres: { condition: service_healthy }
+      trino-tls: { condition: service_started }
+      githost-stub: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["egret migrate && egret init && exec egret serve"]
+    volumes:
+      - dbt-data:/var/lib/egret-dbt
+      - dbt-jobs:/var/lib/egret-dbt-jobs
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      EGRET_SERVER__HOST: 0.0.0.0
+      EGRET_SERVER__PORT: "8080"
+      EGRET_DATABASE__URL: postgres://egret:egret@postgres:5432/egret
+      # The apps API validates a storage section even when Data Apps are unused: placeholders.
+      EGRET_STORAGE__ENDPOINT: http://127.0.0.1:9
+      EGRET_STORAGE__BUCKET: warehouse
+      EGRET_STORAGE__ACCESS_KEY: egret
+      EGRET_STORAGE__SECRET_KEY: egretsecret
+      EGRET_SECRETS__MASTER_KEY: "$EGRET_SECRETS_MASTER_KEY"
+      EGRET_SECURITY__SECRET_KEY: "$EGRET_SECURITY_SECRET_KEY"
+      EGRET_LOG__FILTER: info,egret=debug
+      EGRET_ADMIN_EMAIL: "$EGRET_ADMIN_EMAIL"
+      EGRET_ADMIN_PASSWORD: "$EGRET_ADMIN_PASSWORD"
+      EGRET_DBT__LAUNCHER: subprocess
+      EGRET_DBT__ALLOW_DEV_LAUNCHER: "true"
+      EGRET_DBT__ALLOW_DEV_PROVISIONER: "true"
+      EGRET_DBT__JOB_EXECUTOR: process
+      EGRET_DBT__JOB_EXECUTOR_DIR: /var/lib/egret-dbt-jobs
+      EGRET_DBT__JOB_EXECUTOR_COMMAND: dbt
+      EGRET_DBT__WEBHOOKS_ENABLED: "false"
+      EGRET_DBT__IDLE_MINUTES: "10"
+      EGRET_DBT__DATA_DIR: /var/lib/egret-dbt
+      EGRET_DBT__COMMAND: '["env","PYTHONPATH=/opt/egret-dbt","EGRET_DBT_OVERRIDES=/opt/egret-dbt/packages/egret_overrides","EGRET_DBT_GIT_PROTOCOLS=https:http","python","-m","egret_dbt_server"]'
+      EGRET_AUTOMATION__WEBHOOK_ALLOW_HOSTS: '["githost-stub"]'
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /readyz HTTP/1.0\\r\\n\\r\\n\" >&3 && head -1 <&3 | grep -q 200'"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+
+volumes:
+  pgdata:
+  githost:
+  dbt-data:
+  dbt-jobs:
+YAML
+}
+
+host_port() { # host_port <service> <container-port>: the published host port, empty when none
+  local mapping
+  mapping="$(compose port "$1" "$2" 2>/dev/null | head -1 || true)"
+  printf '%s\n' "${mapping##*:}"
+}
+
+write_env() {
+  local egret_port trino_port
+  egret_port="$(host_port egret 8080)"
+  trino_port="$(host_port trino-demo 8080)"
+  [[ -n "$egret_port" && -n "$trino_port" ]] ||
+    die 5 "the stack did not publish egret/trino ports (egret=${egret_port:-none} trino=${trino_port:-none})"
+  cat >"$STACK_ENV" <<ENV
+# Generated by tests/conformance/lib/stack for one conformance run. Do not edit.
+CONFORMANCE_STACK=$CONFORMANCE_STACK
+CONFORMANCE_COMPOSE_FILE=$COMPOSE_FILE
+CONFORMANCE_SCHEMA_PREFIX=$CONFORMANCE_SCHEMA_PREFIX
+CONFORMANCE_GIT_URL=https://githost-stub:8443/$GIT_OWNER/$GIT_REPO.git
+CONFORMANCE_GIT_OWNER=$GIT_OWNER
+CONFORMANCE_GIT_REPO=$GIT_REPO
+EGRET_BASE_URL=http://127.0.0.1:$egret_port
+TRINO_BASE_URL=http://127.0.0.1:$trino_port
+EGRET_ADMIN_EMAIL=$EGRET_ADMIN_EMAIL
+EGRET_ADMIN_PASSWORD=$EGRET_ADMIN_PASSWORD
+ENV
+}
+
+dump_logs() {
+  mkdir -p "$(dirname "$STACK_LOG")"
+  {
+    compose ps || true
+    compose logs --no-color --tail=200 || true
+  } >"$STACK_LOG" 2>&1 || true
+  note "stack failed; last 20 log lines ($STACK_LOG):"
+  tail -n 20 "$STACK_LOG" >&2 || true
+}
+
+up() {
+  require_env
+  preflight
+  sweep_stale
+  build_seed
+  write_compose
+  note "starting stack $CONFORMANCE_STACK (timeout ${WAIT_TIMEOUT}s)"
+  if ! compose up -d --wait --wait-timeout "$WAIT_TIMEOUT"; then
+    dump_logs
+    die 5 "the stack could not be started (compose exited; see $STACK_LOG)"
+  fi
+  write_env
+  note "stack $CONFORMANCE_STACK is up: egret $(host_port egret 8080), trino $(host_port trino-demo 8080)"
+}
+
+down() {
+  require_env
+  if [[ ! -f "$COMPOSE_FILE" ]]; then
+    note "no compose file for $CONFORMANCE_STACK; nothing to tear down"
+    return 0
+  fi
+  compose down -v --remove-orphans --timeout 30
+}
+
+status() {
+  require_env
+  [[ -f "$COMPOSE_FILE" ]] || die 5 "no compose file for $CONFORMANCE_STACK"
+  compose ps
+}
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  status) status ;;
+  print-compose) build_seed; write_compose; cat "$COMPOSE_FILE" ;;
+  *)
+    printf 'usage: %s up|down|status|print-compose\n' "$0" >&2
+    exit 2
+    ;;
+esac

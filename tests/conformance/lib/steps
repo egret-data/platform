@@ -18,6 +18,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 def parse_steps(path: Path) -> list[dict[str, str]]:
     steps: list[dict[str, str]] = []
     in_steps = False
+    step_indent: int | None = None
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.split("#", 1)[0].rstrip()
         if not line.strip() or line.strip() == "---":
@@ -26,10 +27,16 @@ def parse_steps(path: Path) -> list[dict[str, str]]:
         content = line.strip()
         if indent == 0:
             in_steps = content.split(":", 1)[0].strip() == "steps"
+            step_indent = None
             continue
         if not in_steps:
             continue
         if content.startswith("- "):
+            # A deeper `- ` is a list value of the step's previous key (`seeds:`), not a step.
+            if step_indent is None:
+                step_indent = indent
+            if indent != step_indent:
+                continue
             steps.append({})
             content = content[2:].strip()
         if not steps or ":" not in content:

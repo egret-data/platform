@@ -120,6 +120,12 @@ run proj
 eq "collect fails: exit 5" "$RC" 5
 eq "collect fails: teardown ran" "$(lines "$LOG/tear.log")" 1
 
+# A step that reads stdin must not swallow the steps after it.
+new_case step-eats-stdin
+export CONFORMANCE_STEP_CMD='[ "$CONFORMANCE_STEP_ID" = seed ] && cat >/dev/null; echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"'
+run proj
+eq "a step reading stdin: the next step still runs" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed run_once "
+
 new_case provision-fails
 export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK" >>"$LOG/prov.log"; exit 9'
 run proj

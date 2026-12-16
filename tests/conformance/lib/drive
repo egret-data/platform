@@ -1,5 +1,456 @@
-#!/usr/bin/env bash
-# Default drive driver: filled in by a later commit. Until then it says so and exits 3, so a run
-# without CONFORMANCE_*_CMD is red ("not provisioned"), never a pass.
-echo "conformance: not provisioned: lib/drive is not wired yet" >&2
-exit 3
+#!/usr/bin/env python3
+"""Conformance driver: run the project on a real Egret and collect the results (Python stdlib only).
+
+    lib/drive step      run one scenario step (CONFORMANCE_STEP_ID / CONFORMANCE_STEP_ACTION)
+    lib/drive collect   write actual/{tables,nodes,assets}.json from the last run
+    lib/drive prep      create the workspace objects without running anything (debugging)
+    lib/drive status    print the run state kept for this stack
+
+The stack started by `lib/stack up` wrote out/<project>/stack/stack.env with EGRET_BASE_URL and
+TRINO_BASE_URL; this driver reads it. Every step logs in as the demo admin (a fresh instance, its
+own stack) and keeps the ids it created in out/<project>/drive-state.json so the next step and
+`collect` reuse the same project, environment and run.
+
+The scenario's `seed` action runs `dbt seed`; `run` runs `dbt build` (seeds, models and tests in
+dependency order, the equivalent of the Cosmos DAG's AFTER_EACH tasks). Both go through a dbt job
+on an environment; the pipeline path (release -> deploy -> pipeline run) needs an environment whose
+deployment is approved by someone other than the requester, which a throw-away stack does not have.
+`full_refresh` is a no-op on the fresh schema this stack creates.
+"""
+from __future__ import annotations
+
+import argparse
+import http.cookiejar
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+WORKSPACE = "default"
+ENVIRONMENT_NAME = "conformance"
+PROJECT_NAME = "basic_cosmos_dag"
+
+TERMINAL_OK = {"success"}
+TERMINAL_FAILED = {"error", "cancelled", "timed_out"}
+
+# dbt's per-node status -> the three outcomes compare understands.
+NODE_STATUS = {
+    "success": "success",
+    "pass": "success",
+    "warn": "success",
+    "error": "fail",
+    "fail": "fail",
+    "skipped": "skip",
+}
+
+
+class DriveError(Exception):
+    """A step failed; the harness turns a non-zero exit into exit 5 (step failed)."""
+
+    def __init__(self, message: str, code: int = 5):
+        super().__init__(message)
+        self.code = code
+
+
+def note(message: str) -> None:
+    print(f"conformance: drive: {message}", file=sys.stderr)
+
+
+def stack_env() -> dict[str, str]:
+    out_dir = Path(os.environ.get("CONFORMANCE_OUT_DIR", ""))
+    path = out_dir / "stack" / "stack.env"
+    if not path.is_file():
+        raise DriveError(f"no stack environment at {path}: run lib/stack up first", 3)
+    env: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        env[key.strip()] = value.strip()
+    return env
+
+
+def state_path() -> Path:
+    return Path(os.environ.get("CONFORMANCE_OUT_DIR", "")) / "drive-state.json"
+
+
+def load_state(env: dict[str, str]) -> dict:
+    path = state_path()
+    state: dict = {}
+    if path.is_file():
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            state = {}
+    if state.get("stack") != env.get("CONFORMANCE_STACK"):
+        state = {}
+    state["stack"] = env.get("CONFORMANCE_STACK")
+    return state
+
+
+def save_state(state: dict) -> None:
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+class Client:
+    """A small Egret REST client: cookie session, CSRF header, JSON in and out."""
+
+    def __init__(self, base_url: str, timeout: float = 30.0):
+        self.base = base_url.rstrip("/")
+        self.timeout = timeout
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+
+    def csrf(self) -> str:
+        for cookie in self.jar:
+            if cookie.name == "egret_csrf":
+                return cookie.value
+        return ""
+
+    def request(self, method: str, path: str, body: object | None = None, accept: str | None = None):
+        data = None
+        headers = {}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["content-type"] = "application/json"
+        if method not in ("GET", "HEAD"):
+            headers["X-Egret-CSRF"] = self.csrf()
+        if accept:
+            headers["accept"] = accept
+        req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(req, timeout=self.timeout) as res:
+                raw = res.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:500]
+            raise DriveError(f"{method} {path} -> HTTP {exc.code}: {detail}") from None
+        except urllib.error.URLError as exc:
+            raise DriveError(f"{method} {path} failed: {exc.reason}", 3) from None
+        if not raw:
+            return None
+        return json.loads(raw)
+
+    def get(self, path: str, accept: str | None = None):
+        return self.request("GET", path, accept=accept)
+
+    def post(self, path: str, body: object | None = None):
+        return self.request("POST", path, body if body is not None else {})
+
+    def login(self, email: str, password: str) -> None:
+        self.request("POST", "/api/auth/login", {"email": email, "password": password})
+
+    def find(self, path: str, name: str) -> dict | None:
+        rows = self.get(path)
+        items = rows.get("items", rows) if isinstance(rows, dict) else rows
+        for item in items or []:
+            if item.get("name") == name:
+                return item
+        return None
+
+
+def psql(env: dict[str, str], sql: str) -> None:
+    """Run SQL in the stack's Postgres through compose (the harness owns this container)."""
+    cmd = [
+        "docker", "compose", "-p", env["CONFORMANCE_STACK"],
+        "-f", env["CONFORMANCE_COMPOSE_FILE"],
+        "exec", "-T", "postgres",
+        "psql", "-v", "ON_ERROR_STOP=1", "-q", "-U", "egret", "-d", "egret", "-c", sql,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise DriveError(f"psql failed: {result.stderr.strip()[:800]}")
+
+
+def engine_bootstrap_sql(env: dict[str, str], database: str, engine: str) -> str:
+    del env
+    return f"""
+INSERT INTO workspace_features (workspace_id, feature, enabled)
+SELECT id, 'dbt', true FROM workspaces WHERE slug = '{WORKSPACE}'
+ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = true, updated_at = now();
+
+INSERT INTO policy.authz_service_defs (id, name, def_jsonb)
+VALUES (9001, 'trino', '{{}}'::jsonb)
+ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO policy.authz_services (name, type, mechanism)
+VALUES ('{engine}', 'trino', 'ranger')
+ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO engine_mgmt.engines (name, type, namespace, spec, status, authz_service_id)
+SELECT '{engine}', 'trino', 'conformance', '{{}}'::jsonb, 'running', id
+FROM policy.authz_services WHERE name = '{engine}'
+ON CONFLICT (name) DO NOTHING;
+
+UPDATE query.databases d SET options = d.options || '{{"verify":false}}'::jsonb
+FROM workspaces w
+WHERE d.name = '{database}' AND w.slug = '{WORKSPACE}' AND d.workspace_id = w.id;
+
+UPDATE query.databases d SET engine_id = e.id
+FROM engine_mgmt.engines e, workspaces w
+WHERE e.name = '{engine}' AND d.name = '{database}'
+  AND w.slug = '{WORKSPACE}' AND d.workspace_id = w.id;
+"""
+
+
+def ensure(client: Client, env: dict[str, str], state: dict) -> dict:
+    """Create (idempotently) the database, engine row, git secret, project and environment."""
+    slug = env["CONFORMANCE_STACK"].replace("-", "_")
+    database = f"conf_{slug}"
+    engine = f"conf_{slug}"
+    ws = f"/api/ws/{WORKSPACE}"
+
+    client.login(env["EGRET_ADMIN_EMAIL"], env["EGRET_ADMIN_PASSWORD"])
+
+    db = client.find(f"{ws}/databases", database)
+    if db is None:
+        db = client.post(f"{ws}/databases", {
+            "name": database,
+            "engine": "trino",
+            "host": "trino-tls",
+            "port": 8443,
+            "options": {"user": "egret", "http_scheme": "https", "catalog": "memory"},
+        })
+        note(f"database {database} created")
+    psql(env, engine_bootstrap_sql(env, database, engine))
+
+    secret = client.find(f"{ws}/dbt/git-secrets", f"conformance-{slug}")
+    if secret is None:
+        secret = client.post(f"{ws}/dbt/git-secrets", {
+            "name": f"conformance-{slug}",
+            "kind": "token",
+            "username": "egret-demo-bot",
+            "value": "stub-token",
+        })
+
+    project = client.find(f"{ws}/dbt/projects", PROJECT_NAME)
+    if project is None:
+        project = client.post(f"{ws}/dbt/projects", {
+            "name": PROJECT_NAME,
+            "repo_url": env["CONFORMANCE_GIT_URL"],
+            "default_branch": "main",
+            "git_secret_id": secret["id"],
+            "engine_database_id": db["id"],
+            "dev_catalog": "memory",
+        })
+        note(f"project {PROJECT_NAME} {project['id']} created")
+
+    proj = f"{ws}/dbt/projects/{project['id']}"
+    environment = client.find(f"{proj}/environments", ENVIRONMENT_NAME)
+    if environment is None:
+        environment = client.post(f"{proj}/environments", {
+            "name": ENVIRONMENT_NAME,
+            "deployment_type": "staging",
+            "target_catalog": "memory",
+            "target_schema": f"{env['CONFORMANCE_SCHEMA_PREFIX']}_dev",
+            "dbt_version": "1.10",
+        })
+        note(f"environment {ENVIRONMENT_NAME} {environment['id']} created")
+
+    state.update({
+        "project_id": project["id"],
+        "environment_id": environment["id"],
+        "target_schema": environment.get("target_schema") or f"{env['CONFORMANCE_SCHEMA_PREFIX']}_dev",
+        "database": database,
+        "engine": engine,
+    })
+    save_state(state)
+    return state
+
+
+def job_id(client: Client, env: dict[str, str], state: dict, name: str, steps: list[str]) -> str:
+    del env
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    job = client.find(f"{proj}/jobs", name)
+    if job is None:
+        job = client.post(f"{proj}/jobs", {
+            "name": name,
+            "environment_id": state["environment_id"],
+            "enabled": True,
+            "steps": steps,
+        })
+        note(f"job {name} ({', '.join(steps)}) created")
+    return job["id"]
+
+
+def step_logs(client: Client, state: dict, run: dict, limit: int = 30) -> None:
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    for step in run.get("steps") or []:
+        if step.get("status") != "error":
+            continue
+        try:
+            page = client.get(f"{proj}/runs/{run['id']}/steps/{step['index']}/logs",
+                              accept="application/json")
+        except DriveError:
+            continue
+        lines = [line.get("message", "") for line in (page or {}).get("lines", [])]
+        note(f"step {step['index']} ({step.get('command')}) failed; last lines:")
+        for line in lines[-limit:]:
+            print(f"  {line}", file=sys.stderr)
+
+
+def wait_for_run(client: Client, state: dict, run: dict, timeout: float) -> dict:
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    deadline = time.monotonic() + timeout
+    seen = None
+    while True:
+        status = run.get("status")
+        if status != seen:
+            note(f"run {run['id']}: {status}")
+            seen = status
+        if status in TERMINAL_OK:
+            return run
+        if status in TERMINAL_FAILED:
+            step_logs(client, state, run)
+            raise DriveError(f"run {run['id']} ended {status}: {run.get('error') or 'no error line'}")
+        if time.monotonic() >= deadline:
+            raise DriveError(f"run {run['id']} still {status} after {timeout:.0f}s")
+        time.sleep(2)
+        run = client.get(f"{proj}/runs/{run['id']}")
+
+
+def run_step(client: Client, env: dict[str, str], state: dict, sid: str, action: str) -> dict:
+    if action == "seed":
+        name, steps = f"{PROJECT_NAME}_seed", ["seed"]
+    elif action == "run":
+        name, steps = PROJECT_NAME, ["build"]
+    else:
+        raise DriveError(f"step {sid}: unknown action '{action}' (seed or run)", 2)
+    job = job_id(client, env, state, name, steps)
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    started = client.post(f"{proj}/jobs/{job}/run", {})
+    timeout = float(os.environ.get("CONFORMANCE_STEP_TIMEOUT", "600"))
+    done = wait_for_run(client, state, started, timeout=max(30.0, timeout - 5))
+    state["last_run"] = done["id"]
+    state.setdefault("runs", []).append(done["id"])
+    save_state(state)
+    note(f"step {sid}: {done['status']} in {done.get('error') or 'ok'}")
+    return done
+
+
+def trino_query(trino_url: str, sql: str, user: str = "egret") -> tuple[list[str], list[list]]:
+    request = urllib.request.Request(
+        trino_url.rstrip("/") + "/v1/statement",
+        data=sql.encode(),
+        headers={
+            "X-Trino-User": user,
+            "X-Trino-Catalog": "memory",
+            "X-Trino-Schema": "information_schema",
+            "content-type": "text/plain",
+        },
+        method="POST",
+    )
+    columns: list[str] = []
+    rows: list[list] = []
+    page = json.load(urllib.request.urlopen(request, timeout=60))
+    while True:
+        if page.get("error"):
+            raise DriveError(f"trino: {page['error'].get('message', page['error'])}")
+        if not columns and page.get("columns"):
+            columns = [c["name"] for c in page["columns"]]
+        rows.extend(page.get("data") or [])
+        nxt = page.get("nextUri")
+        if not nxt:
+            return columns, rows
+        page = json.load(urllib.request.urlopen(urllib.request.Request(nxt), timeout=60))
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def nodes_from_models(models: list[dict]) -> dict[str, str]:
+    return {m["unique_id"]: NODE_STATUS.get(m.get("status"), m.get("status")) for m in models}
+
+
+def nodes_from_results(results: list[dict]) -> dict[str, str]:
+    """`run_results.json`: every node dbt ran, with its own status."""
+    return {
+        result["unique_id"]: NODE_STATUS.get(result.get("status"), result.get("status"))
+        for result in results
+    }
+
+
+def nodes_for_run(client: Client, state: dict, run: dict) -> dict[str, str]:
+    nodes = nodes_from_models(run.get("models") or [])
+    if nodes:
+        return nodes
+    # A job run's detail carries no per-node list: read the artifact the runner stored.
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    artifact = client.get(f"{proj}/runs/{run['id']}/artifacts/run_results.json")
+    if not isinstance(artifact, dict):
+        raise DriveError(f"run {run['id']} has no run_results.json")
+    return nodes_from_results(artifact.get("results") or [])
+
+
+def collect(client: Client, env: dict[str, str], state: dict) -> None:
+    if not state.get("last_run"):
+        raise DriveError("collect: no run recorded; run a scenario step first", 5)
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    run = client.get(f"{proj}/runs/{state['last_run']}")
+
+    nodes = nodes_for_run(client, state, run)
+
+    schema = state["target_schema"]
+    _, table_rows = trino_query(
+        env["TRINO_BASE_URL"],
+        f"SELECT table_name FROM memory.information_schema.tables "
+        f"WHERE table_schema = '{schema.replace(chr(39), chr(39) * 2)}' ORDER BY table_name",
+    )
+    tables: dict[str, list] = {}
+    for (name,) in table_rows:
+        columns, data = trino_query(
+            env["TRINO_BASE_URL"],
+            f"SELECT * FROM memory.{quote_ident(schema)}.{quote_ident(name)}",
+        )
+        tables[name] = [dict(zip(columns, row)) for row in data]
+
+    actual = os.environ.get("CONFORMANCE_ACTUAL_DIR", "")
+    if not actual:
+        raise DriveError("collect: CONFORMANCE_ACTUAL_DIR is not set", 5)
+    out = Path(actual)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, value in (("tables", tables), ("nodes", nodes), ("assets", [])):
+        (out / f"{name}.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n",
+                                          encoding="utf-8")
+    note(f"collected {len(tables)} tables, {len(nodes)} nodes, 0 assets from run {run['id']}")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Drive one conformance run on Egret")
+    parser.add_argument("command", choices=["step", "collect", "prep", "status"])
+    args = parser.parse_args(argv)
+    try:
+        env = stack_env()
+        state = load_state(env)
+        if args.command == "status":
+            print(json.dumps(state, indent=2, sort_keys=True))
+            return 0
+        client = Client(env["EGRET_BASE_URL"])
+        state = ensure(client, env, state)
+        if args.command == "prep":
+            print(json.dumps(state, indent=2, sort_keys=True))
+            return 0
+        if args.command == "step":
+            sid = os.environ.get("CONFORMANCE_STEP_ID", "")
+            action = os.environ.get("CONFORMANCE_STEP_ACTION", "")
+            run_step(client, env, state, sid, action)
+            return 0
+        collect(client, env, state)
+        return 0
+    except DriveError as exc:
+        note(str(exc))
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

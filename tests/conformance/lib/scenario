@@ -22,8 +22,9 @@ scenario() {
   while IFS=$'\t' read -r sid action tmo; do
     note "step $sid ($action, timeout ${tmo}s)"
     set +e
+    # </dev/null: a step command must not be able to read the remaining steps off our stdin.
     CONFORMANCE_STEP_ID="$sid" CONFORMANCE_STEP_ACTION="$action" \
-      run_with_timeout "$tmo" bash -c "$step_cmd"
+      run_with_timeout "$tmo" bash -c "$step_cmd" </dev/null
     rc=$?
     set -e
     if (( rc == 124 )); then
@@ -40,7 +41,7 @@ scenario() {
 
   mkdir -p "$out_dir/actual"
   set +e
-  CONFORMANCE_ACTUAL_DIR="$out_dir/actual" run_with_timeout "${CONFORMANCE_COLLECT_TIMEOUT:-600}" bash -c "$collect_cmd"
+  CONFORMANCE_ACTUAL_DIR="$out_dir/actual" run_with_timeout "${CONFORMANCE_COLLECT_TIMEOUT:-600}" bash -c "$collect_cmd" </dev/null
   rc=$?
   set -e
   if (( rc != 0 )); then

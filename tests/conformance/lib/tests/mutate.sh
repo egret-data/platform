@@ -26,6 +26,8 @@ MUTATIONS=(
   'M13 failing step does not stop the scenario|lib/scenario|return "$CONFORMANCE_EXIT_STEP_FAILED"\n    elif=>true\n    elif'
   'M14 Airflow guard result ignored|run.sh|record_step "$steps_file" "no-airflow" "$rc" "assert no Airflow container/process/pod"\nif (( rc != 0 )); then=>rc=0\nif (( rc != 0 )); then'
   'M15 empty golden is accepted|lib/compare|if empty:=>if False:'
+  'M17 drive ignores a terminal failure|lib/drive|if status in TERMINAL_FAILED:=>if False:'
+  'M18 teardown does not remove volumes|lib/stack|compose down -v --remove-orphans=>compose down --remove-orphans'
 )
 
 run_one() {
@@ -49,12 +51,13 @@ PY
   then
     printf 'BROKEN %s (mutation does not apply)\n' "$name"; return 2
   fi
-  local out1 out2 rc1=0 rc2=0
+  local out1 out2 out3 rc1=0 rc2=0 rc3=0
   out1="$(bash "$dir/lib/tests/run-tests.sh" 2>&1)" || rc1=$?
   out2="$(bash "$dir/lib/tests/run-harness-tests.sh" "$dir" 2>&1)" || rc2=$?
-  if (( rc1 != 0 || rc2 != 0 )); then
+  out3="$(bash "$dir/lib/tests/run-stack-drive-tests.sh" "$dir" 2>&1)" || rc3=$?
+  if (( rc1 != 0 || rc2 != 0 || rc3 != 0 )); then
     local first
-    first="$(printf '%s\n%s\n' "$out1" "$out2" | grep -m1 '^FAIL' | cut -c1-90)"
+    first="$(printf '%s\n%s\n%s\n' "$out1" "$out2" "$out3" | grep -m1 '^FAIL' | cut -c1-90)"
     printf 'KILLED  %-45s by: %s\n' "$name" "${first:-a test failed}"
     return 0
   fi

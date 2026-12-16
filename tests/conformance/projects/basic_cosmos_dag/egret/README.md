@@ -7,6 +7,14 @@ The original DAG's Cosmos `ProfileConfig` targets Postgres; the conformance matr
 project on Trino per the R1.5 plan section 7. The profile is environment configuration, not part
 of `pipeline.yaml`.
 
+`dbt/` is the pinned `jaffle_shop` project copied from the source commit (Apache-2.0, see
+`../NOTICE`). `lib/stack` seeds it into the git host stub under
+`conformance/basic_cosmos_dag.git` and adds `pipelines/basic_cosmos_dag.yml`. `lib/drive` runs
+`seed` and `run` as dbt jobs (`dbt seed`, then `dbt build`) on a staging environment whose target
+catalog is `memory` and whose target schema is the run's unique `CONFORMANCE_SCHEMA_PREFIX`.
+`dbt/packages.yml` is not copied: nothing in the project uses dbt_utils, and the demo image does
+not run `dbt deps` (gap 3 below).
+
 | Airflow / Cosmos (commit `af5c1b52`) | Egret | Notes |
 |---|---|---|
 | `DbtDag(dag_id="basic_cosmos_dag")` | Pipeline `basic_cosmos_dag` | One DAG becomes one pipeline file. |

@@ -3,6 +3,7 @@ SHELL := /bin/bash
 .PHONY: test golden mutate
 
 test:
+	./lib/tests/run-stack-drive-tests.sh
 	./lib/tests/run-harness-tests.sh
 	./lib/tests/run-tests.sh
 
