@@ -3245,7 +3245,9 @@ async fn a_plan_counts_the_models_of_the_selector_in_the_pinned_manifest() {
 
 // ── R1.5 PR 5a: runs the workflow engine drives ─────────────────────────────────────────────
 
-use egret_dbt_api::ports::{DbtEngineRunPort as _, ExecutionEnd, RunStart, StepRequest};
+use egret_dbt_api::ports::{
+    DbtEngineRunPort as _, ExecutionEnd, RunStart, StepRequest, StepStopReason,
+};
 
 async fn engine_run(w: &W, env: Uuid, name: &str) -> (Uuid, Uuid) {
     let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
@@ -3762,9 +3764,12 @@ async fn a_step_whose_budget_runs_out_is_timed_out_and_so_is_the_run() {
         tokio::spawn(async move { port.run_step(&req).await })
     };
     ran(&w, "slow").await;
-    // What the worker does when the task's `timeout:` expires: `cancel_step` (the execution is
-    // still RUNNING, see `engine_runtime_flow`), then the execution FAILS and `FinishRun` runs.
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    // What the worker does when the task's `timeout:` expires: `cancel_step` with `Timeout`
+    // (the execution is still RUNNING, see `engine_runtime_flow`), then the execution FAILS and
+    // `FinishRun` runs.
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Timeout)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(
         step_row(&w, run, "a").await,
@@ -3802,7 +3807,9 @@ async fn a_timeout_with_no_cancel_flag_marks_the_running_step_timed_out() {
     ran(&w, "slow").await;
     assert!(!w.fx.state.jobs.repo.cancel_requested(run).await.unwrap());
     // The task's timeout expired: execution still RUNNING, nobody asked to cancel the run.
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Timeout)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(
         step_row(&w, run, "a").await,
@@ -3832,7 +3839,49 @@ async fn a_cancel_with_the_flag_marks_the_running_step_cancelled_not_timed_out()
     // The API asked to cancel the run while the execution is still RUNNING: the flag, not the
     // execution state, says this stop is a cancel and must not be labelled a timeout.
     w.fx.state.jobs.repo.request_cancel(run).await.unwrap();
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Cancel)
+        .await
+        .unwrap();
+    step.await.unwrap().unwrap();
+    assert_eq!(step_row(&w, run, "a").await, ("cancelled".into(), None));
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+/// The reason comes from the caller, not from the execution state: a `Cancel` stop while the
+/// execution is still RUNNING and nobody set the cancel flag (a future third caller, e.g. the
+/// engine cancelling a sibling branch) must leave the step `cancelled`, never `timed_out`.
+#[tokio::test]
+async fn a_cancel_reason_while_running_marks_the_step_cancelled_not_timed_out() {
+    let (w, _rec) = world().await;
+    let port = Arc::new(egret_dbt::ScheduledPipelines::new(
+        w.fx.state.jobs.clone(),
+        w.fx.db.clone(),
+    ));
+    let (run, ex) = engine_run(&w, w.staging, "slowrun").await;
+    running(&w, ex).await;
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let step = {
+        let port = port.clone();
+        tokio::spawn(async move { port.run_step(&req).await })
+    };
+    ran(&w, "slow").await;
+    assert!(!w.fx.state.jobs.repo.cancel_requested(run).await.unwrap());
+    assert_eq!(
+        w.fx.state
+            .jobs
+            .repo
+            .engine_execution_state(run)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("RUNNING")
+    );
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Cancel)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(step_row(&w, run, "a").await, ("cancelled".into(), None));
     port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)
@@ -3867,7 +3916,9 @@ async fn a_timeout_marks_only_the_step_in_flight_as_timed_out() {
         tokio::spawn(async move { port.run_step(&req).await })
     };
     ran(&w, "slow").await;
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Timeout)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(step_row(&w, run, "a").await.0, "success");
     assert_eq!(
@@ -3897,7 +3948,9 @@ async fn a_kill_cancels_the_step_and_the_run_not_timed_out() {
         .execute(&w.fx.db.pool)
         .await
         .unwrap();
-    port.cancel_step(w.fx.ws.0, run).await.unwrap();
+    port.cancel_step(w.fx.ws.0, run, StepStopReason::Cancel)
+        .await
+        .unwrap();
     step.await.unwrap().unwrap();
     assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
     port.finish_run(w.fx.ws.0, run, ExecutionEnd::Killed, None)

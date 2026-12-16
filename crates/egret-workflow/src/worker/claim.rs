@@ -2817,7 +2817,9 @@ async fn end_kill(
     cancel: bool,
 ) -> Result<Committed> {
     if cancel {
-        if let cancel::Killed::Refused(reason) = cancel::kill(reg, task).await {
+        if let cancel::Killed::Refused(reason) =
+            cancel::kill(reg, task, super::CancelReason::Kill).await
+        {
             tracing::warn!(
                 execution = %claimed.execution_id,
                 run = %claimed.id,

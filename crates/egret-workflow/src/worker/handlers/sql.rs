@@ -1491,9 +1491,12 @@ mod tests {
     async fn the_kill_path_reaches_this_refusal_through_the_registry() {
         let mut reg = crate::worker::Handlers::new();
         reg.add(Arc::new(Sql::new(Spy::new())));
-        let killed =
-            crate::worker::cancel::kill(&reg, &input(serde_json::json!({}), RenderContext::new()))
-                .await;
+        let killed = crate::worker::cancel::kill(
+            &reg,
+            &input(serde_json::json!({}), RenderContext::new()),
+            crate::worker::CancelReason::Timeout,
+        )
+        .await;
         let crate::worker::cancel::Killed::Refused(reason) = killed else {
             panic!(
                 "the kill path must not report `egret.sql` as stopped; if this \

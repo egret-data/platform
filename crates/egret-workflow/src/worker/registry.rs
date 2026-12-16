@@ -298,6 +298,18 @@ impl Registry for Handlers {
             ))),
         }
     }
+    async fn cancel_with_reason(
+        &self,
+        task: &TaskInput,
+        reason: super::CancelReason,
+    ) -> Result<()> {
+        match self.get(&task.type_id) {
+            Some(h) => h.cancel_with_reason(task, reason).await,
+            None => Err(egret_core::Error::Internal(anyhow::anyhow!(
+                WorkerError::NoHandler(task.type_id.clone())
+            ))),
+        }
+    }
     /// The same lookup; a type with no handler has nothing to free.
     async fn release(&self, task: &TaskInput) -> Result<()> {
         match self.get(&task.type_id) {
