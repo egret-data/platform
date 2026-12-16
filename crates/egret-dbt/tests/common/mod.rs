@@ -251,6 +251,19 @@ async fn seed_roles(db: &Db) {
             vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
         ),
     ];
+    // R1.5 PR3: may validate a pipeline file, with and without the right to run queries.
+    roles.push(("dbt_dev_noquery".into(), vec!["dbt:read", "dbt:develop"]));
+    roles.push((
+        "dbt_dev_query".into(),
+        vec!["dbt:read", "dbt:develop", "query:run"],
+    ));
+    // PR 7 (legacy flow report and export): each half of the pair alone.
+    roles.push(("dbt_dev_only".into(), vec!["dbt:read", "dbt:develop"]));
+    roles.push(("dbt_wf_only".into(), vec!["dbt:read", "workflow:read"]));
+    roles.push((
+        "dbt_dev_and_wf".into(),
+        vec!["dbt:read", "dbt:develop", "workflow:read"],
+    ));
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));
         roles.push((noread_role(p), vec![p]));
@@ -289,9 +302,16 @@ async fn seed_roles(db: &Db) {
         "dbt_backfill_no_run".into(),
         vec!["dbt:read", "pipeline:backfill"],
     ));
+    // May create releases but holds no `pipeline:*` permission (G8 QA A5).
+    roles.push((
+        "dbt_release_no_pipeline".into(),
+        vec!["dbt:read", "dbt:release:create"],
+    ));
     // A run-as service account, or the person who made a release, that may call `secret()` in a
     // pipeline step.
     roles.push(("dbt_runas_secrets".into(), vec!["workflow:use_secrets"]));
+    // The permission a test denies on one object (the PDP learns roles when it is built).
+    roles.push(("dbt_deny_wf_read".into(), vec!["workflow:read"]));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
@@ -382,6 +402,45 @@ pub static MAIL: std::sync::Mutex<Vec<Mail>> = std::sync::Mutex::new(Vec::new())
 /// `(workspace, to, status, name, message)`.
 pub type Mail = (Uuid, String, String, String, Option<String>);
 
+/// Every Slack or webhook notification a mounted runner sent:
+/// `(workspace, debug of the destination, destination_key, status, step, had a signing key)`.
+#[allow(dead_code)]
+pub static STEP_SENT: std::sync::Mutex<Vec<StepSent>> = std::sync::Mutex::new(Vec::new());
+pub type StepSent = (Uuid, String, String, String, Option<String>, bool);
+
+/// Workspaces whose runs may not use secrets (`StepAccess` says no).
+#[allow(dead_code)]
+pub static SECRETS_DENIED: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
+/// How many times a notify step read a secret value, per workspace.
+#[allow(dead_code)]
+pub static SECRET_READS: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
+
+struct FakeNotifyAccess;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepAccess for FakeNotifyAccess {
+    async fn may_use_secrets(&self, ctx: &egret_dbt::step_exec::StepCtx) -> bool {
+        !SECRETS_DENIED.lock().unwrap().contains(&ctx.workspace)
+    }
+}
+
+/// A secret named `missing…` has no value, one named `empty…` an empty one; any other is `s3cr3t`.
+struct FakeNotifySecrets;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepSecrets for FakeNotifySecrets {
+    async fn value(&self, workspace: Uuid, name: &str) -> Option<String> {
+        SECRET_READS.lock().unwrap().push(workspace);
+        if name.starts_with("missing") {
+            None
+        } else if name.starts_with("empty") {
+            Some(String::new())
+        } else {
+            Some("s3cr3t".into())
+        }
+    }
+}
+
 struct MailRecorder;
 
 #[async_trait::async_trait]
@@ -402,6 +461,51 @@ impl egret_dbt::RunNotifier for MailRecorder {
         if target.target.contains("broken") {
             // What a real SMTP server says: it names the address. None of it may reach a log.
             return Err(format!("550 mailbox unavailable for {}", target.target));
+        }
+        Ok(())
+    }
+
+    async fn send_step(
+        &self,
+        workspace: Uuid,
+        dest: &egret_dbt::pipeline_notify::StepDestination,
+        notice: &egret_dbt::RunNotice,
+    ) -> Result<(), String> {
+        use egret_dbt::pipeline_notify::{destination_key, StepDestination};
+        let key = destination_key(dest);
+        let email = matches!(dest, StepDestination::Email { .. });
+        if email {
+            // The old path, byte for byte: through `send`.
+            let StepDestination::Email { address } = dest else {
+                unreachable!()
+            };
+            let target = egret_dbt_api::DbtNotifyTarget {
+                kind: egret_dbt_api::DbtNotifyKind::Email,
+                target: address.clone(),
+            };
+            return self.send(workspace, &target, notice).await;
+        }
+        let signed = matches!(
+            dest,
+            StepDestination::Webhook {
+                signing_key: Some(_),
+                ..
+            }
+        );
+        STEP_SENT.lock().unwrap().push((
+            workspace,
+            format!("{dest:?}"),
+            key.clone(),
+            notice.status.clone(),
+            notice.step.clone(),
+            signed,
+        ));
+        if key.contains("slow") {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+        if key.contains("broken") {
+            // What a receiver says: it names the address. None of it may reach a log or the audit.
+            return Err(format!("receiver said no to {key}"));
         }
         Ok(())
     }
@@ -469,15 +573,19 @@ fn mount(
             audit_tx.clone(),
         )
         .for_workspace(ws)
-        .with_notifier(Arc::new(MailRecorder)),
+        .with_notifier(Arc::new(MailRecorder))
+        .with_notify_access(Arc::new(FakeNotifyAccess), Arc::new(FakeNotifySecrets)),
         flows,
         pipeline_flows,
+        legacy_flows: None,
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: 14,
         preview_enabled: false,
         engine_sql: None,
+        objects: None,
         release_hook: Default::default(),
+        script: None,
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
@@ -532,6 +640,14 @@ impl Fixture {
         flows: Arc<dyn egret_dbt_api::ports::PipelineFlowPort>,
     ) -> Self {
         Self::build(None, Some(exec), None, Some(flows)).await
+    }
+
+    /// The same fixture with `wait.object` locations looked at by `probe` at validate and release.
+    #[allow(dead_code)]
+    pub fn with_objects(mut self, probe: Arc<dyn egret_dbt::pipeline_wait::ObjectProbe>) -> Self {
+        self.state.objects = Some(probe);
+        self.router = router_of(&self.state);
+        self
     }
 
     async fn build(
@@ -593,11 +709,30 @@ impl Fixture {
         }
     }
 
+    /// The legacy flow report and export read the workspace's flows from `port`.
+    #[allow(dead_code)]
+    pub fn with_legacy_flows(
+        mut self,
+        port: Arc<dyn egret_dbt_api::ports::LegacyFlowPort>,
+    ) -> Self {
+        self.state.legacy_flows = Some(port);
+        self.router = router_of(&self.state);
+        self
+    }
+
     /// The same process with the data preview switched on and `sql` as the engine reader.
     #[allow(dead_code)]
     pub fn with_preview(mut self, sql: Arc<dyn egret_dbt::EngineSql>) -> Self {
         self.state.preview_enabled = true;
         self.state.engine_sql = Some(sql);
+        self.router = router_of(&self.state);
+        self
+    }
+
+    /// The same process with a container runner for `script.container` steps.
+    #[allow(dead_code)]
+    pub fn with_script(mut self, port: Arc<dyn egret_dbt_api::ports::ScriptRunPort>) -> Self {
+        self.state.script = Some(port);
         self.router = router_of(&self.state);
         self
     }
@@ -924,6 +1059,36 @@ pub async fn engine(
     .fetch_one(&fx.db.pool)
     .await
     .expect("database")
+}
+
+/// A connection whose engine the schema does not allow (as an older row or a restored dump could
+/// hold): the CHECK is dropped and re-added `NOT VALID` in one transaction, like `gateway.rs`.
+pub async fn unknown_engine(fx: &Fixture, ws: Uuid, kind: &str) -> Uuid {
+    let name = format!("dbt-odd-{}-{}", kind, Uuid::new_v4().simple());
+    let mut tx = fx.db.pool.begin().await.expect("begin");
+    sqlx::query("ALTER TABLE query.databases DROP CONSTRAINT databases_engine_check")
+        .execute(&mut *tx)
+        .await
+        .expect("drop check");
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+         VALUES ($1,$2,'127.0.0.1',1,$3) RETURNING id",
+    )
+    .bind(name)
+    .bind(kind)
+    .bind(ws)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("odd database");
+    sqlx::query(
+        "ALTER TABLE query.databases ADD CONSTRAINT databases_engine_check \
+         CHECK (engine = ANY (ARRAY['trino'::text, 'starrocks'::text])) NOT VALID",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("re-add check");
+    tx.commit().await.expect("commit");
+    id
 }
 
 /// Engine tokens without a signer: the value is recognisable so tests can assert it never leaks.

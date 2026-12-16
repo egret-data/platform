@@ -45,15 +45,28 @@ pub mod issue_codes {
     pub const ENGINE_RUNTIME_REQUIRED: &str = "engine_runtime_required";
     /// R1.5: a `sql.query` / `wait.sql` step names a connection the workspace does not have.
     pub const CONNECTION_UNKNOWN: &str = "connection_unknown";
+    /// R1.5 (G3): a `wait.object` step names a storage connection the workspace does not have.
+    pub const LOCATION_UNKNOWN: &str = "location_unknown";
+    /// R1.5 (G3): the caller may not read storage, or the key is under a system prefix.
+    pub const LOCATION_NOT_PERMITTED: &str = "location_not_permitted";
+    /// R1.5 (G3): an object key is not a plain key relative to the connection's prefix.
+    pub const KEY_INVALID: &str = "key_invalid";
     /// R1.5: the author of the file may not use the connection the step names.
     pub const CONNECTION_NOT_PERMITTED: &str = "connection_not_permitted";
-    /// R1.5: the host of an `http.request` / `wait.http` step is refused by the egress guard.
+    /// R1.5: the host of an `http.request` / `wait.http` step or a `notify` webhook is refused by
+    /// the egress guard.
     pub const HOST_NOT_ALLOWED: &str = "host_not_allowed";
     /// R1.5: `script.container` is off for the workspace (`workflow_containers`) or the author
     /// lacks `pipeline:script`.
     pub const SCRIPT_DISABLED: &str = "script_disabled";
     /// R1.5: the image of a `script.container` step is not on the workspace's allowlist.
     pub const IMAGE_NOT_ALLOWED: &str = "image_not_allowed";
+    /// The author of the file lacks the permission the step needs (`pipeline:run_operation` for
+    /// `dbt.run_operation`). `path` is `steps[i].type`.
+    pub const PERMISSION_DENIED: &str = "permission_denied";
+    /// A `dbt.run_operation` step names a macro the project's `egret.yml` does not list under
+    /// `run_operations`. `path` is `params.macro`.
+    pub const MACRO_NOT_ALLOWED: &str = "macro_not_allowed";
     /// R1.5: a non-dbt step states no `params.timeout_s`.
     pub const TIMEOUT_REQUIRED: &str = "timeout_required";
     /// R1.5 (G16): a step param holds a `{{ ... }}` template that cannot be rendered: bad syntax,
@@ -73,8 +86,11 @@ pub mod issue_codes {
     /// such as `headers`, which the run does not render. Only `secret()` is allowed there. `path`
     /// points at the entry (`steps[0].params.headers.X-Region`).
     pub const TEMPLATE_NOT_RENDERED_HERE: &str = "template_not_rendered_here";
-    /// R1.5: the step calls `secret()` and the author of the file lacks `workflow:use_secrets`.
+    /// R1.5: the step calls `secret()`, or a `notify` webhook names a signing secret, and the
+    /// author of the file lacks `workflow:use_secrets`.
     pub const SECRET_NOT_PERMITTED: &str = "secret_not_permitted";
+    /// Warning: a `notify` step on `slack` and the workspace has no Slack app.
+    pub const SLACK_NOT_CONFIGURED: &str = "slack_not_configured";
 }
 
 // ── Shared ──────────────────────────────────────────────────────────────────
@@ -314,9 +330,15 @@ pub enum DbtStepType {
     /// R1.5: poll a URL until it answers as expected.
     #[serde(rename = "wait.http")]
     WaitHttp,
+    /// R1.5 (G3): wait until an object or prefix exists in a storage connection.
+    #[serde(rename = "wait.object")]
+    WaitObject,
     /// R1.5: run commands in a container image the workspace allows.
     #[serde(rename = "script.container")]
     ScriptContainer,
+    /// R1.5: run an allowlisted dbt macro (`dbt run-operation`) in the job pod.
+    #[serde(rename = "dbt.run_operation")]
+    DbtRunOperation,
 }
 
 /// What a step does, for grouping in the editor.
@@ -363,7 +385,9 @@ impl DbtStepType {
             Self::WaitTime => "wait.time",
             Self::WaitSql => "wait.sql",
             Self::WaitHttp => "wait.http",
+            Self::WaitObject => "wait.object",
             Self::ScriptContainer => "script.container",
+            Self::DbtRunOperation => "dbt.run_operation",
         }
     }
 
@@ -371,7 +395,7 @@ impl DbtStepType {
         Self::ALL.iter().copied().find(|t| t.as_str() == s)
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::DbtBuild,
         Self::DbtRun,
         Self::DbtTest,
@@ -385,7 +409,9 @@ impl DbtStepType {
         Self::WaitTime,
         Self::WaitSql,
         Self::WaitHttp,
+        Self::WaitObject,
         Self::ScriptContainer,
+        Self::DbtRunOperation,
     ];
 
     pub fn kind(self) -> DbtStepKind {
@@ -395,12 +421,13 @@ impl DbtStepType {
             | Self::DbtTest
             | Self::DbtSeed
             | Self::DbtSnapshot
-            | Self::DbtSourceFreshness => DbtStepKind::Dbt,
+            | Self::DbtSourceFreshness
+            | Self::DbtRunOperation => DbtStepKind::Dbt,
             Self::WaitAsset => DbtStepKind::Asset,
             Self::Notify => DbtStepKind::Notify,
             Self::SqlQuery => DbtStepKind::Sql,
             Self::HttpRequest => DbtStepKind::Http,
-            Self::WaitTime | Self::WaitSql | Self::WaitHttp => DbtStepKind::Wait,
+            Self::WaitTime | Self::WaitSql | Self::WaitHttp | Self::WaitObject => DbtStepKind::Wait,
             Self::ScriptContainer => DbtStepKind::Script,
         }
     }
@@ -415,6 +442,7 @@ impl DbtStepType {
                 | Self::WaitTime
                 | Self::WaitSql
                 | Self::WaitHttp
+                | Self::WaitObject
                 | Self::ScriptContainer
         )
     }
@@ -425,7 +453,7 @@ impl DbtStepType {
         Some(match self {
             Self::SqlQuery => (300, 3_600),
             Self::HttpRequest => (60, 600),
-            Self::WaitTime | Self::WaitSql | Self::WaitHttp => (3_600, 172_800),
+            Self::WaitTime | Self::WaitSql | Self::WaitHttp | Self::WaitObject => (3_600, 172_800),
             Self::ScriptContainer => (600, 3_600),
             _ => return None,
         })
@@ -481,7 +509,10 @@ pub struct DbtPipelineRetry {
 /// One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,
 /// pass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt
 /// var `partition_date`), `wait_asset` `{asset, partition? "same"|"previous" (default "same"),
-/// timeout_s 60..172800}`, `notify` `{channel, message?, when? "failure"|"always"}`.
+/// timeout_s 60..172800, soft_fail?}`, `notify` `{channel "email"|"slack"|"webhook", to? (email, slack),
+/// url? and secret? (webhook), message?, when? "failure"|"success"|"always"}`;
+/// wait.sql `{..., soft_fail?}`, wait.http `{..., soft_fail?}`, and wait.object
+/// `{location, key, min_size_bytes?, interval_s, timeout_s, soft_fail?}`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtPipelineStepDto {
     /// `^[a-z][a-z0-9_]{0,40}$`, unique in the pipeline.
@@ -831,7 +862,7 @@ pub struct DbtStepTypeDto {
     /// What the step does, for grouping.
     pub kind: DbtStepKind,
     /// What must be on for the step to run, each one of `engine_runtime`, `connection_access`,
-    /// `workflow_containers`, `pipeline:script`.
+    /// `storage_access`, `workflow_containers`, `pipeline:script`.
     pub requires: Vec<String>,
     /// Whether this build runs the step type. A file with a disabled type is refused with
     /// `kind_not_supported`.
@@ -1395,4 +1426,93 @@ pub struct DbtCreatePoolRequest {
 pub struct DbtUpdatePoolRequest {
     pub description: Option<String>,
     pub slots: Option<DbtPoolSlots>,
+}
+
+// ── R1.5 PR 7: the report of a workspace's own workflows, and their export as pipelines ─────────
+
+/// `reasons[].code` of the legacy-flow report (stable). A flow with any reason is not exported.
+pub mod legacy_codes {
+    /// The flow's source is not valid YAML or not a flow.
+    pub const SOURCE_INVALID: &str = "source_invalid";
+    /// A flow-level key with no pipeline equivalent (`inputs`, `outputs`, `concurrency`, ...).
+    pub const FLOW_PROPERTY_UNSUPPORTED: &str = "flow_property_unsupported";
+    /// `errors`, `finally` or `afterExecution` handlers.
+    pub const ERROR_HANDLERS_UNSUPPORTED: &str = "error_handlers_unsupported";
+    /// A trigger that is not a `Schedule` (webhook, flow, polling, ...).
+    pub const TRIGGER_UNSUPPORTED: &str = "trigger_unsupported";
+    /// A `Schedule` with an option a pipeline trigger has no field for.
+    pub const TRIGGER_OPTION_UNSUPPORTED: &str = "trigger_option_unsupported";
+    /// A task type with no pipeline step type.
+    pub const TASK_TYPE_UNSUPPORTED: &str = "task_type_unsupported";
+    /// A flowable (`Parallel`, `If`, `Switch`, `Subflow`, loops, `Pause`, ...): steps run one after
+    /// the other only.
+    pub const FLOWABLE_UNSUPPORTED: &str = "flowable_unsupported";
+    /// A task key with no equivalent (`runIf`, `taskRunner`, an unknown property, ...).
+    pub const PROPERTY_UNSUPPORTED: &str = "property_unsupported";
+    /// `retry:` on a task.
+    pub const RETRY_UNSUPPORTED: &str = "retry_unsupported";
+    /// `{{ ... }}` other than `secret('NAME')` in a header or the body, anywhere else at all.
+    pub const TEMPLATE_UNSUPPORTED: &str = "template_unsupported";
+    /// A value the step type does not accept (a method, a duration, an image, a command, ...).
+    pub const VALUE_UNSUPPORTED: &str = "value_unsupported";
+    /// `egret.sql` keeps the rows (`fetchType` other than `NONE`); `sql.query` keeps none.
+    pub const SQL_ROWS_UNSUPPORTED: &str = "sql_rows_unsupported";
+    /// The `database` of an `egret.sql` task is no connection of the workspace.
+    pub const CONNECTION_UNKNOWN: &str = "connection_unknown";
+}
+
+/// Why a flow cannot become a pipeline.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyReason {
+    /// One of `legacy_codes`.
+    pub code: String,
+    pub message: String,
+    /// Where in the flow, e.g. `tasks[2]`, `tasks[2].retry` or `triggers[0]`.
+    pub path: String,
+    /// The task the reason belongs to, when it belongs to one.
+    pub task_id: Option<String>,
+}
+
+/// One workflow of the workspace that a person wrote (egret's own flows are left out).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyFlow {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// False when the flow says `disabled: true`.
+    pub enabled: bool,
+    /// True when `POST .../export` returns a draft for it.
+    pub mappable: bool,
+    /// The pipeline name an export would use; null when not mappable.
+    pub pipeline_name: Option<String>,
+    /// Empty when `mappable`.
+    pub reasons: Vec<DbtLegacyReason>,
+    /// Facts that do not stop an export: a disabled task left out, a catalog to fill in.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyFlowReport {
+    pub total: i32,
+    pub mappable: i32,
+    pub not_mappable: i32,
+    pub flows: Vec<DbtLegacyFlow>,
+    /// True when the workspace has more flows than the report lists.
+    pub truncated: bool,
+}
+
+/// A draft pipeline for one flow. Nothing is stored and the flow is not touched.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtLegacyFlowExport {
+    pub id: Uuid,
+    pub mappable: bool,
+    pub reasons: Vec<DbtLegacyReason>,
+    pub notes: Vec<String>,
+    /// The draft as `pipelines/<name>.yml`; null when not mappable.
+    pub yaml: Option<String>,
+    pub spec: Option<DbtPipelineSpec>,
+    /// What `validate` says about the draft (a `catalog` still to fill in, a cron, a limit).
+    /// The draft is a starting point: it can be invalid.
+    pub errors: Vec<DbtPipelineIssue>,
+    pub warnings: Vec<DbtPipelineIssue>,
 }

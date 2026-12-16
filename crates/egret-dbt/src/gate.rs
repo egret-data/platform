@@ -159,6 +159,15 @@ pub(crate) fn req(
     }
 }
 
+/// The file that holds the project's policy: it is always protected, whatever `protected_paths`
+/// says, because it decides which macros a pipeline may run.
+const POLICY_FILE: &str = "egret.yml";
+
+/// Whether a changed file needs a project owner: a protected path, or the policy file itself.
+fn is_protected(protected_paths: &[String], file: &str) -> bool {
+    file == POLICY_FILE || any_match(protected_paths, file)
+}
+
 /// What the merge gate and the deploy gate share: the fixed order (`unmet` and `blocked` first,
 /// stable inside a group), whether everything is met or skipped, and the first thing to do.
 pub(crate) fn settle_requirements(
@@ -448,7 +457,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
     let touches_protected = i
         .files
         .as_ref()
-        .is_some_and(|fs| fs.iter().any(|f| any_match(&p.protected_paths, f)));
+        .is_some_and(|fs| fs.iter().any(|f| is_protected(&p.protected_paths, f)));
     let class_needs = i.raised()
         && p.review
             .model_extending
@@ -483,7 +492,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
                 .collect();
         }
         rs.push(r);
-    } else if i.files.is_none() && !p.protected_paths.is_empty() {
+    } else if i.files.is_none() {
         rs.push(req(
             "owners:project_owners",
             "Project owners",
@@ -932,6 +941,50 @@ mod tests {
         assert_eq!(
             st(&evaluate_merge_gate(&i), "owners:models/finance/**"),
             DbtRequirementStatus::Pending
+        );
+    }
+
+    /// QA M2: `egret.yml` holds the run_operations allowlist, so a change to it needs a project
+    /// owner even when the policy lists no protected path (the default).
+    #[test]
+    fn egret_yml_is_protected_even_with_no_protected_paths() {
+        let mut i = input();
+        assert!(i.policy.effective.protected_paths.is_empty());
+        i.policy.effective.project_owners = vec!["group:dp".into()];
+        i.files = Some(vec!["egret.yml".into()]);
+        i.project_owner_users = vec![Uuid::from_u128(5)];
+        assert_eq!(
+            st(&evaluate_merge_gate(&i), "owners:project_owners"),
+            DbtRequirementStatus::Unmet
+        );
+        // Pending until the files are known, as for any protected path.
+        i.files = None;
+        assert_eq!(
+            st(&evaluate_merge_gate(&i), "owners:project_owners"),
+            DbtRequirementStatus::Pending
+        );
+        // Other files, even one that ends like it, do not ask for an owner.
+        for f in [
+            "models/egret.yml",
+            "egret.yml.bak",
+            "egret.yaml",
+            "docs/egret.yml",
+        ] {
+            i.files = Some(vec![f.into()]);
+            assert!(
+                !evaluate_merge_gate(&i)
+                    .requirements
+                    .iter()
+                    .any(|r| r.id == "owners:project_owners"),
+                "{f}"
+            );
+        }
+        // A policy that names its own protected paths keeps egret.yml protected.
+        i.policy.effective.protected_paths = vec!["pipelines/**".into()];
+        i.files = Some(vec!["egret.yml".into()]);
+        assert_eq!(
+            st(&evaluate_merge_gate(&i), "owners:project_owners"),
+            DbtRequirementStatus::Unmet
         );
     }
 

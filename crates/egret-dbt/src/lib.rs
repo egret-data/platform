@@ -34,6 +34,7 @@ mod engine;
 mod engine_sql;
 mod engine_sql_starrocks;
 mod env_access;
+pub mod flow_export;
 pub mod freshness;
 mod freshness_ops;
 mod gate;
@@ -46,16 +47,22 @@ mod pipeline_api;
 mod pipeline_assets;
 pub mod pipeline_notify;
 pub mod pipeline_run;
+mod pipeline_soft_fail;
 pub mod pipeline_spec;
+pub mod pipeline_sql;
 pub mod pipeline_state;
 pub mod pipeline_store;
 pub mod pipeline_template;
+pub mod pipeline_wait;
 mod policy;
 mod review_api;
 mod review_store;
+pub mod run_operation;
 pub mod step_exec;
 pub mod step_http;
 pub mod step_issues;
+pub mod step_run_operation;
+pub mod step_script;
 pub mod step_wait;
 
 /// Called after a release is made, off the request: it can prepare things (the baseline
@@ -197,3 +204,6 @@ pub const DBT_DESIGN_WRITE: &str = "dbt:design:write";
 pub const DBT_DESIGN_APPROVE: &str = "dbt:design:approve";
 pub const DBT_PIPELINE_MANAGE: &str = "pipeline:manage";
 pub const DBT_PIPELINE_BACKFILL: &str = "pipeline:backfill";
+pub const DBT_PIPELINE_SCRIPT: &str = "pipeline:script";
+/// Writes and releases pipelines with `dbt.run_operation` steps (`ws_admin` only).
+pub const DBT_PIPELINE_RUN_OPERATION: &str = "pipeline:run_operation";

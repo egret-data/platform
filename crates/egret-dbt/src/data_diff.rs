@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::engine_sql::EngineSql;
+use crate::engine::Adapter;
+use crate::engine_sql::{engine_says_missing, EngineSql};
 
 /// The SQL the engine understands. dbt Studio runs on Trino today; the StarRocks spelling is here
 /// so the same counts can be asked of it (and so a mask test proves the redaction does not depend
@@ -146,7 +147,14 @@ const FUNCTIONS: &[&str] = &[
 /// one of those columns; without, any plain name that is not a keyword counts as a column.
 pub fn filter_columns(f: &str, known: Option<&HashSet<String>>) -> Option<Vec<String>> {
     let f = f.trim();
-    if f.is_empty() || f.len() > 500 || f.contains(';') || f.contains("--") || f.contains("/*") {
+    if f.is_empty()
+        || f.len() > 500
+        || f.contains(';')
+        || f.contains("--")
+        || f.contains("/*")
+        || f.contains('\\')
+        || f.contains('#')
+    {
         return None;
     }
     let b = f.as_bytes();
@@ -338,6 +346,21 @@ fn complex(t: &str) -> bool {
         .any(|p| t.starts_with(p))
 }
 
+/// A column the key diff cannot compare with this engine's own operator. Trino has no portable
+/// operator for complex types. StarRocks compares arrays, maps, structs and JSON with `<=>`; only
+/// BITMAP, HLL and PERCENTILE (aggregate states) fail (checked on 4.1.6).
+fn uncomparable(d: Dialect, t: &str) -> bool {
+    match d {
+        Dialect::Trino => complex(t),
+        Dialect::StarRocks => {
+            let t = t.trim().to_lowercase();
+            ["bitmap", "hll", "percentile"]
+                .iter()
+                .any(|p| t.starts_with(p))
+        }
+    }
+}
+
 // ── Inputs ──────────────────────────────────────────────────────────────────
 
 /// Everything [`compute`] needs besides the engine.
@@ -424,6 +447,9 @@ fn skipped(mut m: DbtDataDiffModel, why: DbtDataDiffSkipReason) -> DbtDataDiffMo
     m
 }
 
+/// The longest one read of a data diff may take, as on Trino.
+const DIFF_READ_LIMIT: Duration = Duration::from_secs(3600);
+
 enum Fail {
     Timeout,
     Missing,
@@ -442,7 +468,10 @@ impl Eng<'_> {
         if left.is_zero() {
             return Err(Fail::Timeout);
         }
-        let run = self.sql.select(
+        // The engine is told the same time the caller waits, so a statement that outlives it is
+        // ended on the server too.
+        let left = left.min(DIFF_READ_LIMIT);
+        let run = self.sql.select_within(
             self.i.workspace,
             self.i.database,
             self.i.catalog,
@@ -450,16 +479,17 @@ impl Eng<'_> {
             self.i.run_as,
             q,
             max_rows,
+            left,
         );
-        match tokio::time::timeout(left.min(Duration::from_secs(3600)), run).await {
+        match tokio::time::timeout(left, run).await {
             Err(_) => Err(Fail::Timeout),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "dbt data diff: engine read failed");
-                let l = e.to_lowercase();
-                if l.contains("does not exist")
-                    || l.contains("not found")
-                    || l.contains("cannot be resolved")
-                {
+                let adapter = match self.i.dialect {
+                    Dialect::Trino => Adapter::Trino,
+                    Dialect::StarRocks => Adapter::StarRocks,
+                };
+                if engine_says_missing(adapter, &e) {
                     Err(Fail::Missing)
                 } else {
                     Err(Fail::Other)
@@ -666,6 +696,18 @@ async fn one(
         && pk
             .iter()
             .all(|k| plain(k) && bmap.contains_key(k.as_str()) && amap.contains_key(k.as_str()));
+    // A key the engine cannot compare cannot join: the model is skipped, not diffed by count only.
+    if usable_pk
+        && d == Dialect::StarRocks
+        && pk.iter().any(|k| {
+            [&amap, &bmap]
+                .iter()
+                .any(|m| m.get(k.as_str()).is_some_and(|t| uncomparable(d, t)))
+        })
+    {
+        tracing::warn!(model = %m.unique_id, "the key column has a type the diff cannot compare");
+        return (skipped(m, DbtDataDiffSkipReason::Error), Some(target));
+    }
     let mut changed = rb != ra
         || !m.columns_added.is_empty()
         || !m.columns_removed.is_empty()
@@ -674,7 +716,9 @@ async fn one(
         m.primary_key = Some(pk.clone());
         let cols: Vec<String> = common
             .iter()
-            .filter(|(c, t)| !pk.contains(c) && !exclude.contains(c) && plain(c) && !complex(t))
+            .filter(|(c, t)| {
+                !pk.contains(c) && !exclude.contains(c) && plain(c) && !uncomparable(d, t)
+            })
             .map(|(c, _)| c.clone())
             .collect();
         let dup = eng
@@ -1137,6 +1181,34 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_refuses_backslash_and_hash_everywhere() {
+        let known: HashSet<String> = ["name", "id", "email", "load_date", "set_id"]
+            .map(String::from)
+            .into();
+        let ok = |f: &str| filter_columns(f, Some(&known));
+        // StarRocks reads `\'` as an escaped quote, so the allowlist must refuse every `\` byte
+        // and every `#`, even inside a string literal.
+        for bad in [
+            r"name = 'a\' or id = 2 or name = ' or exists(select 1 from d.t) # ' or name = 'x'",
+            r"name = 'a\\' or id = 2",
+            r"name LIKE '%\_%'",
+            r"name = 'x' # or id = 1",
+            r"# comment",
+            r"name = 'hash#inside'",
+        ] {
+            assert!(ok(bad).is_none(), "{bad}");
+            assert!(!safe_filter(bad), "{bad}");
+        }
+        // Ordinary filters and names that only contain a denied word stay allowed.
+        assert_eq!(ok("name = 'set'"), Some(vec!["name".into()]));
+        assert_eq!(
+            ok("load_date >= set_id"),
+            Some(vec!["load_date".into(), "set_id".into()])
+        );
+        assert_eq!(ok("email LIKE 'a%'"), Some(vec!["email".into()]));
+    }
+
+    #[test]
     fn the_dialect_follows_the_engine_of_the_connection() {
         assert_eq!(Dialect::from_engine("trino"), Some(Dialect::Trino));
         assert_eq!(Dialect::from_engine("starrocks"), Some(Dialect::StarRocks));
@@ -1452,6 +1524,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hostile_filter_is_refused_before_any_engine_read() {
+        let hostile =
+            r"name = 'a\' or id = 2 or name = ' or exists(select 1 from d.t) # ' or name = 'x'";
+        let head = manifest("ci_x", json!({"egret": {"diff": {"filter": hostile}}}));
+        let base = manifest("analytics", json!({}));
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.orders".to_string()];
+        for dialect in [Dialect::StarRocks, Dialect::Trino] {
+            let i = Input {
+                dialect,
+                workspace: Uuid::nil(),
+                database: Uuid::nil(),
+                catalog: "dbt_prod",
+                ci_schema: "ci_x",
+                run_as: "svc",
+                policy: &policy,
+                head: &head,
+                base: &base,
+                built: &built,
+            };
+            let sql = Fake {
+                seen: Default::default(),
+            };
+            let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+            let o = out.models.iter().find(|m| m.name == "orders").unwrap();
+            assert_eq!(
+                o.skip_reason,
+                Some(DbtDataDiffSkipReason::Error),
+                "{dialect:?}"
+            );
+            assert!(o.filter.is_none(), "{dialect:?}");
+            assert!(
+                sql.seen.lock().unwrap().is_empty(),
+                "the hostile filter reached the engine on {dialect:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_filter_is_applied_to_both_sides_and_models_over_the_limit_are_skipped() {
         let head = manifest("ci_x", json!({"egret": {"diff": {"filter": "id >= 0"}}}));
         let base = manifest("analytics", json!({}));
@@ -1525,6 +1636,462 @@ mod tests {
         assert_eq!(
             out.models[0].skip_reason,
             Some(DbtDataDiffSkipReason::NoBaselineTable)
+        );
+    }
+
+    /// An engine whose every read of the baseline schema (`analytics`) fails with `msg`.
+    struct Failing(&'static str);
+
+    #[async_trait::async_trait]
+    impl EngineSql for Failing {
+        async fn drop_schema(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn select(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            sql: &str,
+            _: usize,
+        ) -> Result<crate::Selected, String> {
+            if sql.contains("analytics") {
+                return Err(self.0.to_string());
+            }
+            Ok(crate::Selected {
+                columns: vec![],
+                rows: vec![vec![json!(10)]],
+                truncated: false,
+            })
+        }
+    }
+
+    async fn skip_when_baseline_read_fails(
+        dialect: Dialect,
+        msg: &'static str,
+    ) -> DbtDataDiffSkipReason {
+        let head = manifest("ci_x", json!({}));
+        let base = manifest("analytics", json!({}));
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.orders".to_string()];
+        let i = Input {
+            dialect,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "dbt_prod",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let out = compute(&Failing(msg), &i, Instant::now() + Duration::from_secs(30)).await;
+        out.models[0].skip_reason.expect("skipped")
+    }
+
+    #[tokio::test]
+    async fn a_missing_starrocks_baseline_reads_like_a_missing_trino_one_and_a_denied_one_does_not()
+    {
+        let gone = "ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'analytics.orders'.";
+        let denied = "ERROR 5203 (42000): Access denied; you need (at least one of) the SELECT privilege(s) on TABLE orders for this operation.";
+        assert_eq!(
+            skip_when_baseline_read_fails(Dialect::StarRocks, gone).await,
+            DbtDataDiffSkipReason::NoBaselineTable
+        );
+        assert_eq!(
+            skip_when_baseline_read_fails(Dialect::StarRocks, denied).await,
+            DbtDataDiffSkipReason::Error
+        );
+        // Trino keeps its own wording and ignores StarRocks's.
+        assert_eq!(
+            skip_when_baseline_read_fails(
+                Dialect::Trino,
+                "Table 'dbt_prod.analytics.orders' does not exist"
+            )
+            .await,
+            DbtDataDiffSkipReason::NoBaselineTable
+        );
+        assert_eq!(
+            skip_when_baseline_read_fails(Dialect::Trino, gone).await,
+            DbtDataDiffSkipReason::Error
+        );
+    }
+
+    /// Records the limit each read was given.
+    struct Recording(Mutex<Vec<Duration>>);
+
+    #[async_trait::async_trait]
+    impl EngineSql for Recording {
+        async fn drop_schema(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn select_within(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: usize,
+            limit: Duration,
+        ) -> Result<crate::Selected, String> {
+            self.0.lock().unwrap().push(limit);
+            Ok(crate::Selected {
+                columns: vec![],
+                rows: vec![vec![json!(1)]],
+                truncated: false,
+            })
+        }
+        async fn select(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: usize,
+        ) -> Result<crate::Selected, String> {
+            panic!("a data diff read must say how long the engine may take");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_gets_the_time_that_is_left_up_to_an_hour_and_none_when_it_is_over() {
+        let policy = DbtDataDiffPolicy::default();
+        let (head, base, built) = (json!({}), json!({}), vec![]);
+        let i = Input {
+            dialect: Dialect::StarRocks,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "lake",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let rec = Recording(Default::default());
+        let read = |left: Duration| {
+            let eng = Eng {
+                sql: &rec,
+                i: &i,
+                deadline: Instant::now() + left,
+            };
+            async move { eng.count("`lake`.`s`.`t`", None).await.is_ok() }
+        };
+        assert!(read(Duration::from_secs(600)).await);
+        assert!(read(Duration::from_secs(7200)).await);
+        let seen = rec.0.lock().unwrap().clone();
+        assert!(
+            seen[0] > Duration::from_secs(599) && seen[0] <= Duration::from_secs(600),
+            "{seen:?}"
+        );
+        assert_eq!(seen[1], Duration::from_secs(3600), "{seen:?}");
+        // The deadline has passed: the engine is not asked at all.
+        let eng = Eng {
+            sql: &rec,
+            i: &i,
+            deadline: Instant::now(),
+        };
+        assert!(matches!(
+            eng.count("`lake`.`s`.`t`", None).await,
+            Err(Fail::Timeout)
+        ));
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
+    }
+
+    /// An engine whose two tables have the columns it is given: `(name, type)` for both sides.
+    struct Cols {
+        cols: Vec<(&'static str, &'static str)>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineSql for Cols {
+        async fn drop_schema(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn select(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            sql: &str,
+            _: usize,
+        ) -> Result<crate::Selected, String> {
+            self.seen.lock().unwrap().push(sql.to_string());
+            let rows = if sql.contains("information_schema.columns") {
+                self.cols
+                    .iter()
+                    .map(|(a, b)| vec![json!(a), json!(b)])
+                    .collect()
+            } else if sql.contains("FULL OUTER JOIN") {
+                // added, removed, changed, unchanged, then one count per compared column
+                vec![vec![
+                    json!(0),
+                    json!(0),
+                    json!(2),
+                    json!(8),
+                    json!(1),
+                    json!(2),
+                    json!(0),
+                ]]
+            } else if sql.contains("HAVING") {
+                vec![vec![json!(0)]]
+            } else {
+                vec![vec![json!(10)]]
+            };
+            Ok(crate::Selected {
+                columns: vec![],
+                rows,
+                truncated: false,
+            })
+        }
+    }
+
+    async fn diff_with(
+        d: Dialect,
+        cols: Vec<(&'static str, &'static str)>,
+        key: &str,
+    ) -> (DbtDataDiffModel, Vec<String>) {
+        let mk = |schema: &str| {
+            json!({"nodes": {"model.p.t": {"name": "t", "schema": schema,
+                "config": {"materialized": "table", "unique_key": key}}}})
+        };
+        let (head, base) = (mk("ci_x"), mk("analytics"));
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.t".to_string()];
+        let i = Input {
+            dialect: d,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "lake",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let sql = Cols {
+            cols,
+            seen: Default::default(),
+        };
+        let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+        let seen = sql.seen.lock().unwrap().clone();
+        (out.models.into_iter().next().unwrap(), seen)
+    }
+
+    #[test]
+    fn only_the_types_the_engine_cannot_compare_are_left_out() {
+        for t in ["bitmap", "hll", "percentile", " BITMAP "] {
+            assert!(uncomparable(Dialect::StarRocks, t), "{t}");
+        }
+        for t in [
+            "array",
+            "map",
+            "struct",
+            "json",
+            "varbinary",
+            "bigint",
+            "bigint unsigned",
+            "decimal",
+            "tinyint",
+            "double",
+            "date",
+            "datetime",
+            "varchar",
+            "char",
+        ] {
+            assert!(!uncomparable(Dialect::StarRocks, t), "{t}");
+        }
+        // Trino keeps its list exactly.
+        for t in [
+            "array(integer)",
+            "map(varchar, bigint)",
+            "row(a integer)",
+            "json",
+            "ARRAY(x)",
+        ] {
+            assert!(uncomparable(Dialect::Trino, t), "{t}");
+        }
+        for t in ["bitmap", "hll", "bigint", "varchar", "varbinary"] {
+            assert!(!uncomparable(Dialect::Trino, t), "{t}");
+        }
+    }
+
+    #[tokio::test]
+    async fn starrocks_compares_complex_columns_and_leaves_out_only_aggregate_states() {
+        let (m, seen) = diff_with(
+            Dialect::StarRocks,
+            vec![
+                ("id", "bigint"),
+                ("tags", "array"),
+                ("doc", "json"),
+                ("bm", "bitmap"),
+                ("n", "decimal"),
+            ],
+            "id",
+        )
+        .await;
+        let q = seen.iter().find(|s| s.contains("FULL OUTER JOIN")).unwrap();
+        assert!(q.contains("NOT (a.`tags` <=> b.`tags`)"), "{q}");
+        assert!(q.contains("NOT (a.`doc` <=> b.`doc`)"), "{q}");
+        assert!(q.contains("NOT (a.`n` <=> b.`n`)"), "{q}");
+        assert!(!q.contains("`bm`"), "{q}");
+        let by = |n: &str| m.columns.iter().find(|c| c.name == n).unwrap().changed_rows;
+        // The columns after the four key counts, in order: tags, doc, n.
+        assert_eq!(
+            (by("tags"), by("doc"), by("n")),
+            (Some(1), Some(2), Some(0))
+        );
+        // The left-out column is still listed, with no count: not dropped, not "0".
+        assert_eq!(by("bm"), None);
+        assert_eq!(m.columns.len(), 4);
+        assert_eq!(m.keys.as_ref().unwrap().changed, 2);
+        assert_eq!(m.result, DbtDataDiffResult::Changed);
+    }
+
+    #[tokio::test]
+    async fn a_key_the_engine_cannot_compare_skips_the_model_without_a_key_diff() {
+        let (m, seen) = diff_with(
+            Dialect::StarRocks,
+            vec![("id", "bitmap"), ("v", "bigint")],
+            "id",
+        )
+        .await;
+        assert_eq!(m.result, DbtDataDiffResult::Skipped);
+        assert_eq!(m.skip_reason, Some(DbtDataDiffSkipReason::Error));
+        assert!(m.keys.is_none());
+        assert!(
+            seen.iter().all(|s| !s.contains("FULL OUTER JOIN")),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn trino_leaves_complex_columns_out_as_before_and_still_keys_on_them() {
+        let (m, seen) = diff_with(
+            Dialect::Trino,
+            vec![
+                ("id", "bigint"),
+                ("tags", "array(integer)"),
+                ("bm", "bitmap"),
+            ],
+            "id",
+        )
+        .await;
+        let q = seen.iter().find(|s| s.contains("FULL OUTER JOIN")).unwrap();
+        assert!(
+            !q.contains("\"tags\"") && q.contains("IS DISTINCT FROM") && q.contains("\"bm\""),
+            "{q}"
+        );
+        assert!(m.keys.is_some());
+        // A complex key was never refused on Trino.
+        let (m, _) = diff_with(
+            Dialect::Trino,
+            vec![("id", "array(integer)"), ("v", "bigint")],
+            "id",
+        )
+        .await;
+        assert!(m.keys.is_some() && m.skip_reason.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_key_that_was_uncomparable_on_either_side_skips_the_model() {
+        // The type changed from bitmap (before) to bigint (after): the old table cannot join.
+        let mk = |schema: &str| {
+            json!({"nodes": {"model.p.t": {"name": "t", "schema": schema,
+                "config": {"materialized": "table", "unique_key": "id"}}}})
+        };
+        struct Split;
+        #[async_trait::async_trait]
+        impl EngineSql for Split {
+            async fn drop_schema(
+                &self,
+                _: Uuid,
+                _: Uuid,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            async fn select(
+                &self,
+                _: Uuid,
+                _: Uuid,
+                _: &str,
+                _: &str,
+                _: &str,
+                sql: &str,
+                _: usize,
+            ) -> Result<crate::Selected, String> {
+                let rows = if sql.contains("information_schema.columns") {
+                    let t = if sql.contains("table_schema = 'ci_x'") {
+                        "bigint"
+                    } else {
+                        "bitmap"
+                    };
+                    vec![vec![json!("id"), json!(t)]]
+                } else {
+                    vec![vec![json!(10)]]
+                };
+                Ok(crate::Selected {
+                    columns: vec![],
+                    rows,
+                    truncated: false,
+                })
+            }
+        }
+        let (head, base) = (mk("ci_x"), mk("analytics"));
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.t".to_string()];
+        let i = Input {
+            dialect: Dialect::StarRocks,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "lake",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let out = compute(&Split, &i, Instant::now() + Duration::from_secs(30)).await;
+        assert_eq!(
+            out.models[0].skip_reason,
+            Some(DbtDataDiffSkipReason::Error)
         );
     }
 }

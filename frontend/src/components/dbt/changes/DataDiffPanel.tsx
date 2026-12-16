@@ -1,9 +1,10 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
-import { useDbtGetDataDiff } from "@/api/generated/dbt/dbt";
+import { useDbtGetDataDiff, useDbtGetProject } from "@/api/generated/dbt/dbt";
 import type { DbtCiRunDto, DbtDataDiffModel } from "@/api/generated/model";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { supportsDataDiff } from "@/components/dbt/engineSupport";
 
 const OFF_MARK = "checks.data_diff.enabled";
 const fmt = (n: number) => n.toLocaleString("en-US");
@@ -100,9 +101,13 @@ function ModelDiff({ m, onPreviewRows }: { m: DbtDataDiffModel; onPreviewRows?: 
                   <td className="py-1 text-muted-foreground" colSpan={2}>
                     masked
                   </td>
+                ) : c.changed_rows == null ? (
+                  <td className="py-1 text-muted-foreground" colSpan={2}>
+                    not compared
+                  </td>
                 ) : (
                   <>
-                    <td className="py-1 pr-3">{c.changed_rows == null ? "–" : fmt(c.changed_rows)}</td>
+                    <td className="py-1 pr-3">{fmt(c.changed_rows)}</td>
                     <td className="py-1">{c.changed_pct == null ? "–" : `${c.changed_pct.toFixed(1)}%`}</td>
                   </>
                 )}
@@ -121,11 +126,15 @@ function ModelDiff({ m, onPreviewRows }: { m: DbtDataDiffModel; onPreviewRows?: 
  * Off (or not reported): one hint on how to turn it on; it never blocks a merge from here.
  */
 export function DataDiffPanel({ ws, projectId, n, run, onPreviewRows }: { ws: string; projectId: string; n: number; run: DbtCiRunDto; onPreviewRows?: (model: string) => void }) {
+  const projectQ = useDbtGetProject(ws, projectId, { query: { retry: false } });
+  const project = projectQ.data?.status === 200 ? projectQ.data.data : undefined;
+  const supported = supportsDataDiff(project?.capabilities);
   const check = run.checks.find((c) => c.name === "data-diff");
   const off = !check || (check.status === "skipped" && (check.summary ?? "").includes(OFF_MARK));
   const active = check?.status === "queued" || check?.status === "running";
-  const q = useDbtGetDataDiff(ws, projectId, n, { run: run.id }, { query: { enabled: !off && !active, retry: false } });
+  const q = useDbtGetDataDiff(ws, projectId, n, { run: run.id }, { query: { enabled: supported && !off && !active, retry: false } });
   const data = q.data?.status === 200 ? q.data.data : undefined;
+  if (!supported) return null;
 
   return (
     <section aria-labelledby="cr-data-diff" className="space-y-3" data-testid="data-diff">

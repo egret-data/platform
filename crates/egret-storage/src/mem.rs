@@ -93,6 +93,17 @@ impl ObjectStore for MemStore {
         Ok(Box::new(std::io::Cursor::new(bytes)))
     }
 
+    async fn list_first(
+        &self,
+        prefix: &str,
+        max_keys: u16,
+    ) -> Result<Vec<ObjectMeta>, StorageError> {
+        let mut all = self.list(prefix, None).await?.objects;
+        all.sort_by(|a, b| a.key.cmp(&b.key));
+        all.truncate(usize::from(max_keys));
+        Ok(all)
+    }
+
     async fn head(&self, uri: &str) -> Result<Option<u64>, StorageError> {
         Ok(self
             .objects
@@ -126,6 +137,18 @@ mod tests {
         let mut out = Vec::new();
         r.read_to_end(&mut out).await.unwrap();
         assert_eq!(out, b"hello stream");
+    }
+
+    #[tokio::test]
+    async fn list_first_is_one_sorted_page_of_at_most_max_keys() {
+        let s = MemStore::new();
+        for k in ["s3://b/p/", "s3://b/p/b", "s3://b/p/a", "s3://b/q/z"] {
+            s.put(k, b"x".to_vec()).await.unwrap();
+        }
+        let keys = |v: Vec<ObjectMeta>| v.into_iter().map(|m| m.key).collect::<Vec<_>>();
+        assert_eq!(keys(s.list_first("p/", 2).await.unwrap()), ["p/", "p/a"]);
+        assert_eq!(keys(s.list_first("p/", 1000).await.unwrap()).len(), 3);
+        assert!(s.list_first("none/", 2).await.unwrap().is_empty());
     }
 
     #[tokio::test]

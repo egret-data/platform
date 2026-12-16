@@ -4,7 +4,7 @@
 
 mod common;
 use axum::http::StatusCode;
-use common::{engine, Fixture, User};
+use common::{engine, unknown_engine, Fixture, User};
 use egret_audit::AuditEvent;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -148,7 +148,7 @@ async fn a_project_of_another_workspace_is_404_everywhere() {
 }
 
 #[tokio::test]
-async fn engine_must_be_a_ranger_trino_connection_of_this_workspace() {
+async fn engine_must_be_ranger_trino_or_starrocks_of_this_workspace() {
     let (fx, admin, _) = setup().await;
     // OPA profile and a plain (unlinked) connection cannot enforce a personal schema.
     let opa = engine(&fx, fx.ws.0, "trino", Some("opa"), 1).await;
@@ -158,14 +158,96 @@ async fn engine_must_be_a_ranger_trino_connection_of_this_workspace() {
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
         assert_eq!(b["code"], "personal_schema_unsupported");
     }
-    // StarRocks is not supported at all; a connection of another workspace is invisible.
-    let sr = engine(&fx, fx.ws.0, "starrocks", Some("ranger"), 1).await;
-    let (s, _) = create(&fx, &admin, &body(sr, "X")).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // StarRocks binds for CI, preview and data diff, whatever its profile.
+    for (i, mech) in [Some("ranger"), None].into_iter().enumerate() {
+        let sr = engine(&fx, fx.ws.0, "starrocks", mech, 1).await;
+        let (s, b) = create(&fx, &admin, &body(sr, &format!("SR{i}"))).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        assert_eq!(b["engine_kind"], "starrocks");
+    }
+    // Any other engine is refused with the sentence the form shows.
+    for kind in ["postgres", "mysql", "clickhouse"] {
+        let e = unknown_engine(&fx, fx.ws.0, kind).await;
+        let (s, b) = create(&fx, &admin, &body(e, "X")).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{kind}: {b}");
+        assert!(
+            b.to_string()
+                .contains(&format!("dbt supports Trino and StarRocks, not {kind}")),
+            "{kind}: {b}"
+        );
+    }
+    // A connection of another workspace is invisible, whatever its engine, and so is a missing id.
     let other = Fixture::new().await;
-    let foreign = engine(&other, other.ws.0, "trino", Some("ranger"), 1).await;
-    let (s, _) = create(&fx, &admin, &body(foreign, "X")).await;
+    for kind in ["trino", "starrocks"] {
+        let foreign = engine(&other, other.ws.0, kind, Some("ranger"), 1).await;
+        let (s, b) = create(&fx, &admin, &body(foreign, "X")).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{kind}: {b}");
+        assert!(b
+            .to_string()
+            .contains("no such connection in this workspace"));
+    }
+    let (s, _) = create(&fx, &admin, &body(Uuid::new_v4(), "X")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        2,
+        "only the two StarRocks projects"
+    );
+}
+
+#[tokio::test]
+async fn the_engine_can_be_changed_between_trino_and_starrocks_but_not_to_another_engine() {
+    let (fx, admin, trino) = setup().await;
+    let sr = engine(&fx, fx.ws.0, "starrocks", Some("ranger"), 1).await;
+    let pg = unknown_engine(&fx, fx.ws.0, "postgres").await;
+    let opa = engine(&fx, fx.ws.0, "trino", Some("opa"), 1).await;
+    let other = Fixture::new().await;
+    let foreign = engine(&other, other.ws.0, "starrocks", Some("ranger"), 1).await;
+    let (s, p) = create(&fx, &admin, &body(trino, "Swap")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let url = format!("/projects/{}", p["id"].as_str().unwrap());
+    let patch = |e: Uuid| json!({ "engine_database_id": e }).to_string();
+
+    let (s, r) = fx
+        .send_json("PATCH", &url, Some(&admin), true, &patch(sr))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["engine_kind"], "starrocks");
+    let (s, r) = fx
+        .send_json("PATCH", &url, Some(&admin), true, &patch(trino))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["engine_kind"], "trino");
+    // Refused moves leave the project where it was.
+    let (s, r) = fx
+        .send_json("PATCH", &url, Some(&admin), true, &patch(pg))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{r}");
+    assert!(r
+        .to_string()
+        .contains("dbt supports Trino and StarRocks, not postgres"));
+    let (s, r) = fx
+        .send_json("PATCH", &url, Some(&admin), true, &patch(foreign))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{r}");
+    let (s, r) = fx
+        .send_json("PATCH", &url, Some(&admin), true, &patch(opa))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(r["code"], "personal_schema_unsupported");
+    let (_, got) = fx.send("GET", &url, Some(&admin), false).await;
+    assert_eq!(got["engine_kind"], "trino");
+    assert_eq!(got["engine_database_id"], json!(trino));
+}
+
+#[tokio::test]
+async fn binding_a_starrocks_connection_needs_the_same_rights_as_a_trino_one() {
+    let (fx, admin, _) = setup().await;
+    let sr = engine(&fx, fx.ws.0, "starrocks", Some("ranger"), 1).await;
+    let reader = fx.member("ws_editor").await;
+    let (s, _) = create(&fx, &reader, &body(sr, "NoRights")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
     let (_, list) = fx.send("GET", "/projects", Some(&admin), false).await;
     assert!(list.as_array().unwrap().is_empty());
 }
@@ -373,6 +455,15 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
     let (s, p) = create(&fx, &admin, &body(eng, "Caps")).await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
     assert_eq!(p["engine_kind"], "trino");
+    assert_eq!(
+        p["capabilities"],
+        json!({
+            "personal_schema": true,
+            "write_audit_publish": true,
+            "data_diff": true,
+            "preview": true
+        })
+    );
     let id = p["id"].as_str().unwrap().to_string();
 
     let url = format!("/projects/{id}");
@@ -392,19 +483,27 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
         })
     );
 
-    // An existing project can point at a StarRocks connection before binding is switched on.
+    // An existing project can have its connection edited to StarRocks after it was bound.
     sqlx::query("UPDATE query.databases SET engine = 'starrocks' WHERE id = $1")
         .bind(eng)
         .execute(&fx.db.pool)
         .await
         .unwrap();
 
+    let sr_caps = json!({
+        "personal_schema": false,
+        "write_audit_publish": false,
+        "data_diff": true,
+        "preview": true
+    });
     let (s, got) = fx.send("GET", &url, Some(&admin), false).await;
     assert_eq!(s, StatusCode::OK, "{got}");
     assert_eq!(got["engine_kind"], "starrocks");
+    assert_eq!(got["capabilities"], sr_caps);
     let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
     assert_eq!(s, StatusCode::OK, "{list}");
     assert_eq!(list[0]["engine_kind"], "starrocks");
+    assert_eq!(list[0]["capabilities"], sr_caps);
     let (s, up) = fx
         .send_json(
             "PATCH",
@@ -416,11 +515,12 @@ async fn project_reports_engine_kind_and_test_connection_capabilities() {
         .await;
     assert_eq!(s, StatusCode::OK, "{up}");
     assert_eq!(up["engine_kind"], "starrocks");
+    assert_eq!(up["capabilities"], sr_caps);
 
     let (s, r) = fx.send("POST", &test_url, Some(&admin), true).await;
     assert_eq!(s, StatusCode::OK, "{r}");
     assert_eq!(r["engine_kind"], "starrocks");
-    assert_eq!(r["adapter_ready"], false);
+    assert_eq!(r["adapter_ready"], true);
     assert_eq!(r["personal_schema_supported"], false);
     assert_eq!(
         r["capabilities"],
@@ -459,15 +559,64 @@ async fn test_connection_trino_without_ranger_reports_personal_schema_false() {
     assert_eq!(r["engine_kind"], "trino");
     assert_eq!(r["adapter_ready"], true);
     assert_eq!(r["personal_schema_supported"], false);
-    assert_eq!(
-        r["capabilities"],
-        json!({
-            "personal_schema": false,
-            "write_audit_publish": true,
-            "data_diff": true,
-            "preview": true
-        })
-    );
+    let no_ranger = json!({
+        "personal_schema": false,
+        "write_audit_publish": true,
+        "data_diff": true,
+        "preview": true
+    });
+    assert_eq!(r["capabilities"], no_ranger);
+    let (s, got) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&admin), false)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    assert_eq!(got["capabilities"], no_ranger);
+    let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list[0]["capabilities"], no_ranger);
+}
+
+#[tokio::test]
+async fn a_project_with_an_unknown_engine_kind_does_not_500_the_list() {
+    let (fx, admin, trino) = setup().await;
+    let (s, p) = create(&fx, &admin, &body(trino, "Good")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let good_id = p["id"].as_str().unwrap().to_string();
+    let bad_eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, bad) = create(&fx, &admin, &body(bad_eng, "Odd")).await;
+    assert_eq!(s, StatusCode::CREATED, "{bad}");
+    let bad_id = bad["id"].as_str().unwrap().to_string();
+
+    // Simulate a stored connection whose engine the schema no longer knows.
+    let mut tx = fx.db.pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE query.databases DROP CONSTRAINT databases_engine_check")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE query.databases SET engine = 'postgres' WHERE id = $1")
+        .bind(bad_eng)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE query.databases ADD CONSTRAINT databases_engine_check \
+         CHECK (engine = ANY (ARRAY['trino'::text, 'starrocks'::text])) NOT VALID",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert!(ids.contains(&good_id.as_str()), "{list}");
+    assert!(!ids.contains(&bad_id.as_str()), "{list}");
 }
 
 #[tokio::test]

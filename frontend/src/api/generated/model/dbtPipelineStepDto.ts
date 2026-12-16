@@ -14,7 +14,10 @@ import type { DbtStepType } from './dbtStepType';
  * One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,
  * pass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt
  * var `partition_date`), `wait_asset` `{asset, partition? "same"|"previous" (default "same"),
- * timeout_s 60..172800}`, `notify` `{channel, message?, when? "failure"|"always"}`.
+ * timeout_s 60..172800, soft_fail?}`, `notify` `{channel "email"|"slack"|"webhook", to? (email, slack),
+ * url? and secret? (webhook), message?, when? "failure"|"success"|"always"}`;
+ * wait.sql `{..., soft_fail?}`, wait.http `{..., soft_fail?}`, and wait.object
+ * `{location, key, min_size_bytes?, interval_s, timeout_s, soft_fail?}`.
  */
 export interface DbtPipelineStepDto {
   /** `^[a-z][a-z0-9_]{0,40}$`, unique in the pipeline. */

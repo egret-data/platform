@@ -18,7 +18,7 @@ export interface DbtStepTypeDto {
   kind: DbtStepKind;
   /**
      * What must be on for the step to run, each one of `engine_runtime`, `connection_access`,
-     * `workflow_containers`, `pipeline:script`.
+     * `storage_access`, `workflow_containers`, `pipeline:script`.
      */
   requires: string[];
   /**

@@ -5,14 +5,14 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
-import type { DbtRunStatus } from './dbtRunStatus';
+import type { DbtRunStepStatus } from './dbtRunStepStatus';
 import type { DbtStepKind } from './dbtStepKind';
 
 export interface DbtRunStepDto {
   index: number;
   /** The command as written in the job, e.g. `build --select tag:daily`. */
   command: string;
-  status: DbtRunStatus;
+  status: DbtRunStepStatus;
   /**
      * The step is an invocation: its log is read the way an invocation's is.
      * @nullable

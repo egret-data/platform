@@ -7,10 +7,10 @@ use std::time::Duration;
 use chrono::Utc;
 use egret_core::Result;
 use egret_dbt_api::{
-    DbtDeploymentType, DbtPipelineSpec, DbtPipelineTrigger, DbtRunPipelineRequest, DbtRunStatus,
+    DbtDeploymentType, DbtPipelineSpec, DbtPipelineTrigger, DbtRunPipelineRequest,
 };
 use serde_json::Value;
-use std::time::Instant;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::job_runner::JobRunner;
@@ -22,15 +22,29 @@ fn db_err(e: sqlx::Error) -> egret_core::Error {
     egret_core::Error::Internal(e.into())
 }
 
+/// How a `wait_asset` wait ended.
+pub(crate) enum WaitEnd {
+    Published,
+    Cancelled,
+    Failed(String),
+    /// `own`: the step's own `timeout_s` passed, not the run's remaining budget (or a tie).
+    TimedOut {
+        why: String,
+        polls: u64,
+        waited_s: u64,
+        own: bool,
+    },
+}
+
 /// Hold the run until the asset's partition is published, the step's timeout passes, the run is
 /// cancelled or its own deadline comes. While it waits the partition says `waiting_asset`.
 pub(crate) async fn wait(
     repo: &RunRepo,
     run: &RunPlanRow,
     params: &Value,
-    deadline: Instant,
+    deadline: std::time::Instant,
     poll: Duration,
-) -> std::result::Result<(), (DbtRunStatus, Option<String>)> {
+) -> WaitEnd {
     let asset = params
         .get("asset")
         .and_then(Value::as_str)
@@ -43,21 +57,22 @@ pub(crate) async fn wait(
         .get("timeout_s")
         .and_then(Value::as_u64)
         .unwrap_or(3600);
-    let end = (Instant::now() + Duration::from_secs(secs)).min(deadline);
+    let started = Instant::now();
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let own_budget = Duration::from_secs(secs);
+    let own = crate::pipeline_soft_fail::own_timeout_wins(Some(own_budget), remaining);
+    let end = (started + own_budget).min(started + remaining);
     let _ = repo.set_waiting(run.id, Some(asset)).await;
+    let mut polls = 0u64;
     let out = loop {
+        polls += 1;
         match repo.asset_published(run.environment_id, asset, key).await {
-            Ok(true) => break Ok(()),
+            Ok(true) => break WaitEnd::Published,
             Ok(false) => {}
-            Err(e) => {
-                break Err((
-                    DbtRunStatus::Error,
-                    Some(format!("asset check failed: {e}")),
-                ))
-            }
+            Err(e) => break WaitEnd::Failed(format!("asset check failed: {e}")),
         }
         if repo.cancel_requested(run.id).await.unwrap_or(false) {
-            break Err((DbtRunStatus::Cancelled, None));
+            break WaitEnd::Cancelled;
         }
         let now = Instant::now();
         if now >= end {
@@ -66,7 +81,12 @@ pub(crate) async fn wait(
             } else {
                 format!("asset {asset} for {key} was not published in time")
             };
-            break Err((DbtRunStatus::TimedOut, Some(why)));
+            break WaitEnd::TimedOut {
+                why,
+                polls,
+                waited_s: started.elapsed().as_secs(),
+                own,
+            };
         }
         tokio::time::sleep(poll.min(end - now)).await;
     };
@@ -148,6 +168,11 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
                     continue;
                 }
             };
+            if let Err(why) = crate::pipeline_run::allow_macros(&db, project, &p).await {
+                ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
+                tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: macro not allowed, run not created");
+                continue;
+            }
             let engine = runner.engine_route(env, &name).await;
             match PipelineRunRepo::new(db.clone())
                 .create_on(

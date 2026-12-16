@@ -459,6 +459,11 @@ pub struct RunnerSpec {
     /// container before SIGKILL when the task is killed. `None` is Kestra's
     /// default `PT0S` (kill at once).
     pub kill_grace_period: Option<std::time::Duration>,
+    /// Run the container with no network (`docker create --network none`). Not an author
+    /// property: the parser never sets it, only a caller that must isolate the task (a
+    /// pipeline `script.container` step) does. A runner that cannot enforce it must refuse
+    /// the task, never ignore the flag: today only the Docker runner enforces it.
+    pub network_none: bool,
 }
 
 impl RunnerSpec {
@@ -478,6 +483,7 @@ impl RunnerSpec {
             oom_kill_disable: false,
             shm_size: None,
             kill_grace_period: None,
+            network_none: false,
         }
     }
 }

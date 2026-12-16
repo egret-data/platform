@@ -331,6 +331,9 @@ pub struct JobRunner {
     max_concurrent: i64,
     /// Where a finished run's notifications go; none means they are not sent.
     notifier: Option<Arc<dyn RunNotifier>>,
+    /// Who may still use secrets and where their values are: a webhook `notify` step with a
+    /// `secret` is refused (`secret_not_permitted`) without it.
+    notify_access: Option<crate::pipeline_notify::NotifyAccess>,
     /// What the write-audit-publish phase machine runs on; none leaves WAP deployments waiting.
     wap: Option<WapWiring>,
     /// Days of node history kept (`dbt.history_retention_days`).
@@ -369,6 +372,8 @@ pub struct RunNotice {
     pub status: String,
     /// The run's one-line error, already scrubbed of secrets.
     pub error: Option<String>,
+    /// The `notify` step that sends this (`None` for a job's notification).
+    pub step: Option<String>,
 }
 
 /// Delivers a job's notifications (email, webhook). The binary implements it with the
@@ -382,6 +387,28 @@ pub trait RunNotifier: Send + Sync {
         target: &egret_dbt_api::DbtNotifyTarget,
         notice: &RunNotice,
     ) -> std::result::Result<(), String>;
+
+    /// Delivers what one pipeline `notify` step says to its destination. `Err` is one of the
+    /// `notify_code`s (anything else is logged as `send_failed`) and must hold no address, URL,
+    /// channel, token or answer of the other side. The default sends email through `send` and
+    /// refuses the other channels, so a notifier that knows only email stays correct.
+    async fn send_step(
+        &self,
+        workspace: Uuid,
+        dest: &crate::pipeline_notify::StepDestination,
+        notice: &RunNotice,
+    ) -> std::result::Result<(), String> {
+        match dest {
+            crate::pipeline_notify::StepDestination::Email { address } => {
+                let target = egret_dbt_api::DbtNotifyTarget {
+                    kind: egret_dbt_api::DbtNotifyKind::Email,
+                    target: address.clone(),
+                };
+                self.send(workspace, &target, notice).await
+            }
+            _ => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
+        }
+    }
 }
 
 /// How often a `wait_asset` step looks for its asset.
@@ -417,6 +444,19 @@ pub async fn is_manifest(bytes: &[u8]) -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+/// Why `macro_name` may not run given the allowlist read now (`None` = the list could not be
+/// read). Only an exact name on a list that was read allows it: a doubt refuses.
+fn macro_verdict(macro_name: &str, allowed: Option<&[String]>) -> Option<String> {
+    match allowed {
+        Some(list) if list.iter().any(|a| a == macro_name) => None,
+        Some(_) => Some(format!(
+            "macro_not_allowed: {}",
+            crate::pipeline_spec::NOT_LISTED
+        )),
+        None => Some("macro_not_allowed: the project policy could not be read".to_string()),
+    }
 }
 
 /// The commands dbt accepts `--defer` for.
@@ -502,6 +542,7 @@ impl JobRunner {
             limits: Limits::default(),
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             notifier: None,
+            notify_access: None,
             wap: None,
             history_days: crate::history_store::DEFAULT_RETENTION_DAYS,
             engine_flows: Default::default(),
@@ -522,6 +563,17 @@ impl JobRunner {
 
     pub fn with_notifier(mut self, notifier: Arc<dyn RunNotifier>) -> Self {
         self.notifier = Some(notifier);
+        self
+    }
+
+    /// The access check and the secret vault a webhook `notify` step's `secret` goes through.
+    /// Without them such a step fails with `secret_not_permitted`.
+    pub fn with_notify_access(
+        mut self,
+        access: Arc<dyn crate::step_exec::StepAccess>,
+        secrets: Arc<dyn crate::step_exec::StepSecrets>,
+    ) -> Self {
+        self.notify_access = Some((access, secrets));
         self
     }
 
@@ -812,6 +864,7 @@ impl JobRunner {
             message: None,
             status: crate::run_store::status_str(status).to_string(),
             error: error.map(str::to_string),
+            step: None,
         };
         for t in targets {
             let sent = match tokio::time::timeout(
@@ -837,8 +890,9 @@ impl JobRunner {
     }
 
     /// Settle the `notify` steps of a pipeline run that just ended (see `pipeline_notify`). A step
-    /// that sends is `success`, one that cannot is `error` (and audited, kind only: the address is
-    /// personal data); a step that does not apply stays `cancelled`. Never changes the run.
+    /// that sends is `success`, one that cannot is `error` with a fixed code in `error` (and is
+    /// audited, kind only: an address, a channel and a URL are not for the audit); a step that does
+    /// not apply stays `cancelled`. Never changes the run.
     async fn notify_steps(
         &self,
         notifier: &Arc<dyn RunNotifier>,
@@ -846,14 +900,19 @@ impl JobRunner {
         status: DbtRunStatus,
         error: Option<&str>,
     ) {
+        use crate::pipeline_notify::{destination_key, notify_code, signing_key, StepDestination};
         let Ok(meta) = self.repo.step_meta(plan.id).await else {
             return;
         };
         let Ok(Some(name)) = self.repo.pipeline_name(plan.id).await else {
             return;
         };
-        // One mail per person per run, however many notify steps name them.
-        let mut told: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let ids = self.repo.step_ids(plan.id).await.unwrap_or_default();
+        // One message per destination per run, however many notify steps name it. An email
+        // is remembered when it is chosen; a Slack channel or a webhook with the result of the
+        // step that tried it, so a later step reports what really happened.
+        let mut told: std::collections::HashMap<String, std::result::Result<(), &'static str>> =
+            std::collections::HashMap::new();
         for (idx, (t, params)) in meta.iter().enumerate() {
             let (Some(t), Some(params)) = (t, params) else {
                 continue;
@@ -868,21 +927,103 @@ impl JobRunner {
             if !crate::pipeline_notify::should_send(when, status) {
                 continue;
             }
-            let to = params
-                .get("to")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let sent = match self.repo.recipient_email(plan.workspace_id, to).await {
-                Ok(Some(address)) if !told.insert(address.to_lowercase()) => {
-                    // Already told by an earlier step of this run: that step's mail covers it.
-                    let _ = self.repo.step_notified(plan.id, idx as i32, true).await;
-                    continue;
-                }
-                Ok(Some(address)) => {
-                    let target = egret_dbt_api::DbtNotifyTarget {
-                        kind: egret_dbt_api::DbtNotifyKind::Email,
-                        target: address,
+            let text = |key: &str| {
+                params
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or_default()
+            };
+            let (kind, channel) = match text("channel") {
+                "slack" => ("slack", "slack"),
+                "webhook" => ("webhook", "webhook"),
+                _ => ("email", "email"),
+            };
+            let step_id = ids.get(idx).cloned().flatten();
+            let deadline = tokio::time::Instant::now() + NOTIFY_TIMEOUT;
+            let prepared: std::result::Result<StepDestination, &'static str> = match channel {
+                "slack" | "webhook" => {
+                    let base = if channel == "slack" {
+                        match text("to") {
+                            "" => Err(notify_code::SEND_FAILED),
+                            to => Ok(StepDestination::Slack {
+                                channel: to.to_string(),
+                            }),
+                        }
+                    } else {
+                        // The url is compared and sent as the author wrote it (not trimmed).
+                        match params.get("url").and_then(|v| v.as_str()) {
+                            Some(url) if !url.is_empty() => Ok(StepDestination::Webhook {
+                                url: url.to_string(),
+                                signing_key: None,
+                            }),
+                            _ => Err(notify_code::SEND_FAILED),
+                        }
                     };
+                    match base {
+                        Err(code) => Err(code),
+                        Ok(base) => {
+                            if let Some(earlier) = told.get(&destination_key(&base)) {
+                                let _ =
+                                    self.repo.step_notified(plan.id, idx as i32, *earlier).await;
+                                continue;
+                            }
+                            match (base, text("secret")) {
+                                (StepDestination::Webhook { url, .. }, secret)
+                                    if !secret.is_empty() =>
+                                {
+                                    let ctx = crate::step_exec::StepCtx {
+                                        workspace: plan.workspace_id,
+                                        environment: plan.environment_id,
+                                        release: plan.release_id,
+                                        run: plan.id,
+                                        step_id: step_id.clone().unwrap_or_default(),
+                                        attempt: 1,
+                                        principal: plan.run_as_principal.clone(),
+                                        params: params.clone(),
+                                        timeout: NOTIFY_TIMEOUT,
+                                    };
+                                    match tokio::time::timeout_at(
+                                        deadline,
+                                        signing_key(self.notify_access.as_ref(), &ctx, secret),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(key)) => Ok(StepDestination::Webhook {
+                                            url,
+                                            signing_key: Some(key),
+                                        }),
+                                        Ok(Err(code)) => Err(code),
+                                        Err(_) => Err(notify_code::SEND_FAILED),
+                                    }
+                                }
+                                (other, _) => Ok(other),
+                            }
+                        }
+                    }
+                }
+                _ => match self
+                    .repo
+                    .recipient_email(plan.workspace_id, text("to"))
+                    .await
+                {
+                    Ok(Some(address)) => {
+                        let dest = StepDestination::Email { address };
+                        if told.insert(destination_key(&dest), Ok(())).is_some() {
+                            // Already told by an earlier step of this run: that step's mail covers it.
+                            let _ = self.repo.step_notified(plan.id, idx as i32, Ok(())).await;
+                            continue;
+                        }
+                        Ok(dest)
+                    }
+                    Ok(None) => Err(notify_code::INVALID_RECIPIENT),
+                    Err(_) => Err(notify_code::SEND_FAILED),
+                },
+            };
+            let key = prepared.as_ref().ok().map(destination_key);
+            let sent: std::result::Result<(), &'static str> = match prepared {
+                Err(code) => Err(code),
+                Ok(dest) => {
                     let notice = RunNotice {
                         run_id: plan.id,
                         job_id: None,
@@ -894,37 +1035,40 @@ impl JobRunner {
                             .map(str::to_string),
                         status: crate::run_store::status_str(status).to_string(),
                         error: error.map(str::to_string),
+                        step: step_id.clone(),
                     };
-                    match tokio::time::timeout(
-                        NOTIFY_TIMEOUT,
-                        notifier.send(plan.workspace_id, &target, &notice),
+                    match tokio::time::timeout_at(
+                        deadline,
+                        notifier.send_step(plan.workspace_id, &dest, &notice),
                     )
                     .await
                     {
-                        Ok(r) => r,
-                        Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(why)) => Err(notify_code::of(&why)),
+                        Err(_) => Err(notify_code::SEND_FAILED),
                     }
                 }
-                Ok(None) => Err(crate::pipeline_notify::notify_code::INVALID_RECIPIENT.to_string()),
-                Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
             };
-            let ok = sent.is_ok();
-            let _ = self.repo.step_notified(plan.id, idx as i32, ok).await;
+            if channel != "email" {
+                if let Some(key) = key {
+                    told.insert(key, sent);
+                }
+            }
+            let _ = self.repo.step_notified(plan.id, idx as i32, sent).await;
             match sent {
                 Ok(()) => self.system_audit(
                     Some(plan.workspace_id),
                     "dbt.run.notify",
                     plan.id,
-                    json!({"pipeline": name, "kind": "email", "status": crate::run_store::status_str(status)}),
+                    json!({"pipeline": name, "kind": kind, "status": crate::run_store::status_str(status)}),
                 ),
                 Err(why) => {
-                    let why = crate::pipeline_notify::notify_code::of(&why);
-                    tracing::warn!(run = %plan.id, error = why, "dbt pipeline notification failed");
+                    tracing::warn!(run = %plan.id, kind, error = why, "dbt pipeline notification failed");
                     self.system_audit(
                         Some(plan.workspace_id),
                         "dbt.run.notify_failed",
                         plan.id,
-                        json!({"pipeline": name, "kind": "email", "error": why}),
+                        json!({"pipeline": name, "kind": kind, "error": why}),
                     );
                 }
             }
@@ -997,6 +1141,15 @@ impl JobRunner {
         }
         // Whatever was waiting behind this run may start now.
         let _ = self.tick().await;
+    }
+
+    /// Why a `run-operation` command may not start now, or `None` when the command is not one or
+    /// its macro is listed. Both runners ask before the pod step. A policy that cannot be read
+    /// refuses: a doubt never allows a macro.
+    pub(crate) async fn macro_refusal(&self, plan: &RunPlanRow, command: &str) -> Option<String> {
+        let m = crate::run_operation::macro_of(command)?;
+        let allowed = crate::gate_ops::allowed_macros(&self.repo.db(), plan.project_id).await;
+        macro_verdict(m, allowed.ok().as_deref())
     }
 
     async fn drive(
@@ -1142,6 +1295,16 @@ impl JobRunner {
                     continue;
                 }
             }
+            if self
+                .repo
+                .step_status_at(plan.id, i as i32)
+                .await
+                .unwrap_or(None)
+                .as_deref()
+                == Some("skipped")
+            {
+                continue;
+            }
             if let Some((Some(t), Some(params))) = meta.get(i) {
                 if t == "wait_asset" {
                     let idx = i as i32;
@@ -1150,14 +1313,76 @@ impl JobRunner {
                         &self.repo, plan, params, deadline, ASSET_POLL,
                     )
                     .await;
-                    let step = match &end {
-                        Ok(()) => DbtRunStatus::Success,
-                        Err((s, _)) => *s,
-                    };
-                    let _ = self.repo.step_finish(plan.id, idx, step).await;
+                    if self.repo.cancel_requested(plan.id).await.unwrap_or(false) {
+                        let _ = self
+                            .repo
+                            .step_finish(plan.id, idx, DbtRunStatus::Cancelled)
+                            .await;
+                        return (DbtRunStatus::Cancelled, None);
+                    }
+                    let cont = self
+                        .repo
+                        .step_continue_on_failure(plan.id, idx)
+                        .await
+                        .unwrap_or(false);
                     match end {
-                        Ok(()) => continue,
-                        Err((s, why)) => return (s, why),
+                        crate::pipeline_assets::WaitEnd::Published => {
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::Success)
+                                .await;
+                            continue;
+                        }
+                        crate::pipeline_assets::WaitEnd::Cancelled => {
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::Cancelled)
+                                .await;
+                            return (DbtRunStatus::Cancelled, None);
+                        }
+                        crate::pipeline_assets::WaitEnd::Failed(why) => {
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::Error)
+                                .await;
+                            if cont {
+                                continue;
+                            }
+                            return (DbtRunStatus::Error, Some(why));
+                        }
+                        crate::pipeline_assets::WaitEnd::TimedOut {
+                            why,
+                            polls,
+                            waited_s,
+                            own,
+                        } => {
+                            if let Some(outputs) = crate::pipeline_soft_fail::soft_outputs(
+                                params, own, polls, waited_s,
+                            ) {
+                                let _ = self
+                                    .repo
+                                    .step_finish_skipped(
+                                        plan.id,
+                                        idx,
+                                        &outputs,
+                                        Some(crate::pipeline_soft_fail::WAIT_TIMED_OUT),
+                                    )
+                                    .await;
+                                if let Ok(Some(step_id)) = self.repo.step_id_at(plan.id, idx).await
+                                {
+                                    let _ = crate::pipeline_soft_fail::skip_dependents(
+                                        &self.repo, plan.id, &step_id,
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
+                            let _ = self
+                                .repo
+                                .step_finish(plan.id, idx, DbtRunStatus::TimedOut)
+                                .await;
+                            return (DbtRunStatus::TimedOut, Some(why));
+                        }
                     }
                 }
             }
@@ -1168,6 +1393,17 @@ impl JobRunner {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return (DbtRunStatus::TimedOut, Some("the run timed out".into()));
+            }
+            // A macro is run only while `egret.yml` lists it: the policy may have changed since the
+            // plan. The list is read now; nothing starts when it cannot be read or does not list it.
+            if let Some(why) = self.macro_refusal(plan, command).await {
+                let idx = i as i32;
+                let _ = self.repo.step_start(plan.id, idx).await;
+                let _ = self
+                    .repo
+                    .step_finish(plan.id, idx, DbtRunStatus::Error)
+                    .await;
+                return (DbtRunStatus::Error, Some(why));
             }
             // The principal is checked and its token minted for this step only, so a principal
             // disabled in between fails the next step, and the token dies with the step.
@@ -1237,6 +1473,14 @@ impl JobRunner {
                             &plan.run_as_principal,
                             &redact_all(&line, &scrub2),
                         ));
+                    }
+                    if self
+                        .repo
+                        .step_continue_on_failure(plan.id, idx)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        continue;
                     }
                     return (DbtRunStatus::Error, Some(msg));
                 }
@@ -1478,6 +1722,41 @@ fn one_line(s: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// QA A10: a policy that cannot be read refuses the macro (fail closed); a list that was
+    /// read allows an exact name only.
+    #[test]
+    fn a_macro_is_refused_unless_the_list_was_read_and_names_it_exactly() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let why = macro_verdict("purge", None).unwrap();
+        assert!(why.starts_with("macro_not_allowed"), "{why}");
+        assert!(why.contains("could not be read"), "{why}");
+        assert!(macro_verdict("purge", Some(&list(&["purge"]))).is_none());
+        assert!(
+            macro_verdict("purge", Some(&list(&[]))).is_some(),
+            "empty list"
+        );
+        assert!(macro_verdict("purge", Some(&list(&["purge_all"]))).is_some());
+        assert!(macro_verdict("purge_all", Some(&list(&["purge"]))).is_some());
+        assert!(macro_verdict("purge", Some(&list(&["Purge", "purge "]))).is_some());
+        let not_listed = macro_verdict("purge", Some(&list(&["a"]))).unwrap();
+        assert!(!not_listed.contains("could not be read"), "{not_listed}");
+    }
+
+    /// QA R5: `run-operation` takes no `--defer --state`: it is not a command dbt defers, and the
+    /// runner leaves its command (one `--args` token) as it was planned.
+    #[test]
+    fn run_operation_is_never_given_a_defer_state() {
+        assert!(!DEFER_COMMANDS.contains(&"run-operation"));
+        for c in [
+            "run-operation purge",
+            "run-operation purge --args {\"a\":1}",
+        ] {
+            assert_eq!(with_defer(c, "/state"), c);
+        }
+        // The commands that do defer still get it.
+        assert_eq!(with_defer("run", "/s"), "run --defer --state /s");
+    }
 
     /// The docs page is dbt's `--static` page (manifest and catalog embedded), verified in a real
     /// browser under this exact header: it needs no `connect-src`, so the policy stays closed.

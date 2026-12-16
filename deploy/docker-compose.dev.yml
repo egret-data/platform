@@ -71,7 +71,7 @@ services:
       - ./trino/etc/trino-keystore.p12:/etc/trino/trino-keystore.p12
 
   starrocks:
-    image: ghcr.io/egret-data/egret-starrocks-allin1:4.1.7-egret.4@sha256:bcb14c9013857bb6ca8c687142fda16be80444f6cfa04f9ddca4a93a4e450376
+    image: ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0
     ports:
       - "9030:9030"   # MySQL protocol (query)
       - "8030:8030"   # FE HTTP

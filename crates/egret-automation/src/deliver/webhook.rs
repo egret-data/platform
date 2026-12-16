@@ -75,7 +75,18 @@ pub async fn deliver(
     resolver: &dyn Resolver,
 ) -> Result<(), WebhookError> {
     let body = serde_json::to_vec(payload).map_err(|e| WebhookError::Transport(e.to_string()))?;
+    deliver_body(url, secret, body, policy, resolver).await
+}
 
+/// Send raw `body` bytes to `url`, optionally signed with `secret`, after vetting the
+/// destination. The signature covers the exact bytes sent.
+pub async fn deliver_body(
+    url: &str,
+    secret: Option<&str>,
+    body: Vec<u8>,
+    policy: &SsrfPolicy,
+    resolver: &dyn Resolver,
+) -> Result<(), WebhookError> {
     let mut spec = RequestSpec::new(reqwest::Method::POST, url);
     spec.headers.insert(
         reqwest::header::CONTENT_TYPE,

@@ -1,0 +1,4 @@
+# The macro a pipeline runs with `dbt.run_operation` must be listed here. The file is read at the
+# base commit of a change, so a pipeline cannot allow its own macro in the change that adds it.
+run_operations:
+  - purge_old_rows

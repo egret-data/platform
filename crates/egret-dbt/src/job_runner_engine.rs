@@ -163,6 +163,14 @@ impl JobRunner {
                 json!({"skipped": "settled at the end of the run"}),
             );
         }
+        // A dependent of a soft-failed wait was marked skipped when that wait ended.
+        if self.repo.step_status_by_id(req.run, &req.step).await? == Some("skipped".into()) {
+            return result(
+                "skipped",
+                Some(crate::pipeline_soft_fail::UPSTREAM_SKIPPED.into()),
+                json!({}),
+            );
+        }
         let mut budget = Duration::from_secs(plan.timeout_s.max(1) as u64);
         if let Some(cap) = self.max_timeout {
             budget = budget.min(cap);
@@ -207,21 +215,82 @@ impl JobRunner {
                 Some(p) => {
                     crate::pipeline_assets::wait(&self.repo, &plan, p, deadline, ASSET_POLL).await
                 }
-                None => Ok(()),
+                None => crate::pipeline_assets::WaitEnd::Published,
             };
-            let (status, why) = match end {
-                // A cancel that came while it waited.
-                Ok(()) if self.stopped(req.workspace, req.run).await => {
-                    (DbtRunStatus::Cancelled, None)
+            if self.stopped(req.workspace, req.run).await {
+                let _ = self
+                    .repo
+                    .step_attempt_end(req.run, idx, DbtRunStatus::Cancelled, None, None)
+                    .await;
+                return result("cancelled", None, json!({}));
+            }
+            return match end {
+                crate::pipeline_assets::WaitEnd::Published => {
+                    let _ = self
+                        .repo
+                        .step_attempt_end(req.run, idx, DbtRunStatus::Success, None, None)
+                        .await;
+                    result("success", None, json!({}))
                 }
-                Ok(()) => (DbtRunStatus::Success, None),
-                Err((s, why)) => (s, why),
+                crate::pipeline_assets::WaitEnd::Cancelled => {
+                    let _ = self
+                        .repo
+                        .step_attempt_end(req.run, idx, DbtRunStatus::Cancelled, None, None)
+                        .await;
+                    result("cancelled", None, json!({}))
+                }
+                crate::pipeline_assets::WaitEnd::Failed(why) => {
+                    let _ = self
+                        .repo
+                        .step_attempt_end(req.run, idx, DbtRunStatus::Error, None, Some(&why))
+                        .await;
+                    result("error", Some(why), json!({}))
+                }
+                crate::pipeline_assets::WaitEnd::TimedOut {
+                    why,
+                    polls,
+                    waited_s,
+                    own,
+                } => {
+                    let soft = params.as_ref().and_then(|p| {
+                        crate::pipeline_soft_fail::soft_outputs(p, own, polls, waited_s)
+                    });
+                    if let Some(outputs) = soft {
+                        if crate::pipeline_soft_fail::is_last_attempt(
+                            &self.repo,
+                            req.run,
+                            &req.step,
+                            req.attempt,
+                        )
+                        .await
+                        {
+                            let _ = self
+                                .repo
+                                .step_attempt_end_skipped(
+                                    req.run,
+                                    idx,
+                                    &outputs,
+                                    Some(crate::pipeline_soft_fail::WAIT_TIMED_OUT),
+                                )
+                                .await;
+                            let _ = crate::pipeline_soft_fail::skip_dependents(
+                                &self.repo, req.run, &req.step,
+                            )
+                            .await;
+                            return result(
+                                "skipped",
+                                Some(crate::pipeline_soft_fail::WAIT_TIMED_OUT.into()),
+                                outputs,
+                            );
+                        }
+                    }
+                    let _ = self
+                        .repo
+                        .step_attempt_end(req.run, idx, DbtRunStatus::TimedOut, None, Some(&why))
+                        .await;
+                    result("timed_out", Some(why), json!({}))
+                }
             };
-            let _ = self
-                .repo
-                .step_attempt_end(req.run, idx, status, None, why.as_deref())
-                .await;
-            return result(crate::run_store::status_str(status), why, json!({}));
         }
         if let Some(t) = step_type
             .as_deref()
@@ -231,6 +300,10 @@ impl JobRunner {
             return self
                 .engine_kind_step(req, idx, t, &plan, params, deadline)
                 .await;
+        }
+        // A macro is run only while `egret.yml` lists it, read now as the legacy runner does.
+        if let Some(why) = self.macro_refusal(&plan, &command).await {
+            return self.engine_step_failed(req, idx, why).await;
         }
         if !plan.run_as_principal.starts_with(SERVICE_PRINCIPAL_PREFIX) {
             return self
@@ -411,6 +484,13 @@ impl JobRunner {
         }
         let params = params.unwrap_or_else(|| json!({}));
         let own_budget = step_budget(&params);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let own_wins = crate::pipeline_soft_fail::own_timeout_wins(own_budget, remaining);
+        // The step's own budget, inside what is left of the run's.
+        let timeout = match own_budget {
+            Some(own) => remaining.min(own),
+            None => remaining,
+        };
         let ctx = StepCtx {
             workspace: req.workspace,
             environment: plan.environment_id,
@@ -419,21 +499,92 @@ impl JobRunner {
             step_id: req.step.clone(),
             attempt: req.attempt,
             principal: plan.run_as_principal.clone(),
-            params,
-            // The step's own budget, inside what is left of the run's.
-            timeout: match own_budget {
-                Some(own) => deadline.saturating_duration_since(Instant::now()).min(own),
-                None => deadline.saturating_duration_since(Instant::now()),
-            },
+            params: params.clone(),
+            timeout,
         };
+        let cancel = self.wait_stopped(req.workspace, req.run);
+        tokio::pin!(cancel);
         let out = tokio::select! {
-            o = exec.run(&ctx) => o,
-            _ = tokio::time::sleep(ctx.timeout) => StepOutput::TimedOut,
+            biased;
+            o = exec.run(&ctx) => Some(o),
+            _ = tokio::time::sleep(timeout) => Some(StepOutput::TimedOut),
+            _ = &mut cancel => None,
         };
+        let Some(out) = out else {
+            let _ = self
+                .repo
+                .step_attempt_end(req.run, idx, DbtRunStatus::Cancelled, None, None)
+                .await;
+            self.system_audit(
+                Some(plan.workspace_id),
+                &format!("dbt.pipeline.step.{}", t.kind().as_str()),
+                req.run,
+                json!({"step": req.step, "type": t.as_str(), "status": "cancelled"}),
+            );
+            return result("cancelled", None, json!({}));
+        };
+        if self.stopped(req.workspace, req.run).await {
+            let _ = self
+                .repo
+                .step_attempt_end(req.run, idx, DbtRunStatus::Cancelled, None, None)
+                .await;
+            self.system_audit(
+                Some(plan.workspace_id),
+                &format!("dbt.pipeline.step.{}", t.kind().as_str()),
+                req.run,
+                json!({"step": req.step, "type": t.as_str(), "status": "cancelled"}),
+            );
+            return result("cancelled", None, json!({}));
+        }
+        let timeout_counts = match &out {
+            StepOutput::TimedOutWith { polls, waited_s } => Some((*polls, *waited_s)),
+            StepOutput::TimedOut => Some((0, 0)),
+            _ => None,
+        };
+        if let Some((polls, waited_s)) = timeout_counts {
+            if let Some(outputs) =
+                crate::pipeline_soft_fail::soft_outputs(&params, own_wins, polls, waited_s)
+            {
+                if crate::pipeline_soft_fail::is_last_attempt(
+                    &self.repo,
+                    req.run,
+                    &req.step,
+                    req.attempt,
+                )
+                .await
+                {
+                    let _ = self
+                        .repo
+                        .step_attempt_end_skipped(
+                            req.run,
+                            idx,
+                            &outputs,
+                            Some(crate::pipeline_soft_fail::WAIT_TIMED_OUT),
+                        )
+                        .await;
+                    let _ =
+                        crate::pipeline_soft_fail::skip_dependents(&self.repo, req.run, &req.step)
+                            .await;
+                    self.system_audit(
+                        Some(plan.workspace_id),
+                        &format!("dbt.pipeline.step.{}", t.kind().as_str()),
+                        req.run,
+                        json!({"step": req.step, "type": t.as_str(), "status": "skipped"}),
+                    );
+                    return result(
+                        "skipped",
+                        Some(crate::pipeline_soft_fail::WAIT_TIMED_OUT.into()),
+                        outputs,
+                    );
+                }
+            }
+        }
         let (status, outputs, why) = match out {
             StepOutput::Success(v) => (DbtRunStatus::Success, bounded(v), None),
-            StepOutput::Failed(w) => (DbtRunStatus::Error, json!({}), Some(w)),
-            StepOutput::TimedOut => (DbtRunStatus::TimedOut, json!({}), None),
+            StepOutput::Failed(w) => (DbtRunStatus::Error, json!({}), Some(bounded_why(w))),
+            StepOutput::TimedOut | StepOutput::TimedOutWith { .. } => {
+                (DbtRunStatus::TimedOut, json!({}), None)
+            }
             StepOutput::Cancelled => (DbtRunStatus::Cancelled, json!({}), None),
         };
         let _ = self
@@ -455,6 +606,7 @@ impl JobRunner {
         idx: i32,
         why: String,
     ) -> Result<StepResult> {
+        let why = bounded_why(why);
         let _ = self
             .repo
             .step_attempt_end(req.run, idx, DbtRunStatus::Error, None, Some(&why))
@@ -471,6 +623,18 @@ impl JobRunner {
             self.repo.progress_of(ws, run).await,
             Ok(Some((s, _))) if !matches!(s.as_str(), "queued" | "running")
         )
+    }
+
+    /// Resolves once the run is stopped (a cancel or a kill); polled while an engine-kind sensor
+    /// waits so dropping the wait ends the step `cancelled`.
+    async fn wait_stopped(&self, ws: Uuid, run: Uuid) {
+        const CANCEL_POLL: Duration = Duration::from_millis(250);
+        loop {
+            if self.stopped(ws, run).await {
+                return;
+            }
+            tokio::time::sleep(CANCEL_POLL).await;
+        }
     }
 
     async fn engine_step_cancelled(&self, req: &StepRequest, idx: i32) -> Result<StepResult> {
@@ -616,6 +780,21 @@ impl JobRunner {
     }
 }
 
+/// The longest reason a failed engine step keeps, in characters.
+const MAX_WHY_CHARS: usize = 1000;
+
+/// A failure reason on one line and at most `MAX_WHY_CHARS` long: an executor may hand back an
+/// engine's whole error text, and it is stored, listed and returned as is.
+fn bounded_why(why: String) -> String {
+    let one: String = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= MAX_WHY_CHARS {
+        return one;
+    }
+    let mut cut: String = one.chars().take(MAX_WHY_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
 /// `params.timeout_s` of an engine step, if it is a positive whole number of seconds.
 fn step_budget(params: &serde_json::Value) -> Option<Duration> {
     params
@@ -627,7 +806,7 @@ fn step_budget(params: &serde_json::Value) -> Option<Duration> {
 
 #[cfg(test)]
 mod budget_tests {
-    use super::step_budget;
+    use super::{bounded_why, step_budget, MAX_WHY_CHARS};
     use serde_json::json;
     use std::time::Duration;
 
@@ -640,5 +819,18 @@ mod budget_tests {
         assert_eq!(step_budget(&json!({"timeout_s": 0})), None);
         assert_eq!(step_budget(&json!({"timeout_s": "7"})), None);
         assert_eq!(step_budget(&json!({})), None);
+    }
+
+    #[test]
+    fn a_failure_reason_is_one_line_and_bounded() {
+        assert_eq!(bounded_why("a\n  b\tc".into()), "a b c");
+        let long = "é".repeat(5000);
+        let got = bounded_why(long);
+        assert_eq!(got.chars().count(), MAX_WHY_CHARS);
+        assert!(got.ends_with('…'));
+        assert_eq!(
+            bounded_why("x".repeat(MAX_WHY_CHARS)).chars().count(),
+            MAX_WHY_CHARS
+        );
     }
 }

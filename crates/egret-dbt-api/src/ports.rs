@@ -201,7 +201,8 @@ pub struct StepRequest {
 /// What one `RunStep` attempt came to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepResult {
-    /// `success`, `error`, `timed_out` or `cancelled`.
+    /// `success`, `error`, `timed_out`, `cancelled` or `skipped` (a `soft_fail` wait or a
+    /// dependent of one; the flow goes on).
     pub status: String,
     pub error: Option<String>,
     /// What `{{ outputs.<step> }}` reads in later tasks.
@@ -316,4 +317,111 @@ impl DbtEngineRunPort for Late<dyn DbtEngineRunPort> {
     ) -> Result<()> {
         self.get()?.finish_run(ws, run, end, error).await
     }
+}
+
+// ── script.container (R1.5 PR 5) ────────────────────────────────────────────────────────
+
+/// Why the container runner will not run a script step. None of these is retried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptRefusal {
+    /// The workspace feature `workflow_containers` is off.
+    FeatureDisabled,
+    /// This deployment has no container runner (`workflow.container_runner = none`).
+    NoRunner,
+    /// The image is not on the allowlist (`workflow.plugin_configurations`), or not an image
+    /// reference at all.
+    ImageNotAllowed(String),
+    /// The runner cannot cut the container off the network, so it does not run it.
+    NetworkNotEnforceable,
+}
+
+/// One container to run for a step attempt. The container never gets the run-as principal's
+/// token nor a warehouse credential: it gets `env` and `secret_env` and nothing else.
+#[derive(Clone)]
+pub struct ScriptRun {
+    pub workspace: Uuid,
+    pub run: Uuid,
+    pub step_id: String,
+    pub attempt: i32,
+    pub image: String,
+    pub commands: Vec<String>,
+    /// Plain values the author wrote.
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Values that came from `secret()`: passed through a channel that leaves them out of the
+    /// command line and out of the pod spec, and masked in everything the container prints.
+    pub secret_env: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ScriptRun {
+    /// Names only: a value never reaches a `{:?}`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptRun")
+            .field("run", &self.run)
+            .field("step_id", &self.step_id)
+            .field("image", &self.image)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("secret_env", &self.secret_env.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+/// How the container ended, when it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptResult {
+    pub exit_code: i32,
+    /// The last lines it printed, secrets masked, at most a few KiB.
+    pub log_tail: String,
+    pub lines: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptRunError {
+    Refused(ScriptRefusal),
+    /// The runner could not run it (the daemon, the image pull, ...): one line, no secret.
+    Failed(String),
+}
+
+/// dbt -> the workflow engine's container runner.
+#[async_trait]
+pub trait ScriptRunPort: Send + Sync {
+    /// Whether `image` may run in `workspace` now, by the same rules the Workflows script task
+    /// follows. `Err` is the platform's own outage, not a refusal.
+    async fn gate(
+        &self,
+        workspace: Uuid,
+        image: &str,
+    ) -> Result<std::result::Result<(), ScriptRefusal>>;
+
+    /// Runs the container with no network, deletes it afterwards, and waits for it to end.
+    /// Dropping the future does not stop the container: call [`kill`](Self::kill).
+    async fn run(&self, req: &ScriptRun) -> std::result::Result<ScriptResult, ScriptRunError>;
+
+    /// Kills and removes the container of one attempt. Nothing there is not an error.
+    async fn kill(&self, workspace: Uuid, run: Uuid, step_id: &str, attempt: i32);
+}
+
+// ── R1.5 PR 7: reading a workspace's own workflows, to report and export them ──────────────────
+
+/// One flow a person wrote, as the report reads it: its source text, nothing run.
+#[derive(Debug, Clone)]
+pub struct LegacyFlowSource {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// The folder the flow sits in; a grant or a deny on it reaches the flow.
+    pub folder_id: Option<Uuid>,
+    /// The draft's YAML.
+    pub source: String,
+}
+
+/// dbt -> workflow, read only: the flows people wrote (never egret's own, `managed_by` set) and the
+/// workspace's connections, so a name in a flow can be told from an id.
+#[async_trait]
+pub trait LegacyFlowPort: Send + Sync {
+    /// At most `limit` flows of the workspace, newest first, trashed ones left out.
+    async fn list(&self, workspace: Uuid, limit: i64) -> Result<(Vec<LegacyFlowSource>, bool)>;
+    /// One flow; `NotFound` when it is not a flow of this workspace a person wrote.
+    async fn get(&self, workspace: Uuid, id: Uuid) -> Result<LegacyFlowSource>;
+    /// `(id, name)` of the workspace's connections.
+    async fn connections(&self, workspace: Uuid) -> Result<Vec<(Uuid, String)>>;
 }

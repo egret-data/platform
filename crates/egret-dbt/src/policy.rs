@@ -68,6 +68,7 @@ pub fn default_policy() -> DbtProjectPolicyDoc {
             status: "approved".into(),
             require: "changed".into(),
         },
+        run_operations: vec![],
     }
 }
 
@@ -94,6 +95,7 @@ struct RawDoc {
     project_owners: Option<Vec<String>>,
     protected_paths: Option<Vec<String>>,
     design_gate: Option<RawDesign>,
+    run_operations: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -427,6 +429,24 @@ pub fn parse_policy(text: &str) -> Result<DbtProjectPolicyDoc, Vec<DbtPolicyErro
             ))),
         }
     }
+    if let Some(ops) = raw.run_operations {
+        if ops.len() > crate::run_operation::MAX_ALLOWLIST {
+            errs.push(err(format!(
+                "run_operations: at most {} macros",
+                crate::run_operation::MAX_ALLOWLIST
+            )));
+        }
+        for (i, m) in ops.iter().enumerate() {
+            if !crate::run_operation::macro_ok(m) {
+                errs.push(err(format!(
+                    "run_operations[{i}] is not a plain macro name (lowercase letters, digits and _)"
+                )));
+            } else if ops[..i].contains(m) {
+                errs.push(err(format!("run_operations: `{m}` is listed twice")));
+            }
+        }
+        d.run_operations = ops;
+    }
     if errs.is_empty() {
         Ok(d)
     } else {
@@ -715,6 +735,68 @@ checks:
         p.review.required_approvals = 3;
         let (e, _) = apply_floor(&p, &f);
         assert_eq!(e.review.required_approvals, 3);
+    }
+
+    #[test]
+    fn run_operations_is_read_as_a_list_of_plain_macro_names() {
+        let d = parse_policy("run_operations: [iceberg_maintenance, purge_old]").unwrap();
+        assert_eq!(d.run_operations, vec!["iceberg_maintenance", "purge_old"]);
+        assert!(parse_policy("run_operations: []")
+            .unwrap()
+            .run_operations
+            .is_empty());
+        // absent means none: a file that does not name the key allows no macro
+        assert!(parse_policy("version: 1")
+            .unwrap()
+            .run_operations
+            .is_empty());
+        assert!(default_policy().run_operations.is_empty());
+        let max = crate::run_operation::MAX_ALLOWLIST;
+        let full: Vec<String> = (0..max).map(|i| format!("m{i}")).collect();
+        let y = format!("run_operations: [{}]", full.join(","));
+        assert_eq!(parse_policy(&y).unwrap().run_operations.len(), max);
+    }
+
+    #[test]
+    fn run_operations_mistakes_are_errors_and_never_name_a_value_wrongly() {
+        let over: Vec<String> = (0..=crate::run_operation::MAX_ALLOWLIST)
+            .map(|i| format!("m{i}"))
+            .collect();
+        let over = format!("run_operations: [{}]", over.join(","));
+        for (y, needle) in [
+            ("run_operations: [a.b]", "run_operations[0]"),
+            ("run_operations: [pkg.purge]", "plain macro name"),
+            ("run_operations: [Purge]", "plain macro name"),
+            ("run_operations: ['']", "plain macro name"),
+            ("run_operations: ['a b']", "plain macro name"),
+            ("run_operations: ['a;b']", "plain macro name"),
+            ("run_operations: [ok, '1x']", "run_operations[1]"),
+            ("run_operations: [a, a]", "listed twice"),
+            ("run_operations: purge", "invalid type"),
+            ("run_operations: { a: 1 }", "invalid type"),
+            ("run_operations: [1]", "run_operations[0]"),
+            ("run_operations: [{ a: b }]", "invalid type"),
+            (over.as_str(), "at most 100 macros"),
+        ] {
+            let e = parse_policy(y).expect_err(y);
+            assert!(e.iter().any(|x| x.message.contains(needle)), "{y}: {e:?}");
+        }
+        // a bare YAML word is text here: `null` names the macro called null, nothing else
+        assert_eq!(
+            parse_policy("run_operations: [null]")
+                .unwrap()
+                .run_operations,
+            vec!["null"]
+        );
+        // a rejected file stays rejected as a whole: no partial allowlist leaks out
+        assert!(parse_policy("run_operations: [ok, a.b]").is_err());
+    }
+
+    #[test]
+    fn the_floor_keeps_the_allowlist_of_the_project() {
+        let d = parse_policy("run_operations: [purge]").unwrap();
+        let (e, _) = apply_floor(&d, &default_floor());
+        assert_eq!(e.run_operations, vec!["purge"]);
     }
 
     #[test]

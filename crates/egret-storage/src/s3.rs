@@ -428,6 +428,32 @@ impl ObjectStore for S3Store {
         Ok(Box::new(out.body.into_async_read()))
     }
 
+    async fn list_first(
+        &self,
+        prefix: &str,
+        max_keys: u16,
+    ) -> Result<Vec<ObjectMeta>, StorageError> {
+        let resp = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .prefix(prefix)
+            .max_keys(i32::from(max_keys))
+            .send()
+            .await
+            .map_err(|e| StorageError::S3(e.to_string()))?;
+        Ok(resp
+            .contents()
+            .iter()
+            .take(usize::from(max_keys))
+            .map(|obj| ObjectMeta {
+                key: obj.key().unwrap_or_default().to_string(),
+                size: obj.size().unwrap_or(0),
+                last_modified: obj.last_modified().map(|t| t.to_string()),
+            })
+            .collect())
+    }
+
     async fn head(&self, uri: &str) -> Result<Option<u64>, StorageError> {
         let (bucket, key) = Self::split(uri)?;
         match self

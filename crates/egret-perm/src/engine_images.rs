@@ -16,7 +16,7 @@ pub struct KnownEngineImage {
 }
 
 /// Measured: each row's plugin jar was read out of the image itself.
-pub const KNOWN_ENGINE_IMAGES: [KnownEngineImage; 6] = [
+pub const KNOWN_ENGINE_IMAGES: [KnownEngineImage; 7] = [
     KnownEngineImage {
         engine_type: "trino",
         repository: "trinodb/trino",
@@ -77,6 +77,22 @@ pub const KNOWN_ENGINE_IMAGES: [KnownEngineImage; 6] = [
         plugin_version: "2.9.0",
         opa_plugin: false,
     },
+    // StarRocks 4.2.0 with egret's patches rebased (patches 0001-0017, the AuditLoader plugin);
+    // fe/lib ships ranger-plugins-common-2.9.0.jar, measured in the image. egret.2 (egret.1
+    // moved to 4.2.0 with INSERT, MERGE INTO, UPDATE and DELETE under masks and row filters):
+    // also the query of a user variable, EXPORT and [_SYNC_MV_], and an EXECUTE of a statement
+    // prepared before a policy changed apply the policy; Iceberg metadata tables that hold none
+    // of the base table's rows (history, refs, metadata_log_entries, properties) are readable
+    // under a policy and every other type is refused; FILES() with the user's own credentials
+    // no longer needs OPERATE on SYSTEM (a named broker always does).
+    KnownEngineImage {
+        engine_type: "starrocks",
+        repository: "ghcr.io/egret-data/egret-starrocks-fe",
+        tag: "4.2.0-egret.2",
+        digest: "sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb",
+        plugin_version: "2.9.0",
+        opa_plugin: false,
+    },
 ];
 
 pub struct DefaultEngineImages {
@@ -89,8 +105,8 @@ pub const DEFAULT_ENGINE_IMAGES: DefaultEngineImages = DefaultEngineImages {
     trino_image_version: "483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
     // The patched FE (KNOWN_ENGINE_IMAGES); no patch touches the CN, which stays the official
     // image of the same release.
-    starrocks_fe_image: "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4@sha256:55ec35ecf6df85320557f017e0c3c16056d82a258cf4a4e79a80a6565ac6fdc5",
-    starrocks_cn_image: "starrocks/cn-ubuntu:4.1.7@sha256:39f7320127c9924abb1f1ce0ba0583ab11989cbe5bd1bb6274ada6f89ba5740d",
+    starrocks_fe_image: "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2@sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb",
+    starrocks_cn_image: "starrocks/cn-ubuntu:4.2.0@sha256:fa70a1bf1ffaf017e71a5e1587050ffb40c2efb5c4f6a76321e653070c96a08a",
 };
 
 pub fn trino_image_ref(image_version: &str) -> String {
@@ -114,14 +130,29 @@ fn trino_image_override(spec: &serde_json::Value) -> Option<&str> {
     non_blank(tc.get("image"))
 }
 
-/// The egret fork patch level `N` in an image tag `…-egret.N`, else `None`
-/// (an official image, a Trino engine, no tag, or an unparseable suffix).
+/// The last upstream release whose egret patch levels count from 1 on their own; a later
+/// release rebases every patch of [`LEVELS_THROUGH_RELEASE`]'s last level, so its levels continue
+/// above them (see [`starrocks_egret_image_level`]).
+const LEVELS_THROUGH_RELEASE: (u32, u32, u32) = (4, 1, 7);
+/// The highest level reached on [`LEVELS_THROUGH_RELEASE`] (egret.4); added to the level of an
+/// image on a later release.
+const LEVELS_THROUGH_RELEASE_TOP: u32 = 4;
+
+/// The egret fork capability level of an image tag `…-egret.N`, else `None` (an official image,
+/// a Trino engine, no tag, or an unparseable suffix). Levels are comparable across releases: a
+/// release after 4.1.7 restarts its numbering at 1 with every earlier patch rebased onto it, so
+/// `4.2.0-egret.2` carries what `4.1.7-egret.4` does and its level is `2 + 4`. A tag whose
+/// release does not parse as `a.b.c` keeps its bare `N`.
 pub fn starrocks_egret_image_level(image: Option<&str>) -> Option<u32> {
     let image = image?;
     let image = image.split('@').next().unwrap_or(image); // drop a @sha256: digest
     let tag = image.rsplit_once(':').map(|(_, t)| t).unwrap_or(image);
-    let suffix = tag.rsplit_once("-egret.").map(|(_, s)| s)?;
-    suffix.parse::<u32>().ok()
+    let (release, suffix) = tag.rsplit_once("-egret.")?;
+    let n = suffix.parse::<u32>().ok()?;
+    match parse_release(release) {
+        Some(r) if r > LEVELS_THROUGH_RELEASE => Some(n.saturating_add(LEVELS_THROUGH_RELEASE_TOP)),
+        _ => Some(n),
+    }
 }
 
 /// The full image ref an engine's stored spec runs, or `None` when the spec
@@ -248,7 +279,8 @@ const EGRET_STARROCKS_FE_REPOSITORY: &str = "ghcr.io/egret-data/egret-starrocks-
 
 /// The first patch level of an upstream release that closes every hole the StarRocks warning
 /// names (egret-starrocks patches 0001 to 0009 on 4.1.7, egret.4): `((a, b, c), n)`. A later
-/// upstream release starts at level 1 with every patch rebased onto it, so any level counts.
+/// upstream release starts at level 1 with every patch rebased onto it (4.2.0-egret.1 carries
+/// patches 0001 to 0014), so any level counts.
 pub const FIRST_COMPLETE_STARROCKS_FE: ((u32, u32, u32), u32) = ((4, 1, 7), 4);
 
 /// `a.b.c` to its three numbers; anything else is `None`.
@@ -304,7 +336,7 @@ fn image_release(image: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// What the security upgrade does with `current`: the default FE image when moving there is not
-/// a downgrade, else `Err(release)` naming the newer release (e.g. "4.1.8"). A StarRocks FE's
+/// a downgrade, else `Err(release)` naming the newer release (e.g. "4.2.1"). A StarRocks FE's
 /// metadata cannot be downgraded, so a newer release keeps its image.
 pub fn starrocks_fe_upgrade_target(current: Option<&str>) -> Result<&'static str, String> {
     let target = DEFAULT_ENGINE_IMAGES.starrocks_fe_image;
@@ -372,6 +404,12 @@ mod tests {
                     "starrocks",
                     "ghcr.io/egret-data/egret-starrocks-fe",
                     "4.1.7-egret.4",
+                    "2.9.0"
+                ),
+                (
+                    "starrocks",
+                    "ghcr.io/egret-data/egret-starrocks-fe",
+                    "4.2.0-egret.2",
                     "2.9.0"
                 ),
             ]
@@ -594,11 +632,20 @@ mod tests {
                     "4.1.7-egret.4",
                     "sha256:55ec35ecf6df85320557f017e0c3c16056d82a258cf4a4e79a80a6565ac6fdc5"
                 ),
+                (
+                    "ghcr.io/egret-data/egret-starrocks-fe",
+                    "4.2.0-egret.2",
+                    "sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb"
+                ),
             ]
         );
         assert_eq!(
+            DEFAULT_ENGINE_IMAGES.starrocks_fe_image,
+            "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2@sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb"
+        );
+        assert_eq!(
             DEFAULT_ENGINE_IMAGES.starrocks_cn_image,
-            "starrocks/cn-ubuntu:4.1.7@sha256:39f7320127c9924abb1f1ce0ba0583ab11989cbe5bd1bb6274ada6f89ba5740d"
+            "starrocks/cn-ubuntu:4.2.0@sha256:fa70a1bf1ffaf017e71a5e1587050ffb40c2efb5c4f6a76321e653070c96a08a"
         );
     }
 
@@ -653,11 +700,19 @@ mod tests {
         "sha256:55ec35ecf6df85320557f017e0c3c16056d82a258cf4a4e79a80a6565ac6fdc5";
     const EGRET3_DIGEST: &str =
         "sha256:5c74c820f9b741bc8054247f47f3d54dd9e526710b6fc2b5a7873cae6bb2d2b0";
+    const EGRET42_DIGEST: &str =
+        "sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb";
     const EGRET_FE: &str = "ghcr.io/egret-data/egret-starrocks-fe";
 
     #[test]
     fn the_patched_rule_follows_level_and_release() {
         assert!(!is_patched_starrocks_fe("starrocks/fe-ubuntu:4.1.6"));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.1.6-egret.4"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.1.6-egret.99"
+        )));
         assert!(!is_patched_starrocks_fe(&format!(
             "{EGRET_FE}:4.1.7-egret.3@{EGRET3_DIGEST}"
         )));
@@ -675,6 +730,106 @@ mod tests {
         )));
         assert!(!is_patched_starrocks_fe("trinodb/trino:483"));
         assert!(!is_patched_starrocks_fe(""));
+    }
+
+    #[test]
+    fn the_patched_rule_checks_repo_suffix_and_release_shape() {
+        // Only the egret repository counts by tag: a stock image with the same tag does not,
+        // and a mirror counts only by its digest.
+        assert!(!is_patched_starrocks_fe("starrocks/fe:4.2.0-egret.2"));
+        assert!(!is_patched_starrocks_fe(
+            "starrocks/fe-ubuntu:4.2.0-egret.2"
+        ));
+        assert!(!is_patched_starrocks_fe(
+            "registry.local/mirror/egret-starrocks-fe:4.2.0-egret.2"
+        ));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2"
+        )));
+        // A tag without the `-egret.` suffix, or with a malformed one, is not a patched tag.
+        assert!(!is_patched_starrocks_fe(&format!("{EGRET_FE}:4.2.0")));
+        assert!(!is_patched_starrocks_fe(&format!("{EGRET_FE}:4.2.0-egret")));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.x"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret."
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0.1-egret.2"
+        )));
+        // A digest-pinned ref is judged by the measured digest alone.
+        assert!(is_patched_starrocks_fe(
+            DEFAULT_ENGINE_IMAGES.starrocks_fe_image
+        ));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.1.7-egret.1@{EGRET42_DIGEST}"
+        )));
+        assert!(is_patched_starrocks_fe(&format!(
+            "registry.local/mirror/egret-starrocks-fe@{EGRET42_DIGEST}"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2@{EGRET3_DIGEST}"
+        )));
+        assert!(!is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        )));
+    }
+
+    #[test]
+    fn the_4_2_0_default_is_patched_and_its_level_is_above_4_1_7_egret_4() {
+        let d = DEFAULT_ENGINE_IMAGES.starrocks_fe_image;
+        assert!(is_patched_starrocks_fe(d));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.2"
+        )));
+        assert!(is_patched_starrocks_fe(&format!(
+            "{EGRET_FE}:4.2.0-egret.10"
+        )));
+        // the digest of the 4.2.0 row counts for a mirror
+        assert!(is_patched_starrocks_fe(
+            "registry.local/m/fe@sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb"
+        ));
+        // an official 4.2.0 image stays unpatched
+        assert!(!is_patched_starrocks_fe("starrocks/fe-ubuntu:4.2.0"));
+        let l = |i: &str| starrocks_egret_image_level(Some(i));
+        assert_eq!(l(d), Some(6));
+        assert!(l(d) >= l(&format!("{EGRET_FE}:4.1.7-egret.4")));
+        assert_eq!(l(&format!("{EGRET_FE}:4.1.7-egret.4")), Some(4));
+        assert_eq!(
+            l(&format!("{EGRET_FE}:4.1.7-egret.3@{EGRET3_DIGEST}")),
+            Some(3)
+        );
+        // egret.1 of a later release already carries every earlier patch
+        assert!(l(&format!("{EGRET_FE}:4.2.0-egret.1")) > l(&format!("{EGRET_FE}:4.1.7-egret.4")));
+        assert_eq!(
+            l(&format!("{EGRET_FE}:4.2.0-egret.10")),
+            Some(14),
+            "levels are numeric, not textual: egret.10 is above egret.2"
+        );
+        assert!(l(&format!("{EGRET_FE}:4.2.0-egret.10")) > l(&format!("{EGRET_FE}:4.2.0-egret.2")));
+        assert_eq!(l("starrocks/fe-ubuntu:4.2.0"), None);
+        assert_eq!(l(&format!("{EGRET_FE}:4.2.0-egret.x")), None);
+        // a later release never drops below the mask minimum, whatever its own N
+        assert!(l(&format!("{EGRET_FE}:4.2.0-egret.1")).unwrap() >= 3);
+    }
+
+    #[test]
+    fn upgrading_from_4_1_7_egret_4_targets_4_2_0_and_never_downgrades() {
+        let target = DEFAULT_ENGINE_IMAGES.starrocks_fe_image;
+        assert_eq!(
+            starrocks_fe_upgrade_target(Some(&format!("{EGRET_FE}:4.1.7-egret.4"))),
+            Ok(target)
+        );
+        assert_eq!(starrocks_fe_upgrade_target(Some(target)), Ok(target));
+        assert_eq!(
+            starrocks_fe_upgrade_target(Some("starrocks/fe-ubuntu:4.2.1")),
+            Err("4.2.1".to_string())
+        );
+        assert_eq!(
+            starrocks_fe_upgrade_target(Some(&format!("{EGRET_FE}:4.3.0-egret.1"))),
+            Err("4.3.0".to_string())
+        );
     }
 
     #[test]
@@ -720,8 +875,13 @@ mod tests {
         );
         assert_eq!(starrocks_fe_upgrade_target(None), Ok(default));
         assert_eq!(
+            starrocks_fe_upgrade_target(Some("starrocks/fe-ubuntu:4.2.1")),
+            Err("4.2.1".to_string())
+        );
+        // 4.1.8 is older than the 4.2.0 default: moving there is not a downgrade
+        assert_eq!(
             starrocks_fe_upgrade_target(Some("starrocks/fe-ubuntu:4.1.8")),
-            Err("4.1.8".to_string())
+            Ok(default)
         );
     }
 }

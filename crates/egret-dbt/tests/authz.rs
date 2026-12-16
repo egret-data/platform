@@ -390,6 +390,7 @@ async fn every_documented_operation_is_mounted() {
             .replace("{check}", "parse")
             .replace("{step}", "0")
             .replace("{backfill}", &Uuid::new_v4().to_string())
+            .replace("{flow}", &Uuid::new_v4().to_string())
             .replace("{key}", "2026-01-01")
             .replace("{node}", "model.shop.orders")
             .replace("{name}", "manifest.json");
@@ -423,7 +424,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 167,
-        "the contract declares 167 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs)"
+        checked, 169,
+        "the contract declares 169 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs + 2 legacy flows)"
     );
 }

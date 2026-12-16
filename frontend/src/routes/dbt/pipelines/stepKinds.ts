@@ -53,10 +53,20 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   template_not_rendered_here: "A variable is filled in only in a text value of the step itself (the address path or query, the body, a selector). Inside a list or an object, such as headers, env or commands, only a secret is allowed.",
   script_disabled: "Container scripts are switched off for this workspace, or you lack the pipeline:script permission.",
   image_not_allowed: "This image is not on the workspace's list of allowed images.",
+  slack_not_configured: "This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications.",
+  secret_not_permitted: "Using a secret needs the workflow:use_secrets permission.",
+  location_unknown: "This workspace has no storage connection with that name.",
+  key_invalid: "The object key must be a plain path: no .. or empty segment, no backslash.",
+};
+
+const LOCATION_NOT_PERMITTED_TEXT = {
+  location: "The account running the step may not read storage: it lacks the platform storage:read permission. Give the run's service account storage:read.",
+  key: "This key is inside a prefix the platform keeps for its own data. Use another key.",
 };
 
 /** A sentence for an issue of one of the new codes; `null` when the code is not one of them. */
 export function engineIssueText(issue: DbtPipelineIssue): string | null {
+  if (issue.code === "location_not_permitted") return issue.path.endsWith("params.key") ? LOCATION_NOT_PERMITTED_TEXT.key : LOCATION_NOT_PERMITTED_TEXT.location;
   if (issue.code === "limit_exceeded" && issue.path.endsWith("params.timeout_s")) return "The time limit is outside what this kind of step allows.";
   // A param the server refuses (a template that does not render, a missing or unknown param): its message names the param.
   if (issue.code === "param_invalid" && issue.message) return issue.message.replace(/`/g, "");
@@ -67,7 +77,7 @@ export function engineIssueText(issue: DbtPipelineIssue): string | null {
 
 type Json = Record<string, unknown>;
 
-export type FieldKind = "string" | "text" | "integer" | "enum" | "list" | "ints" | "map";
+export type FieldKind = "string" | "text" | "integer" | "enum" | "list" | "ints" | "map" | "boolean";
 
 export interface SchemaField {
   key: string;
@@ -93,11 +103,15 @@ const LABELS: Record<string, string> = {
   commands: "Commands (one per line)",
   headers: "Headers (name: value, one per line)",
   env: "Environment (NAME=value, one per line)",
+  location: "Storage location",
+  key: "Object key or prefix (ends with /)",
+  min_size_bytes: "Minimum size (bytes)",
+  soft_fail: "Skip the rest if this times out",
 };
 const label = (key: string) => LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, " ");
 
 /** Keys the schema may not say, that the editor shows first. */
-const FIRST = ["connection", "catalog", "method", "url", "image", "commands", "sql", "duration_s", "until", "timezone", "interval_s"];
+const FIRST = ["connection", "catalog", "method", "url", "location", "key", "image", "commands", "sql", "duration_s", "until", "timezone", "interval_s"];
 
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -114,6 +128,8 @@ export function schemaFields(schema: unknown): SchemaField[] {
     const base = { key, label: label(key), required: required.has(key), description: typeof raw.description === "string" ? raw.description : undefined, default: raw.default };
     if (Array.isArray(raw.enum)) {
       out.push({ ...base, kind: "enum", options: raw.enum.map(String) });
+    } else if (raw.type === "boolean") {
+      out.push({ ...base, kind: "boolean" });
     } else if (raw.type === "integer") {
       out.push({ ...base, kind: "integer", min: typeof raw.minimum === "number" ? raw.minimum : undefined, max: typeof raw.maximum === "number" ? raw.maximum : undefined });
     } else if (raw.type === "string") {
@@ -203,6 +219,11 @@ export function engineSummary(type: string, p: Record<string, unknown>): string 
       return `${s(p.connection) || "no connection yet"}${limit}`;
     case "wait.http":
       return `${s(p.url) || "no URL yet"}${limit}`;
+    case "wait.object": {
+      const key = s(p.key);
+      const shown = key.length > 80 ? `${key.slice(0, 79)}…` : key;
+      return `${s(p.location) || "no location yet"} / ${shown || "no key yet"}${limit}`;
+    }
     case "script.container":
       return `${s(p.image) || "no image yet"}${limit}`;
     default:

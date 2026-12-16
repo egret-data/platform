@@ -56,17 +56,23 @@ impl ChangeRepo {
         project: Uuid,
         valid: Option<(&Value, Option<&str>)>,
         errors: &Value,
+        keep_allowlist: bool,
     ) -> Result<()> {
         match valid {
             Some((doc, sha)) => sqlx::query(
                 "INSERT INTO dbt.project_policy (project_id, source_sha, doc, errors, loaded_at) \
-                 VALUES ($1, $2, $3, '[]'::jsonb, now()) \
-                 ON CONFLICT (project_id) DO UPDATE SET source_sha = $2, doc = $3, \
+                 VALUES ($1, $2, CASE WHEN $4 THEN jsonb_set($3, '{run_operations}', '[]'::jsonb) \
+                                      ELSE $3 END, '[]'::jsonb, now()) \
+                 ON CONFLICT (project_id) DO UPDATE SET source_sha = $2, \
+                   doc = CASE WHEN $4 THEN jsonb_set($3, '{run_operations}', \
+                              COALESCE(dbt.project_policy.doc->'run_operations', '[]'::jsonb)) \
+                         ELSE $3 END, \
                    errors = '[]'::jsonb, loaded_at = now()",
             )
             .bind(project)
             .bind(sha)
             .bind(doc)
+            .bind(keep_allowlist)
             .execute(&self.db.pool)
             .await,
             None => {

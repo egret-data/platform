@@ -605,7 +605,7 @@ async fn retry_runs_out_then_continue_on_failure_goes_on(pool: sqlx::PgPool) {
         exponential_max_s: None,
     });
     let src = egret_workflow::managed::pipeline_source(&sp);
-    let (_exec, calls, _finished, attempts) =
+    let (exec, calls, finished, attempts) =
         run_source_until_done(&pool, ws, fake.clone(), &src).await;
     let run = fake.run;
     let step_calls: Vec<_> = calls
@@ -629,4 +629,32 @@ async fn retry_runs_out_then_continue_on_failure_goes_on(pool: sqlx::PgPool) {
             ("b".to_string(), 1),
         ]
     );
+    assert_eq!(exec, "WARNING");
+    assert_eq!(finished, [ExecutionEnd::Success]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn continue_on_failure_runs_the_next_step_and_finish_sees_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = egret_metastore::Db { pool: pool.clone() };
+    let (ws, _) = common::seed_workspace(&db).await;
+    let fake = Fake::new(None, &["a"]);
+    let mut sp = spec(ws, Uuid::new_v4(), true);
+    sp.steps[0].continue_on_failure = true;
+    let src = egret_workflow::managed::pipeline_source(&sp);
+    let (exec, calls, finished, attempts) =
+        run_source_until_done(&pool, ws, fake.clone(), &src).await;
+    let run = fake.run;
+    assert_eq!(
+        calls,
+        [
+            "start daily".to_string(),
+            format!("step a run={run}"),
+            format!("step b run={run}"),
+            "finish".to_string(),
+        ]
+    );
+    assert_eq!(attempts, [("a".to_string(), 1), ("b".to_string(), 1)]);
+    assert_eq!(exec, "WARNING");
+    assert_eq!(finished, [ExecutionEnd::Success]);
 }

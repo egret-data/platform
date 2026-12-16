@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Bell, Boxes, Clock, Database, Globe, Layers, Terminal, type LucideIcon } from "lucide-react";
 import type { DbtPipelineIssue, DbtStepKind } from "@/api/generated/model";
+import { useControlPlaneStorageList } from "@/api/generated/control-plane-storage/control-plane-storage";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -69,21 +71,43 @@ interface FieldsProps {
 
 /** The form of a step of an R1.5 kind, drawn from its `params_schema`. */
 export function SchemaFields({ schema, params, locked, issues, onParam }: FieldsProps) {
+  const prefix = typeof params.key === "string" && params.key.endsWith("/");
   return (
     <>
       {schemaFields(schema).map((f) => {
         const issue = issues.find((i) => i.path.endsWith(`params.${f.key}`));
-        return <Field key={f.key} f={f} value={params[f.key]} locked={locked} issue={issue} onParam={onParam} />;
+        const sizeOnPrefix = f.key === "min_size_bytes" && prefix;
+        if (sizeOnPrefix && params[f.key] === undefined) return null;
+        return (
+          <Field
+            key={f.key}
+            f={f}
+            value={params[f.key]}
+            locked={locked}
+            issue={issue}
+            hintOverride={sizeOnPrefix ? "A key ending in / is a prefix and has no size. Remove min_size_bytes." : undefined}
+            onParam={onParam}
+          />
+        );
       })}
     </>
   );
 }
 
-function Field({ f, value, locked, issue, onParam }: { f: SchemaField; value: unknown; locked: boolean; issue?: DbtPipelineIssue; onParam: (key: string, value: unknown) => void }) {
+function Field({
+  f, value, locked, issue, hintOverride, onParam,
+}: {
+  f: SchemaField;
+  value: unknown;
+  locked: boolean;
+  issue?: DbtPipelineIssue;
+  hintOverride?: string;
+  onParam: (key: string, value: unknown) => void;
+}) {
   const id = `f-${f.key}`;
   const msgId = `${id}-msg`;
   const serverMsg = issue ? issueText(issue) : undefined;
-  const hint = f.description ? f.description.replace(/`/g, "") : undefined;
+  const hint = hintOverride ?? (f.description ? f.description.replace(/`/g, "") : undefined);
   const label = (
     <Label htmlFor={id}>
       {f.label}
@@ -96,6 +120,23 @@ function Field({ f, value, locked, issue, onParam }: { f: SchemaField; value: un
   };
 
   if (f.kind === "integer") return <IntegerField f={f} value={value} locked={locked} serverMsg={serverMsg} hint={hint} onParam={onParam} />;
+  if (f.kind === "boolean")
+    return (
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={id}
+            checked={value === true}
+            disabled={locked}
+            aria-describedby={serverMsg || hint ? msgId : undefined}
+            onCheckedChange={(on) => onParam(f.key, on === true ? true : undefined)}
+          />
+          <Label htmlFor={id}>{f.label}</Label>
+        </div>
+        {message()}
+      </div>
+    );
+  if (f.key === "location") return <LocationField f={f} value={value} locked={locked} serverMsg={serverMsg} hint={hint} onParam={onParam} />;
   if (f.kind === "enum")
     return (
       <div className="space-y-1.5">
@@ -115,6 +156,81 @@ function Field({ f, value, locked, issue, onParam }: { f: SchemaField; value: un
       {label}
       {f.kind === "text" ? <Textarea {...common} spellCheck={false} className="min-h-24 font-mono text-xs" /> : <Input {...common} className="font-mono text-xs" />}
       {message()}
+    </div>
+  );
+}
+
+/** The storage location of a `wait.object` step: every platform storage connection, or free text when the list is refused. Connections not attached to a warehouse of the workspace are refused at validation. */
+function LocationField({
+  f, value, locked, serverMsg, hint, onParam,
+}: {
+  f: SchemaField;
+  value: unknown;
+  locked: boolean;
+  serverMsg?: string;
+  hint?: string;
+  onParam: (key: string, value: unknown) => void;
+}) {
+  const q = useControlPlaneStorageList({ query: { retry: false } });
+  const id = `f-${f.key}`;
+  const msgId = `${id}-msg`;
+  const current = typeof value === "string" ? value : "";
+  const names = q.data?.status === 200 && Array.isArray(q.data.data) ? q.data.data.map((c) => c.name) : null;
+  const freeText = (why: string) => (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>
+        {f.label}
+        {f.required ? "" : <span className="font-normal text-muted-foreground"> (optional)</span>}
+      </Label>
+      <Input
+        id={id}
+        value={current}
+        disabled={locked}
+        className="font-mono text-xs"
+        aria-invalid={!!serverMsg}
+        aria-describedby={serverMsg || hint ? msgId : undefined}
+        onChange={(e) => onParam(f.key, e.target.value)}
+      />
+      <p id={msgId} className={`text-xs ${serverMsg ? "text-destructive" : "text-muted-foreground"}`} data-testid={`${f.key}-${serverMsg ? "error" : "hint"}`}>
+        {serverMsg ?? why}
+      </p>
+    </div>
+  );
+  if (q.isError) return freeText("Could not load the storage connections. Type the name of the connection.");
+  if (names === null) {
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={id}>{f.label}</Label>
+        <Input id={id} value={current} disabled placeholder="Loading storage connections…" />
+      </div>
+    );
+  }
+  if (names.length === 0) return freeText("No storage connections are listed. Connections not attached to one of this workspace's warehouses are refused at validation. Type the name of the connection.");
+  const missing = current !== "" && !names.includes(current);
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>
+        {f.label}
+        {f.required ? "" : <span className="font-normal text-muted-foreground"> (optional)</span>}
+      </Label>
+      <Select value={current} disabled={locked} onValueChange={(v) => onParam(f.key, v)}>
+        <SelectTrigger id={id} aria-invalid={!!serverMsg || missing} aria-describedby={serverMsg || missing || hint ? msgId : undefined}>
+          <SelectValue placeholder="Choose a storage location" />
+        </SelectTrigger>
+        <SelectContent>
+          {missing ? <SelectItem value={current}>{current}</SelectItem> : null}
+          {names.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
+        </SelectContent>
+      </Select>
+      {missing ? (
+        <p id={msgId} className="text-xs text-destructive" data-testid="location-missing">
+          {current} is not in the listed storage connections. Connections not attached to one of this workspace's warehouses are refused at validation. Pick another, or check the name.
+        </p>
+      ) : (
+        <p id={msgId} className={`text-xs ${serverMsg ? "text-destructive" : "text-muted-foreground"}`} data-testid={`${f.key}-${serverMsg ? "error" : "hint"}`}>
+          {serverMsg ?? hint}
+        </p>
+      )}
     </div>
   );
 }
@@ -225,6 +341,11 @@ export function TemplateHelp({ type }: { type?: string }) {
       {type === "http.request" ? (
         <p className="mt-2" data-testid="template-help-http">
           In the <code className="font-mono">url</code> field, write the scheme, host and port as they are: a variable is for the path and the query only. The body takes variables too. Inside a list or an object, such as headers, env or commands, a variable is not filled in: only a secret is allowed. The url takes no secret. A secret is written <code className="font-mono">{"{{ secret('NAME') }}"}</code> in the file, never in a run input.
+        </p>
+      ) : null}
+      {type === "wait.object" ? (
+        <p className="mt-2" data-testid="template-help-wait-object">
+          In the <code className="font-mono">key</code> field, a run variable such as <code className="font-mono">{"{{ ds }}"}</code> is filled in when the run is planned. The <code className="font-mono">location</code> field is written as it is: no variable or secret there. A key ending in <code className="font-mono">/</code> waits for a prefix.
         </p>
       ) : null}
     </details>

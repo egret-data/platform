@@ -1,6 +1,7 @@
 import { ApiError } from "@/api/client";
 import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
 import { defaultParams, engineIssueText, engineSummary } from "./stepKinds";
+import { RUN_OPERATION_TYPE } from "./runOperationModel";
 
 /** Pure helpers of the pipeline editor: no React, no network. */
 
@@ -11,6 +12,7 @@ export const STEP_LABEL: Record<string, string> = {
   "dbt.seed": "dbt seed",
   "dbt.snapshot": "dbt snapshot",
   "dbt.source_freshness": "Source freshness",
+  "dbt.run_operation": "dbt run-operation",
   wait_asset: "Wait for asset",
   notify: "Notify",
   "sql.query": "SQL query",
@@ -18,10 +20,13 @@ export const STEP_LABEL: Record<string, string> = {
   "wait.time": "Wait for a time",
   "wait.sql": "Wait for SQL",
   "wait.http": "Wait for HTTP",
+  "wait.object": "Wait for a file",
   "script.container": "Container script",
 };
 
 export const isDbtStep = (t: string) => t.startsWith("dbt.");
+/** A dbt command that takes Select and Exclude: every dbt step but run-operation, which has a macro and args instead. */
+export const takesSelector = (t: string) => isDbtStep(t) && t !== RUN_OPERATION_TYPE;
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -32,11 +37,30 @@ export function stepSummary(step: DbtPipelineStepDto): string {
     const h = typeof p.timeout_s === "number" ? ` up to ${p.timeout_s % 3600 === 0 ? `${p.timeout_s / 3600} h` : `${Math.round(p.timeout_s / 60)} min`}` : "";
     return `${str(p.asset) || "no asset yet"}${h}`;
   }
-  if (step.type === "notify") return str(p.channel) ? `Channel ${str(p.channel)}` : "No channel yet";
+  if (step.type === RUN_OPERATION_TYPE) return str(p.macro) ? `macro ${str(p.macro)}` : "no macro yet";
+  if (step.type === "notify") {
+    const channel = str(p.channel);
+    const when = str(p.when) || "failure";
+    const whenText = when === "success" ? "on success" : when === "always" ? "always" : "on failure";
+    if (channel === "email") return `Email ${str(p.to) || "no recipient yet"}, ${whenText}`;
+    if (channel === "slack") return `Slack ${str(p.to) || "no channel yet"}, ${whenText}`;
+    if (channel === "webhook") return `Webhook ${webhookHost(str(p.url)) || "no URL yet"}, ${whenText}`;
+    return channel ? `Channel ${channel}` : "No channel yet";
+  }
   if (/^(sql|http|wait|script)\./.test(step.type)) return engineSummary(step.type, p);
   const sel = str(p.select);
   const ex = str(p.exclude);
   return `${sel ? `select ${sel}` : "all models"}${ex ? `, exclude ${ex}` : ""}`;
+}
+
+/** The host of a webhook URL, never its path or query (those can hold a token). */
+function webhookHost(raw: string): string {
+  if (!raw.trim()) return "";
+  try {
+    return new URL(raw).host;
+  } catch {
+    return "";
+  }
 }
 
 /** A free step id like `build_2`, so a new step never collides with a name in use. */
@@ -51,8 +75,23 @@ export function uniqueStepId(type: DbtStepType | string, steps: DbtPipelineStepD
 export function newStep(type: DbtStepType, steps: DbtPipelineStepDto[], schema?: unknown): DbtPipelineStepDto {
   const last = steps[steps.length - 1];
   // A type of R1.5 starts with the defaults of its `params_schema` (the time limit), so it is valid on that field.
-  const params: Record<string, unknown> = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "" } : defaultParams(schema);
+  const params: Record<string, unknown> =
+    type === "wait_asset"
+      ? { asset: "", timeout_s: 3600 }
+      : type === "notify"
+        ? { channel: "email" }
+        : type === "wait.object"
+          ? { interval_s: 60, ...defaultParams(schema) }
+          : defaultParams(schema);
   return { id: uniqueStepId(type, steps), type, params, ...(last ? { after: [last.id] } : {}) };
+}
+
+/** A new channel for a notify step: keep message/when, drop the old channel's target fields. */
+export function setNotifyChannel(params: Record<string, unknown>, channel: string): Record<string, unknown> {
+  const next: Record<string, unknown> = { channel };
+  if ("message" in params) next.message = params.message;
+  if ("when" in params) next.when = params.when;
+  return next;
 }
 
 export function setStep(spec: DbtPipelineSpec, index: number, patch: Partial<DbtPipelineStepDto>): DbtPipelineSpec {
@@ -69,7 +108,7 @@ export function setStep(spec: DbtPipelineSpec, index: number, patch: Partial<Dbt
 
 export function setParam(spec: DbtPipelineSpec, index: number, key: string, value: unknown): DbtPipelineSpec {
   const params = { ...(spec.steps[index]?.params ?? {}) };
-  if (value === "" || value === undefined) delete params[key];
+  if (value === "" || value === undefined || (key === "soft_fail" && value === false)) delete params[key];
   else params[key] = value;
   return setStep(spec, index, { params });
 }
@@ -177,7 +216,7 @@ export const timeoutMinutes = (seconds: number) => Math.max(MIN_WAIT_MIN, Math.c
 
 /** The params that survive a change of command: select and exclude stay between dbt commands, the rest go. */
 export function keptParams(from: string, to: string, params: Record<string, unknown>): Record<string, unknown> {
-  if (isDbtStep(from) && isDbtStep(to)) return { ...params };
+  if (takesSelector(from) && takesSelector(to)) return { ...params };
   return from === to ? { ...params } : {};
 }
 

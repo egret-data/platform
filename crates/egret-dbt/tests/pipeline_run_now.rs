@@ -64,7 +64,9 @@ const SLOW_QUEUE: &str = "name: slowq\non_overlap: queue\nsteps:\n  - id: a\n   
 const PART: &str = "name: part\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
 const WITH_VARS: &str = "name: withvars\ninputs:\n  - name: region\n    type: string\n  - name: days\n    type: int\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const FLAKY: &str = "name: flaky\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:ok\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:boom\n  - id: c\n    type: dbt.test\n    after: [b]\n";
+const RUNOP: &str = "name: runop\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n        table: \"{{ params.t }}\"\n";
 const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
+const PING_SLACK: &str = "name: pingslack\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: \"#ops\"\n";
 
 struct W {
     fx: Fixture,
@@ -114,8 +116,10 @@ async fn world_on(fx: Fixture, exec: Arc<Exec>) -> W {
             ("slowq.yml", SLOW_QUEUE),
             ("part.yml", PART),
             ("ping.yml", NOTIFY),
+            ("pingslack.yml", PING_SLACK),
             ("flaky.yml", FLAKY),
             ("withvars.yml", WITH_VARS),
+            ("runop.yml", RUNOP),
         ],
     );
     let (s, r) = fx
@@ -192,6 +196,19 @@ impl W {
             .await
             .unwrap()
     }
+}
+
+/// A release stamped before the channel validation: its stored errors are empty, while the
+/// pipeline still names an unknown notify channel. The plan must refuse it as kind_not_supported.
+async fn clear_release_errors(w: &W, name: &str) {
+    sqlx::query(
+        "UPDATE dbt.release_pipelines SET errors = '[]'::jsonb WHERE release_id = $1 AND name = $2",
+    )
+    .bind(w.release)
+    .bind(name)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
 }
 
 async fn until(w: &W, run: &str, want: &str) {
@@ -290,6 +307,9 @@ async fn run_now_says_why_it_will_not_run() {
         (StatusCode::UNPROCESSABLE_ENTITY, "confirmation_required"),
         "{b}"
     );
+    // `ping` names an unknown channel: validation refuses it today, so a fresh release marks
+    // it invalid. Model a release stamped before that validation: the plan still refuses it.
+    clear_release_errors(&w, "ping").await;
     let (s, b) = w.run(&w.admin, w.staging, "ping", json!({})).await;
     assert_eq!(
         (s, code(&b).as_str()),
@@ -302,6 +322,15 @@ async fn run_now_says_why_it_will_not_run() {
         .await
         .unwrap();
     assert_eq!(n, 0, "a refused request leaves no run behind");
+}
+
+#[tokio::test]
+async fn a_slack_notify_step_is_accepted_when_a_run_starts() {
+    let w = world().await;
+    let (s, b) = w.run(&w.admin, w.staging, "pingslack", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["pipeline"], "pingslack");
+    until(&w, b["id"].as_str().unwrap(), "success").await;
 }
 
 #[tokio::test]
@@ -443,6 +472,313 @@ async fn vars_and_the_partition_reach_dbt_as_one_json_argument() {
     .await
     .unwrap();
     assert_eq!(n, 1);
+}
+
+/// G8: a run-operation reaches the pod as `run-operation <macro> --args <one json token>`.
+#[tokio::test]
+async fn run_operation_args_reach_the_pod_as_one_json_argument_and_a_bad_value_leaves_no_run() {
+    let w = world().await;
+    allow(&w, w.project, &["iceberg_maintenance"], json!([])).await;
+    let _ = w.fx.drain_audit().await;
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "runop",
+            json!({"vars": {"t": "orders"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    // The audit of the run names the macro and never an argument.
+    let run_audit: Vec<String> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|e| match e {
+                egret_audit::AuditEvent::Mutation { action, detail, .. }
+                    if action == "dbt.pipeline.run" =>
+                {
+                    Some(detail.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+    assert_eq!(run_audit.len(), 1, "{run_audit:?}");
+    assert!(
+        run_audit[0].contains("\"macros\":[\"iceberg_maintenance\"]"),
+        "{run_audit:?}"
+    );
+    assert!(
+        !run_audit[0].contains("orders") && !run_audit[0].contains("retention_days"),
+        "{run_audit:?}"
+    );
+    let commands = w.exec.commands.lock().unwrap().clone();
+    assert_eq!(
+        commands,
+        ["run-operation iceberg_maintenance --args {\"retention_days\":7,\"table\":\"orders\"}"]
+    );
+    // A value that is not a plain one is refused at the request and leaves no run.
+    for bad in ["a}b", "a\nb", "{{ x", &"x".repeat(1025)] {
+        let (s, b) = w
+            .run(&w.admin, w.staging, "runop", json!({"vars": {"t": bad}}))
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(b["code"], "param_invalid", "{b}");
+        assert!(!b.to_string().contains(&"x".repeat(50)), "{b}");
+    }
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM dbt.job_runs WHERE project_id = $1 AND pipeline_name = 'runop'",
+    )
+    .bind(w.project)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
+}
+
+/// Puts the allowlist of `egret.yml` into the stored policy of a project, as a reload does.
+async fn allow(w: &W, project: Uuid, macros: &[&str], errors: Value) {
+    let (s, p) = get(w, &w.admin, &format!("/projects/{project}/policy")).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut doc = p["effective"].clone();
+    doc["run_operations"] = json!(macros);
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc, errors) VALUES ($1, $2, $3) \
+         ON CONFLICT (project_id) DO UPDATE SET doc = $2, errors = $3, loaded_at = now()",
+    )
+    .bind(project)
+    .bind(doc)
+    .bind(errors)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+async fn runs_of(w: &W, name: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE project_id = $1 AND pipeline_name = $2",
+    )
+    .bind(w.project)
+    .bind(name)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+const SENTINEL: &str = "SENTINEL-do-not-log";
+
+/// G8 T5: run now plans the macro against the list of `egret.yml` as stored; an unlisted macro is
+/// 422 `macro_not_allowed`, leaves no run and never reaches the pod, and the body holds no value.
+#[tokio::test]
+async fn run_now_refuses_a_macro_egret_yml_does_not_list_and_starts_nothing() {
+    let w = world().await;
+    let body = json!({"vars": {"t": SENTINEL}});
+    // no stored policy: nothing is allowed
+    let (s, b) = w.run(&w.admin, w.staging, "runop", body.clone()).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "macro_not_allowed", "{b}");
+    assert_eq!(b["details"]["step_id"], "m", "{b}");
+    assert_eq!(b["details"]["path"], "params.macro", "{b}");
+    assert_eq!(
+        b["details"]["message"],
+        "macro is not listed in run_operations of egret.yml"
+    );
+    assert!(!b.to_string().contains(SENTINEL), "{b}");
+    // a list that holds other names, or this one written differently, does not help
+    for listed in [
+        vec![],
+        vec!["other_macro"],
+        vec!["Iceberg_Maintenance"],
+        vec!["iceberg_maintenance "],
+        vec!["iceberg_maintenance2"],
+    ] {
+        allow(&w, w.project, &listed, json!([])).await;
+        let (s, b) = w.run(&w.admin, w.staging, "runop", body.clone()).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{listed:?} {b}");
+        assert_eq!(b["code"], "macro_not_allowed", "{listed:?} {b}");
+        assert!(!b.to_string().contains(SENTINEL), "{b}");
+    }
+    assert_eq!(runs_of(&w, "runop").await, 0);
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+    // the list of another project of the workspace does not help this one
+    let (s, p) =
+        w.fx.send_json(
+            "POST",
+            "/projects",
+            Some(&w.admin),
+            true,
+            &json!({"name": "Other", "repo_url": "https://git.example.test:1/acme/other.git",
+                    "engine_database_id": null, "dev_catalog": "dbt_dev2"})
+            .to_string(),
+        )
+        .await;
+    if s == StatusCode::CREATED {
+        let other: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+        allow(&w, other, &["iceberg_maintenance"], json!([])).await;
+        let (s, b) = w.run(&w.admin, w.staging, "runop", body.clone()).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(runs_of(&w, "runop").await, 0);
+    }
+    // listed: it runs. A doc with errors recorded (a later bad file) keeps the last valid list.
+    allow(
+        &w,
+        w.project,
+        &["iceberg_maintenance"],
+        json!([{"line": 1, "column": 1, "message": "later file is bad"}]),
+    )
+    .await;
+    let (s, b) = w.run(&w.admin, w.staging, "runop", body).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
+}
+
+/// QA A10: a stored policy document that cannot be read as a policy allows no macro, however
+/// it spells the list (fail closed), and the pod is never reached.
+#[tokio::test]
+async fn a_policy_document_that_cannot_be_read_allows_no_macro() {
+    let w = world().await;
+    for doc in [
+        json!({"run_operations": "iceberg_maintenance"}),
+        json!({"run_operations": [1, "iceberg_maintenance"]}),
+        json!({"run_operations": {"iceberg_maintenance": true}}),
+        json!("iceberg_maintenance"),
+        json!(["iceberg_maintenance"]),
+    ] {
+        sqlx::query(
+            "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+             ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+        )
+        .bind(w.project)
+        .bind(&doc)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+        let (s, b) = w.run(&w.admin, w.staging, "runop", json!({})).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{doc} {b}");
+        assert_eq!(b["code"], "macro_not_allowed", "{doc} {b}");
+    }
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+}
+
+/// A macro removed from `egret.yml` after a run: repeating that run is refused the same way.
+#[tokio::test]
+async fn a_rerun_of_a_run_operation_is_planned_again_against_the_list() {
+    let w = world().await;
+    allow(&w, w.project, &["iceberg_maintenance"], json!([])).await;
+    let (s, b) = w.run(&w.admin, w.staging, "runop", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run = b["id"].as_str().unwrap().to_string();
+    until(&w, &run, "success").await;
+    allow(&w, w.project, &[], json!([])).await;
+    let (s, b) = w.rerun(&w.admin, &run, json!({"from": "start"})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "macro_not_allowed", "{b}");
+    assert_eq!(runs_of(&w, "runop").await, 1);
+    allow(&w, w.project, &["iceberg_maintenance"], json!([])).await;
+    let (s, b) = w.rerun(&w.admin, &run, json!({"from": "start"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+}
+
+/// The runner reads the list again before the pod step: a run planned while the macro was listed
+/// and started after it was removed fails that step with `macro_not_allowed`, the pod is never
+/// asked to run it, the next step does not run, and nothing of the args is in the error.
+#[tokio::test]
+async fn the_runner_refuses_a_macro_removed_since_the_plan_and_the_pod_is_never_called() {
+    let w = world().await;
+    allow(&w, w.project, &[], json!([])).await;
+    let plan = egret_dbt::pipeline_run::Plan {
+        partition: None,
+        full_refresh: false,
+        vars: None,
+        steps: vec![
+            egret_dbt::pipeline_run::PlannedStep {
+                step_id: "m".into(),
+                step_type: "dbt.run_operation".into(),
+                label: None,
+                command: format!(
+                    "run-operation iceberg_maintenance --args {{\"t\":\"{SENTINEL}\"}}"
+                ),
+                params: None,
+                continue_on_failure: false,
+            },
+            egret_dbt::pipeline_run::PlannedStep {
+                step_id: "b".into(),
+                step_type: "dbt.build".into(),
+                label: None,
+                command: "build".into(),
+                params: None,
+                continue_on_failure: false,
+            },
+        ],
+    };
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let made = repo
+        .create(
+            w.project,
+            w.staging,
+            "runop",
+            egret_dbt_api::DbtPipelineOverlap::Queue,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
+            None,
+            None,
+        )
+        .await
+        .ok()
+        .unwrap()
+        .ok()
+        .unwrap();
+    let _ = w.fx.state.jobs.tick().await;
+    until(&w, &made.to_string(), "error").await;
+    let err: Option<String> = sqlx::query_scalar("SELECT error FROM dbt.job_runs WHERE id = $1")
+        .bind(made)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let err = err.unwrap_or_default();
+    assert!(err.starts_with("macro_not_allowed"), "{err}");
+    assert!(!err.contains(SENTINEL), "{err}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran a step"
+    );
+    let steps: Vec<(String, String)> = sqlx::query_as(
+        "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+    )
+    .bind(made)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(steps[0].1, "error", "{steps:?}");
+    assert_ne!(
+        steps.get(1).map(|s| s.1.as_str()),
+        Some("success"),
+        "{steps:?}"
+    );
+    // the same plan, with the macro listed, runs both steps
+    allow(&w, w.project, &["iceberg_maintenance"], json!([])).await;
+    let ok = repo
+        .create(
+            w.project,
+            w.staging,
+            "runop",
+            egret_dbt_api::DbtPipelineOverlap::Queue,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
+            None,
+            None,
+        )
+        .await
+        .ok()
+        .unwrap()
+        .ok()
+        .unwrap();
+    let _ = w.fx.state.jobs.tick().await;
+    until(&w, &ok.to_string(), "success").await;
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 2);
 }
 
 /// QA M2: the values of `vars` are for who may run pipelines; a reader sees the names only.
@@ -763,6 +1099,7 @@ async fn a_rerun_of_a_pipeline_with_a_step_the_runner_cannot_run_is_400_and_decl
         .execute(&w.fx.db.pool)
         .await
         .unwrap();
+    clear_release_errors(&w, "ping").await;
     let (s, b) = w.rerun(&w.admin, &old, json!({"from": "start"})).await;
     assert_eq!(
         (s, b["code"].as_str().unwrap_or_default()),
@@ -852,4 +1189,67 @@ async fn create_backfill_without_a_job_executor_is_503_dbt_not_configured() {
         "create_backfill does not declare 503"
     );
     assert!(r.get("501").is_none(), "create_backfill still declares 501");
+}
+
+/// G3: a step can end `skipped` (stored and read back as such) while the run stays `success`;
+/// the run's own status and the runs filter never take `skipped`.
+#[tokio::test]
+async fn a_step_can_be_stored_and_read_as_skipped_and_a_run_cannot() {
+    let w = world().await;
+    let (s, b) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let id = b["id"].as_str().unwrap();
+    until(&w, id, "success").await;
+    let run: Uuid = id.parse().unwrap();
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET status = 'skipped', error = 'wait_timed_out' \
+         WHERE run_id = $1 AND idx = 1",
+    )
+    .bind(run)
+    .execute(&w.fx.db.pool)
+    .await
+    .expect("job_run_steps.status accepts skipped");
+    let (s, d) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/runs/{id}", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["status"], "success", "{d}");
+    let st: Vec<&str> = d["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(st, ["success", "skipped"], "{d}");
+    // a run is never `skipped`: the column list of job_runs is unchanged
+    let bad = sqlx::query("UPDATE dbt.job_runs SET status = 'skipped' WHERE id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await;
+    assert!(bad.is_err(), "job_runs.status must refuse skipped");
+    // and the steps column still refuses anything else
+    let bad = sqlx::query("UPDATE dbt.job_run_steps SET status = 'bogus' WHERE run_id = $1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await;
+    assert!(
+        bad.is_err(),
+        "job_run_steps.status must refuse other values"
+    );
+    let (s, e) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/runs?status=skipped", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
 }

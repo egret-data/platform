@@ -9,6 +9,9 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
 import { useStudioSession } from "@/components/dbt/studio/session";
+import { StatePage } from "@/components/layout/StatePage";
+import { dbtErrorMessage, PERSONAL_SCHEMA_UNSUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
+import { supportsPersonalSchema } from "@/components/dbt/engineSupport";
 
 /** The dbt Studio: waits for the session, then shows the IDE. Fills the page below the header. */
 export default function StudioPage() {
@@ -29,11 +32,12 @@ export default function StudioPage() {
 function StudioPageBody() {
   const can = useWorkspacePermission();
   const { workspace: ws = "", projectId = "" } = useParams();
-  const session = useStudioSession(ws, projectId);
   const projectQ = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const databases = useDatabases(ws);
   const project = projectQ.data?.status === 200 ? projectQ.data.data : null;
   const engineName = (databases.data ?? []).find((d) => d.id === project?.engine_database_id)?.name ?? null;
+  const studioSupported = supportsPersonalSchema(project?.capabilities);
+  const session = useStudioSession(ws, projectId, { enabled: !projectQ.isLoading && studioSupported });
   const [restarting, setRestarting] = useState(false);
 
   const restart = useCallback(async () => {
@@ -47,6 +51,23 @@ function StudioPageBody() {
       setRestarting(false);
     }
   }, [session]);
+
+  if (projectQ.isLoading) return <ListSkeleton rows={6} cols={3} />;
+  if (projectQ.isError || !project) {
+    return (
+      <StatePage title="Could not load this project" link={{ to: `/explore/${ws}/dbt/${projectId}`, label: "Back to project" }}>
+        <p>{dbtErrorMessage(projectQ.error, "Could not load this project.")}</p>
+      </StatePage>
+    );
+  }
+  if (!studioSupported) {
+    return (
+      <StatePage title="Studio is not available for this project" link={{ to: `/explore/${ws}/dbt/${projectId}`, label: "Back to project" }}>
+        <p>{PERSONAL_SCHEMA_UNSUPPORTED_TEXT}</p>
+        <p>CI, preview and data diff are still available.</p>
+      </StatePage>
+    );
+  }
 
   return (
     // From `sm` up AppShell's <main> has p-6: this cancels it and takes the viewport below the

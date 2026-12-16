@@ -68,6 +68,18 @@ pub trait ObjectStore: Send + Sync {
     /// When `delimiter` is `None` the listing is flat: all objects recursively.
     async fn list(&self, prefix: &str, delimiter: Option<&str>) -> Result<Listing, StorageError>;
 
+    /// At most `max_keys` objects whose key starts with `prefix`, in key order, from ONE
+    /// request: no paging, so a prefix with millions of objects costs what one with a few does.
+    /// `prefix` is a plain key prefix (NOT an `s3://` URI).
+    async fn list_first(
+        &self,
+        prefix: &str,
+        max_keys: u16,
+    ) -> Result<Vec<ObjectMeta>, StorageError> {
+        let _ = (prefix, max_keys);
+        Err(StorageError::Unsupported("list_first"))
+    }
+
     /// A single PUT when the body is under PART_BYTES, else a multipart upload in
     /// PART_BYTES parts, aborted on any error. Returns the bytes written.
     async fn put_stream(

@@ -89,6 +89,11 @@ const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \
 /// Pipelines of the pool `lake`; `poolbad` fails its step.
 const POOLED: &str = "name: pooled\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const POOLBAD: &str = "name: poolbad\npool: lake\non_overlap: queue\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n";
+const CLEANUP: &str = "name: cleanup\ntriggers:\n  - kind: schedule\n    cron: \"0 5 * * *\"\n    timezone: UTC\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n";
+/// A daily pipeline whose only step runs a macro: backfills and asset triggers plan it.
+const CLEANUPD: &str = "name: cleanupd\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n";
+/// Starts after `raw.orders` is published and runs a macro.
+const CLEANUPA: &str = "name: cleanupa\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 /// The step is `slow`, so the first run is still active when the test asks for the same partition
 /// again (a fast run could finish in between and make the second start legal).
@@ -99,9 +104,48 @@ const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - 
 const PINGBAD: &str = "name: pingbad\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: BROKEN_ADDR\n  - id: m\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: GONE_ID\n";
 const PINGDUP: &str = "name: pingdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_UPPER\n      when: always\n  - id: g\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: again\n      when: always\n";
 const PINGOUT: &str = "name: pingout\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: outsider@example.test\n";
+const SLACKFAIL: &str = "name: slackfail\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      message: it broke\n  - id: s\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      when: success\n  - id: al\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: C0123ABCD\n      when: always\n";
+const SLACKOK: &str = "name: slackok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n  - id: s\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      when: success\n      message: all good\n";
+const SLACKDUP: &str = "name: slackdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: a1\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#ops'\n      when: always\n  - id: a2\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: ops\n      when: always\n  - id: a3\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#other'\n      when: always\n";
+const HOOKFAIL: &str = "name: hookfail\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      message: it broke\n  - id: hs\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://other.example.test/hook\n      secret: hooksecret\n";
+const HOOKDUP: &str = "name: hookdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h1\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      when: always\n  - id: h2\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      when: always\n  - id: h3\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook2\n      when: always\n";
+const HOOKMISSING: &str = "name: hookmissing\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      secret: missing-key\n      when: always\n";
+const HOOKEMPTY: &str = "name: hookempty\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/hook\n      secret: empty-key\n      when: always\n";
+const HOOKBROKEN: &str = "name: hookbroken\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/broken\n      when: always\n  - id: s\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: '#broken-chan'\n      when: always\n  - id: h2\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/broken\n      when: always\n";
+const HOOKSLOW: &str = "name: hookslow\nsteps:\n  - id: a\n    type: dbt.build\n  - id: h\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/slow\n      when: always\n";
 const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
 const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3: a soft-fail wait, its dependents two levels deep, a diamond and an independent step.
+const SOFTCHAIN: &str = "name: softchain\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n  - id: deep\n    type: dbt.build\n    after: [dep]\n  - id: s\n    type: dbt.build\n  - id: x\n    type: dbt.build\n    after: [w, s]\n  - id: indep\n    type: dbt.build\n";
+/// G3 Task 3: a skipped dependent with `publish_assets`, and notify steps after a skipped wait.
+const SOFTPUB: &str = "name: softpub\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n    publish_assets: [mart.soft]\n  - id: ns\n    type: notify\n    after: [w]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: skipped ok\n      when: success\n  - id: nf\n    type: notify\n    after: [w]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n      when: failure\n";
+/// G3 Task 3: a sensor with one retry; `soft_fail` only applies to the last attempt.
+const SOFTWAIT: &str = "name: softwait\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: w\n    type: wait_asset\n    retry:\n      attempts: 1\n      delay_s: 1\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n";
+/// G3 Task 3: a soft-fail wait skipped, an independent step failing, so rerun from failed repeats it.
+const SOFTFAILERR: &str = "name: softfailerr\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n  - id: bad\n    type: dbt.build\n    params:\n      select: boom\n";
+/// G3 Task 3: `when: success` never sends on a failed run, while `when: always` still does.
+const PINGSUCCESS: &str = "name: pingsuccess\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: ns\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: never on failure\n      when: success\n  - id: na\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n      message: always on failure\n      when: always\n";
+/// G3 Task 3: a scheduled soft-fail wait whose run budget can cut it short, and a dependent.
+const SOFTBUDGET: &str = "name: softbudget\ntriggers:\n  - kind: schedule\n    cron: \"0 4 * * *\"\n    timezone: UTC\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a continued dbt failure, then a step that succeeds; the run ends success.
+const CONTINUE_OK: &str = "name: continueok\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n";
+/// G3 Task 3 rework: the last step of the run fails with `on_failure: continue`.
+const CONTINUE_LAST: &str = "name: continuelast\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: dbt.build\n    after: [a]\n    on_failure: continue\n    params:\n      select: boom\n";
+/// G3 Task 3 rework: a step without `on_failure` that fails, and the step after it.
+const STOPFAIL: &str = "name: stopfail\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n";
+/// G3 Task 3 rework: a wait that errors (its asset check fails) with `on_failure: continue`.
+const WAITCONTINUE: &str = "name: waitcontinue\nsteps:\n  - id: w\n    type: wait_asset\n    on_failure: continue\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a wait that errors without `on_failure`, and the step after it.
+const WAITSTOP: &str = "name: waitstop\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a continued failure followed by a soft-fail wait timeout in the same run.
+const CONTINUESOFT: &str = "name: continuesoft\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: dep\n    type: dbt.build\n    after: [w]\n";
+/// G3 Task 3 rework: a continued failure, then a step slow enough to cancel while running.
+const CONTINUESLOW: &str = "name: continueslow\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: slow\n";
+/// G3 Task 3 rework: a continued dbt failure, then a wait that times out without `soft_fail`.
+const CONTINUE_TIME: &str = "name: continuetime\nsteps:\n  - id: a\n    type: dbt.build\n    on_failure: continue\n    params:\n      select: boom\n  - id: w\n    type: wait_asset\n    after: [a]\n    params:\n      asset: raw.orders\n      timeout_s: 60\n";
+/// G3 Task 3 rework: a three-deep chain declared in reverse dependency order.
+const SHUFFLED: &str = "name: shuffled\nsteps:\n  - id: deep\n    type: dbt.build\n    after: [mid]\n  - id: mid\n    type: dbt.build\n    after: [w]\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      soft_fail: true\n  - id: indep\n    type: dbt.build\n";
 
 /// A flow port that only remembers what it was told.
 #[derive(Default)]
@@ -208,7 +252,7 @@ impl Sim {
                 .await
                 .unwrap();
             match res.status.as_str() {
-                "success" => {}
+                "success" | "skipped" => {}
                 "cancelled" => {
                     cancelled = true;
                     break;
@@ -326,7 +370,13 @@ async fn world() -> (W, Arc<Rec>) {
             .replace("BROKEN_ADDR", &broken)
             .replace("GONE_ID", &gone.id.to_string())
     };
-    let (pingok, pingbad, pingdup) = (fill(PINGOK), fill(PINGBAD), fill(PINGDUP));
+    let (pingok, pingbad, pingdup, softpub, pingsuccess) = (
+        fill(PINGOK),
+        fill(PINGBAD),
+        fill(PINGDUP),
+        fill(SOFTPUB),
+        fill(PINGSUCCESS),
+    );
     // The registry of files is keyed by sha and shared by every test, and these files name
     // members that exist only in this world.
     let sha = tag.clone() + &"c".repeat(8);
@@ -340,6 +390,9 @@ async fn world() -> (W, Arc<Rec>) {
             ("manual.yml", MANUAL),
             ("pooled.yml", POOLED),
             ("poolbad.yml", POOLBAD),
+            ("cleanup.yml", CLEANUP),
+            ("cleanupd.yml", CLEANUPD),
+            ("cleanupa.yml", CLEANUPA),
             ("partial.yml", PARTIAL),
             ("daypart.yml", DAYPART),
             ("raw.yml", RAW),
@@ -350,6 +403,30 @@ async fn world() -> (W, Arc<Rec>) {
             ("pingbad.yml", &pingbad),
             ("pingdup.yml", &pingdup),
             ("pingout.yml", PINGOUT),
+            ("slackfail.yml", SLACKFAIL),
+            ("slackok.yml", SLACKOK),
+            ("slackdup.yml", SLACKDUP),
+            ("hookfail.yml", HOOKFAIL),
+            ("hookdup.yml", HOOKDUP),
+            ("hookmissing.yml", HOOKMISSING),
+            ("hookempty.yml", HOOKEMPTY),
+            ("hookbroken.yml", HOOKBROKEN),
+            ("hookslow.yml", HOOKSLOW),
+            ("softchain.yml", SOFTCHAIN),
+            ("softpub.yml", &softpub),
+            ("softwait.yml", SOFTWAIT),
+            ("softfailerr.yml", SOFTFAILERR),
+            ("pingsuccess.yml", &pingsuccess),
+            ("softbudget.yml", SOFTBUDGET),
+            ("continueok.yml", CONTINUE_OK),
+            ("continuelast.yml", CONTINUE_LAST),
+            ("stopfail.yml", STOPFAIL),
+            ("waitcontinue.yml", WAITCONTINUE),
+            ("waitstop.yml", WAITSTOP),
+            ("continuesoft.yml", CONTINUESOFT),
+            ("continueslow.yml", CONTINUESLOW),
+            ("continuetime.yml", CONTINUE_TIME),
+            ("shuffled.yml", SHUFFLED),
         ],
     );
     let (s, r) = fx
@@ -520,6 +597,73 @@ async fn the_reconciler_makes_a_flow_per_scheduled_pipeline_and_pause_reaches_it
         StatusCode::OK
     );
     assert!(rec.last(w.staging, "nightly").unwrap().enabled);
+}
+
+/// G8 T5: a scheduled fire reads the list of `egret.yml` as it is now: a macro that is not
+/// listed (never, or no longer) starts no run and no pod step.
+#[tokio::test]
+async fn a_scheduled_run_operation_runs_only_while_egret_yml_lists_its_macro() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let ws = w.fx.ws.0;
+    let fire = execution_of(
+        &w,
+        w.staging,
+        "cleanup",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap()
+    };
+    let allow = |macros: serde_json::Value| async {
+        let (_, p) =
+            w.fx.send_json(
+                "GET",
+                &format!("/projects/{}/policy", w.project),
+                Some(&w.admin),
+                false,
+                "",
+            )
+            .await;
+        let mut doc = p["effective"].clone();
+        doc["run_operations"] = macros;
+        sqlx::query(
+            "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+             ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+        )
+        .bind(w.project)
+        .bind(doc)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    };
+    let before = runs().await;
+    for listed in [json!([]), json!(["other"]), json!(["Iceberg_Maintenance"])] {
+        allow(listed.clone()).await;
+        let out = port
+            .start_scheduled(ws, w.staging, "cleanup", fire)
+            .await
+            .unwrap();
+        let ScheduledStart::NotRunnable(why) = out else {
+            panic!("{listed}: {out:?}")
+        };
+        assert!(why.starts_with("macro_not_allowed"), "{why}");
+    }
+    assert_eq!(runs().await, before, "no run was made");
+    assert!(w.exec.commands.lock().unwrap().is_empty());
+    allow(json!(["iceberg_maintenance"])).await;
+    let out = port
+        .start_scheduled(ws, w.staging, "cleanup", fire)
+        .await
+        .unwrap();
+    assert!(matches!(out, ScheduledStart::Queued(_)), "{out:?}");
+    assert_eq!(runs().await, before + 1);
 }
 
 #[tokio::test]
@@ -912,6 +1056,36 @@ async fn a_notify_step_emails_when_the_run_ends() {
     );
 }
 
+/// `when: success` is its own mode: a failed run does not send it, while `when: always` does.
+#[tokio::test]
+async fn a_notify_step_with_when_success_does_not_send_on_a_failed_run() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingsuccess", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    wait_until("the always notify step to send", || async {
+        !mail_for(w.fx.ws.0, "pingsuccess").is_empty()
+    })
+    .await;
+    assert_eq!(
+        mail_for(w.fx.ws.0, "pingsuccess"),
+        [(
+            w.oncall.clone(),
+            "error".to_string(),
+            Some("always on failure".to_string())
+        )],
+        "when: success does not send on an error"
+    );
+    let steps = steps_of(&w, run).await;
+    assert_eq!(
+        steps.iter().find(|s| s.0 == "ns").map(|s| s.1.as_str()),
+        Some("cancelled")
+    );
+    assert_eq!(
+        steps.iter().find(|s| s.0 == "na").map(|s| s.1.as_str()),
+        Some("success")
+    );
+}
+
 /// The `detail` of every `dbt.run.notify_failed` audit entry, and nothing else: the Debug of a
 /// whole event carries random UUIDs, which can contain any short digit string by chance.
 fn notify_failed_details(events: Vec<egret_audit::AuditEvent>) -> String {
@@ -1105,6 +1279,258 @@ async fn a_failed_notification_leaves_a_code_in_the_log_and_never_the_address() 
         !audit.contains(&w.broken) && !audit.contains("550 mailbox"),
         "{audit}"
     );
+}
+
+/// What `notify_steps` sent over Slack or a webhook for this workspace, oldest first.
+fn step_sent(ws: Uuid) -> Vec<common::StepSent> {
+    common::STEP_SENT
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.0 == ws)
+        .cloned()
+        .collect()
+}
+
+async fn step_rows(w: &W, run: Uuid) -> Vec<(String, String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT step_id, status, error FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+    )
+    .bind(run)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until every notify step (all but the first, `a`) has left `cancelled`, or `n` of them
+/// are meant to stay: bounded polling on the settled rows.
+async fn notes_settled(w: &W, run: Uuid, stays: usize) {
+    wait_until("the notify steps to settle", || async {
+        step_rows(w, run)
+            .await
+            .iter()
+            .skip(1)
+            .filter(|s| s.1 == "cancelled")
+            .count()
+            == stays
+    })
+    .await;
+    // The settle loop writes row by row; give the last audit and log a moment.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+fn row(r: &[(String, String, Option<String>)], id: &str) -> (String, Option<String>) {
+    let x = r
+        .iter()
+        .find(|s| s.0 == id)
+        .unwrap_or_else(|| panic!("{id} in {r:?}"));
+    (x.1.clone(), x.2.clone())
+}
+
+/// A Slack step tells its channel once when the run ends, by `when`: `failure` (the default) on
+/// a failed run, `success` not; and what it sends reaches the notifier as a Slack destination.
+#[tokio::test]
+async fn a_slack_notify_step_posts_when_the_run_ends() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "slackfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    notes_settled(&w, run, 1).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "f"), ("success".into(), None));
+    assert_eq!(row(&rows, "s"), ("cancelled".into(), None));
+    assert_eq!(row(&rows, "al"), ("success".into(), None));
+    let sent = step_sent(w.fx.ws.0);
+    let keys: Vec<_> = sent.iter().map(|m| m.2.clone()).collect();
+    assert_eq!(keys, ["slack:ops", "slack:c0123abcd"], "{sent:?}");
+    assert_eq!(sent[0].3, "error");
+    assert_eq!(sent[0].4.as_deref(), Some("f"));
+    assert!(!sent[0].5, "a Slack message has no signing key");
+    assert_eq!(
+        status(&w, run).await,
+        "error",
+        "a notification never changes the run"
+    );
+}
+
+/// On a good run `success` sends and `failure` does not.
+#[tokio::test]
+async fn a_slack_success_step_posts_only_when_the_run_succeeds() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "slackok", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 1).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "f"), ("cancelled".into(), None));
+    assert_eq!(row(&rows, "s"), ("success".into(), None));
+    let sent = step_sent(w.fx.ws.0);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].3, "success");
+}
+
+/// `#ops` and `ops` are one channel: one message, and both steps report it sent.
+#[tokio::test]
+async fn a_slack_channel_named_by_several_steps_is_told_once_with_or_without_the_hash() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "slackdup", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    for id in ["a1", "a2", "a3"] {
+        assert_eq!(row(&rows, id), ("success".into(), None), "{rows:?}");
+    }
+    let keys: Vec<_> = step_sent(w.fx.ws.0).iter().map(|m| m.2.clone()).collect();
+    assert_eq!(keys, ["slack:ops", "slack:other"]);
+}
+
+/// A webhook with a secret is signed with its value when the run may use secrets; the one without a
+/// secret is not.
+#[tokio::test]
+async fn a_webhook_notify_step_is_signed_when_it_names_a_secret() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "h"), ("success".into(), None));
+    assert_eq!(row(&rows, "hs"), ("success".into(), None));
+    let sent = step_sent(w.fx.ws.0);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(!sent[0].5 && sent[1].5, "{sent:?}");
+    // The step row holds the secret's name, never a value.
+    let params: Value = sqlx::query_scalar(
+        "SELECT params FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'hs'",
+    )
+    .bind(run)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(params["secret"], "hooksecret");
+    assert!(!params.to_string().contains("s3cr3t"));
+}
+
+/// Without the right to use secrets the step fails with a code, the vault is never read, nothing
+/// is sent, and the run keeps its result.
+#[tokio::test]
+async fn a_webhook_secret_is_never_read_when_the_run_may_not_use_secrets() {
+    let (w, _rec) = world().await;
+    common::SECRETS_DENIED.lock().unwrap().push(w.fx.ws.0);
+    let run = run_now(&w, w.staging, "hookfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    assert_eq!(row(&rows, "h"), ("success".into(), None));
+    assert_eq!(
+        row(&rows, "hs"),
+        ("error".into(), Some("secret_not_permitted".into()))
+    );
+    assert!(
+        !common::SECRET_READS.lock().unwrap().contains(&w.fx.ws.0),
+        "the secret was read for a run that may not use it"
+    );
+    assert_eq!(step_sent(w.fx.ws.0).len(), 1, "only the unsigned one");
+    assert_eq!(status(&w, run).await, "error");
+}
+
+/// A secret with no value, or an empty one, is `secret_not_found`: an unsigned body is never sent
+/// in its place.
+#[tokio::test]
+async fn a_missing_or_empty_secret_fails_the_step_and_sends_nothing() {
+    for (name, id) in [("hookmissing", 0), ("hookempty", 1)] {
+        let (w, _rec) = world().await;
+        let run = run_now(&w, w.staging, name, "").await;
+        assert_eq!(finished(&w, run).await, "success", "{id}");
+        notes_settled(&w, run, 0).await;
+        let rows = step_rows(&w, run).await;
+        assert_eq!(
+            row(&rows, "h"),
+            ("error".into(), Some("secret_not_found".into())),
+            "{name}"
+        );
+        assert!(step_sent(w.fx.ws.0).is_empty(), "{name}");
+        assert_eq!(status(&w, run).await, "success");
+    }
+}
+
+/// The same URL is posted once per run; another URL is another message.
+#[tokio::test]
+async fn a_webhook_url_named_by_several_steps_is_posted_once() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookdup", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    for id in ["h1", "h2", "h3"] {
+        assert_eq!(row(&rows, id), ("success".into(), None), "{rows:?}");
+    }
+    let keys: Vec<_> = step_sent(w.fx.ws.0).iter().map(|m| m.2.clone()).collect();
+    assert_eq!(
+        keys,
+        [
+            "webhook:https://git.example.test/hook",
+            "webhook:https://git.example.test/hook2"
+        ]
+    );
+}
+
+/// A receiver that refuses, and says the URL, leaves `send_failed`: the code in the step row, the
+/// log and the audit; never the URL, the channel or the receiver's words. A duplicate of a
+/// refused destination reports the same failure, not a success nobody got.
+#[tokio::test]
+async fn a_refused_webhook_leaves_a_code_and_never_the_url_or_the_channel() {
+    let buf = captured_log();
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookbroken", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    notes_settled(&w, run, 0).await;
+    let rows = step_rows(&w, run).await;
+    for id in ["h", "s", "h2"] {
+        assert_eq!(
+            row(&rows, id),
+            ("error".into(), Some("send_failed".into())),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(
+        step_sent(w.fx.ws.0).len(),
+        2,
+        "the duplicate is not sent again"
+    );
+    let log = without_uuids(&String::from_utf8(buf.0.lock().unwrap().clone()).unwrap());
+    assert!(log.contains("send_failed"), "{log}");
+    let events = w.fx.drain_audit().await;
+    let audit = notify_failed_details(events);
+    assert!(
+        audit.contains("send_failed") && audit.contains("webhook") && audit.contains("slack"),
+        "{audit}"
+    );
+    for secret in ["example.test/broken", "broken-chan", "receiver said"] {
+        assert!(!log.contains(secret), "{secret} in the log: {log}");
+        assert!(!audit.contains(secret), "{secret} in the audit: {audit}");
+    }
+    assert_eq!(status(&w, run).await, "success");
+}
+
+/// A destination that never answers is given up on after `NOTIFY_TIMEOUT`: `send_failed`, run
+/// unchanged.
+#[tokio::test]
+async fn a_webhook_that_never_answers_fails_the_step_after_the_timeout() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "hookslow", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    let t = std::time::Instant::now();
+    for _ in 0..400 {
+        if row(&step_rows(&w, run).await, "h").0 != "cancelled" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let rows = step_rows(&w, run).await;
+    assert_eq!(
+        row(&rows, "h"),
+        ("error".into(), Some("send_failed".into()))
+    );
+    assert!(t.elapsed() >= Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(status(&w, run).await, "success");
 }
 
 /// One mail per person per run, however many steps name them and in whatever case.
@@ -2926,6 +3352,205 @@ async fn run_step_runs_the_stamped_command_and_finish_settles_the_run() {
     assert_eq!(status(&w, run).await, "success");
 }
 
+/// Puts `run_operations` into the stored policy of the project, as a reload of `egret.yml` does.
+async fn set_allowed(w: &W, macros: serde_json::Value) {
+    let (_, p) =
+        w.fx.send_json(
+            "GET",
+            &format!("/projects/{}/policy", w.project),
+            Some(&w.admin),
+            false,
+            "",
+        )
+        .await;
+    let mut doc = p["effective"].clone();
+    doc["run_operations"] = macros;
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc) VALUES ($1, $2) \
+         ON CONFLICT (project_id) DO UPDATE SET doc = $2",
+    )
+    .bind(w.project)
+    .bind(doc)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+/// QA M1: the engine path (`RunStep`) reads the allowlist again before the pod step, as the
+/// legacy runner does: a macro removed after the plan fails the step and the pod never sees it.
+#[tokio::test]
+async fn the_engine_path_refuses_a_macro_removed_from_the_allowlist_after_the_plan() {
+    let (w, _rec) = world().await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let (run, ex) = engine_run(&w, w.staging, "cleanup").await;
+    set_allowed(&w, json!([])).await;
+    let mut req = step_req(&w, w.staging, run, ex, "m", 1);
+    req.pipeline = "cleanup".into();
+    let res = port.run_step(&req).await.unwrap();
+    assert_eq!(res.status, "error", "{res:?}");
+    let why = res.error.clone().unwrap_or_default();
+    assert!(why.starts_with("macro_not_allowed"), "{why}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran the macro"
+    );
+    // Listed again: the same step reaches the pod.
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    req.attempt = 2;
+    let res = port.run_step(&req).await.unwrap();
+    assert_eq!(res.status, "success", "{res:?}");
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 1);
+}
+
+/// A release of `sha` with the `cleanup` pipeline, made by `who`; the errors stamped on the file.
+async fn release_with_cleanup(w: &W, who: &User, sha: String) -> Value {
+    set_pipelines(&sha, &[("cleanup.yml", CLEANUP)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/releases", w.project),
+            Some(who),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1::uuid AND name = 'cleanup'",
+    )
+    .bind(r["id"].as_str().unwrap())
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+fn error_codes_of(e: &Value) -> Vec<String> {
+    e.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// QA A5: a release stamps the file with `permission_denied` when its author lacks
+/// `pipeline:run_operation`, as `validate` does; one who holds it gets a clean file.
+#[tokio::test]
+async fn a_release_flags_a_run_operation_step_whose_author_lacks_the_permission() {
+    let (w, _rec) = world().await;
+    let fresh = || format!("{}{}", Uuid::new_v4().simple(), "0".repeat(8));
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let held = release_with_cleanup(&w, &w.admin, fresh()).await;
+    assert_eq!(held, json!([]), "the author holds the permission");
+    // An author who may create releases but does not hold `pipeline:run_operation`.
+    let editor = w.fx.member("dbt_release_no_pipeline").await;
+    let denied = release_with_cleanup(&w, &editor, fresh()).await;
+    assert_eq!(error_codes_of(&denied), ["permission_denied"], "{denied}");
+    assert_eq!(denied[0]["path"], "steps[0].type", "{denied}");
+}
+
+/// A backfill of `cleanupd` over two days; the id.
+async fn backfill_cleanupd(w: &W) -> String {
+    let body = json!({"env": w.staging, "from": "2026-03-01", "to": "2026-03-02"});
+    let (s, p) = api(
+        w,
+        &w.admin,
+        "POST",
+        "/pipelines/cleanupd/backfills/plan",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut body = body;
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) = api(w, &w.admin, "POST", "/pipelines/cleanupd/backfills", body).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["id"].as_str().unwrap().to_string()
+}
+
+/// Ticks the runner until the backfill has left `queued`/`running` (one day starts per tick at
+/// `max_parallel` 1, and nothing else ticks while a day is cancelled).
+async fn ticked_until_settled(w: &W, id: &str) -> Value {
+    for _ in 0..100 {
+        let _ = w.fx.state.jobs.tick().await;
+        let b = backfill(w, &w.admin, id).await;
+        if !matches!(b["status"].as_str(), Some("queued" | "running")) {
+            return b;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("backfill {id} did not settle");
+}
+
+/// QA A6: the backfill advance reads the allowlist for each day: a macro that is not listed
+/// cancels the days and no pod step runs; once listed, the same request runs both days.
+#[tokio::test]
+async fn a_backfill_runs_a_macro_only_while_egret_yml_lists_it() {
+    let (w, _rec) = world().await;
+    set_allowed(&w, json!([])).await;
+    let id = backfill_cleanupd(&w).await;
+    let b = ticked_until_settled(&w, &id).await;
+    assert!(runs_of(&b).is_empty(), "a run was made: {b}");
+    let days: Vec<&str> = b["partitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(days, ["cancelled", "cancelled"], "{b}");
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "the pod ran a macro"
+    );
+
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let id = backfill_cleanupd(&w).await;
+    let b = ticked_until_settled(&w, &id).await;
+    assert_eq!(b["status"], "succeeded", "{b}");
+    assert_eq!(runs_of(&b).len(), 2, "{b}");
+    assert_eq!(w.exec.commands.lock().unwrap().len(), 2);
+}
+
+/// QA A7: an asset trigger plans the macro against the list read now: unlisted, the published
+/// asset starts no run; listed, it starts one.
+#[tokio::test]
+async fn an_asset_trigger_starts_a_macro_only_while_egret_yml_lists_it() {
+    let (w, _rec) = world().await;
+    set_allowed(&w, json!([])).await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    // `mart` (no macro) shows the trigger fired; the macro pipeline made no run beside it.
+    for _ in 0..100 {
+        if !asset_runs(&w, w.staging, "mart").await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(asset_runs(&w, w.staging, "mart").await.len(), 1);
+    assert!(asset_runs(&w, w.staging, "cleanupa").await.is_empty());
+    assert!(!w
+        .exec
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.starts_with("run-operation")));
+
+    set_allowed(&w, json!(["iceberg_maintenance"])).await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        got = asset_runs(&w, w.staging, "cleanupa").await;
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].1, "asset");
+}
+
 #[tokio::test]
 async fn a_killed_execution_ends_the_run_cancelled_and_a_failed_one_ends_it_error() {
     let (w, _rec) = world().await;
@@ -4251,6 +4876,52 @@ async fn http_steps_are_checked_for_the_host_and_for_secret_permission_at_valida
     assert!(!r.to_string().contains("secret_not_permitted"));
 }
 
+/// An engine step in a file whose project has no environment with the engine runtime on is a
+/// warning at validate (the run would be a 409); it is gone once one environment turns it on, and
+/// a dbt-only file never gets it.
+#[tokio::test]
+async fn validate_warns_when_no_environment_has_the_engine_runtime() {
+    let (w, _rec) = world().await;
+    let ask = |yaml: &'static str| {
+        let w = &w;
+        async move {
+            let (s, r) =
+                w.fx.send_json(
+                    "POST",
+                    &format!("/projects/{}/pipelines/validate", w.project),
+                    Some(&w.admin),
+                    true,
+                    &json!({"yaml": yaml}).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            r
+        }
+    };
+    let wait = "name: w\nsteps:\n  - id: a\n    type: wait.time\n    params:\n      duration_s: 60\n      timeout_s: 3600\n";
+    let wait_object = "name: wo\nsteps:\n  - id: a\n    type: wait.object\n    params:\n      location: raw-landing\n      key: orders/x\n      interval_s: 60\n      timeout_s: 3600\n";
+    let warned = |r: &Value| -> Vec<String> {
+        r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["code"] == "engine_runtime_required")
+            .map(|e| e["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for yaml in [wait, wait_object] {
+        let r = ask(yaml).await;
+        assert_eq!(r["valid"], true, "a warning does not invalidate: {r}");
+        assert_eq!(warned(&r), ["steps[0]"], "{yaml}: {r}");
+    }
+    let r = ask("name: d\nsteps:\n  - id: a\n    type: dbt.build\n").await;
+    assert!(warned(&r).is_empty(), "{r}");
+    switch(&w, w.production, true).await;
+    for yaml in [wait, wait_object] {
+        assert!(warned(&ask(yaml).await).is_empty(), "{yaml}");
+    }
+}
+
 async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
     let yaml = format!(
         "name: hooks\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: POST\n      url: {host}\n      headers:\n        X-Key: \"{header}\"\n      timeout_s: 30\n"
@@ -4266,6 +4937,159 @@ async fn validate_http(w: &W, who: &User, host: &str, header: &str) -> Value {
         .await;
     assert_eq!(s, StatusCode::OK, "{r}");
     r
+}
+
+async fn validate_notify(w: &W, who: &User, yaml: &str) -> Value {
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}
+
+/// Make a release that stamps exactly one pipeline file, and return its id.
+async fn release_yaml(w: &W, who: &User, name: &str, yaml: &str) -> Uuid {
+    let sha = format!("{}{}", Uuid::new_v4().simple(), "a".repeat(8));
+    let file = format!("{name}.yml");
+    set_pipelines(&sha, &[(&file, yaml)]);
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/releases", w.project),
+            Some(who),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    r["id"].as_str().unwrap().parse().unwrap()
+}
+
+fn notify_errors(r: &Value) -> Vec<String> {
+    r["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A notify webhook host the guard refuses is an error at validate and in the release; a public
+/// host with no secret is clean.
+#[tokio::test]
+async fn a_notify_webhook_host_is_checked_at_validate_and_in_the_release() {
+    let (w, _rec) = world().await;
+    let bad = "name: hooked\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://127.0.0.1/x\n";
+    let r = validate_notify(&w, &w.admin, bad).await;
+    assert_eq!(r["valid"], false, "{r}");
+    assert_eq!(notify_errors(&r), ["host_not_allowed"], "{r}");
+    assert_eq!(r["errors"][0]["path"], "steps[0].params.url", "{r}");
+    assert!(r["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("the host is not allowed:"));
+    let good = "name: hookok\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://8.8.8.8/hook\n";
+    let r = validate_notify(&w, &w.admin, good).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+
+    let release = release_yaml(&w, &w.admin, "hooked", bad).await;
+    let errors: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'hooked'",
+    )
+    .bind(release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(errors[0]["code"], "host_not_allowed", "{errors}");
+    assert_eq!(errors[0]["path"], "steps[0].params.url", "{errors}");
+}
+
+/// A notify webhook naming a secret needs `workflow:use_secrets` at validate; the admin has it,
+/// an editor does not, and a public webhook without a secret is clean for the editor.
+#[tokio::test]
+async fn a_notify_webhook_secret_needs_use_secrets_at_validate() {
+    let (w, _rec) = world().await;
+    let with_secret = "name: hooksec\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://8.8.8.8/hook\n      secret: PAGER_SIGNING_KEY\n";
+    let r = validate_notify(&w, &w.admin, with_secret).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+    let editor = w.fx.member("ws_editor").await;
+    let r = validate_notify(&w, &editor, with_secret).await;
+    assert_eq!(r["valid"], false, "{r}");
+    assert_eq!(notify_errors(&r), ["secret_not_permitted"], "{r}");
+    assert_eq!(r["errors"][0]["path"], "steps[0].params.secret", "{r}");
+    assert_eq!(
+        r["errors"][0]["message"], "calling secret() needs workflow:use_secrets",
+        "{r}"
+    );
+    let no_secret = "name: hookplain\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://8.8.8.8/hook\n";
+    let r = validate_notify(&w, &editor, no_secret).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+}
+
+/// A slack notify step without a workspace Slack app is a warning at validate, never an error;
+/// once the workspace has a Slack app the warning is gone, and a release never gets it as an
+/// error.
+#[tokio::test]
+async fn a_slack_notify_step_warns_only_when_the_workspace_has_no_slack_app() {
+    let (w, _rec) = world().await;
+    let yaml = "name: slacked\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: slack\n      to: \"#data-alerts\"\n";
+    let r = validate_notify(&w, &w.admin, yaml).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["warnings"][0]["code"], "slack_not_configured", "{r}");
+    assert_eq!(r["warnings"][0]["path"], "steps[0].params.to", "{r}");
+    assert_eq!(
+        r["warnings"][0]["message"],
+        "this workspace has no Slack app yet; the step will fail until an administrator sets one up",
+        "{r}"
+    );
+    let release = release_yaml(&w, &w.admin, "slacked", yaml).await;
+    let errors: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'slacked'",
+    )
+    .bind(release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(errors, json!([]), "a slack warning is not a release error");
+
+    let secret =
+        w.fx.secrets
+            .create(
+                Some(w.fx.ws.0),
+                &format!("slack-token-{}", Uuid::new_v4().simple()),
+                None,
+                "xoxb-test",
+            )
+            .await
+            .unwrap();
+    let secret_ref: Uuid =
+        sqlx::query_scalar("SELECT secret_ref FROM workspace_secrets WHERE id = $1")
+            .bind(secret)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO automation.slack_config (workspace_id, token_secret_id) VALUES ($1, $2)",
+    )
+    .bind(w.fx.ws.0)
+    .bind(secret_ref)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let r = validate_notify(&w, &w.admin, yaml).await;
+    assert_eq!(r["valid"], true, "{r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
 }
 
 /// A step that calls `secret()` and the server it would reach.
@@ -4717,4 +5541,1822 @@ async fn five_engine_runs_for_two_slots_never_have_more_than_two_holders() {
     for t in tasks {
         assert_eq!(t.await.unwrap().status, "success");
     }
+}
+
+/// A `WapSql` that records what it was asked to run.
+#[derive(Default)]
+struct FakeSql {
+    calls: Mutex<Vec<(egret_dbt::WapTarget, String)>>,
+    fail: Mutex<Option<String>>,
+    /// What `query` answers: the first cell of the one row, or no row.
+    cell: Mutex<Option<Value>>,
+    queries: Mutex<u32>,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::WapSql for FakeSql {
+    async fn execute(&self, t: &egret_dbt::WapTarget, sql: &str) -> Result<(), String> {
+        self.calls.lock().unwrap().push((t.clone(), sql.into()));
+        match self.fail.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+    async fn query(
+        &self,
+        t: &egret_dbt::WapTarget,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        self.calls.lock().unwrap().push((t.clone(), sql.into()));
+        *self.queries.lock().unwrap() += 1;
+        assert_eq!(max_rows, 1);
+        match (
+            self.fail.lock().unwrap().clone(),
+            self.cell.lock().unwrap().clone(),
+        ) {
+            (Some(e), _) => Err(e),
+            (None, Some(c)) => Ok(egret_dbt::Selected {
+                rows: vec![vec![c]],
+                ..Default::default()
+            }),
+            (None, None) => Ok(egret_dbt::Selected::default()),
+        }
+    }
+    async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    async fn drop_wap_schema(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+const SECRET_SQL: &str = "DELETE FROM sales.orders WHERE day < DATE '2020-01-01' -- topsecret";
+
+/// Makes the first dbt step of the run a `sql.query` step on a new connection.
+async fn make_first_step_sql(w: &W, run: Uuid, connection: &str) -> (String, Uuid) {
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let name: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let connection = if connection.is_empty() {
+        &name
+    } else {
+        connection
+    };
+    let (id,): (String,) = sqlx::query_as(
+        "UPDATE dbt.job_run_steps SET step_type='sql.query', params=$2 \
+         WHERE run_id=$1 AND idx=(SELECT min(idx) FROM dbt.job_run_steps WHERE run_id=$1 \
+         AND step_type LIKE 'dbt.%') RETURNING step_id",
+    )
+    .bind(run)
+    .bind(json!({"connection": connection, "catalog": "hive", "sql": SECRET_SQL, "timeout_s": 60}))
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    (id, db)
+}
+
+fn sql_jobs(w: &W, sql: Arc<FakeSql>) -> egret_dbt::JobRunner {
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_sql::SqlQueryExecutor {
+        db: w.fx.db.clone(),
+        sql,
+    }));
+    w.fx.state.jobs.clone().with_step_registry(reg)
+}
+
+#[tokio::test]
+async fn a_sql_query_step_runs_as_the_run_as_principal_and_keeps_no_sql() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, db) = make_first_step_sql(&w, run, "").await;
+    let sql = Arc::new(FakeSql::default());
+    let got = sql_jobs(&w, sql.clone())
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    {
+        let calls = sql.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.database, db);
+        assert_eq!(calls[0].0.catalog, "hive");
+        assert!(
+            calls[0].0.run_as.starts_with("svc_dbt_"),
+            "{}",
+            calls[0].0.run_as
+        );
+        assert_eq!(calls[0].1, SECRET_SQL);
+    }
+    // Only a hash and a time are kept; the SQL is nowhere in the outputs or the audit.
+    let outputs = got.outputs.to_string();
+    assert!(got.outputs["statement_sha256"].is_string());
+    assert!(!outputs.contains("topsecret") && !outputs.contains("DELETE"));
+    let stored: String = sqlx::query_scalar(
+        "SELECT coalesce(outputs::text,'') || coalesce(error,'') \
+         FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(!stored.contains("topsecret"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_sql_query_step_fails_with_the_engines_reason_and_for_a_missing_connection() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    let sql = Arc::new(FakeSql::default());
+    *sql.fail.lock().unwrap() = Some("Query failed: table not found\nsecond line".into());
+    let got = sql_jobs(&w, sql.clone())
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("Query failed: table not found"));
+
+    let (run, ex) = engine_run(&w, w.production, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "gone").await;
+    let got = sql_jobs(&w, sql.clone())
+        .engine_step(&step_req(&w, w.production, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("the connection no longer exists")
+    );
+    assert_eq!(
+        sql.calls.lock().unwrap().len(),
+        1,
+        "the missing one never ran"
+    );
+}
+
+#[tokio::test]
+async fn connection_issues_name_an_unknown_connection_and_a_missing_permission() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let name: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let yaml = |c: &str| {
+        format!(
+            "name: nightly\nsteps:\n  - id: q\n    type: sql.query\n    \
+             params: {{connection: {c}, catalog: hive, sql: \"select 1\", timeout_s: 60}}\n"
+        )
+    };
+    let spec = |c: &str| {
+        egret_dbt::pipeline_spec::parse_yaml(&yaml(c))
+            .ok()
+            .unwrap()
+            .spec
+    };
+    let ws = w.fx.ws.0;
+    let issues =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws, &spec("nope"), true).await;
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "connection_unknown");
+    assert_eq!(issues[0].path, "steps[0].params.connection");
+    let issues =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws, &spec(&name), false).await;
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "connection_not_permitted");
+    assert!(
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws, &spec(&name), true)
+            .await
+            .is_empty()
+    );
+}
+
+/// Replaces the params of the run's `sql.query` step and runs it; returns the step's outcome.
+async fn run_sql_with(w: &W, params: Value, sql: Arc<FakeSql>) -> (String, Option<String>) {
+    let (run, ex) = engine_run(w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(w, run, "").await;
+    if !params.is_null() {
+        sqlx::query("UPDATE dbt.job_run_steps SET params=$3 WHERE run_id=$1 AND step_id=$2")
+            .bind(run)
+            .bind(&step)
+            .bind(params)
+            .execute(&w.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    let got = sql_jobs(w, sql)
+        .engine_step(&step_req(w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    // Free the pipeline for the next probe (a second run of it would be skipped).
+    sqlx::query("UPDATE dbt.job_runs SET status='error', finished_at=now() WHERE id=$1")
+        .bind(run)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    (got.status, got.error)
+}
+
+#[tokio::test]
+async fn the_sql_executor_refuses_params_the_validator_would_have_refused() {
+    let (w, _rec) = world().await;
+    let sql = Arc::new(FakeSql::default());
+    for (params, why) in [
+        (
+            json!({"connection": "x", "catalog": "hive", "timeout_s": 60}),
+            "the step has no connection, catalog or sql",
+        ),
+        (
+            json!({"connection": "x", "sql": "select 1", "timeout_s": 60}),
+            "the step has no connection, catalog or sql",
+        ),
+        (
+            json!({"connection": "x", "catalog": "a.b", "sql": "select 1", "timeout_s": 60}),
+            "the step's parameters are not valid",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "select {{ run.id }}", "timeout_s": 60}),
+            "the step's parameters are not valid",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "select {% if x %}1{% endif %}", "timeout_s": 60}),
+            "the step's parameters are not valid",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "select 1; drop table t", "timeout_s": 60}),
+            "`sql` is not one statement",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": " ; ", "timeout_s": 60}),
+            "`sql` is not one statement",
+        ),
+        (
+            json!({"connection": "x", "catalog": "hive", "sql": "x".repeat(20_001), "timeout_s": 60}),
+            "`sql` is not one statement",
+        ),
+    ] {
+        let (status, err) = run_sql_with(&w, params.clone(), sql.clone()).await;
+        assert_eq!(status, "error", "{params}");
+        assert_eq!(err.as_deref(), Some(why), "{params}");
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine"
+    );
+    // A semicolon inside a string literal is refused too: the check does not parse SQL.
+    let params =
+        json!({"connection": "x", "catalog": "hive", "sql": "select 'a;b'", "timeout_s": 60});
+    let (_, err) = run_sql_with(&w, params, sql.clone()).await;
+    assert_eq!(err.as_deref(), Some("`sql` is not one statement"));
+    assert!(sql.calls.lock().unwrap().is_empty());
+}
+
+/// #1213: a run value (`vars`) never reaches the text of a `sql.query` statement. The file is
+/// planned the way a run is (the validator is skipped on purpose: it refuses `{{` in `sql`, and
+/// this is the second lock), the planned step goes through the real executor, and the engine
+/// sees either nothing or the text exactly as the file wrote it.
+#[tokio::test]
+async fn a_run_value_is_never_pasted_into_the_text_of_a_sql_query_statement() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: sql.query\n    \
+         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let sql = Arc::new(FakeSql::default());
+    // The first value carries a second statement; the second carries no `;`, so the executor's
+    // own one-statement check would not catch it: only the text staying as written does.
+    for payload in ["'; drop table t; --", "1 or 1=1"] {
+        let plan = egret_dbt::pipeline_run::plan(
+            &spec,
+            &egret_dbt_api::DbtRunPipelineRequest {
+                vars: Some(json!({"x": payload})),
+                ..Default::default()
+            },
+            egret_dbt_api::DbtDeploymentType::Staging,
+            chrono::Utc::now(),
+        )
+        .ok()
+        .unwrap();
+        let planned = plan.steps[0].params.clone().unwrap();
+        assert!(
+            !planned.to_string().contains(payload),
+            "the plan holds the value: {planned}"
+        );
+        let (status, err) = run_sql_with(&w, planned, sql.clone()).await;
+        assert_eq!(status, "error", "{payload}");
+        assert_eq!(err.as_deref(), Some("the step's parameters are not valid"));
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine: {:?}",
+        sql.calls.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_engine_reason_that_quotes_the_statement_is_cut_before_it_is_stored() {
+    let (w, _rec) = world().await;
+    let sql = Arc::new(FakeSql::default());
+    *sql.fail.lock().unwrap() = Some(format!("Query failed: cannot run [{SECRET_SQL}]\nsecond"));
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    let got = sql_jobs(&w, sql)
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error", "{got:?}");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("Query failed: cannot run [<sql>]")
+    );
+    let stored: String = sqlx::query_scalar(
+        "SELECT coalesce(error,'') FROM dbt.job_run_steps WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !stored.contains("topsecret") && !stored.contains("DELETE"),
+        "{stored}"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_name_of_another_workspace_is_unknown_and_leaks_nothing() {
+    let (w, _rec) = world().await;
+    // A connection that exists in workspace B only.
+    let other_owner = egret_auth::users::UserRepo::new(w.fx.db.clone())
+        .insert_local(
+            &format!("other-{}@egret.test", Uuid::new_v4().simple()),
+            "O",
+            "x",
+        )
+        .await
+        .unwrap();
+    let other_ws = egret_workspace::workspaces::WorkspaceRepo::new(w.fx.db.clone())
+        .create(
+            &format!("other{}", Uuid::new_v4().simple()),
+            "other",
+            other_owner,
+        )
+        .await
+        .unwrap()
+        .id;
+    let db_b = engine(&w.fx, other_ws.0, "trino", Some("ranger"), 1).await;
+    let name_b: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db_b)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = |c: &str| {
+        egret_dbt::pipeline_spec::parse_yaml(&format!(
+            "name: nightly\nsteps:\n  - id: q\n    type: sql.query\n    \
+             params: {{connection: {c}, catalog: hive, sql: \"select 1\", timeout_s: 60}}\n"
+        ))
+        .ok()
+        .unwrap()
+        .spec
+    };
+    let ws_a = w.fx.ws.0;
+    let msg = |v: &[egret_dbt_api::DbtPipelineIssue]| {
+        v.iter()
+            .map(|i| format!("{}|{}|{}", i.code, i.path, i.message))
+            .collect::<Vec<_>>()
+    };
+    let foreign =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws_a, &spec(&name_b), true).await;
+    let missing =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws_a, &spec("never_existed"), true)
+            .await;
+    assert_eq!(foreign.len(), 1, "{foreign:?}");
+    assert_eq!(foreign[0].code, "connection_unknown");
+    assert_eq!(
+        msg(&foreign),
+        msg(&missing),
+        "same answer as a name that exists nowhere"
+    );
+    // Without `query:run` it is still unknown, not "not permitted": that would say it exists.
+    let foreign_no_query =
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, ws_a, &spec(&name_b), false).await;
+    assert_eq!(foreign_no_query[0].code, "connection_unknown");
+    // In its own workspace the same name is found.
+    assert!(
+        egret_dbt::pipeline_sql::connection_issues(&w.fx.db, other_ws.0, &spec(&name_b), true)
+            .await
+            .is_empty()
+    );
+    // At run time too: a step naming B's connection fails as a missing one and reaches no engine.
+    let sql = Arc::new(FakeSql::default());
+    let params =
+        json!({"connection": name_b, "catalog": "hive", "sql": "select 1", "timeout_s": 60});
+    let (status, err) = run_sql_with(&w, params, sql.clone()).await;
+    assert_eq!(status, "error");
+    assert_eq!(err.as_deref(), Some("the connection no longer exists"));
+    assert!(sql.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_wait_sql_step_is_done_on_a_truthy_row_and_keeps_neither_rows_nor_sql() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, db) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', \
+         params = params || '{\"interval_s\": 30, \"timeout_s\": 3600}'::jsonb \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    *sql.cell.lock().unwrap() = Some(json!(true));
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let jobs = w.fx.state.jobs.clone().with_step_registry(reg);
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "success", "{got:?}");
+    assert_eq!(got.outputs["polls"], 1);
+    assert!(!got.outputs.to_string().contains("topsecret"));
+    assert_eq!(*sql.queries.lock().unwrap(), 1);
+    let calls = sql.calls.lock().unwrap();
+    assert_eq!(calls[0].0.database, db);
+    assert!(calls[0].0.run_as.starts_with("svc_dbt_"));
+}
+
+/// #1213: a run value (`vars`) never reaches the text of a `wait.sql` probe. Planned the way a run
+/// is, then through the real executor: the engine is never asked anything.
+#[tokio::test]
+async fn a_run_value_is_never_pasted_into_the_text_of_a_wait_sql_probe() {
+    let (w, _rec) = world().await;
+    let db = engine(&w.fx, w.fx.ws.0, "trino", Some("ranger"), 1).await;
+    let conn: String = sqlx::query_scalar("SELECT name FROM query.databases WHERE id = $1")
+        .bind(db)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let spec = egret_dbt::pipeline_spec::parse_yaml(&format!(
+        "name: nightly\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: q\n    type: wait.sql\n    \
+         params: {{connection: {conn}, catalog: hive, sql: \"select {{{{ params.x }}}}\", interval_s: 30, timeout_s: 60}}\n"
+    ))
+    .ok()
+    .unwrap()
+    .spec;
+    let sql = Arc::new(FakeSql::default());
+    *sql.cell.lock().unwrap() = Some(json!(true));
+    // The second value has no `;`, so the executor's one-statement check would let it through.
+    for payload in ["'; drop table t; --", "1 or 1=1"] {
+        let plan = egret_dbt::pipeline_run::plan(
+            &spec,
+            &egret_dbt_api::DbtRunPipelineRequest {
+                vars: Some(json!({"x": payload})),
+                ..Default::default()
+            },
+            egret_dbt_api::DbtDeploymentType::Staging,
+            chrono::Utc::now(),
+        )
+        .ok()
+        .unwrap();
+        let planned = plan.steps[0].params.clone().unwrap();
+        assert!(
+            !planned.to_string().contains(payload),
+            "the plan holds the value: {planned}"
+        );
+        let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+        let (step, _) = make_first_step_sql(&w, run, "").await;
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET step_type='wait.sql', params=$3 \
+             WHERE run_id=$1 AND step_id=$2",
+        )
+        .bind(run)
+        .bind(&step)
+        .bind(planned)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+        let mut reg = egret_dbt::step_exec::StepRegistry::default();
+        reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+            db: w.fx.db.clone(),
+            sql: sql.clone(),
+        }));
+        let got =
+            w.fx.state
+                .jobs
+                .clone()
+                .with_step_registry(reg)
+                .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+                .await
+                .unwrap();
+        assert_eq!(got.status, "error", "{payload}: {got:?}");
+        assert_eq!(
+            got.error.as_deref(),
+            Some("the step's parameters are not valid")
+        );
+        sqlx::query("UPDATE dbt.job_runs SET status='error', finished_at=now() WHERE id=$1")
+            .bind(run)
+            .execute(&w.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    assert!(
+        sql.calls.lock().unwrap().is_empty(),
+        "nothing reached the engine: {:?}",
+        sql.calls.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_wait_sql_step_ends_at_its_timeout_when_no_row_comes() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    let (step, _) = make_first_step_sql(&w, run, "").await;
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type='wait.sql', \
+         params = params || '{\"interval_s\": 30, \"timeout_s\": 1}'::jsonb \
+         WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(&step)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let sql = Arc::new(FakeSql::default());
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+        db: w.fx.db.clone(),
+        sql: sql.clone(),
+    }));
+    let got =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_step_registry(reg)
+            .engine_step(&step_req(&w, w.staging, run, ex, &step, 1))
+            .await
+            .unwrap();
+    assert_eq!(got.status, "timed_out", "{got:?}");
+    assert_eq!(*sql.queries.lock().unwrap(), 1);
+}
+
+// ── R1.5 PR 5: script.container ─────────────────────────────────────────────────────────────
+
+/// A container runner that records what it was asked and answers as told.
+#[derive(Default)]
+struct FakeScript {
+    refuse: std::sync::Mutex<Option<egret_dbt_api::ports::ScriptRefusal>>,
+    runs: std::sync::Mutex<Vec<egret_dbt_api::ports::ScriptRun>>,
+    kills: std::sync::Mutex<Vec<(Uuid, String, i32)>>,
+    hang: bool,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt_api::ports::ScriptRunPort for FakeScript {
+    async fn gate(
+        &self,
+        _: Uuid,
+        _: &str,
+    ) -> egret_core::Result<Result<(), egret_dbt_api::ports::ScriptRefusal>> {
+        Ok(match self.refuse.lock().unwrap().clone() {
+            Some(r) => Err(r),
+            None => Ok(()),
+        })
+    }
+    async fn run(
+        &self,
+        req: &egret_dbt_api::ports::ScriptRun,
+    ) -> Result<egret_dbt_api::ports::ScriptResult, egret_dbt_api::ports::ScriptRunError> {
+        self.runs.lock().unwrap().push(req.clone());
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(egret_dbt_api::ports::ScriptResult {
+            exit_code: 0,
+            log_tail: "loaded".into(),
+            lines: 1,
+        })
+    }
+    async fn kill(&self, _: Uuid, run: Uuid, step: &str, attempt: i32) {
+        self.kills.lock().unwrap().push((run, step.into(), attempt));
+    }
+}
+
+async fn validate_script(w: &W, who: &User, image: &str, env: &str) -> Value {
+    let yaml = format!(
+        "name: loads\nsteps:\n  - id: load\n    type: script.container\n    params:\n      image: {image}\n      commands: [\"echo hi\"]\n      env:\n        K: \"{env}\"\n      timeout_s: 600\n"
+    );
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/validate", w.project),
+            Some(who),
+            true,
+            &json!({"yaml": yaml}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    r
+}
+
+fn error_codes(r: &Value) -> Vec<String> {
+    r["errors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| e["code"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_script_step_needs_pipeline_script_a_runner_and_an_allowed_image() {
+    use egret_dbt_api::ports::ScriptRefusal;
+    let (mut w, _rec) = world().await;
+    // No container runner on this server: the file is refused, whoever writes it.
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+    let port = Arc::new(FakeScript::default());
+    w.fx = w.fx.with_script(port.clone());
+    // The admin holds `pipeline:script`: the same file is valid.
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(r["valid"], true, "{r}");
+    // An editor does not (it is `ws_admin` only): refused, and the gate is not even asked.
+    let editor = w.fx.member("ws_editor").await;
+    let r = validate_script(&w, &editor, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+    assert!(r["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pipeline:script"));
+    // An image off the allowlist.
+    *port.refuse.lock().unwrap() = Some(ScriptRefusal::ImageNotAllowed("not on the list".into()));
+    let r = validate_script(&w, &w.admin, "evil/x:1", "v").await;
+    assert_eq!(error_codes(&r), ["image_not_allowed"], "{r}");
+    // The workspace feature is off.
+    *port.refuse.lock().unwrap() = Some(ScriptRefusal::FeatureDisabled);
+    let r = validate_script(&w, &w.admin, "python:3.12", "v").await;
+    assert_eq!(error_codes(&r), ["script_disabled"], "{r}");
+}
+
+#[tokio::test]
+async fn a_script_step_calling_secret_needs_use_secrets() {
+    let (mut w, _rec) = world().await;
+    w.fx = w.fx.with_script(Arc::new(FakeScript::default()));
+    // The admin has both permissions.
+    let r = validate_script(&w, &w.admin, "python:3.12", "{{ secret('tok') }}").await;
+    assert_eq!(r["valid"], true, "{r}");
+    // An editor holds neither `pipeline:script` nor (here) `workflow:use_secrets`: the secret
+    // finding is its own code beside `script_disabled`.
+    let who = w.fx.member("ws_editor").await;
+    let r = validate_script(&w, &who, "python:3.12", "{{ secret('tok') }}").await;
+    assert!(
+        error_codes(&r).contains(&"secret_not_permitted".to_string())
+            || error_codes(&r).contains(&"script_disabled".to_string()),
+        "{r}"
+    );
+}
+
+// ── G3 Task 3: soft_fail and the skipped path ───────────────────────────────
+
+async fn set_spec_timeout(w: &W, pipeline: &str, step: &str, timeout_s: u64) {
+    let raw: Value = sqlx::query_scalar(
+        "SELECT spec FROM dbt.release_pipelines WHERE release_id=$1 AND name=$2",
+    )
+    .bind(w.release)
+    .bind(pipeline)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let mut spec = raw;
+    for s in spec["steps"].as_array_mut().unwrap() {
+        if s["id"] == step {
+            s["params"]["timeout_s"] = json!(timeout_s);
+        }
+    }
+    sqlx::query("UPDATE dbt.release_pipelines SET spec=$3 WHERE release_id=$1 AND name=$2")
+        .bind(w.release)
+        .bind(pipeline)
+        .bind(&spec)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn step_full(w: &W, run: Uuid, step: &str) -> (String, Option<String>, Option<Value>) {
+    sqlx::query_as(
+        "SELECT status, error, outputs FROM dbt.job_run_steps \
+          WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(step)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn set_step(w: &W, run: Uuid, step: &str, ty: &str, params: Value) {
+    sqlx::query(
+        "UPDATE dbt.job_run_steps SET step_type=$3, params=$4 \
+          WHERE run_id=$1 AND step_id=$2",
+    )
+    .bind(run)
+    .bind(step)
+    .bind(ty)
+    .bind(params)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+struct KindTimeout {
+    ty: egret_dbt_api::DbtStepType,
+    fail: Option<String>,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for KindTimeout {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        self.ty.kind()
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == self.ty
+    }
+    async fn run(&self, _: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        match &self.fail {
+            Some(w) => egret_dbt::step_exec::StepOutput::Failed(w.clone()),
+            None => egret_dbt::step_exec::StepOutput::TimedOutWith {
+                polls: 3,
+                waited_s: 60,
+            },
+        }
+    }
+}
+
+struct Hang;
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for Hang {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        egret_dbt_api::DbtStepKind::Wait
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == egret_dbt_api::DbtStepType::WaitObject
+    }
+    async fn run(&self, _: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        egret_dbt::step_exec::StepOutput::Success(json!({}))
+    }
+}
+
+fn kinds_jobs(w: &W, exec: Arc<dyn egret_dbt::step_exec::StepExecutor>) -> egret_dbt::JobRunner {
+    let mut reg = egret_dbt::step_exec::StepRegistry::default();
+    reg.register(exec);
+    w.fx.state.jobs.clone().with_step_registry(reg)
+}
+
+#[tokio::test]
+async fn soft_fail_timeout_skips_dependents_and_keeps_the_run_success_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "softchain", "w", 1).await;
+        let run = run_now(&w, w.staging, "softchain", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses: std::collections::HashMap<String, String> =
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id=$1",
+            )
+            .bind(run)
+            .fetch_all(&w.fx.db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        for id in ["w", "dep", "deep", "x"] {
+            assert_eq!(
+                statuses.get(id).map(String::as_str),
+                Some("skipped"),
+                "{id}: {statuses:?} engine={engine}"
+            );
+        }
+        for id in ["s", "indep"] {
+            assert_eq!(
+                statuses.get(id).map(String::as_str),
+                Some("success"),
+                "{id}: {statuses:?} engine={engine}"
+            );
+        }
+        let (st, err, out) = step_full(&w, run, "w").await;
+        assert_eq!(st, "skipped");
+        assert_eq!(err.as_deref(), Some("wait_timed_out"));
+        let out = out.expect("outputs");
+        assert_eq!(out["soft_failed"], true);
+        assert!(out["polls"].as_u64().is_some_and(|n| n >= 1), "{out}");
+        assert!(out["waited_s"].as_u64().is_some_and(|n| n >= 1), "{out}");
+        for id in ["dep", "deep", "x"] {
+            let (_, err, _) = step_full(&w, run, id).await;
+            assert_eq!(err.as_deref(), Some("upstream_skipped"), "{id}");
+        }
+        // X8: a skipped dependent is never executed, even where the status guards would hide
+        // the execution from the row (`step_start`/`step_finish` only touch queued/running).
+        let cmds = w.exec.commands.lock().unwrap().clone();
+        assert_eq!(
+            cmds,
+            ["build", "build"],
+            "only independent steps run: {cmds:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_engine_sensor_soft_fails_only_on_boolean_true_own_timeout() {
+    let (w, _rec) = world().await;
+    let cases = [
+        (
+            egret_dbt_api::DbtStepType::WaitSql,
+            json!({"connection": "c", "catalog": "hive", "sql": "select 1", "interval_s": 30, "timeout_s": 3600}),
+        ),
+        (
+            egret_dbt_api::DbtStepType::WaitHttp,
+            json!({"url": "http://127.0.0.1:1/x", "interval_s": 30, "timeout_s": 3600}),
+        ),
+        (
+            egret_dbt_api::DbtStepType::WaitObject,
+            json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600}),
+        ),
+    ];
+    for (ty, base) in cases {
+        for (soft, expect) in [
+            (Some(json!(true)), "skipped"),
+            (Some(json!(false)), "timed_out"),
+            (None, "timed_out"),
+            (Some(json!("true")), "timed_out"),
+        ] {
+            let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+            let mut p = base.clone();
+            if let Some(s) = &soft {
+                p["soft_fail"] = s.clone();
+            }
+            set_step(&w, run, "a", ty.as_str(), p).await;
+            let jobs = kinds_jobs(&w, Arc::new(KindTimeout { ty, fail: None }));
+            let got = jobs
+                .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+                .await
+                .unwrap();
+            assert_eq!(got.status, expect, "{ty:?} soft={soft:?}");
+            let (st, err, out) = step_full(&w, run, "a").await;
+            assert_eq!(st, expect, "{ty:?} soft={soft:?}");
+            if expect == "skipped" {
+                assert_eq!(err.as_deref(), Some("wait_timed_out"));
+                let out = out.expect("outputs");
+                assert_eq!(out["soft_failed"], true);
+                assert_eq!(out["polls"], 3);
+                assert_eq!(out["waited_s"], 60);
+            } else {
+                assert_eq!(err, None, "{ty:?} soft={soft:?}");
+            }
+            let end = if expect == "skipped" {
+                ExecutionEnd::Success
+            } else {
+                ExecutionEnd::Failed
+            };
+            jobs.engine_finish(run, end, None).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn soft_fail_does_not_soften_a_probe_error() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600, "soft_fail": true}),
+    )
+    .await;
+    let jobs = kinds_jobs(
+        &w,
+        Arc::new(KindTimeout {
+            ty: egret_dbt_api::DbtStepType::WaitObject,
+            fail: Some("location_not_permitted".into()),
+        }),
+    );
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "error");
+    assert_eq!(got.error.as_deref(), Some("location_not_permitted"));
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "error");
+    assert_eq!(err.as_deref(), Some("location_not_permitted"));
+    jobs.engine_finish(run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "error");
+}
+
+#[tokio::test]
+async fn cancel_while_an_engine_sensor_waits_with_soft_fail_is_cancelled() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600, "soft_fail": true}),
+    )
+    .await;
+    let jobs = kinds_jobs(&w, Arc::new(Hang));
+    let req = step_req(&w, w.staging, run, ex, "a", 1);
+    let task = tokio::spawn(async move { jobs.engine_step(&req).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(w.fx.state.jobs.cancel(run).await.unwrap());
+    let got = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancel ends the wait")
+        .unwrap();
+    assert_eq!(got.status, "cancelled");
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "cancelled");
+    assert_ne!(err.as_deref(), Some("wait_timed_out"));
+    assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn cancel_while_a_wait_asset_with_soft_fail_is_cancelled() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "softchain", "").await;
+    wait_until("the wait_asset step to start", || async {
+        let (st, _, _) = step_full(&w, run, "w").await;
+        st == "running"
+    })
+    .await;
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, run).await, "cancelled");
+    let (st, err, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "cancelled");
+    assert_ne!(err.as_deref(), Some("wait_timed_out"));
+}
+
+#[tokio::test]
+async fn soft_fail_never_softens_the_run_budget_and_a_tie_is_the_steps_own() {
+    let (w, _rec) = world().await;
+    // Step timeout 7200, run budget 5: the run budget fires and is not softened.
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 7200, "soft_fail": true}),
+    )
+    .await;
+    let jobs = kinds_jobs(
+        &w,
+        Arc::new(KindTimeout {
+            ty: egret_dbt_api::DbtStepType::WaitObject,
+            fail: None,
+        }),
+    )
+    .with_max_timeout(Duration::from_secs(5));
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "timed_out");
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "timed_out");
+    assert_eq!(err, None);
+    jobs.engine_finish(run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "timed_out");
+
+    // Same 5 s budget and step timeout: the step's own timeout wins (tie), so it soft-skips.
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 5, "soft_fail": true}),
+    )
+    .await;
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "skipped");
+    let (st, err, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("wait_timed_out"));
+    jobs.engine_finish(run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn wait_asset_run_budget_timeout_is_not_softened_in_both_runtimes() {
+    // Engine path: step timeout 60, run budget 1 s. The run budget fires and is not softened.
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "softbudget").await;
+    let jobs =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_max_timeout(Duration::from_secs(1));
+    let got = jobs
+        .engine_step(&StepRequest {
+            workspace: w.fx.ws.0,
+            environment: w.staging,
+            pipeline: "softbudget".into(),
+            run,
+            step: "w".into(),
+            execution: ex,
+            attempt: 1,
+            vars: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(got.status, "timed_out", "engine: {got:?}");
+    let (st, _, out) = step_full(&w, run, "w").await;
+    assert_eq!(st, "timed_out", "engine step");
+    assert!(out.as_ref().is_none_or(|v| v.get("soft_failed").is_none()));
+    let (dst, derr, _) = step_full(&w, run, "dep").await;
+    assert_ne!(dst, "skipped", "engine: the dependent was soft-skipped");
+    assert_ne!(derr.as_deref(), Some("upstream_skipped"));
+    jobs.engine_finish(run, ExecutionEnd::Failed, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "timed_out", "engine run");
+
+    // Legacy path: same step timeout and run budget, driven by the JobRunner directly.
+    let (w, _rec) = world().await;
+    let spec = egret_dbt::pipeline_spec::parse_yaml(SOFTBUDGET)
+        .ok()
+        .unwrap()
+        .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &Default::default(),
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    let run = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone())
+        .create(
+            w.project,
+            w.staging,
+            "softbudget",
+            spec.on_overlap,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs =
+        w.fx.state
+            .jobs
+            .clone()
+            .with_max_timeout(Duration::from_secs(1));
+    jobs.execute(run).await;
+    assert_eq!(status(&w, run).await, "timed_out", "legacy run");
+    let (st, _, out) = step_full(&w, run, "w").await;
+    assert_eq!(st, "timed_out", "legacy step");
+    assert!(out.as_ref().is_none_or(|v| v.get("soft_failed").is_none()));
+    let (dst, derr, _) = step_full(&w, run, "dep").await;
+    assert_ne!(dst, "skipped", "legacy: the dependent was soft-skipped");
+    assert_ne!(derr.as_deref(), Some("upstream_skipped"));
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "no step command ran"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_dependent_of_a_soft_failed_wait_comes_back_skipped() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softbudget", "w", 1).await;
+    let (run, ex) = engine_run(&w, w.staging, "softbudget").await;
+    let jobs = w.fx.state.jobs.clone();
+    let req = |step: &str| StepRequest {
+        workspace: w.fx.ws.0,
+        environment: w.staging,
+        pipeline: "softbudget".into(),
+        run,
+        step: step.into(),
+        execution: ex,
+        attempt: 1,
+        vars: Default::default(),
+    };
+    let got = jobs.engine_step(&req("w")).await.unwrap();
+    assert_eq!(got.status, "skipped", "{got:?}");
+    assert_eq!(got.error.as_deref(), Some("wait_timed_out"));
+    let got = jobs.engine_step(&req("dep")).await.unwrap();
+    assert_eq!(got.status, "skipped", "the engine step result: {got:?}");
+    assert_eq!(got.error.as_deref(), Some("upstream_skipped"));
+    let (st, err, _) = step_full(&w, run, "dep").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("upstream_skipped"));
+    assert!(
+        w.exec.commands.lock().unwrap().is_empty(),
+        "a skipped dependent never runs a command"
+    );
+    jobs.engine_finish(run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn soft_failed_wait_publishes_nothing_and_notifies_by_when() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softpub", "w", 1).await;
+    let run = run_now(&w, w.staging, "softpub", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    wait_until("the notify step to settle", || async {
+        step_full(&w, run, "ns").await.0 == "success"
+    })
+    .await;
+    let statuses: std::collections::HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id=$1",
+        )
+        .bind(run)
+        .fetch_all(&w.fx.db.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(statuses.get("w").map(String::as_str), Some("skipped"));
+    assert_eq!(statuses.get("dep").map(String::as_str), Some("skipped"));
+    assert_eq!(statuses.get("ns").map(String::as_str), Some("success"));
+    assert_eq!(statuses.get("nf").map(String::as_str), Some("cancelled"));
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.asset_partitions WHERE environment_id=$1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 0, "a skipped step publishes nothing");
+    assert_eq!(
+        mail_for(w.fx.ws.0, "softpub"),
+        [(
+            w.ops.clone(),
+            "success".to_string(),
+            Some("skipped ok".to_string())
+        )]
+    );
+}
+
+#[tokio::test]
+async fn soft_fail_applies_only_on_the_last_retry_attempt() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softwait", "w", 1).await;
+    let port = egret_dbt::ScheduledPipelines::new(w.fx.state.jobs.clone(), w.fx.db.clone());
+    let ex = execution_of(
+        &w,
+        w.staging,
+        "softwait",
+        "egret.dbt.pipeline",
+        Some("release"),
+    )
+    .await;
+    let started = port
+        .start_run(w.fx.ws.0, w.staging, "softwait", ex, None)
+        .await
+        .unwrap();
+    let RunStart::Started(run) = started else {
+        panic!("not started: {started:?}")
+    };
+    let req = |attempt: i32| egret_dbt_api::ports::StepRequest {
+        workspace: w.fx.ws.0,
+        environment: w.staging,
+        pipeline: "softwait".into(),
+        run,
+        step: "w".into(),
+        execution: ex,
+        attempt,
+        vars: Default::default(),
+    };
+    let first = port.run_step(&req(1)).await.unwrap();
+    assert_eq!(first.status, "timed_out", "attempt 1 is not softened");
+    let (st, _, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "timed_out");
+    let last = port.run_step(&req(2)).await.unwrap();
+    assert_eq!(last.status, "skipped", "the last attempt soft-skips");
+    assert_eq!(last.error.as_deref(), Some("wait_timed_out"));
+    assert_eq!(last.outputs["soft_failed"], true);
+    let (st, err, out) = step_full(&w, run, "w").await;
+    assert_eq!(st, "skipped");
+    assert_eq!(err.as_deref(), Some("wait_timed_out"));
+    assert_eq!(out.unwrap()["soft_failed"], true);
+    port.finish_run(w.fx.ws.0, run, ExecutionEnd::Success, None)
+        .await
+        .unwrap();
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn rerun_from_failed_repeats_a_skipped_step() {
+    let (w, _rec) = world().await;
+    set_spec_timeout(&w, "softfailerr", "w", 1).await;
+    let old = run_now(&w, w.staging, "softfailerr", "").await;
+    assert_eq!(finished(&w, old).await, "error");
+    let (st, _, _) = step_full(&w, old, "w").await;
+    assert_eq!(st, "skipped");
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{old}/rerun"),
+        json!({"from": "failed"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let new: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT step_id FROM dbt.job_run_steps WHERE run_id=$1 ORDER BY idx")
+            .bind(new)
+            .fetch_all(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(
+        ids.contains(&"w".to_string()),
+        "skipped step runs again: {ids:?}"
+    );
+    assert_eq!(finished(&w, new).await, "error");
+}
+
+// ── G3 Task 3 rework: legacy `on_failure: continue` and cancel-race guards ──
+
+async fn create_legacy_run(w: &W, name: &str, yaml: &str) -> Uuid {
+    let spec = egret_dbt::pipeline_spec::parse_yaml(yaml)
+        .ok()
+        .unwrap()
+        .spec;
+    let plan = egret_dbt::pipeline_run::plan(
+        &spec,
+        &Default::default(),
+        egret_dbt_api::DbtDeploymentType::Staging,
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone())
+        .create(
+            w.project,
+            w.staging,
+            name,
+            spec.on_overlap,
+            &plan,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A legacy JobRunner on its own one-connection pool with a statement timeout: a lock held on
+/// `dbt.asset_partitions` makes the wait step's asset check fail with a DB error.
+async fn legacy_jobs_with_statement_timeout(w: &W) -> egret_dbt::JobRunner {
+    let url = egret_test_db::url().await.expect("test database");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = 50")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .expect("timed pool");
+    let db = egret_metastore::Db { pool };
+    let (tx, _rx) = egret_audit::AuditSink::new(16);
+    egret_dbt::JobRunner::new(
+        egret_dbt::RunRepo::new(db.clone()).with_secrets(w.fx.secrets.clone()),
+        Some(w.exec.clone()),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(db),
+        tx,
+    )
+    .for_workspace(w.fx.ws.0)
+}
+
+async fn run_outcome(w: &W, run: Uuid) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, error FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn step_statuses(w: &W, run: Uuid) -> std::collections::HashMap<String, String> {
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1",
+    )
+    .bind(run)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect()
+}
+
+async fn lock_asset_partitions<'a>(w: &'a W) -> sqlx::Transaction<'a, sqlx::Postgres> {
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE dbt.asset_partitions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+/// M a: a dbt step with `on_failure: continue` fails; the next step still runs and the step row
+/// stays `error`.
+#[tokio::test]
+async fn a_continued_dbt_failure_goes_on_to_the_next_step() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "tolerant", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("a".to_string(), "error".to_string()),
+            ("b".to_string(), "error".to_string()),
+        ]
+    );
+    assert_eq!(
+        *w.exec.commands.lock().unwrap(),
+        ["build --select boom", "build --select bust"]
+    );
+}
+
+/// M d: a step without `on_failure` still stops the run when it fails.
+#[tokio::test]
+async fn a_step_without_on_failure_stops_the_run() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "stopfail", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    let statuses = step_statuses(&w, run).await;
+    assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+    assert_ne!(statuses.get("b").map(String::as_str), Some("success"));
+    assert_eq!(
+        *w.exec.commands.lock().unwrap(),
+        ["build --select boom"],
+        "the step after the failure never ran"
+    );
+}
+
+/// M c: a continued failure leaves the run `success` in both runtimes, with the step row `error`.
+#[tokio::test]
+async fn a_continued_failure_ends_the_run_success_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continueok", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(
+            statuses.get("a").map(String::as_str),
+            Some("error"),
+            "engine={engine}: {statuses:?}"
+        );
+        assert_eq!(
+            statuses.get("b").map(String::as_str),
+            Some("success"),
+            "engine={engine}: {statuses:?}"
+        );
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build --select boom", "build"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: continuing on the last step still ends the run `success`.
+#[tokio::test]
+async fn continue_on_the_last_step_ends_the_run_success() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continuelast", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("success"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("error"));
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build", "build --select boom"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: a continued failure followed by a soft-fail timeout in the same run.
+#[tokio::test]
+async fn a_continued_failure_then_a_soft_fail_timeout_is_success() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "continuesoft", "w", 1).await;
+        let run = run_now(&w, w.staging, "continuesoft", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("w").map(String::as_str), Some("skipped"));
+        assert_eq!(statuses.get("dep").map(String::as_str), Some("skipped"));
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build --select boom"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: a continued failure, then a real failure: the run is `error` with the real failure's
+/// message in both runtimes, and `first_failed_step` skips the continued step.
+#[tokio::test]
+async fn a_continued_failure_then_a_real_failure_reports_the_real_one_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "tolerant", "").await;
+        assert_eq!(finished(&w, run).await, "error", "engine={engine}");
+        let (st, why) = run_outcome(&w, run).await;
+        assert_eq!(
+            (st.as_str(), why.as_deref()),
+            ("error", Some("model customers failed")),
+            "engine={engine}"
+        );
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("error"));
+        let first = egret_dbt::RunRepo::new(w.fx.db.clone())
+            .first_failed_step(run)
+            .await
+            .unwrap();
+        let (step_status, step_error) = first.expect("a failed step is reported");
+        assert_eq!(step_status, "error", "engine={engine}");
+        if engine {
+            assert_eq!(step_error.as_deref(), Some("model customers failed"));
+        }
+    }
+}
+
+/// Edge: only a continued step fails: the run is `success` and has no first failed step.
+#[tokio::test]
+async fn a_continued_failure_only_reports_no_first_failed_step_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continueok", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let (st, why) = run_outcome(&w, run).await;
+        assert_eq!(
+            (st.as_str(), why.as_deref()),
+            ("success", None),
+            "engine={engine}"
+        );
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("success"));
+        assert_eq!(
+            egret_dbt::RunRepo::new(w.fx.db.clone())
+                .first_failed_step(run)
+                .await
+                .unwrap(),
+            None,
+            "engine={engine}"
+        );
+    }
+}
+
+/// Edge: a continued failure, then a timeout: the run reports the timed-out step.
+#[tokio::test]
+async fn a_continued_failure_then_a_timeout_reports_the_timed_out_step_in_both_runtimes() {
+    const WHY: &str = "asset raw.orders was not published in time";
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "continuetime", "w", 1).await;
+        let run = run_now(&w, w.staging, "continuetime", "").await;
+        assert_eq!(finished(&w, run).await, "timed_out", "engine={engine}");
+        let (st, why) = run_outcome(&w, run).await;
+        assert_eq!(
+            (st.as_str(), why.as_deref()),
+            ("timed_out", Some(WHY)),
+            "engine={engine}"
+        );
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("w").map(String::as_str), Some("timed_out"));
+        let first = egret_dbt::RunRepo::new(w.fx.db.clone())
+            .first_failed_step(run)
+            .await
+            .unwrap();
+        let (step_status, step_error) = first.expect("the timed out step is reported");
+        assert_eq!(step_status, "timed_out", "engine={engine}");
+        if engine {
+            assert_eq!(step_error.as_deref(), Some(WHY));
+        }
+    }
+}
+
+/// Edge: a cancel arriving after a continued failure cancels the run and the running step.
+#[tokio::test]
+async fn a_cancel_after_a_continued_failure_cancels_the_run() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        let run = run_now(&w, w.staging, "continueslow", "").await;
+        wait_until("the slow step to run", || async {
+            let st: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'b'",
+            )
+            .bind(run)
+            .fetch_optional(&w.fx.db.pool)
+            .await
+            .unwrap();
+            st.as_deref() == Some("running")
+        })
+        .await;
+        let (s, c) = api(
+            &w,
+            &w.admin,
+            "POST",
+            &format!("/runs/{run}/cancel"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{engine}: {c}");
+        assert_eq!(finished(&w, run).await, "cancelled", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        assert_eq!(statuses.get("a").map(String::as_str), Some("error"));
+        assert_eq!(statuses.get("b").map(String::as_str), Some("cancelled"));
+    }
+}
+
+/// M b: a wait step with `on_failure: continue` fails with an error (not a timeout); the run goes
+/// on. Also M d for waits: without `on_failure`, the same error stops the run.
+#[tokio::test]
+async fn a_continued_wait_failure_goes_on_to_the_next_step() {
+    let (w, _rec) = world().await;
+    let jobs = legacy_jobs_with_statement_timeout(&w).await;
+
+    let run = create_legacy_run(&w, "waitcontinue", WAITCONTINUE).await;
+    let lock = lock_asset_partitions(&w).await;
+    jobs.execute(run).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(status(&w, run).await, "success");
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("w".to_string(), "error".to_string()),
+            ("b".to_string(), "success".to_string()),
+        ]
+    );
+    assert_eq!(*w.exec.commands.lock().unwrap(), ["build"]);
+
+    let run = create_legacy_run(&w, "waitstop", WAITSTOP).await;
+    let lock = lock_asset_partitions(&w).await;
+    jobs.execute(run).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(status(&w, run).await, "error");
+    let statuses = step_statuses(&w, run).await;
+    assert_eq!(statuses.get("w").map(String::as_str), Some("error"));
+    assert_ne!(statuses.get("b").map(String::as_str), Some("success"));
+    assert_eq!(
+        *w.exec.commands.lock().unwrap(),
+        ["build"],
+        "the step after the failed wait never ran"
+    );
+}
+
+/// L-b: the chain is three deep and declared in reverse order, so one pass over the spec's file
+/// order misses the transitive dependents in both runtimes.
+#[tokio::test]
+async fn a_shuffled_three_deep_chain_is_skipped_transitively_in_both_runtimes() {
+    for engine in [false, true] {
+        let (w, _rec) = if engine {
+            let (w, rec) = engine_world().await;
+            switch(&w, w.staging, true).await;
+            (w, rec)
+        } else {
+            world().await
+        };
+        set_spec_timeout(&w, "shuffled", "w", 1).await;
+        let run = run_now(&w, w.staging, "shuffled", "").await;
+        assert_eq!(finished(&w, run).await, "success", "engine={engine}");
+        let statuses = step_statuses(&w, run).await;
+        for id in ["w", "mid", "deep"] {
+            assert_eq!(
+                statuses.get(id).map(String::as_str),
+                Some("skipped"),
+                "{id}: {statuses:?} engine={engine}"
+            );
+        }
+        assert_eq!(statuses.get("indep").map(String::as_str), Some("success"));
+        assert_eq!(
+            *w.exec.commands.lock().unwrap(),
+            ["build"],
+            "engine={engine}"
+        );
+    }
+}
+
+/// L-a (O4): a cancel that arrives while an engine step's `exec.run` is completing ends the step
+/// `cancelled`, not `success`.
+struct CancelThenSuccess(egret_dbt::RunRepo);
+
+#[async_trait::async_trait]
+impl egret_dbt::step_exec::StepExecutor for CancelThenSuccess {
+    fn kind(&self) -> egret_dbt_api::DbtStepKind {
+        egret_dbt_api::DbtStepKind::Wait
+    }
+    fn supports(&self, t: egret_dbt_api::DbtStepType) -> bool {
+        t == egret_dbt_api::DbtStepType::WaitObject
+    }
+    async fn run(&self, ctx: &egret_dbt::step_exec::StepCtx) -> egret_dbt::step_exec::StepOutput {
+        self.0.request_cancel(ctx.run).await.unwrap();
+        egret_dbt::step_exec::StepOutput::Success(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_racing_an_engine_step_success_ends_the_step_cancelled() {
+    let (w, _rec) = world().await;
+    let (run, ex) = engine_run(&w, w.staging, "nightly").await;
+    set_step(
+        &w,
+        run,
+        "a",
+        "wait.object",
+        json!({"location": "raw", "key": "a/b", "interval_s": 30, "timeout_s": 3600}),
+    )
+    .await;
+    let jobs = kinds_jobs(
+        &w,
+        Arc::new(CancelThenSuccess(egret_dbt::RunRepo::new(w.fx.db.clone()))),
+    );
+    let got = jobs
+        .engine_step(&step_req(&w, w.staging, run, ex, "a", 1))
+        .await
+        .unwrap();
+    assert_eq!(got.status, "cancelled", "{got:?}");
+    let (st, _, _) = step_full(&w, run, "a").await;
+    assert_eq!(st, "cancelled");
+}
+
+/// L-a (O8): a cancel that races the end of an engine `wait_asset` step ends it `cancelled`, not
+/// `success`. The asset is published and the cancel flag set in one transaction while the wait
+/// polls, so the wait ends `Published` and only the guard after it can cancel the step.
+#[tokio::test]
+async fn a_cancel_racing_a_wait_asset_completion_ends_the_step_cancelled() {
+    let (w, _rec) = world().await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let (run, ex) = engine_run(&w, w.staging, "softbudget").await;
+    set_step(
+        &w,
+        run,
+        "w",
+        "wait_asset",
+        json!({"asset": "raw.orders", "partition": "2026-03-03", "timeout_s": 60}),
+    )
+    .await;
+    let jobs = w.fx.state.jobs.clone();
+    let req = StepRequest {
+        workspace: w.fx.ws.0,
+        environment: w.staging,
+        pipeline: "softbudget".into(),
+        run,
+        step: "w".into(),
+        execution: ex,
+        attempt: 1,
+        vars: Default::default(),
+    };
+    let task = tokio::spawn(async move { jobs.engine_step(&req).await.unwrap() });
+    wait_until("the wait_asset step to be running", || async {
+        let st: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM dbt.job_run_steps WHERE run_id = $1 AND step_id = 'w'",
+        )
+        .bind(run)
+        .fetch_optional(&w.fx.db.pool)
+        .await
+        .unwrap();
+        st.as_deref() == Some("running")
+    })
+    .await;
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE dbt.job_runs SET cancel_requested = true WHERE id = $1")
+        .bind(run)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.asset_partitions \
+           (environment_id, project_id, asset, partition_key, run_id) \
+         VALUES ($1, $2, 'raw.orders', '2026-03-03', $3)",
+    )
+    .bind(w.staging)
+    .bind(w.project)
+    .bind(raw)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the wait completes")
+        .unwrap();
+    assert_eq!(got.status, "cancelled", "{got:?}");
+    let (st, _, _) = step_full(&w, run, "w").await;
+    assert_eq!(st, "cancelled");
 }

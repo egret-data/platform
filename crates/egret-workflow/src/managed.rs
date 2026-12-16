@@ -574,3 +574,87 @@ impl PipelineFlowPort for HiddenPipelineFlows {
             .collect())
     }
 }
+
+/// R1.5 PR 7: the read-only view the dbt report of legacy workflows takes of the flows a person
+/// wrote. It never selects an egret-managed flow (`managed_by` set) or a trashed one, and it
+/// writes nothing.
+#[derive(Clone)]
+pub struct UserFlows {
+    db: Db,
+}
+
+impl UserFlows {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl egret_dbt_api::ports::LegacyFlowPort for UserFlows {
+    async fn list(
+        &self,
+        workspace: Uuid,
+        limit: i64,
+    ) -> Result<(Vec<egret_dbt_api::ports::LegacyFlowSource>, bool)> {
+        let rows: Vec<(Uuid, String, String, Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT id, namespace, flow_id, folder_id, source FROM workflow.flows \
+              WHERE workspace_id = $1 AND deleted_at IS NULL AND managed_by IS NULL \
+              ORDER BY updated_at DESC, id LIMIT $2",
+        )
+        .bind(workspace)
+        .bind(limit + 1)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        let truncated = rows.len() as i64 > limit;
+        Ok((
+            rows.into_iter()
+                .take(limit.max(0) as usize)
+                .map(|(id, namespace, flow_id, folder_id, source)| {
+                    egret_dbt_api::ports::LegacyFlowSource {
+                        id,
+                        namespace,
+                        flow_id,
+                        folder_id,
+                        source,
+                    }
+                })
+                .collect(),
+            truncated,
+        ))
+    }
+
+    async fn get(
+        &self,
+        workspace: Uuid,
+        id: Uuid,
+    ) -> Result<egret_dbt_api::ports::LegacyFlowSource> {
+        let row: Option<(Uuid, String, String, Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT id, namespace, flow_id, folder_id, source FROM workflow.flows \
+              WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL AND managed_by IS NULL",
+        )
+        .bind(workspace)
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        row.map(|(id, namespace, flow_id, folder_id, source)| {
+            egret_dbt_api::ports::LegacyFlowSource {
+                id,
+                namespace,
+                flow_id,
+                folder_id,
+                source,
+            }
+        })
+        .ok_or_else(|| egret_core::Error::NotFound("flow not found".into()))
+    }
+
+    async fn connections(&self, workspace: Uuid) -> Result<Vec<(Uuid, String)>> {
+        sqlx::query_as("SELECT id, name FROM query.databases WHERE workspace_id = $1")
+            .bind(workspace)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(db_err)
+    }
+}

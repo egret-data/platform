@@ -394,7 +394,7 @@ pub(crate) struct EngineDto {
     /// clears this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     security_upgrade_fe_image: Option<String>,
-    /// The release (e.g. `4.1.8`) that blocks the FE image swap: set when
+    /// The release (e.g. `4.2.1`) that blocks the FE image swap: set when
     /// `unpatchedImage` is a reason but the engine already runs a release newer
     /// than the default FE, which cannot be downgraded. Absent otherwise. The
     /// security upgrade action
@@ -8752,7 +8752,7 @@ mod tests {
     }
 
     const OFFICIAL_4_1_6: &str = "starrocks/fe-ubuntu:4.1.6";
-    const EGRET_4: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4@sha256:55ec35ecf6df85320557f017e0c3c16056d82a258cf4a4e79a80a6565ac6fdc5";
+    const EGRET_4: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2@sha256:1da8d8050182401e5a7475305c6293f4305dc4d0108938f9352a4eb723863bcb";
 
     /// No recorded FE image is not a patched one: the engine runs whatever the
     /// provisioner's default was when it was created, which egret cannot vouch for.
@@ -8813,6 +8813,20 @@ mod tests {
         );
     }
 
+    /// An engine still on the previous default stays modelled and patched; an official 4.2.0
+    /// FE (no `-egret.`) is still flagged.
+    #[test]
+    fn the_previous_egret_image_stays_patched_and_an_official_4_2_0_is_flagged() {
+        let old = "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4@sha256:55ec35ecf6df85320557f017e0c3c16056d82a258cf4a4e79a80a6565ac6fdc5";
+        assert!(security_upgrade_reasons(&sr_engine("provisioned", old, true)).is_empty());
+        assert!(security_upgrade_reasons(&sr_engine(
+            "provisioned",
+            "starrocks/fe-ubuntu:4.2.0",
+            true
+        ))
+        .contains(&SecurityUpgradeReason::UnpatchedImage));
+    }
+
     #[test]
     fn a_patched_engine_with_a_root_secret_needs_nothing() {
         assert!(security_upgrade_reasons(&sr_engine("provisioned", EGRET_4, true)).is_empty());
@@ -8860,7 +8874,7 @@ mod tests {
     fn a_newer_official_release_is_blocked_from_the_fe_swap() {
         let v = serde_json::to_value(EngineDto::from(sr_engine(
             "provisioned",
-            "starrocks/fe-ubuntu:4.1.8",
+            "starrocks/fe-ubuntu:4.2.1",
             false,
         )))
         .unwrap();
@@ -8869,7 +8883,7 @@ mod tests {
             serde_json::json!(["unpatchedImage", "noRootPassword"])
         );
         assert!(v.get("securityUpgradeFeImage").is_none());
-        assert_eq!(v["securityUpgradeBlockedRelease"], "4.1.8");
+        assert_eq!(v["securityUpgradeBlockedRelease"], "4.2.1");
     }
 
     #[test]

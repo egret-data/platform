@@ -207,6 +207,52 @@ pub enum DbtRunStatus {
     TimedOut,
 }
 
+/// The status of one step of a run. A step can end `skipped` (a `wait.*` step with `soft_fail`
+/// that timed out, and the steps that depend on it); the run itself stays `success`. Not the run
+/// enum: a run is never `skipped`, and a step is never `waiting` (that is a run-only read value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunStepStatus {
+    Queued,
+    Running,
+    Success,
+    Error,
+    Cancelled,
+    TimedOut,
+    /// Not run, and not a failure: a `soft_fail` wait timed out, or an upstream step was skipped.
+    Skipped,
+}
+
+impl DbtRunStepStatus {
+    pub const ALL: [DbtRunStepStatus; 7] = [
+        Self::Queued,
+        Self::Running,
+        Self::Success,
+        Self::Error,
+        Self::Cancelled,
+        Self::TimedOut,
+        Self::Skipped,
+    ];
+
+    /// The value stored in `dbt.job_run_steps.status`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Success => "success",
+            Self::Error => "error",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timed_out",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    /// `None` for a name that is not a step status (`waiting` included).
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
 /// The newest run of a job (`null` until the runner lands).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtJobLastRun {
@@ -321,7 +367,7 @@ pub struct DbtRunStepDto {
     pub index: i32,
     /// The command as written in the job, e.g. `build --select tag:daily`.
     pub command: String,
-    pub status: DbtRunStatus,
+    pub status: DbtRunStepStatus,
     /// The step is an invocation: its log is read the way an invocation's is.
     pub invocation_id: Option<Uuid>,
     /// P4.4: the pipeline step id; `null` for a job step.
@@ -462,4 +508,43 @@ pub struct DbtSessionDeferDto {
     pub environment: Uuid,
     pub state_run_id: Uuid,
     pub state_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod step_status_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_status_names_skipped_and_never_waiting_and_a_run_status_never_skipped() {
+        let names = |v: &[DbtRunStepStatus]| -> Vec<String> {
+            v.iter()
+                .map(|s| {
+                    serde_json::to_value(s)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(&DbtRunStepStatus::ALL),
+            [
+                "queued",
+                "running",
+                "success",
+                "error",
+                "cancelled",
+                "timed_out",
+                "skipped"
+            ]
+        );
+        for n in DbtRunStepStatus::ALL {
+            assert_eq!(DbtRunStepStatus::from_name(n.as_str()), Some(n));
+        }
+        assert_eq!(DbtRunStepStatus::from_name("waiting"), None);
+        assert_eq!(DbtRunStepStatus::from_name(""), None);
+        assert!(serde_json::from_str::<DbtRunStatus>("\"skipped\"").is_err());
+        assert!(serde_json::from_str::<DbtRunStepStatus>("\"waiting\"").is_err());
+    }
 }

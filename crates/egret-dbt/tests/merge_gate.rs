@@ -610,6 +610,126 @@ async fn the_policy_comes_from_egret_yml_at_base_and_a_bad_file_keeps_the_old_on
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
 
+/// The macros a pipeline may run come from `egret.yml` at the base commit, as the rest of the
+/// policy does: a reload reads them, a bad file keeps the old list whole, and the list is
+/// shown in the effective policy.
+#[tokio::test]
+async fn the_run_operations_allowlist_comes_from_egret_yml_at_base_and_a_bad_file_keeps_the_old_one(
+) {
+    let c = setup().await;
+    let pa = c.fx.platform_admin().await;
+    let url = format!("/projects/{}/policy", c.pid);
+    let (s, p) = c.fx.send("GET", &url, Some(&c.admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(
+        p["effective"]["run_operations"],
+        json!([]),
+        "none by default"
+    );
+
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        "run_operations: [iceberg_maintenance, purge_old]\n",
+    );
+    let (s, p) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let want = json!(["iceberg_maintenance", "purge_old"]);
+    assert_eq!(p["effective"]["run_operations"], want);
+
+    // A name with a package prefix is a policy error and the old list stays.
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        "run_operations: [iceberg_maintenance, dbt_utils.drop_all]\n",
+    );
+    let (s, e) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["code"], "policy_invalid");
+    let (_, p) = c.fx.send("GET", &url, Some(&c.admin), false).await;
+    assert_eq!(p["effective"]["run_operations"], want, "the old list stays");
+    assert!(!p["errors"].as_array().unwrap().is_empty());
+
+    // A file that no longer names the key allows no macro.
+    common::forge_file(&c.repo, "egret.yml", "review:\n  required_approvals: 2\n");
+    let (s, p) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["effective"]["run_operations"], json!([]));
+}
+
+/// QA M3: a change request's gate reads `egret.yml` at its own base commit for the review rules,
+/// but that read never rewrites the list of macros a pipeline may run: an old change request
+/// cannot bring back a macro the default branch has since removed.
+#[tokio::test]
+async fn viewing_an_old_change_request_never_brings_back_a_removed_macro() {
+    let c = setup().await;
+    let pa = c.fx.platform_admin().await;
+    let url = format!("/projects/{}/policy", c.pid);
+    let allowed = || async {
+        let (s, p) = c.fx.send("GET", &url, Some(&c.admin), false).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        p["effective"]["run_operations"].clone()
+    };
+    // The default branch lists `keep` only.
+    common::forge_file(&c.repo, "egret.yml", "run_operations: [keep]\n");
+    let (s, p) =
+        c.fx.send("POST", &format!("{url}/reload"), Some(&pa), true)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(allowed().await, json!(["keep"]));
+
+    // The base of an old change request still lists `gone` (the fake host serves one text).
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        "run_operations: [keep, gone]\nreview:\n  required_approvals: 2\n",
+    );
+    let au = c.fx.member("ws_editor").await;
+    let n = c.open(&au, "feat-old").await;
+    let (s, f) =
+        c.fx.send("GET", &c.url(n, "/files"), Some(&c.admin), false)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{f}");
+    // The CR's own rules were read (two approvals), the allowlist was not touched.
+    let (_, p) = c.fx.send("GET", &url, Some(&c.admin), false).await;
+    assert_eq!(
+        p["effective"]["review"]["required_approvals"], 2,
+        "the base of the change request was read: {p}"
+    );
+    assert_eq!(allowed().await, json!(["keep"]), "{p}");
+
+    // The same through the merge path, which also reads the base.
+    let head = c.head(n).await;
+    let _ = c.merge(&au, n, &head, json!({})).await;
+    assert_eq!(allowed().await, json!(["keep"]));
+    // A project with no list stored yet allows nothing, whatever a base says.
+    let c2 = setup().await;
+    common::forge_file(&c2.repo, "egret.yml", "run_operations: [gone]\n");
+    let au2 = c2.fx.member("ws_editor").await;
+    let n2 = c2.open(&au2, "feat-x").await;
+    let (s, f) = c2
+        .fx
+        .send("GET", &c2.url(n2, "/files"), Some(&c2.admin), false)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{f}");
+    let (_, p2) = c2
+        .fx
+        .send(
+            "GET",
+            &format!("/projects/{}/policy", c2.pid),
+            Some(&c2.admin),
+            false,
+        )
+        .await;
+    assert_eq!(p2["effective"]["run_operations"], json!([]), "{p2}");
+}
+
 #[tokio::test]
 async fn the_floor_wins_over_the_project_and_cannot_be_set_below_the_minimum() {
     let c = setup().await;

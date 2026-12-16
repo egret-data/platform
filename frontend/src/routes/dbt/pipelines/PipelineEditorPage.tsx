@@ -20,6 +20,7 @@ import {
   dbtSelectorPreview,
   dbtValidatePipeline,
   useDbtGetPipeline,
+  useDbtGetPolicy,
   useDbtListStepTypes,
 } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType, DbtValidatePipelineResponse } from "@/api/generated/model";
@@ -32,7 +33,7 @@ import {
   MAX_STEPS,
   STEP_LABEL,
   callProblem,
-  isDbtStep,
+  takesSelector,
   keptParams,
   issueStepIndex,
   issueText,
@@ -51,7 +52,10 @@ import {
   MIN_WAIT_MIN,
   MAX_WAIT_MIN,
 } from "./editorModel";
+import { RunOperationFields } from "./RunOperationFields";
+import { RUN_OPERATION_PERMISSION, RUN_OPERATION_TYPE } from "./runOperationModel";
 import { KindBadge, SchemaFields, TemplateHelp, TypeOptions } from "./StepKindParts";
+import { NotifyFields } from "./NotifyFields";
 import { defaultParams, kindOfType, rendersTemplates, type TypeItem } from "./stepKinds";
 
 const DEBOUNCE_MS = 400;
@@ -134,7 +138,9 @@ export default function PipelineEditorPage() {
   const pending = body !== settled || validate.isFetching;
   const step = spec?.steps[selected];
 
-  const preview = useDebounced(step && isDbtStep(step.type) ? { select: String(step.params?.select ?? ""), exclude: String(step.params?.exclude ?? "") } : null);
+  const policy = useDbtGetPolicy(ws, projectId, { query: { retry: false, staleTime: 60_000, enabled: step?.type === RUN_OPERATION_TYPE } });
+  const allowedMacros = policy.data?.status === 200 ? policy.data.data.effective.run_operations ?? [] : null;
+  const preview = useDebounced(step && takesSelector(step.type) ? { select: String(step.params?.select ?? ""), exclude: String(step.params?.exclude ?? "") } : null);
   const matches = useQuery({
     queryKey: ["dbt", "pipeline-selector", ws, projectId, preview],
     enabled: !!preview && (canEdit || can("dbt:read")),
@@ -243,6 +249,8 @@ export default function PipelineEditorPage() {
 
   // Every type the server lists, switched-off ones too: the picker shows them with their reason.
   const typeList: TypeItem[] = types.data?.status === 200 ? types.data.data.items : FALLBACK_TYPES;
+  // A person without the permission does not see the command to add; a step that is already there stays readable.
+  const pickable = typeList.filter((t) => t.type !== RUN_OPERATION_TYPE || can(RUN_OPERATION_PERMISSION));
   /** A change from the form; `at` is the step to stay on (a rename moves the step's name in the URL). */
   const update = (next: DbtPipelineSpec, at = selected) => {
     setSpec(next);
@@ -350,7 +358,7 @@ export default function PipelineEditorPage() {
                         <SelectValue placeholder="Add step" />
                       </SelectTrigger>
                       <SelectContent>
-                        <TypeOptions items={typeList} />
+                        <TypeOptions items={pickable} />
                       </SelectContent>
                     </Select>
                     </span>
@@ -383,7 +391,10 @@ export default function PipelineEditorPage() {
                   index={selected}
                   locked={locked}
                   typeList={typeList}
-                  issues={errors.filter((e) => issueStepIndex(e, spec) === selected)}
+                  ws={ws}
+                  pickable={pickable}
+                  allowedMacros={allowedMacros}
+                  issues={[...errors, ...warnings].filter((e) => issueStepIndex(e, spec) === selected)}
                   matches={matches}
                   onChange={(next) => update(next)}
                   onRemove={() => update(removeStep(spec, selected), Math.max(0, selected - 1))}
@@ -438,12 +449,15 @@ export default function PipelineEditorPage() {
 }
 
 function StepForm({
-  spec, index, locked, typeList, issues, matches, onChange, onRemove,
+  spec, index, locked, typeList, ws, pickable, allowedMacros, issues, matches, onChange, onRemove,
 }: {
   spec: DbtPipelineSpec;
   index: number;
   locked: boolean;
   typeList: TypeItem[];
+  ws: string;
+  pickable: TypeItem[];
+  allowedMacros: string[] | null;
   issues: DbtPipelineIssue[];
   matches: { data?: { count: number; models: { name: string }[]; truncated: boolean }; isError: boolean; isFetching: boolean; error?: unknown };
   onChange: (s: DbtPipelineSpec) => void;
@@ -498,7 +512,7 @@ function StepForm({
         <Select value={s.type} disabled={locked} onValueChange={(t) => pickType(t as DbtStepType)}>
           <SelectTrigger id="f-type" aria-invalid={!!typeIssue} aria-describedby={typeIssue ? "f-type-msg" : undefined}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <TypeOptions items={typeList} />
+            <TypeOptions items={typeList.filter((t) => pickable.includes(t) || t.type === s.type)} />
           </SelectContent>
         </Select>
         {typeIssue ? <p id="f-type-msg" className="text-xs text-destructive" data-testid="type-error">{issueText(typeIssue)}</p> : null}
@@ -506,14 +520,14 @@ function StepForm({
           <div className="space-y-2 rounded-md border border-destructive/50 p-2 text-xs" role="alert" data-testid="switch-type">
             <p>Changing to {STEP_LABEL[switchTo] ?? switchTo} clears what you filled in here ({Object.keys(p).filter((k) => !(k in keptParams(s.type, switchTo, p))).join(", ")}).</p>
             <div className="flex gap-2">
-              <Button size="sm" variant="destructive" onClick={() => { onChange(setStep(spec, index, { type: switchTo, params: keptParams(s.type, switchTo, p) })); setSwitchTo(null); }}>Change and clear</Button>
+              <Button size="sm" variant="destructive" onClick={() => { onChange(setStep(spec, index, { type: switchTo, params: { ...newStep(switchTo, spec.steps, schemaOf(switchTo)).params, ...keptParams(s.type, switchTo, p) } })); setSwitchTo(null); }}>Change and clear</Button>
               <Button size="sm" variant="outline" onClick={() => setSwitchTo(null)}>Keep {STEP_LABEL[s.type] ?? s.type}</Button>
             </div>
           </div>
         ) : null}
       </div>
 
-      {isDbtStep(s.type) ? (
+      {takesSelector(s.type) ? (
         <>
           {text("select", "Select", undefined, "e.g. tag:marts+", !loading && problem?.where === "select" ? problem.text : undefined)}
           <p className={`-mt-2 text-xs ${!loading && problem?.where === "line" ? "text-destructive" : "text-muted-foreground"}`} data-testid="selector-matches" aria-live="polite" aria-busy={loading}>
@@ -532,15 +546,33 @@ function StepForm({
         <>
           {text("asset", "Asset", "The step starts when this asset is ready.", "e.g. raw_orders")}
           <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="f-soft-fail"
+                checked={p.soft_fail === true}
+                disabled={locked}
+                onCheckedChange={(on) => onChange(setParam(spec, index, "soft_fail", on === true ? true : undefined))}
+              />
+              <Label htmlFor="f-soft-fail">Skip the rest if this times out</Label>
+            </div>
+            {field("soft_fail") ? <p className="text-xs text-destructive">{issueText(field("soft_fail")!)}</p> : null}
+          </div>
         </>
       ) : null}
       {rendersTemplates(s.type) ? <TemplateHelp type={s.type} /> : null}
       {generated ? <SchemaFields key={s.type} schema={schemaOf(s.type)} params={p} locked={locked} issues={issues} onParam={(k, v) => onChange(setParam(spec, index, k, v))} /> : null}
+      {s.type === RUN_OPERATION_TYPE ? (
+        <RunOperationFields params={p} locked={locked} issues={issues} allowedMacros={allowedMacros} onParams={(next) => onChange(setStep(spec, index, { params: next }))} />
+      ) : null}
       {s.type === "notify" ? (
-        <>
-          {text("channel", "Channel", undefined, "e.g. #data-alerts")}
-          {text("message", "Message")}
-        </>
+        <NotifyFields
+          params={p}
+          locked={locked}
+          issues={issues}
+          ws={ws}
+          onParams={(next) => onChange(setStep(spec, index, { params: next }))}
+        />
       ) : null}
 
       <RetryFields spec={spec} index={index} step={s} locked={locked} issues={issues} onChange={onChange} />

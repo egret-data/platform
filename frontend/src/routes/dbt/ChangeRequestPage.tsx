@@ -20,6 +20,7 @@ import {
   useDbtGetChangeRequest,
   useDbtGetGate,
   useDbtGetCiRun,
+  useDbtGetProject,
   useDbtReopenChangeRequest,
   useDbtSyncChangeRequest,
 } from "@/api/generated/dbt/dbt";
@@ -35,6 +36,7 @@ import type { CrTab } from "@/components/dbt/review/GateBar";
 import { ImpactPanel } from "@/components/dbt/review/ImpactPanel";
 import { ReviewsPanel } from "@/components/dbt/review/ReviewsPanel";
 import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
+import { supportsPreview } from "@/components/dbt/engineSupport";
 import { CrDesignCard } from "@/routes/pipelines/designs/CrDesignCard";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
 import {
@@ -113,6 +115,8 @@ export default function ChangeRequestPage() {
   const gate = gateQuery.data?.status === 200 ? gateQuery.data.data : undefined;
   const planQuery = useDbtChangeRequestPlan(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
   const plan = planQuery.data?.status === 200 ? planQuery.data.data : undefined;
+  const projectQuery = useDbtGetProject(ws, projectId, { query: { retry: false } });
+  const project = projectQuery.data?.status === 200 ? projectQuery.data.data : undefined;
   const back = { to: changesPath(ws, projectId), label: "Changes" };
 
   async function act(fn: () => Promise<unknown>, done: string, fallback: string) {
@@ -154,7 +158,7 @@ export default function ChangeRequestPage() {
   const actions = crActions(cr);
   const hostUrl = safeHostUrl(cr.host.url);
   const hostName = cr.host.kind === "github" ? "GitHub" : "the Git host";
-  const showPreview = actions.preview && !previewOff;
+  const showPreview = actions.preview && !previewOff && supportsPreview(project?.capabilities);
   const setTab = (t: string) => setParams((p) => { const next = new URLSearchParams(p); if (t === "overview") next.delete("tab"); else next.set("tab", t); return next; }, { replace: true });
 
   return (

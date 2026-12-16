@@ -42,6 +42,41 @@ fn param_invalid(step: &str, key: &str, msg: String) -> DbtHttpError {
     )
 }
 
+/// 422 `macro_not_allowed`: a step of the plan runs a macro `egret.yml` does not list. The body
+/// names the step and the rule, never an argument.
+fn macro_not_allowed(step: &str) -> DbtHttpError {
+    DbtHttpError::design(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "macro_not_allowed",
+        "a macro of the pipeline is not allowed",
+        serde_json::json!({"step_id": step, "path": "params.macro", "message": pipeline_spec::NOT_LISTED}),
+    )
+}
+
+/// The first step of `plan` that runs a macro `allowed` does not list.
+pub fn unlisted_macro<'a>(plan: &'a Plan, allowed: &[String]) -> Option<&'a PlannedStep> {
+    plan.steps.iter().find(|s| {
+        crate::run_operation::macro_of(&s.command).is_some_and(|m| !allowed.iter().any(|a| a == m))
+    })
+}
+
+/// Refuses a plan with a macro the project's `egret.yml` does not list (the policy is read now,
+/// from the database; a plan with no `run-operation` step reads nothing).
+pub async fn allow_macros(db: &Db, project: Uuid, plan: &Plan) -> DbtResult<()> {
+    if !plan
+        .steps
+        .iter()
+        .any(|s| crate::run_operation::macro_of(&s.command).is_some())
+    {
+        return Ok(());
+    }
+    let allowed = crate::gate_ops::allowed_macros(db, project).await?;
+    match unlisted_macro(plan, &allowed) {
+        Some(s) => refuse(macro_not_allowed(&s.step_id)),
+        None => Ok(()),
+    }
+}
+
 fn origin_templated(step: &str, msg: String) -> DbtHttpError {
     DbtHttpError::design(
         axum::http::StatusCode::UNPROCESSABLE_ENTITY,
@@ -114,13 +149,15 @@ fn command_of(t: DbtStepType) -> Option<&'static str> {
         DbtStepType::DbtSeed => "seed",
         DbtStepType::DbtSnapshot => "snapshot",
         DbtStepType::DbtSourceFreshness => "source freshness",
-        DbtStepType::WaitAsset | DbtStepType::Notify => return None,
+        // Planned from `run_operation::command` before this is reached.
+        DbtStepType::WaitAsset | DbtStepType::Notify | DbtStepType::DbtRunOperation => return None,
         // The engine kinds are refused as `kind_not_supported` until an executor exists.
         DbtStepType::SqlQuery
         | DbtStepType::HttpRequest
         | DbtStepType::WaitTime
         | DbtStepType::WaitSql
         | DbtStepType::WaitHttp
+        | DbtStepType::WaitObject
         | DbtStepType::ScriptContainer => return None,
     })
 }
@@ -137,7 +174,7 @@ fn type_name(t: DbtStepType) -> String {
 /// Refusals, in this order: the partition (`partition_required`, `partition_not_supported`,
 /// `partition_invalid`), a full refresh on production without `confirm` equal to the name
 /// (`confirmation_required`), `vars` (`invalid_vars`), then the file's steps. A step type the
-/// runner does not run yet (a `notify` step on a channel other than `email`) is `kind_not_supported`.
+/// runner does not run yet, or a `notify` step on an unknown channel, is `kind_not_supported`.
 pub fn plan(
     spec: &DbtPipelineSpec,
     req: &DbtRunPipelineRequest,
@@ -233,18 +270,7 @@ pub fn plan_with(
             continue;
         };
         // The string params of the step, templates rendered.
-        let mut sp = step.params.clone();
-        if let Some(m) = sp.as_object_mut() {
-            for (k, v) in m.iter_mut() {
-                let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
-                    continue;
-                };
-                match crate::pipeline_template::render(t, &render_ctx) {
-                    Ok(r) => *v = Value::String(r),
-                    Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
-                }
-            }
-        }
+        let sp = render_params(step, &render_ctx)?;
         // Where an `http.request` goes is written in the file: the rendered url keeps the origin
         // of the text it came from, whatever a value held, and a url with no `http(s)://`
         // origin at all is no url the step may call.
@@ -273,45 +299,181 @@ pub fn plan_with(
                 .get("timeout_s")
                 .and_then(Value::as_i64)
                 .unwrap_or(3600);
+            let mut planned = serde_json::json!({
+                "asset": asset, "partition": key, "timeout_s": timeout_s
+            });
+            if let Some(soft) = sp.get("soft_fail") {
+                planned["soft_fail"] = soft.clone();
+            }
             steps.push(PlannedStep {
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: format!("wait_asset {asset}"),
-                params: Some(serde_json::json!({
-                    "asset": asset, "partition": key, "timeout_s": timeout_s
-                })),
+                params: Some(planned),
             });
             continue;
         }
         if step.step_type == DbtStepType::Notify {
-            // Only email is delivered; a webhook or a chat channel is a later change.
-            if sp.get("channel").and_then(Value::as_str) != Some("email") {
-                return refuse(DbtHttpError::KindNotSupported);
-            }
-            let Some(to) = sp
-                .get("to")
-                .and_then(Value::as_str)
-                .filter(|t| crate::pipeline_notify::valid_recipient(t))
-            else {
-                return refuse(DbtHttpError::PipelineInvalid);
+            // Places and secrets are written as they are: read them from the raw params, not the
+            // rendered copy (`{{` there is refused, even when rendering would have succeeded).
+            let raw = &step.params;
+            let channel = match raw.get("channel").and_then(Value::as_str) {
+                Some(c @ ("email" | "slack" | "webhook")) => c,
+                _ => return refuse(DbtHttpError::KindNotSupported),
             };
-            let when = match sp.get("when").and_then(Value::as_str) {
+            for key in ["to", "url", "secret"] {
+                if raw
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.contains("{{"))
+                {
+                    return refuse(DbtHttpError::PipelineInvalid);
+                }
+            }
+            let when = match raw.get("when").and_then(Value::as_str) {
                 None | Some("failure") => "failure",
+                Some("success") => "success",
                 Some("always") => "always",
                 Some(_) => return refuse(DbtHttpError::PipelineInvalid),
+            };
+            let message = sp.get("message").and_then(Value::as_str);
+            match channel {
+                "email" => {
+                    let Some(to) = raw
+                        .get("to")
+                        .and_then(Value::as_str)
+                        .filter(|t| crate::pipeline_notify::valid_recipient(t))
+                    else {
+                        return refuse(DbtHttpError::PipelineInvalid);
+                    };
+                    steps.push(PlannedStep {
+                        step_id: step.id.clone(),
+                        step_type: type_name(step.step_type),
+                        label: step.label.clone(),
+                        continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                        command: "notify email".into(),
+                        params: Some(serde_json::json!({
+                            "channel": "email", "to": to, "when": when,
+                            "message": message
+                        })),
+                    });
+                }
+                "slack" => {
+                    let Some(to) = raw
+                        .get("to")
+                        .and_then(Value::as_str)
+                        .filter(|t| crate::pipeline_notify::slack_channel_ok(t))
+                    else {
+                        return refuse(DbtHttpError::PipelineInvalid);
+                    };
+                    steps.push(PlannedStep {
+                        step_id: step.id.clone(),
+                        step_type: type_name(step.step_type),
+                        label: step.label.clone(),
+                        continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                        command: "notify slack".into(),
+                        params: Some(serde_json::json!({
+                            "channel": "slack", "to": to, "when": when,
+                            "message": message
+                        })),
+                    });
+                }
+                "webhook" => {
+                    let Some(url) = raw
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|u| crate::pipeline_notify::webhook_url_problem(u).is_none())
+                    else {
+                        return refuse(DbtHttpError::PipelineInvalid);
+                    };
+                    let secret = match raw.get("secret") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) if crate::pipeline_notify::secret_name_ok(s) => {
+                            Some(s.as_str())
+                        }
+                        Some(_) => return refuse(DbtHttpError::PipelineInvalid),
+                    };
+                    steps.push(PlannedStep {
+                        step_id: step.id.clone(),
+                        step_type: type_name(step.step_type),
+                        label: step.label.clone(),
+                        continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                        command: "notify webhook".into(),
+                        params: Some(serde_json::json!({
+                            "channel": "webhook", "url": url,
+                            "secret": secret, "when": when,
+                            "message": message
+                        })),
+                    });
+                }
+                _ => unreachable!("channel was checked above"),
+            }
+            continue;
+        }
+        if step.step_type == DbtStepType::SqlQuery {
+            let p = |k: &str| step.params.get(k).and_then(Value::as_str);
+            let (Some(conn), Some(catalog), Some(sql), Some(t)) = (
+                p("connection"),
+                p("catalog"),
+                p("sql"),
+                step.params.get("timeout_s").and_then(Value::as_i64),
+            ) else {
+                return refuse(DbtHttpError::PipelineInvalid);
             };
             steps.push(PlannedStep {
                 step_id: step.id.clone(),
                 step_type: type_name(step.step_type),
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
-                command: "notify email".into(),
+                // The text of the statement stays out of the run's command line.
+                command: format!("sql.query {conn}"),
                 params: Some(serde_json::json!({
-                    "channel": "email", "to": to, "when": when,
-                    "message": sp.get("message").and_then(Value::as_str)
+                    "connection": conn, "catalog": catalog, "sql": sql, "timeout_s": t
                 })),
+            });
+            continue;
+        }
+        if step.step_type == DbtStepType::DbtRunOperation {
+            let name = sp.get("macro").and_then(Value::as_str).unwrap_or("");
+            if !crate::run_operation::macro_ok(name) {
+                return Err(ApiError::Domain(param_invalid(
+                    &step.id,
+                    "macro",
+                    "macro must be a plain macro name".into(),
+                )));
+            }
+            let args = match sp.get("args") {
+                Some(Value::Object(m)) => m.clone(),
+                None | Some(Value::Null) => serde_json::Map::new(),
+                _ => {
+                    return Err(ApiError::Domain(param_invalid(
+                        &step.id,
+                        "args",
+                        "args must be an object".into(),
+                    )))
+                }
+            };
+            // The rendered values are checked again: a variable may hold anything.
+            if let Err((suffix, why)) =
+                crate::run_operation::check_args(&Value::Object(args.clone()))
+            {
+                return Err(ApiError::Domain(param_invalid(
+                    &step.id,
+                    &format!("args{suffix}"),
+                    why,
+                )));
+            }
+            let command = crate::run_operation::command(name, &args)
+                .map_err(|m| ApiError::Domain(param_invalid(&step.id, "args", m)))?;
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
+                command,
+                params: None,
             });
             continue;
         }
@@ -323,9 +485,9 @@ pub fn plan_with(
                 label: step.label.clone(),
                 continue_on_failure: step.on_failure == DbtStepOnFailure::Continue,
                 command: type_name(step.step_type),
+                // The rendered params: a url's path or a script's commands carry their values.
                 params: Some(Value::Object(
-                    step.params
-                        .as_object()
+                    sp.as_object()
                         .cloned()
                         .unwrap_or_default()
                         .into_iter()
@@ -389,6 +551,101 @@ pub fn plan_with(
         vars,
         steps,
     })
+}
+
+/// The string params of a step with their `{{ }}` templates rendered. The text of a statement
+/// (`sql` of `sql.query` and `wait.sql`) is never rendered: a value pasted into it is SQL, not a
+/// value. It goes to the engine as the file wrote it (a `{{` in it is refused by the validator and
+/// again by the executor), so no run value can change it.
+fn render_params(
+    step: &egret_dbt_api::DbtPipelineStepDto,
+    ctx: &crate::pipeline_template::RenderCtx<'_>,
+) -> DbtResult<Value> {
+    use crate::pipeline_template::{render, render_shell};
+    let script = step.step_type == DbtStepType::ScriptContainer;
+    let run_op = step.step_type == DbtStepType::DbtRunOperation;
+    let one = |k: &str, v: &mut Value, shell: bool| -> DbtResult<()> {
+        let Some(t) = v.as_str().filter(|t| t.contains("{{")) else {
+            return Ok(());
+        };
+        let r = if shell {
+            render_shell(t, ctx)
+        } else {
+            render(t, ctx)
+        };
+        match r {
+            Ok(r) => *v = Value::String(r),
+            Err(m) => return Err(ApiError::Domain(param_invalid(&step.id, k, m))),
+        }
+        Ok(())
+    };
+    let mut sp = step.params.clone();
+    if let Some(m) = sp.as_object_mut() {
+        for (k, v) in m.iter_mut() {
+            if k == "sql" && matches!(step.step_type, DbtStepType::SqlQuery | DbtStepType::WaitSql)
+            {
+                continue;
+            }
+            // A run-operation names its macro in the file: no value picks the macro. Its args
+            // are rendered one level down (a value, or an item of a list), never a secret.
+            if run_op && k == "macro" {
+                continue;
+            }
+            if run_op && k == "args" {
+                let msg = "secret() cannot be used in a run_operation";
+                let each = |name: &str, x: &mut Value| -> DbtResult<()> {
+                    if x.as_str()
+                        .is_some_and(crate::pipeline_template::holds_secret_call)
+                    {
+                        return Err(ApiError::Domain(param_invalid(
+                            &step.id,
+                            &format!("args.{name}"),
+                            msg.into(),
+                        )));
+                    }
+                    one(&format!("args.{name}"), x, false)
+                };
+                if let Value::Object(o) = v {
+                    for (name, x) in o.iter_mut() {
+                        match x {
+                            Value::Array(a) => {
+                                for y in a.iter_mut() {
+                                    each(name, y)?;
+                                }
+                            }
+                            _ => each(name, x)?,
+                        }
+                    }
+                }
+                continue;
+            }
+            // The image is the one thing a script step runs that a value must not choose.
+            if script && k == "image" {
+                continue;
+            }
+            // A script step takes variables one level down, in the two places it has text:
+            // each line of `commands` (one shell word per value) and each value of `env`.
+            // Anything deeper, and any other list or object, goes out as the file wrote it.
+            if script && (k == "commands" || k == "env") {
+                match v {
+                    Value::Array(a) if k == "commands" => {
+                        for x in a.iter_mut() {
+                            one(k, x, true)?;
+                        }
+                    }
+                    Value::Object(o) if k == "env" => {
+                        for x in o.values_mut() {
+                            one(k, x, false)?;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            one(k, v, false)?;
+        }
+    }
+    Ok(sp)
 }
 
 /// Who a run is recorded as started by.
@@ -659,6 +916,370 @@ mod tests {
         pipeline_spec::parse_yaml(yaml).ok().unwrap().spec
     }
 
+    const RUNOP: &str = "name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: m\n    type: dbt.run_operation\n    params:\n      macro: iceberg_maintenance\n      args:\n        retention_days: 7\n        day: \"{{ ds }}\"\n        tables: [orders, \"{{ params.t }}\"]\n        dry_run: false\n";
+
+    fn plan_runop(yaml: &str, t: &str) -> DbtResult<Plan> {
+        plan(
+            &spec(yaml),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({ "t": t }));
+                r.full_refresh = None;
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+    }
+
+    /// QA A11: a macro is allowed by its exact name only: `purge` does not allow `purge_all`
+    /// (or the other way round), and an empty list allows nothing.
+    #[test]
+    fn unlisted_macro_matches_the_exact_name_only() {
+        let plan_of = |m: &str| Plan {
+            partition: None,
+            full_refresh: false,
+            vars: None,
+            steps: vec![
+                PlannedStep {
+                    step_id: "b".into(),
+                    step_type: "dbt.build".into(),
+                    label: None,
+                    command: "build".into(),
+                    params: None,
+                    continue_on_failure: false,
+                },
+                PlannedStep {
+                    step_id: "m".into(),
+                    step_type: "dbt.run_operation".into(),
+                    label: None,
+                    command: format!("run-operation {m}"),
+                    params: None,
+                    continue_on_failure: false,
+                },
+            ],
+        };
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let id = |p: &Plan, l: &[&str]| unlisted_macro(p, &list(l)).map(|s| s.step_id.clone());
+        assert_eq!(id(&plan_of("purge"), &["purge"]), None);
+        assert_eq!(id(&plan_of("purge"), &["purge_all"]), Some("m".into()));
+        assert_eq!(id(&plan_of("purge_all"), &["purge"]), Some("m".into()));
+        assert_eq!(
+            id(&plan_of("purge"), &["pur", "purge_old", "urge"]),
+            Some("m".into())
+        );
+        assert_eq!(id(&plan_of("purge"), &[]), Some("m".into()), "empty list");
+        assert_eq!(id(&plan_of("purge"), &["other", "purge"]), None);
+        // A plan with no macro step is never refused, whatever the list.
+        let mut none = plan_of("purge");
+        none.steps.pop();
+        assert_eq!(id(&none, &[]), None);
+    }
+
+    #[test]
+    fn a_run_operation_is_planned_as_one_command_with_rendered_args() {
+        let p = plan_runop(RUNOP, "cust").ok().unwrap();
+        let s = &p.steps[0];
+        assert_eq!(s.step_type, "dbt.run_operation");
+        assert_eq!(
+            s.command,
+            "run-operation iceberg_maintenance --args {\"day\":\"2026-03-01\",\"dry_run\":false,\"retention_days\":7,\"tables\":[\"orders\",\"cust\"]}"
+        );
+        assert!(s.params.is_none());
+        // One token for every reader that splits on whitespace.
+        assert_eq!(s.command.split_whitespace().count(), 4);
+        // It never takes the flags of the other dbt steps.
+        assert!(!s.command.contains("--select") && !s.command.contains("--vars"));
+    }
+
+    #[test]
+    fn a_run_operation_does_not_take_a_full_refresh_a_select_or_the_run_vars() {
+        let p = plan_with(
+            &spec(RUNOP),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.full_refresh = Some(true);
+                r.vars = Some(serde_json::json!({"t": "x"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+            Some("tag:nightly"),
+        );
+        // A full refresh on staging may be refused by name; either way no flag is added.
+        if let Ok(p) = p {
+            let c = &p.steps[0].command;
+            assert!(
+                !c.contains("full-refresh") && !c.contains("--select"),
+                "{c}"
+            );
+        }
+        let p = plan_with(
+            &spec(RUNOP),
+            &req(|r| r.partition = Some("2026-03-01".into())),
+            DbtDeploymentType::Staging,
+            now(),
+            Some("tag:nightly"),
+        )
+        .ok()
+        .unwrap();
+        assert!(!p.steps[0].command.contains("tag:nightly"));
+    }
+
+    #[test]
+    fn a_run_operation_rendered_arg_that_is_not_a_plain_value_is_refused_without_echoing_it() {
+        for v in ["a}b", "{x", "a\nb", "a\tb", "x\u{0}"] {
+            let c = code(plan_runop(RUNOP, v));
+            assert!(c.contains("param_invalid"), "{v:?}: {c}");
+            assert!(
+                !c.contains(v) || v.chars().all(|c| c.is_ascii_graphic() && c != '"'),
+                "{c}"
+            );
+        }
+        // Too long a string, from a run variable.
+        let c = code(plan_runop(RUNOP, &"x".repeat(1025)));
+        assert!(
+            c.contains("param_invalid") && !c.contains(&"x".repeat(50)),
+            "{c}"
+        );
+        // A leading dash and YAML-like text are only text inside JSON.
+        for v in ["-x", "--args", "yes", "null", "a: b"] {
+            let p = plan_runop(RUNOP, v).ok().unwrap();
+            assert_eq!(p.steps[0].command.split_whitespace().count(), 4, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_secret_call_in_run_operation_args_is_refused_at_plan() {
+        let y = RUNOP.replace(
+            "retention_days: 7",
+            "retention_days: \"{{ secret('tok') }}\"",
+        );
+        let c = code(plan_runop(&y, "a"));
+        assert!(
+            c.contains("param_invalid") && c.contains("args.retention_days"),
+            "{c}"
+        );
+        assert!(!c.contains("tok"), "{c}");
+        assert!(c.contains("secret() cannot be used"), "{c}");
+        let y = RUNOP.replace("tables: [orders,", "tables: [\"{{ secret('tok') }}\",");
+        assert!(code(plan_runop(&y, "a")).contains("param_invalid"));
+    }
+
+    #[test]
+    fn a_run_operation_macro_is_never_rendered_and_must_be_a_plain_name() {
+        for m in ["{{ params.t }}", "a.b", "A", "x y", ""] {
+            let y = RUNOP.replace("iceberg_maintenance", &format!("\"{m}\""));
+            let c = code(plan_runop(&y, "iceberg_maintenance"));
+            assert!(c.contains("param_invalid"), "{m:?}: {c}");
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_statement_is_not_rendered_but_a_url_is() {
+        let params = serde_json::Map::from_iter([(
+            "x".to_string(),
+            serde_json::json!("'; drop table t; --"),
+        )]);
+        let ctx = crate::pipeline_template::RenderCtx {
+            partition: None,
+            params: &params,
+        };
+        let sp_of = |ty: &str, p: &str| {
+            let y = format!("name: n\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: s\n    type: {ty}\n    params: {p}\n");
+            let spec = spec(&y);
+            render_params(&spec.steps[0], &ctx).ok().unwrap()
+        };
+        for ty in ["sql.query", "wait.sql"] {
+            let sp = sp_of(
+                ty,
+                r#"{connection: c, catalog: hive, sql: "select {{ params.x }}", timeout_s: 60, interval_s: 30}"#,
+            );
+            assert_eq!(sp["sql"], "select {{ params.x }}", "{ty}");
+        }
+        // Another param of the same step is still rendered, and so is a url.
+        let sp = sp_of(
+            "sql.query",
+            r#"{connection: "{{ params.x }}", catalog: hive, sql: "select 1", timeout_s: 60}"#,
+        );
+        assert_eq!(sp["connection"], "'; drop table t; --");
+        let sp = sp_of(
+            "http.request",
+            r#"{method: GET, url: "https://a.test/{{ params.x }}", timeout_s: 30}"#,
+        );
+        assert_eq!(sp["url"], "https://a.test/'; drop table t; --");
+    }
+
+    const SCRIPT: &str = "name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\ninputs:\n  - name: t\n    type: string\n    default: a1\nsteps:\n  - id: s\n    type: script.container\n    params:\n      image: python:3.12\n      commands: [\"echo {{ ds }} {{ params.t }}\", \"echo plain\"]\n      env:\n        D: \"{{ ds }}\"\n        T: \"{{ params.t }}\"\n        S: \"{{ secret('tok') }}\"\n      timeout_s: 600\n";
+
+    fn plan_script(t: &str) -> DbtResult<Plan> {
+        plan(
+            &spec(SCRIPT),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({ "t": t }));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+    }
+
+    #[test]
+    fn a_script_step_is_planned_with_its_commands_and_env_rendered() {
+        let p = plan_script("x_1").ok().unwrap();
+        let sp = p.steps[0].params.as_ref().unwrap();
+        assert_eq!(
+            sp["commands"],
+            serde_json::json!(["echo 2026-03-01 x_1", "echo plain"])
+        );
+        assert_eq!(sp["env"]["D"], "2026-03-01");
+        assert_eq!(sp["env"]["T"], "x_1");
+        // A `secret()` call is kept as the file wrote it: the step opens it.
+        assert_eq!(sp["env"]["S"], "{{ secret('tok') }}");
+        assert_eq!(sp["image"], "python:3.12");
+    }
+
+    #[test]
+    fn a_value_with_a_shell_character_is_refused_in_a_command_but_not_in_env() {
+        for v in [
+            "a; rm -rf /",
+            "$(id)",
+            "a b",
+            "`id`",
+            "a|b",
+            "a\nb",
+            "",
+            "a>b",
+            "'x'",
+        ] {
+            let c = code(plan_script(v));
+            assert!(
+                c.contains("param_invalid") || c.contains("ParamInvalid"),
+                "{v:?}: {c}"
+            );
+        }
+        // The same value is fine as an env value of another step: env is never shell text.
+        let env_only = SCRIPT.replace("echo {{ ds }} {{ params.t }}", "echo hi");
+        let p = plan(
+            &spec(&env_only),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({"t": "a; rm -rf /"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["env"]["T"],
+            "a; rm -rf /"
+        );
+        // A brace is refused everywhere (it could spell a `secret()` call).
+        let c = code(plan(
+            &spec(&env_only),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({"t": "{{ secret('tok') }}"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        ));
+        assert!(c.to_lowercase().contains("param"), "{c}");
+    }
+
+    fn refused(v: &str) -> bool {
+        let c = code(plan_script(v));
+        c.contains("param_invalid") || c.contains("ParamInvalid")
+    }
+
+    /// One case per character: a value is one shell word, so each of these must be refused
+    /// alone, in front of and behind letters.
+    #[test]
+    fn each_shell_special_character_is_refused_in_a_command_on_its_own() {
+        for ch in [
+            '*', '?', '~', '#', '!', '&', '(', ')', '<', '>', '\\', '"', '\'', '`', '$', ';', '|',
+            ' ', '\t', '\n', '\r', '[', ']', '{', '}', '^',
+        ] {
+            for v in [
+                ch.to_string(),
+                format!("a{ch}"),
+                format!("{ch}a"),
+                format!("a{ch}b"),
+            ] {
+                assert!(refused(&v), "{v:?} went into a command");
+            }
+        }
+        // Letters and digits beyond ASCII are not shell-safe either.
+        for v in ["é", "aé", "日本", "٣", "ǅ", "a\u{200b}b"] {
+            assert!(refused(v), "{v:?} went into a command");
+        }
+    }
+
+    #[test]
+    fn the_characters_a_command_value_may_hold_are_each_accepted() {
+        for ch in "_.:+@/=,%-azAZ09".chars() {
+            let v = format!("a{ch}b");
+            let p = plan_script(&v)
+                .ok()
+                .unwrap_or_else(|| panic!("{v:?} refused"));
+            assert_eq!(
+                p.steps[0].params.as_ref().unwrap()["commands"][0],
+                format!("echo 2026-03-01 {v}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_starts_with_a_dash_is_refused_in_a_command_so_it_is_never_an_option() {
+        for v in ["--config=/x", "-o/tmp/x", "-1", "-", "--"] {
+            assert!(refused(v), "{v:?} went into a command");
+        }
+        // A dash inside, and a dash in env, are fine.
+        assert!(!refused("a-b"));
+        let env_only = SCRIPT.replace("echo {{ ds }} {{ params.t }}", "echo hi");
+        let p = plan(
+            &spec(&env_only),
+            &req(|r| {
+                r.partition = Some("2026-03-01".into());
+                r.vars = Some(serde_json::json!({"t": "--config=/x"}));
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["env"]["T"],
+            "--config=/x"
+        );
+    }
+
+    #[test]
+    fn the_image_and_other_nested_values_of_a_script_step_are_not_rendered() {
+        let params = serde_json::Map::from_iter([("x".to_string(), serde_json::json!("v"))]);
+        let ctx = crate::pipeline_template::RenderCtx {
+            partition: None,
+            params: &params,
+        };
+        let s = spec("name: n\ninputs:\n  - name: x\n    type: string\nsteps:\n  - id: s\n    type: script.container\n    params:\n      image: \"r/{{ params.x }}\"\n      commands: [\"echo {{ params.x }}\"]\n      labels: [\"{{ params.x }}\"]\n      env: {A: {B: \"{{ params.x }}\"}}\n      timeout_s: 60\n");
+        let sp = render_params(&s.steps[0], &ctx).ok().unwrap();
+        assert_eq!(sp["image"], "r/{{ params.x }}");
+        assert_eq!(sp["commands"][0], "echo v");
+        assert_eq!(sp["labels"][0], "{{ params.x }}");
+        // Only a text value of `env` is rendered, one level down and no further.
+        assert_eq!(sp["env"]["A"]["B"], "{{ params.x }}");
+    }
+
+    #[test]
+    fn a_planned_http_url_holds_the_rendered_value() {
+        let s = spec("name: n\ninputs:\n  - name: p\n    type: string\n    default: a\nsteps:\n  - id: h\n    type: http.request\n    params:\n      method: GET\n      url: \"https://example.com/v/{{ params.p }}\"\n      timeout_s: 30\n");
+        let r = req(|r| r.vars = Some(serde_json::json!({"p": "z9"})));
+        let p = plan(&s, &r, DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(
+            p.steps[0].params.as_ref().unwrap()["url"],
+            "https://example.com/v/z9"
+        );
+    }
+
     const PLAIN: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:x\n  - id: b\n    type: dbt.test\n    after: [a]\n";
     const PARTITIONED: &str = "name: p\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 
@@ -872,12 +1493,112 @@ mod tests {
     }
 
     #[test]
+    fn a_notify_step_keeps_its_when_mode() {
+        let planned = |when: Option<&str>| {
+            let line = when.map_or_else(String::new, |w| format!("      when: {w}\n"));
+            let yaml = format!(
+                "name: n\nsteps:\n  - id: b\n    type: notify\n    params:\n      channel: email\n      to: ops@example.test\n{line}"
+            );
+            let s = spec(&yaml);
+            plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())
+                .ok()
+                .map(|p| {
+                    p.steps[0]
+                        .params
+                        .as_ref()
+                        .and_then(|v| v["when"].as_str().map(str::to_string))
+                })
+        };
+        assert_eq!(planned(None), Some(Some("failure".into())));
+        assert_eq!(planned(Some("failure")), Some(Some("failure".into())));
+        assert_eq!(planned(Some("success")), Some(Some("success".into())));
+        assert_eq!(planned(Some("always")), Some(Some("always".into())));
+        assert_eq!(planned(Some("sometimes")), None);
+    }
+
+    #[test]
     fn an_email_notify_step_without_a_recipient_is_invalid() {
         let s = spec(
             "name: n\nsteps:\n  - id: b\n    type: notify\n    params:\n      channel: email\n",
         );
         assert_eq!(
             code(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
+    }
+
+    #[test]
+    fn a_slack_notify_step_plans_its_channel_recipient_and_rendered_message() {
+        let s = spec("name: n\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: slack\n      to: \"#data-alerts\"\n      message: \"daily for {{ ds }}\"\n");
+        let r = req(|r| r.partition = Some("2026-03-01".into()));
+        let p = plan(&s, &r, DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[1].command, "notify slack");
+        assert_eq!(
+            p.steps[1].params,
+            Some(serde_json::json!({"channel": "slack", "to": "#data-alerts",
+                "when": "failure", "message": "daily for 2026-03-01"}))
+        );
+    }
+
+    #[test]
+    fn a_webhook_notify_step_plans_the_secret_name_not_its_value() {
+        let s = spec("name: n\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://hooks.example.test/egret/daily\n      secret: PAGER_SIGNING_KEY\n      message: hi\n");
+        let p = plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[1].command, "notify webhook");
+        assert_eq!(
+            p.steps[1].params,
+            Some(serde_json::json!({"channel": "webhook",
+                "url": "https://hooks.example.test/egret/daily",
+                "secret": "PAGER_SIGNING_KEY", "when": "failure", "message": "hi"}))
+        );
+    }
+
+    #[test]
+    fn notify_plan_refuses_bad_channel_url_template_secret_and_when() {
+        let teams = spec(
+            "name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: teams\n",
+        );
+        assert_eq!(
+            code(plan(
+                &teams,
+                &req(|_| {}),
+                DbtDeploymentType::Staging,
+                now()
+            )),
+            "KindNotSupported"
+        );
+        let http = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: http://hooks.example.test/x\n");
+        assert_eq!(
+            code(plan(&http, &req(|_| {}), DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
+        let templ = spec("name: n\ninputs:\n  - name: c\n    type: string\n    default: \"#ops\"\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: slack\n      to: \"{{ params.c }}\"\n");
+        let r = req(|r| r.vars = Some(serde_json::json!({"c": "#ops"})));
+        assert_eq!(
+            code(plan(&templ, &r, DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
+        let bad_secret = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: webhook\n      url: https://hooks.example.test/x\n      secret: \"bad name\"\n");
+        assert_eq!(
+            code(plan(
+                &bad_secret,
+                &req(|_| {}),
+                DbtDeploymentType::Staging,
+                now()
+            )),
+            "PipelineInvalid"
+        );
+        let success = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: email\n      to: ops@example.test\n      when: success\n");
+        let p = plan(&success, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[0].params.as_ref().unwrap()["when"], "success");
+        let sometimes = spec("name: n\nsteps:\n  - id: n\n    type: notify\n    params:\n      channel: email\n      to: ops@example.test\n      when: sometimes\n");
+        assert_eq!(
+            code(plan(
+                &sometimes,
+                &req(|_| {}),
+                DbtDeploymentType::Staging,
+                now()
+            )),
             "PipelineInvalid"
         );
     }

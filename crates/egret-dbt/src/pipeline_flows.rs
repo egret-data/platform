@@ -21,7 +21,7 @@ use egret_dbt_api::ports::{
 };
 use egret_dbt_api::{
     DbtPipelineSpec, DbtPipelineStepDto, DbtPipelineTrigger, DbtRetryBackoff,
-    DbtRunPipelineRequest, DbtStepOnFailure,
+    DbtRunPipelineRequest, DbtStepOnFailure, DbtStepType,
 };
 use egret_metastore::Db;
 use uuid::Uuid;
@@ -75,17 +75,31 @@ fn flow_steps(spec: &DbtPipelineSpec) -> Vec<PipelineFlowStep> {
         .into_iter()
         .map(|i| {
             let s = &spec.steps[i];
+            // A soft-fail sensor enforces its own timeout and answers `skipped` (or `timed_out`
+            // on a retry's earlier attempt); the engine's task timeout must not race it and
+            // write `timed_out` first.
+            let timeout_s = if matches!(
+                s.step_type,
+                DbtStepType::WaitSql
+                    | DbtStepType::WaitHttp
+                    | DbtStepType::WaitObject
+                    | DbtStepType::WaitAsset
+            ) && crate::pipeline_soft_fail::requested(&s.params)
+            {
+                None
+            } else {
+                s.params
+                    .get("timeout_s")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok())
+            };
             PipelineFlowStep {
                 id: s.id.clone(),
                 step_type: serde_json::to_value(s.step_type)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_owned))
                     .unwrap_or_default(),
-                timeout_s: s
-                    .params
-                    .get("timeout_s")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|v| u32::try_from(v).ok()),
+                timeout_s,
                 continue_on_failure: s.on_failure == DbtStepOnFailure::Continue,
                 retry: effective_retry(spec, s),
             }
@@ -352,6 +366,20 @@ impl ScheduledPipelines {
             Ok(p) => p,
             Err(_) => return skip("the pipeline cannot run as written"),
         };
+        // The list in `egret.yml` is read now: a macro removed since the release is not run.
+        match crate::pipeline_run::allow_macros(&self.db, project, &plan).await {
+            Ok(()) => {}
+            Err(egret_core::http::ApiError::Domain(_)) => {
+                return skip(
+                    "macro_not_allowed: a macro of the pipeline is not listed in egret.yml",
+                )
+            }
+            Err(_) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "reading the policy"
+                )))
+            }
+        }
         Ok(Ok(Prepared {
             project,
             spec,
@@ -580,5 +608,53 @@ steps:
         spec.retry = None;
         spec.steps[0].retry = None;
         assert_eq!(effective_retry(&spec, &spec.steps[0]), None);
+    }
+
+    #[test]
+    fn flow_steps_omit_the_task_timeout_for_soft_fail_sensors() {
+        let sensor = |ty: &str, params: &str| {
+            let y = format!(
+                "name: sensors\nsteps:\n  - id: w\n    type: {ty}\n    params:\n{params}\n"
+            );
+            crate::pipeline_spec::parse_yaml(&y).ok().unwrap().spec
+        };
+        let base = [
+            (
+                "wait.sql",
+                "      connection: c\n      catalog: hive\n      sql: \"select 1\"\n      interval_s: 30\n      timeout_s: 3600",
+                3600,
+            ),
+            (
+                "wait.http",
+                "      url: \"https://example.com/x\"\n      interval_s: 30\n      timeout_s: 3600",
+                3600,
+            ),
+            (
+                "wait.object",
+                "      location: raw\n      key: a/b\n      interval_s: 30\n      timeout_s: 3600",
+                3600,
+            ),
+            (
+                "wait_asset",
+                "      asset: raw.orders\n      timeout_s: 60",
+                60,
+            ),
+        ];
+        for (ty, params, timeout) in base {
+            let absent = sensor(ty, params);
+            assert_eq!(
+                flow_steps(&absent)[0].timeout_s,
+                Some(timeout),
+                "{ty} without soft_fail"
+            );
+            let off = sensor(ty, &format!("{params}\n      soft_fail: false"));
+            assert_eq!(
+                flow_steps(&off)[0].timeout_s,
+                Some(timeout),
+                "{ty} soft_fail false"
+            );
+            let soft = sensor(ty, &format!("{params}\n      soft_fail: true"));
+            assert_eq!(flow_steps(&soft)[0].timeout_s, None, "{ty} soft_fail true");
+        }
     }
 }

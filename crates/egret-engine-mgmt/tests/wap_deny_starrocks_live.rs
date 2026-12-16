@@ -1,4 +1,4 @@
-//! Engine-gated (§17.3): on a real StarRocks FE running egret's `4.1.7-egret.4` image, a
+//! Engine-gated (§17.3): on a real StarRocks FE running egret's `4.2.0-egret.2` image, a
 //! write-audit-publish release schema `<schema>__r<n>` is denied to everyone but the run-as
 //! account once the guard's policy has loaded. `#[ignore]`: it needs a FE that enforces the
 //! policy `RangerCiGuard::protect` wrote, so it is run by hand with

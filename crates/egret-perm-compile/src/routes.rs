@@ -6910,8 +6910,8 @@ mod engine_plugin_version_tests {
     }
 
     // Both engines' default images are modelled: Trino 483 runs Ranger 2.8.0
-    // (proved in engine-upgrade Task 5) and egret's patched StarRocks 4.1.7
-    // (egret-starrocks-fe:4.1.7-egret.4) runs 2.9.0, the official jars.
+    // (proved in engine-upgrade Task 5) and egret's patched StarRocks 4.2.0
+    // (egret-starrocks-fe:4.2.0-egret.2) runs 2.9.0, the official jars.
     // No known image is unmodelled any more, so the "refused, not guessed" cover
     // below uses an UNKNOWN image (a floating or unrecognised tag).
     #[test]
@@ -6925,7 +6925,7 @@ mod engine_plugin_version_tests {
         assert_eq!(
             super::default_image_plugin_version(EngineType::StarRocks),
             Ok(PluginVersion::Ranger2_9_0),
-            "egret's default StarRocks image is egret-starrocks-fe:4.1.7-egret.4, which runs Ranger 2.9.0"
+            "egret's default StarRocks image is egret-starrocks-fe:4.2.0-egret.2, which runs Ranger 2.9.0"
         );
     }
 

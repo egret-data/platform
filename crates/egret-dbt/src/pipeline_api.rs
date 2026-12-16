@@ -179,9 +179,55 @@ async fn validate_pipeline(
     });
     let mut out = validate_request(req.spec, req.yaml.as_deref());
     if let Some(spec) = spec {
+        out.warnings
+            .extend(crate::step_issues::runtime_issues(&st, id, &spec).await);
+        let db = st.jobs.repo.db();
+        out.warnings
+            .extend(crate::pipeline_notify::slack_warnings(&db, ctx.workspace_id.0, &spec).await);
         let mut more =
             crate::pipeline_notify::member_issues(&st.jobs.repo, ctx.workspace_id.0, &spec).await;
         more.extend(crate::step_issues::kind_issues(&st, &ctx, &spec).await);
+        let may_query = egret_core::authz::require(&*st.pdp, &ctx, "query:run")
+            .await
+            .is_ok();
+        more.extend(
+            crate::pipeline_sql::connection_issues(
+                &st.jobs.repo.db(),
+                ctx.workspace_id.0,
+                &spec,
+                may_query,
+            )
+            .await,
+        );
+        if let Some(probe) = &st.objects {
+            let may_read = egret_core::authz::require(
+                &*st.pdp,
+                &ctx.principal,
+                crate::step_exec::STORAGE_READ,
+            )
+            .await
+            .is_ok();
+            more.extend(
+                crate::pipeline_wait::location_issues(
+                    &**probe,
+                    ctx.workspace_id.0,
+                    &spec,
+                    may_read,
+                )
+                .await,
+            );
+        }
+        more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
+        more.extend(crate::step_run_operation::permission_issues(&st, &ctx, &spec).await);
+        if spec
+            .steps
+            .iter()
+            .any(|s| s.step_type == egret_dbt_api::DbtStepType::DbtRunOperation)
+        {
+            // The list of the project, from its stored policy (the base commit's `egret.yml`).
+            let allowed = crate::gate_ops::allowed_macros(&st.projects.db(), id).await?;
+            more.extend(pipeline_spec::check_allowlist(&spec, &allowed));
+        }
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);
@@ -248,6 +294,197 @@ async fn list_step_types(
     need_to(&st, &ctx, DBT_READ, "list step types").await?;
     st.projects.get(ctx.workspace_id.0, id).await?;
     Ok(Json(pipeline_spec::step_types()))
+}
+/// How many flows one report lists.
+const LEGACY_REPORT_LIMIT: i64 = 1000;
+
+fn legacy_port(
+    st: &DbtState,
+) -> DbtResult<&std::sync::Arc<dyn egret_dbt_api::ports::LegacyFlowPort>> {
+    st.legacy_flows
+        .as_ref()
+        .ok_or(ApiError::Domain(DbtHttpError::NotConfigured))
+}
+
+/// `dbt:develop` to see or turn a flow into a draft, and `workflow:read` because the draft shows
+/// the flow's source.
+async fn need_legacy(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    what: &str,
+) -> DbtResult<()> {
+    need_to(st, ctx, DBT_DEVELOP, what).await?;
+    need_to(st, ctx, "workflow:read", what).await
+}
+
+/// `workflow:read` on this one flow: a grant or a deny on the flow, its folder, the workspace or
+/// the platform all reach it, as in the workflow routes. `Ok(false)` is a refusal.
+async fn may_read_flow(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    f: &egret_dbt_api::ports::LegacyFlowSource,
+) -> DbtResult<bool> {
+    let obj = egret_core::authz::ObjectRef {
+        kind: "workflow".into(),
+        id: f.id,
+        folder_id: f.folder_id,
+        workspace_id: ctx.workspace_id,
+    };
+    match egret_core::authz::require_object(&*st.pdp, ctx, "workflow:read", obj).await {
+        Ok(()) => Ok(true),
+        Err(egret_core::Error::Forbidden) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn connection_map(rows: Vec<(Uuid, String)>) -> std::collections::HashMap<Uuid, String> {
+    rows.into_iter().collect()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows",
+    summary = "Report the workspace's own workflows against pipelines",
+    description = "Lists the workflows people wrote in this workspace that the caller may read (`workflow:read` on the flow itself, so a deny on a flow or its folder leaves it out; egret's hidden schedule flows and trashed flows are left out too) and says for each whether it maps to a pipeline: `mappable`, or `reasons` (stable `code`s: `source_invalid`, `flow_property_unsupported`, `error_handlers_unsupported`, `trigger_unsupported`, `trigger_option_unsupported`, `task_type_unsupported`, `flowable_unsupported`, `property_unsupported`, `retry_unsupported`, `template_unsupported`, `value_unsupported`, `sql_rows_unsupported`, `connection_unknown`). Read-only: no flow is changed and nothing is stored. The workspace's flows, not the project's: the project is only where the draft would live. Newest first, at most 1000 (`truncated`).",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtLegacyFlowReport),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop or workflow:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: the workflow engine is not part of this server", body = ErrorBody),
+    ),
+)]
+async fn legacy_flow_report(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+) -> DbtResult<Json<DbtLegacyFlowReport>> {
+    need_legacy(&st, &ctx, "report on workflows").await?;
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    let port = legacy_port(&st)?;
+    let ws = ctx.workspace_id.0;
+    let (flows, truncated) = port.list(ws, LEGACY_REPORT_LIMIT).await?;
+    let conns = connection_map(port.connections(ws).await?);
+    let mut out = vec![];
+    for f in flows {
+        // A flow the caller may not read is left out, as if it were not there: its name and the
+        // reasons drawn from its source would show what the policy hides.
+        if !may_read_flow(&st, &ctx, &f).await? {
+            continue;
+        }
+        let (enabled, mappable, name, reasons, notes) =
+            match crate::flow_export::map_flow(&f.source, &f.flow_id, &conns) {
+                Ok(m) => (m.enabled, true, Some(m.spec.name), vec![], m.notes),
+                Err(r) => (flow_enabled(&f.source), false, None, r, vec![]),
+            };
+        out.push(DbtLegacyFlow {
+            id: f.id,
+            namespace: f.namespace,
+            flow_id: f.flow_id,
+            enabled,
+            mappable,
+            pipeline_name: name,
+            reasons,
+            notes,
+        });
+    }
+    let mappable = out.iter().filter(|f| f.mappable).count() as i32;
+    Ok(Json(DbtLegacyFlowReport {
+        total: out.len() as i32,
+        mappable,
+        not_mappable: out.len() as i32 - mappable,
+        flows: out,
+        truncated,
+    }))
+}
+
+fn flow_enabled(source: &str) -> bool {
+    serde_norway::from_str::<serde_json::Value>(source)
+        .ok()
+        .and_then(|v| v.get("disabled").and_then(serde_json::Value::as_bool))
+        != Some(true)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows/{flow}/export",
+    summary = "Export a workflow as a draft pipeline",
+    description = "Maps one workflow to a pipeline draft and returns it as `yaml` (a `pipelines/<name>.yml` file) and `spec`, with what `validate` says about it in `errors` and `warnings`. A flow that cannot be mapped answers 200 with `mappable: false`, `reasons` and no draft. Nothing is stored, the flow is not changed or deleted, and no trigger other than the flow's own schedules is added. A draft is a starting point: an `egret.sql` task has no `catalog`, so the draft leaves it empty and `validate` reports it. The export is audited as `dbt.pipeline.legacy_flow_export` (ids and names, never the source). To use the draft, commit the file and deploy it as any pipeline (`pipeline:manage`).",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("flow" = Uuid, Path, description = "Workflow id (from the report)"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtLegacyFlowExport),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop or workflow:read (on the workspace or on this flow), or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or flow not found (a trashed flow, egret's own hidden flow and another workspace's flow are all not found)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: the workflow engine is not part of this server", body = ErrorBody),
+    ),
+)]
+async fn legacy_flow_export(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, flow)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtLegacyFlowExport>> {
+    need_legacy(&st, &ctx, "export a workflow as a pipeline").await?;
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    let port = legacy_port(&st)?;
+    let ws = ctx.workspace_id.0;
+    let f = port.get(ws, flow).await?;
+    if !may_read_flow(&st, &ctx, &f).await? {
+        return Err(ApiError::from(egret_core::Error::Forbidden));
+    }
+    let conns = connection_map(port.connections(ws).await?);
+    let out = match crate::flow_export::map_flow(&f.source, &f.flow_id, &conns) {
+        Ok(m) => {
+            let checked = pipeline_spec::check(&m.spec, Some(&m.spec.name));
+            DbtLegacyFlowExport {
+                id: f.id,
+                mappable: true,
+                reasons: vec![],
+                notes: m.notes,
+                yaml: Some(pipeline_spec::to_yaml(&m.spec)),
+                spec: Some(m.spec),
+                errors: checked.errors,
+                warnings: checked.warnings,
+            }
+        }
+        Err(reasons) => DbtLegacyFlowExport {
+            id: f.id,
+            mappable: false,
+            reasons,
+            notes: vec![],
+            yaml: None,
+            spec: None,
+            errors: vec![],
+            warnings: vec![],
+        },
+    };
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.pipeline.legacy_flow_export",
+        "workflow",
+        Some(f.id.to_string()),
+        serde_json::json!({
+            "project_id": id,
+            "namespace": f.namespace,
+            "flow_id": f.flow_id,
+            "mappable": out.mappable,
+            "reason_codes": out.reasons.iter().map(|r| r.code.clone()).collect::<Vec<_>>(),
+        }),
+    ));
+    Ok(Json(out))
 }
 #[utoipa::path(
     get,
@@ -402,6 +639,7 @@ async fn run_pipeline(
         _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
     };
     let plan = crate::pipeline_run::plan(spec, &req, pin.env.deployment_type, chrono::Utc::now())?;
+    crate::pipeline_run::allow_macros(&st.projects.db(), id, &plan).await?;
     if !st.jobs.enabled() {
         return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
@@ -436,6 +674,12 @@ async fn run_pipeline(
         .and_then(|v| v.as_object())
         .map(|m| m.keys().collect())
         .unwrap_or_default();
+    // A `dbt.run_operation` step is audited by the name of its macro, never by its arguments.
+    let macros: Vec<&str> = plan
+        .steps
+        .iter()
+        .filter_map(|s| crate::run_operation::macro_of(&s.command))
+        .collect();
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),
@@ -448,6 +692,7 @@ async fn run_pipeline(
             "partition": plan.partition,
             "full_refresh": plan.full_refresh,
             "var_keys": var_keys,
+            "macros": macros,
         }),
     ));
     match engine {
@@ -784,6 +1029,7 @@ async fn rerun_run(
     };
     let mut plan =
         crate::pipeline_run::plan(spec, &request, pin.env.deployment_type, chrono::Utc::now())?;
+    crate::pipeline_run::allow_macros(&st.projects.db(), id, &plan).await?;
     if from_failed {
         let done = runs.succeeded_steps(run).await?;
         plan.steps.retain(|s| !done.contains(&s.step_id));
@@ -2044,6 +2290,14 @@ pub fn pipeline_router() -> Router<DbtState> {
             get(list_step_types),
         )
         .route(
+            "/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows",
+            get(legacy_flow_report),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/pipelines/legacy-flows/{flow}/export",
+            post(legacy_flow_export),
+        )
+        .route(
             "/ws/{workspace}/dbt/projects/{id}/pipelines/selector-preview",
             get(selector_preview),
         )
@@ -2130,6 +2384,8 @@ pub fn pipeline_router() -> Router<DbtState> {
         validate_pipeline,
         convert_pipeline,
         list_step_types,
+        legacy_flow_report,
+        legacy_flow_export,
         selector_preview,
         run_pipeline,
         list_pipeline_partitions,
@@ -2190,6 +2446,10 @@ pub fn pipeline_router() -> Router<DbtState> {
         DbtPipelineInput,
         DbtPipelineSpec,
         DbtPipelineIssue,
+        DbtLegacyReason,
+        DbtLegacyFlow,
+        DbtLegacyFlowReport,
+        DbtLegacyFlowExport,
         DbtPipelineStatus,
         DbtPipelineSource,
         DbtPipelineTriggerInfo,

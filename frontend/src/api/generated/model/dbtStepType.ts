@@ -23,5 +23,7 @@ export const DbtStepType = {
   waittime: 'wait.time',
   waitsql: 'wait.sql',
   waithttp: 'wait.http',
+  waitobject: 'wait.object',
   scriptcontainer: 'script.container',
+  dbtrun_operation: 'dbt.run_operation',
 } as const;

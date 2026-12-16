@@ -18540,8 +18540,8 @@ async fn security_upgrade_never_downgrades_a_newer_starrocks_release() {
     let token = session_for(&f, "sr_secup_newer_admin", true).await;
     let (engine_id, _) = create_starrocks_via_api(&f, &token).await;
     let id = Uuid::parse_str(&engine_id).unwrap();
-    let fe = "starrocks/fe-ubuntu:4.1.8";
-    let cn = "starrocks/cn-ubuntu:4.1.8";
+    let fe = "starrocks/fe-ubuntu:4.2.1";
+    let cn = "starrocks/cn-ubuntu:4.2.1";
     make_legacy_starrocks(&f, id, fe, cn).await;
     let updates_before = port.updated.lock().unwrap().len();
 
@@ -18558,7 +18558,7 @@ async fn security_upgrade_never_downgrades_a_newer_starrocks_release() {
     assert_eq!(j["rootPasswordSet"], true, "{j}");
     assert_eq!(j["imageChanged"], false, "{j}");
     assert_eq!(
-        j["imageKeptBecause"], "No patched image for release 4.1.8 yet: the image was not changed.",
+        j["imageKeptBecause"], "No patched image for release 4.2.1 yet: the image was not changed.",
         "{j}"
     );
     let (spec, root_secret_id) = stored_engine_row(&f, id).await;
@@ -18903,7 +18903,7 @@ async fn external_register_and_patch_responses_report_not_governed() {
 
 // ── StarRocks query log (audit platform, Task 4) ──────────────────────────────
 
-const QL_EGRET_4_FE: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.1.7-egret.4";
+const QL_EGRET_4_FE: &str = "ghcr.io/egret-data/egret-starrocks-fe:4.2.0-egret.2";
 
 /// A provisioned StarRocks engine row on egret's FE image.
 async fn seed_query_log_engine(f: &Fixture, kind: &str) -> Uuid {
