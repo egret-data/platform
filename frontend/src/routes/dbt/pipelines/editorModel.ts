@@ -174,11 +174,13 @@ export function syntaxPlace(message: string | null | undefined): string {
   return m ? ` at line ${m[1]}, column ${m[2]}` : "";
 }
 
-/** Where an issue is, for a person: the line in the code, else the step. */
+/** Where an issue is, for a person: the line in the code, else the step and the path in the spec. */
 export function issueWhere(issue: DbtPipelineIssue, spec: DbtPipelineSpec | null): string {
   if (issue.line) return issue.column ? `Line ${issue.line}, column ${issue.column}` : `Line ${issue.line}`;
   const i = spec ? issueStepIndex(issue, spec) : -1;
-  return i >= 0 && spec ? `Step ${spec.steps[i].id}` : "";
+  const step = i >= 0 && spec ? `Step ${spec.steps[i].id}` : "";
+  if (step && issue.path) return `${step} · ${issue.path}`;
+  return step || issue.path || "";
 }
 
 /**

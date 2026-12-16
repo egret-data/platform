@@ -209,6 +209,13 @@ export class FakeDbtServer {
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
+  /** G2 external assets declared in the project, as `GET .../external-assets` returns them. */
+  externalAssets: { name: string; description: string; created_at: string; last_published_at?: string | null }[] = [];
+  /** G2 publish history by `"<environment-id>/<asset-name>"`; a missing key answers `[]`. */
+  externalAssetHistory = new Map<string, { partition_key: string; published_at: string; published_by?: string | null; run_id?: string | null }[]>();
+  setExternalAssetHistory(env: string, name: string, items: { partition_key: string; published_at: string; published_by?: string | null; run_id?: string | null }[]) {
+    this.externalAssetHistory.set(`${env}/${name}`, items);
+  }
   /** The project's CI settings. `environment_id: null` is a new project: CI runs are refused with 409 `ci_not_configured`. */
   ciSettings: Record<string, any> = { environment_id: "env-ci", defer_environment_id: null, no_baseline: "skip", vars: {}, max_concurrent: 2, stale_days: 14 };
   /** P4.3-C: the deploy gate answer (`deployGate` overrides the all-met default). Access lists live in `rg.access`. */
@@ -1202,6 +1209,20 @@ export class FakeDbtServer {
     if (obsWs) return obsWs;
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
+
+    if (rel === "/external-assets" && method === "GET") {
+      if (!this.permissions.includes("dbt:read")) return err(403, "forbidden", "You need the dbt:read permission.");
+      return { status: 200, body: { items: this.externalAssets } };
+    }
+    const extHistory = /^\/environments\/([^/]+)\/assets\/([^/]+)\/partitions$/.exec(rel);
+    if (extHistory && method === "GET") {
+      if (!this.permissions.includes("dbt:read") || !this.permissions.includes("dbt:run:read")) {
+        return err(403, "forbidden", "You need the dbt:run:read permission.");
+      }
+      const env = decodeURIComponent(extHistory[1]);
+      const name = decodeURIComponent(extHistory[2]);
+      return { status: 200, body: { items: this.externalAssetHistory.get(`${env}/${name}`) ?? [] } };
+    }
 
     const obsReply = handleObservability(this, method, rel, query, b);
     if (obsReply) return obsReply;

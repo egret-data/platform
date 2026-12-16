@@ -970,6 +970,58 @@ describe("editorModel: order and messages", () => {
   });
 });
 
+describe("Pipeline editor: external asset condition validation", () => {
+  const CONDITION_YAML = `name: daily_sales
+triggers:
+  - kind: asset
+    condition:
+      any:
+        - asset: ext.not_declared
+        - any:
+            - any:
+                - any:
+                    - any:
+                        - asset: ext.a
+  - kind: asset
+    condition:
+      all:
+${Array.from({ length: 33 }, (_, i) => `        - asset: marts.m_${i}`).join("\n")}
+steps:
+  - id: wait_inputs
+    type: wait_asset
+    params:
+      timeout_s: 3600
+      condition:
+        all: []
+  - id: wait_ambiguous
+    type: wait_asset
+    params:
+      asset: marts.orders
+      condition:
+        asset: marts.orders
+      timeout_s: 3600
+`;
+
+  it("shows each asset condition code with its YAML path", async () => {
+    setup(DEV, (s) => s.pipelines.setYaml(CONDITION_YAML));
+    await screen.findByTestId("step-list", undefined, LONG);
+    const problems = await screen.findByTestId("problems", undefined, LONG);
+    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("5 problems"), LONG);
+    const text = problems.textContent!;
+    expect(text).toContain("An all or any condition needs at least one asset.");
+    expect(text).toContain("Step wait_inputs · steps[0].params.condition");
+    expect(text).toContain("Use either asset or condition, not both; a condition node is one of asset, all or any.");
+    expect(text).toContain("Step wait_ambiguous · steps[1].params.condition");
+    expect(text).toContain("ext.not_declared is not a declared external asset");
+    expect(text).toContain("triggers[0].condition.any[0]");
+    expect(text).toContain("A condition can nest at most four levels deep.");
+    expect(text).toContain("triggers[0].condition.any[1].any[0].any[0].any[0]");
+    expect(text).toContain("A condition can have at most 32 assets.");
+    expect(text).toContain("triggers[1].condition");
+    expect(text).not.toContain("`");
+  });
+});
+
 describe("editorModel", () => {
   it("groups steps that wait for the same steps into one row", () => {
     const s = [

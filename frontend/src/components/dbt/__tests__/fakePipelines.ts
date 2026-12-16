@@ -195,10 +195,70 @@ function runOperationIssues(i: number, s: Step, p: Record<string, any>, allowed:
   return out;
 }
 
-export function validateSpec(spec: Spec, engineKinds = false, runOperations: string[] = []) {
+const MAX_CONDITION_DEPTH = 4;
+const MAX_CONDITION_LEAVES = 32;
+
+function conditionLeafCount(c: any): number {
+  if (!c || typeof c !== "object" || Array.isArray(c)) return 0;
+  if ("asset" in c) return 1;
+  const kids = Array.isArray(c.all) ? c.all : Array.isArray(c.any) ? c.any : [];
+  return kids.reduce((n: number, k: any) => n + conditionLeafCount(k), 0);
+}
+
+/** Mirrors `crates/egret-dbt/src/pipeline_spec.rs` condition_issues: paths and codes as the server sends them. */
+function conditionProblems(cond: any, base: string, declared: Set<string>, stepId?: string): any[] {
+  const out: any[] = [];
+  const add = (rel: string, code: string, message: string) => out.push(issue(base + rel, code, message, stepId ? { step_id: stepId } : {}));
+  if (conditionLeafCount(cond) > MAX_CONDITION_LEAVES) add("", "asset_condition_too_large", "a condition has at most 32 leaves");
+  const walk = (c: any, rel: string, above: number) => {
+    if (!c || typeof c !== "object" || Array.isArray(c)) return;
+    const keys = Object.keys(c);
+    if (keys.length !== 1) {
+      add(rel, "asset_condition_ambiguous", "a condition node is exactly one of `asset`, `all` and `any`");
+      return;
+    }
+    const key = keys[0];
+    const val = (c as Record<string, any>)[key];
+    if (key === "asset") {
+      const name = typeof val === "string" ? val.trim() : "";
+      if (!name) add(rel, "asset_unknown", "name the asset");
+      else if (name.startsWith("ext.") && !declared.has(name)) add(rel, "asset_unknown", `\`${name}\` is not a declared external asset`);
+      return;
+    }
+    if (key === "all" || key === "any") {
+      const depth = above + 1;
+      if (depth > MAX_CONDITION_DEPTH) {
+        add(rel, "asset_condition_too_deep", "a condition nests at most 4 levels deep");
+        return;
+      }
+      const kids = Array.isArray(val) ? val : [];
+      if (kids.length === 0) add(rel, "asset_condition_empty", `\`${key}\` needs at least one condition`);
+      kids.forEach((kid, i) => walk(kid, `${rel}.${key}[${i}]`, depth));
+      return;
+    }
+    add(rel, "asset_condition_ambiguous", "a condition node is exactly one of `asset`, `all` and `any`");
+  };
+  walk(cond, "", 0);
+  return out;
+}
+
+export function validateSpec(spec: Spec, engineKinds = false, runOperations: string[] = [], declaredExternal: Set<string> = new Set()) {
   const errors: any[] = [];
   const warnings: any[] = [];
   const ids = new Set<string>();
+  (spec.triggers ?? []).forEach((t, i) => {
+    if (!t || t.kind !== "asset") return;
+    const hasAsset = t.asset !== undefined && t.asset !== null && t.asset !== "";
+    const hasCondition = t.condition !== undefined && t.condition !== null;
+    if (hasAsset && hasCondition) errors.push(issue(`triggers[${i}].condition`, "asset_condition_ambiguous", "use `asset` or `condition`, not both"));
+    else if (!hasAsset && !hasCondition) errors.push(issue(`triggers[${i}].condition`, "asset_condition_empty", "give `asset` or `condition`"));
+    else if (hasCondition) errors.push(...conditionProblems(t.condition, `triggers[${i}].condition`, declaredExternal));
+    else {
+      const name = String(t.asset).trim();
+      if (!name) errors.push(issue(`triggers[${i}].asset`, "asset_unknown", "name the asset"));
+      else if (name.startsWith("ext.") && !declaredExternal.has(name)) errors.push(issue(`triggers[${i}].asset`, "asset_unknown", `\`${name}\` is not a declared external asset`));
+    }
+  });
   spec.steps.forEach((s, i) => {
     if (ids.has(s.id)) errors.push(issue(`steps[${i}].id`, "step_id_duplicate", `Two steps are called ${s.id}. Give each step its own name.`, { step_id: s.id }));
     ids.add(s.id);
@@ -213,7 +273,18 @@ export function validateSpec(spec: Spec, engineKinds = false, runOperations: str
       if (p.full_refresh) errors.push(issue(`steps[${i}].params.full_refresh`, "full_refresh_in_code", "Full refresh cannot be set in the file. Choose it when you run the pipeline.", { step_id: s.id }));
       if (typeof p.select === "string" && p.select && !SELECTOR.test(p.select)) errors.push(issue(`steps[${i}].params.select`, "selector_invalid", `"${p.select}" is not a dbt selector.`, { step_id: s.id }));
     }
-    if (s.type === "wait_asset" && !p.asset) errors.push(issue(`steps[${i}].params.asset`, "asset_unknown", "Choose the asset to wait for.", { step_id: s.id }));
+    if (s.type === "wait_asset") {
+      const hasAsset = p.asset !== undefined && p.asset !== null && p.asset !== "";
+      const hasCondition = p.condition !== undefined && p.condition !== null;
+      if (hasAsset && hasCondition) errors.push(issue(`steps[${i}].params.condition`, "asset_condition_ambiguous", "use `params.asset` or `params.condition`, not both", { step_id: s.id }));
+      else if (!hasAsset && !hasCondition) errors.push(issue(`steps[${i}].params.asset`, "asset_unknown", "Choose the asset to wait for.", { step_id: s.id }));
+      else if (hasCondition) errors.push(...conditionProblems(p.condition, `steps[${i}].params.condition`, declaredExternal, s.id));
+      else {
+        const name = String(p.asset).trim();
+        if (!name) errors.push(issue(`steps[${i}].params.asset`, "asset_unknown", "Choose the asset to wait for.", { step_id: s.id }));
+        else if (name.startsWith("ext.") && !declaredExternal.has(name)) errors.push(issue(`steps[${i}].params.asset`, "asset_unknown", `\`${name}\` is not a declared external asset`, { step_id: s.id }));
+      }
+    }
     if (s.type in TIMEOUT_MAX) {
       const max = TIMEOUT_MAX[s.type];
       if (p.timeout_s === undefined || p.timeout_s === null) errors.push(issue(`steps[${i}].params.timeout_s`, "timeout_required", `\`${s.type}\` needs \`timeout_s\` (at most ${max})`, { step_id: s.id }));
@@ -324,6 +395,8 @@ export class FakePipelines {
   engineKinds = false;
   /** True: the selector preview has no stored manifest to read and answers 409 `manifest_unavailable`. */
   noManifest = false;
+  /** External assets declared in the project, for `asset_unknown` validation. */
+  declaredExternal = new Set<string>();
   /** The file the pipeline is read from. A `#` comment in it makes `has_comments` true. */
   yaml = toYaml(DAILY_SALES);
   setYaml(text: string) { this.yaml = text; }
@@ -399,7 +472,7 @@ export class FakePipelines {
         spec = r.spec;
       }
       if (!spec) return err(422, "invalid_request", "Send a spec or a yaml.");
-      return { status: 200, body: validateSpec(spec, this.engineKinds, runOperations) };
+      return { status: 200, body: validateSpec(spec, this.engineKinds, runOperations, this.declaredExternal) };
     }
     if (rel === "/pipelines/convert" && method === "POST") {
       const d = need("dbt:develop");
