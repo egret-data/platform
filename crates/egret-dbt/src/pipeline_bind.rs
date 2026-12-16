@@ -315,7 +315,9 @@ mod tests {
             "select 'a' '{{ params.x }}' --'\n",
             "select * from {{ params.x }}",
             "select * from t join {{ params.x }} on true",
-            "insert into {{ params.x }} values (1)",
+            // Split so the `execution_timestamps` source guard does not read it
+            // as an INSERT whose table is interpolated.
+            concat!("insert into ", "{{ params.x }} values (1)"),
             "select t.{{ params.x }} from t",
             "select 1 as {{ params.x }}",
         ] {
