@@ -51,6 +51,7 @@ export * from './appTicketRequest';
 export * from './appUpdate';
 export * from './appVersion';
 export * from './appVersionSummary';
+export * from './assetCondition';
 export * from './assignEngineBody';
 export * from './assignNotice';
 export * from './assignResourceTagResponse';

@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { AssetCondition } from './assetCondition';
 
 export type DbtPipelineTrigger = {
   /** Five fields. */
@@ -12,6 +13,11 @@ export type DbtPipelineTrigger = {
   timezone: string;
   kind: 'schedule';
 } | {
-  asset: string;
+  /**
+     * The single asset sugar form (same as `condition: {asset: <name>}`).
+     * @nullable
+     */
+  asset?: string | null;
+  condition?: null | AssetCondition;
   kind: 'asset';
 };

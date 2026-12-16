@@ -78328,6 +78328,50 @@
           }
         }
       },
+      "AssetCondition": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "asset"
+            ],
+            "properties": {
+              "asset": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "all"
+            ],
+            "properties": {
+              "all": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AssetCondition"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "any"
+            ],
+            "properties": {
+              "any": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AssetCondition"
+                }
+              }
+            }
+          }
+        ],
+        "description": "G2 asset condition: a leaf, or an AND (`all`) / OR (`any`) of conditions. Serialized in the\nYAML sugar form: `asset: marts.orders`, `all: [...]`, `any: [...]`."
+      },
       "AssignEngineBody": {
         "type": "object",
         "description": "`POST /workspaces/{id}/engines` body: the engine to assign to the workspace.",
@@ -92453,12 +92497,26 @@
           {
             "type": "object",
             "required": [
-              "asset",
               "kind"
             ],
             "properties": {
               "asset": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The single asset sugar form (same as `condition: {asset: <name>}`)."
+              },
+              "condition": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AssetCondition",
+                    "description": "G2 AND/OR condition; exactly one of `asset` and `condition` is set."
+                  }
+                ]
               },
               "kind": {
                 "type": "string",
