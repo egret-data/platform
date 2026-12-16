@@ -137,8 +137,11 @@ pipeline runs (`<pipeline>@<partition>#<occurrence>`) plus consumer step observa
   with an error.
 - `ignored_columns` is a map from table name to the list of non-deterministic columns to drop
   before checksumming. `ignored_columns: {}` is valid when every column is deterministic.
-- `expect_assets: false` allows an empty golden `assets.json` (`[]`) and compare still asserts that
-  actual asset events are empty too. Without it, an empty `assets.json` golden exits 2.
+- `expect_assets: false` allows an empty golden `assets.json` (`[]`) **and** skips the assets section
+  on both sides (the recorder still writes golden events faithfully). The report/compare output
+  prints `assets: SKIPPED (expect_assets: false — see GUIDE_GAPS gap 7)` and the exit code is decided
+  by tables + nodes only. Without it (true or absent), missing or unexpected asset events are a diff
+  (exit 1), and an empty `assets.json` golden exits 2.
 - `compare` only parses/validates `ignored_columns` and `expect_assets`; the other valid keys
   describe the scenario and are ignored by compare.
 
@@ -255,5 +258,27 @@ in PR 19 when the suite is green (to avoid a red run occupying the runner every 
   promotion policy auto-activates (no approval needed). `full_refresh` is a no-op on the fresh
   schema each run creates.
 - `basic_cosmos_dag` records 5 Airflow Asset events emitted automatically by Cosmos 1.16 for its
-  models even without dbt outlets; the Egret pipeline has no `publish_assets`, so the conformance
-  run reports them as missing (see `projects/basic_cosmos_dag/egret/GUIDE_GAPS.md` gap 7).
+  models even without dbt outlets; the Egret pipeline has no `publish_assets`. The project sets
+  `expect_assets: false`, so compare skips the assets section on both sides and the run passes on
+  tables + nodes (see `projects/basic_cosmos_dag/egret/GUIDE_GAPS.md` gap 7).
+
+## Re-recording `basic_cosmos_dag`
+
+Golden is pinned to Airflow 3.4.1 + Cosmos 1.16.0 + dbt-core 1.10.23 + dbt-trino 1.10.6; re-record
+in a reviewed PR only when the pin or the dbt project changes:
+
+```sh
+# remove the cached pinned image first to also exercise the on-demand build
+docker image rm egret-conformance-airflow:3.4.1-cosmos1.16.0-dbt1.10
+make -C tests/conformance golden PROJECT=basic_cosmos_dag
+git diff --stat tests/conformance/projects/basic_cosmos_dag/golden/
+git diff --exit-code tests/conformance/projects/basic_cosmos_dag/golden/  # determinism check
+```
+
+`lib/airflow` builds `lib/airflow.Dockerfile` into the pinned image on first use, runs the DAG once
+in the throw-away stack and stages all three files before publishing. Tables come from Trino in the
+fixed schema `conf_basic_cosmos_dag_golden` with ignored columns dropped; nodes and asset events are
+sorted with no timestamps or run ids, so two consecutive recordings diff clean. To verify
+determinism, re-record once more and run `git diff --exit-code` on `golden/` (expect no diff), then
+run `tests/conformance/run.sh basic_cosmos_dag` and expect exit 0 with
+`assets: SKIPPED (expect_assets: false — see GUIDE_GAPS gap 7)`.

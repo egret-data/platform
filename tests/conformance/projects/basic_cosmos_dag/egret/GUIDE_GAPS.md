@@ -31,7 +31,10 @@ only syntax the guide shows; the open questions are recorded here for a docs fol
    `"{{ dag_run.run_type != 'backfill' }}"`. On Airflow 3, Cosmos 1.16.0 then records one Airflow
    Asset event per dbt model (URI `trino://trino-demo:8080/memory/<schema>/<model>`) even though
    `jaffle_shop` declares no dbt outlets. The recorded golden therefore has 5 asset events, while
-   the Egret pipeline (no `publish_assets`, gap 4) emits `[]`. `run.sh basic_cosmos_dag` reports
-   `assets: FAIL missing events` (exit 1); all 8 tables and 23 nodes match. The guide must say
-   whether Cosmos's automatic model-level dataset events map to `publish_assets` or are out of
+   the Egret pipeline (no `publish_assets`, gap 4) emits `[]`. Lead decision: these events are an
+   Airflow/Cosmos artifact with no Egret equivalent in a plain dbt job, so the scenario sets
+   `expect_assets: false`: the recorder keeps the 5 golden events, compare skips the assets section
+   on both sides and prints `assets: SKIPPED (expect_assets: false — see GUIDE_GAPS gap 7)`, and
+   tables + nodes decide the exit code (`run.sh basic_cosmos_dag` exits 0). The guide must still
+   say whether Cosmos's automatic model-level dataset events map to `publish_assets` or are out of
    scope, and how a migration suppresses `emit_datasets`.

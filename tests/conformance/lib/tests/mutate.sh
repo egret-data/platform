@@ -56,6 +56,8 @@ MUTATIONS=(
   'G8 empty assets accepted without expect_assets|lib/compare|if not golden_assets and scenario["expect_assets"]:=>if False:'
   'G9 partial tables written before publish|lib/golden|        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n\n        rc, stdout, stderr = airflow("nodes")=>        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n        (golden_dir / "tables.json").write_text(json.dumps(tables))\n        rc, stdout, stderr = airflow("nodes")'
   'G10 record mode does not arm teardown|run.sh|export CONFORMANCE_GOLDEN_DIR="$golden_dir"\n  provisioned=1=>export CONFORMANCE_GOLDEN_DIR="$golden_dir"'
+  'G11 assets skipped even when expect_assets true|lib/compare|if scenario["expect_assets"]:=>if False:'
+  'G12 tables diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = True\n    return {'
 )
 
 run_one() {
