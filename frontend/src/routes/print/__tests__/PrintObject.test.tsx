@@ -21,12 +21,14 @@ let finishHandlers: Array<() => void> = [];
 // The params each chart was drawn with, in card order.
 let drawnParams: unknown[] = [];
 let drawnVizTypes: string[] = [];
+let drawnRows: unknown[][] = [];
 vi.mock("@/components/chart/ChartRenderer", () => ({
-  ChartRenderer: ({ onFinished, params, vizType }: { onFinished?: () => void; params: unknown; vizType: string }) => {
+  ChartRenderer: ({ onFinished, params, vizType, rows }: { onFinished?: () => void; params: unknown; vizType: string; rows: unknown[][] }) => {
     if (onFinished) finishHandlers.push(onFinished);
     drawnParams.push(params);
     drawnVizTypes.push(vizType);
-    return <div data-testid="chart" />;
+    drawnRows.push(rows);
+    return <div data-testid="chart">{rows.flat().join(",")}</div>;
   },
 }));
 
@@ -82,6 +84,7 @@ beforeEach(() => {
   finishHandlers = [];
   drawnParams = [];
   drawnVizTypes = [];
+  drawnRows = [];
   (window as never as Record<string, unknown>).__EGRET_PRINT_READY__ = undefined;
   Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
   // Step one describes the object; the rows arrive from step two. The split is
@@ -324,4 +327,75 @@ it("renders an empty tab with its own heading", async () => {
   expect(await screen.findByRole("heading", { name: "Empty tab" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Data tab" })).toBeInTheDocument();
   expect(screen.getAllByTestId("chart")).toHaveLength(1);
+});
+
+it("keeps each card's own data when two cards use the same chart", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops",
+    parameters: [{ id: "p1", slug: "region", type: "text", operator: "is", default: "EU" }],
+    tabs: [],
+    cards: [
+      chartCard({ card_id: "k1", ordinal: 0, chart_id: "c1", title: "Filtered to EU", param_mappings: { p1: "region" } }),
+      chartCard({ card_id: "k2", ordinal: 1, chart_id: "c1", title: "All regions", param_mappings: {} }),
+    ],
+  });
+  dataMock.mockResolvedValue([
+    { chart_id: "c1", columns: [{ name: "n", type: "double" }], rows: [[42]] },
+    { chart_id: "c1", columns: [{ name: "n", type: "double" }], rows: [[7]] },
+  ]);
+  renderPrint();
+  const charts = await screen.findAllByTestId("chart");
+  expect(charts.map((c) => c.textContent)).toEqual(["42", "7"]);
+  expect(screen.getByRole("heading", { name: "Filtered to EU" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "All regions" })).toBeInTheDocument();
+  const [, requestCards] = dataMock.mock.calls[0];
+  expect(requestCards).toHaveLength(2);
+  expect(requestCards[0].filters).toEqual([{ col: "region", op: "eq", value: "EU" }]);
+  expect(requestCards[1].filters).toEqual([]);
+});
+
+it("renders an iframe card as a link or its title without embedding it or asking for data", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [
+      { card_id: "n1", card_type: "iframe", ordinal: 0, tab_id: null, options: { title: "Embedded report", iframe: "https://example.com/embed" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+      { card_id: "n2", card_type: "iframe", ordinal: 1, tab_id: null, options: { iframe: "https://example.com/other" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+    ],
+  });
+  const { container } = renderPrint();
+  expect(await screen.findByRole("link", { name: "Embedded report" })).toHaveAttribute("href", "https://example.com/embed");
+  expect(screen.getByRole("link", { name: "https://example.com/other" })).toHaveAttribute("href", "https://example.com/other");
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(dataMock).not.toHaveBeenCalled();
+});
+
+it("renders javascript: and protocol-relative link and iframe urls as plain text, not links", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [
+      { card_id: "n1", card_type: "link", ordinal: 0, tab_id: null, options: { url: "javascript:alert(1)", label: "Evil link" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+      { card_id: "n2", card_type: "iframe", ordinal: 1, tab_id: null, options: { title: "Evil frame", iframe: "javascript:alert(1)" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+      { card_id: "n3", card_type: "iframe", ordinal: 2, tab_id: null, options: { title: "Proto frame", iframe: "//evil.example/x" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+      { card_id: "n4", card_type: "link", ordinal: 3, tab_id: null, options: { url: "//evil.example/x", label: "Proto link" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+    ],
+  });
+  const { container } = renderPrint();
+  expect(await screen.findByText("Evil frame")).toBeInTheDocument();
+  expect(screen.getByText("Proto frame")).toBeInTheDocument();
+  expect(container.querySelectorAll("a")).toHaveLength(0);
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("does not request data for a chart card with no chart_id", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [
+      chartCard({ card_id: "k0", ordinal: 0, chart_id: null }),
+      chartCard({ card_id: "k1", ordinal: 1, chart_id: "c1" }),
+    ],
+  });
+  renderPrint();
+  await waitFor(() => expect(dataMock).toHaveBeenCalled());
+  const [, requestCards] = dataMock.mock.calls[0];
+  expect(requestCards.map((c: { chart_id: string }) => c.chart_id)).toEqual(["c1"]);
 });

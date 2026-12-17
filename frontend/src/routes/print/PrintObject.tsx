@@ -235,7 +235,15 @@ export default function PrintObject() {
             }),
           )
         : [];
-      setData(new Map(rows.map((r) => [r.chart_id, r])));
+      const byCard = new Map<string, RenderCardData>();
+      // Responses come back in request order, one per chart card. Key by card_id rather than
+      // chart_id: the same chart can appear on two cards with different parameter filters, and
+      // each card must draw its own response.
+      chartCards.forEach((card, i) => {
+        const rowsForCard = rows[i];
+        if (rowsForCard) byCard.set(card.card_id, rowsForCard);
+      });
+      setData(byCard);
     })().catch(fail);
   }, []);
 
@@ -258,7 +266,7 @@ export default function PrintObject() {
 
   const renderCard = (card: RenderCard, headingLevel: "h2" | "h3") => {
     if (isChartCard(card)) {
-      const rows = data.get(card.chart_id);
+      const rows = data.get(card.card_id);
       // A card the data step did not answer for is a payload bug, not something to render
       // empty — failing loudly beats a report with a silently blank panel in it.
       if (!rows) return null;
