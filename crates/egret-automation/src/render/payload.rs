@@ -519,7 +519,7 @@ async fn run_card(
             Some(spec.row_limit.max(0) as usize),
         )
         .await
-        .map_err(|e| AutomationError::Internal(format!("query failed: {e}")))?;
+        .map_err(runtime_query_error)?;
 
     Ok(RenderCardData {
         chart_id: chart.id.to_string(),
@@ -540,14 +540,10 @@ fn bi_err(e: egret_bi::BiError) -> AutomationError {
                 .unwrap_or("two mask or row-filter rules overlap")
                 .to_string(),
         ),
-        egret_bi::BiError::Coded { status, body } => {
-            let msg = body["error"].as_str().unwrap_or("refused").to_string();
-            if status == axum::http::StatusCode::BAD_REQUEST {
-                AutomationError::BadRequest(msg)
-            } else {
-                AutomationError::Conflict(msg)
-            }
-        }
+        egret_bi::BiError::Coded { status, body } => AutomationError::CodedBody {
+            status: status.as_u16(),
+            body,
+        },
         // Only a delete or a metric rename answers this; a render never does.
         egret_bi::BiError::InUse { message, .. } => AutomationError::Conflict(message),
         egret_bi::BiError::Forbidden => {
@@ -555,6 +551,20 @@ fn bi_err(e: egret_bi::BiError) -> AutomationError {
         }
         egret_bi::BiError::Engine(s) => AutomationError::Internal(s),
         egret_bi::BiError::Db(e) => AutomationError::Db(e),
+    }
+}
+
+/// Route a `QueryRunner` failure through `egret_bi`'s shared runtime formula-error mapping:
+/// a saved formula the engine rejects is the same coded 422 sentence the interactive
+/// chart/card routes answer, not a redacted internal error.
+fn runtime_query_error(message: String) -> AutomationError {
+    match egret_bi::runtime_formula_error(egret_bi::BiError::Engine(message)) {
+        egret_bi::BiError::Coded { status, body } => AutomationError::CodedBody {
+            status: status.as_u16(),
+            body,
+        },
+        egret_bi::BiError::Engine(msg) => AutomationError::Internal(format!("query failed: {msg}")),
+        other => AutomationError::Internal(format!("query failed: {other}")),
     }
 }
 

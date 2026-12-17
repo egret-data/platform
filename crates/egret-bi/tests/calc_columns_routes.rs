@@ -566,3 +566,70 @@ async fn finding_4_chart_data_passes_a_metric_referencing_a_missing_column_throu
     assert!(sql.contains("SUM(newcol)"), "{sql}");
     assert!(sql.contains("AS \"missing_col_sum\""), "{sql}");
 }
+
+#[tokio::test]
+async fn runtime_engine_rejection_is_the_coded_422_sentence_on_chart_run() {
+    let Some(fx) = Fx::new().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    // A Trino coordinator stub that rejects the statement the way the real
+    // engine rejects a saved formula whose source column is gone. The request
+    // itself is valid (auth + spec compile), so only the runtime path can turn
+    // this engine rejection into the coded 422 sentence.
+    let stub = axum::Router::new().route(
+        "/v1/statement",
+        axum::routing::post(|| async {
+            axum::Json(serde_json::json!({
+                "error": {
+                    "message": "line 1:15: Column 'newcol' cannot be resolved"
+                }
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port() as i32;
+    let server = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+    sqlx::query(
+        "UPDATE query.databases SET host = '127.0.0.1', port = $1 \
+         WHERE id = (SELECT database_id FROM analytics.datasets WHERE id = $2)",
+    )
+    .bind(port)
+    .bind(fx.ds)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    add_metric(&fx, fx.ds, "missing_col_sum", "SUM(newcol)").await;
+    let (status, body) = fx
+        .req(
+            "POST",
+            &format!("/ws/{}/charts/run", fx.slug),
+            Some(json!({
+                "dataset_id": fx.ds,
+                "query_spec": {
+                    "metrics": ["missing_col_sum"],
+                    "dimensions": ["region"],
+                    "columns": [],
+                    "filters": [],
+                    "orderby": [],
+                    "row_limit": 10,
+                    "rollup_groups": []
+                }
+            })),
+        )
+        .await;
+    server.abort();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "calculated_column_invalid", "{body}");
+    assert_eq!(body["column"], "newcol", "{body}");
+    let err = body["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("calculated column \"newcol\" is invalid"),
+        "{err}"
+    );
+    assert!(err.contains("the engine rejected the formula"), "{err}");
+    assert!(err.contains("Column 'newcol' cannot be resolved"), "{err}");
+    assert!(!err.contains("check the formula"), "{err}");
+    assert!(!err.contains("engine:"), "never raw engine text: {err}");
+}

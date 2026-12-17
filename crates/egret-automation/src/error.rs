@@ -26,6 +26,13 @@ pub enum AutomationError {
         code: &'static str,
         message: String,
     },
+    /// A refusal whose JSON body is already built (`egret_bi`'s coded errors carry
+    /// `{error, code, ...fields}`), served as is with `status`.
+    #[error("{}", .body["error"].as_str().unwrap_or("refused"))]
+    CodedBody {
+        status: u16,
+        body: serde_json::Value,
+    },
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     /// An unexpected failure below the domain — a query-engine error, a
@@ -129,6 +136,13 @@ impl IntoResponse for AutomationError {
                 return (
                     StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_REQUEST),
                     Json(serde_json::json!({ "error": message, "code": code })),
+                )
+                    .into_response();
+            }
+            AutomationError::CodedBody { status, body } => {
+                return (
+                    StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_REQUEST),
+                    Json(body.clone()),
                 )
                     .into_response();
             }

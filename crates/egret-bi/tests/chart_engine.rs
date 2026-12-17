@@ -381,7 +381,8 @@ async fn finding_5_syntactically_wrong_formula_is_a_422_sentence_on_trino() {
         msg.contains("calculated column \"broken\" is invalid"),
         "{msg}"
     );
-    assert!(msg.contains("check the formula"), "{msg}");
+    assert!(msg.contains("the engine rejected the formula"), "{msg}");
+    assert!(!msg.contains("check the formula"), "{msg}");
     assert!(!msg.starts_with("engine:"), "{msg}");
 }
 

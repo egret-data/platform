@@ -131,7 +131,7 @@ fn formula_probe_error(kind: &str, name: &str, e: BiError) -> BiError {
     match e {
         BiError::Engine(msg) => match BiError::classify_engine(msg) {
             BiError::BadRequest(reason) => {
-                formula_invalid(kind, name, format!("check the formula: {reason}"))
+                formula_invalid(kind, name, formula_rejected_detail(reason))
             }
             other => other,
         },
@@ -139,19 +139,21 @@ fn formula_probe_error(kind: &str, name: &str, e: BiError) -> BiError {
     }
 }
 
+/// The neutral detail for a formula the engine rejected, at save (probe) and at run (chart SQL):
+/// it describes what happened rather than telling the user to edit a formula they may not be editing.
+fn formula_rejected_detail(reason: String) -> String {
+    format!("the engine rejected the formula: {reason}")
+}
+
 /// At chart/dashboard run and preview, an unknown identifier in a saved formula has been passed
 /// through to the engine unchanged; map the engine's SQL rejection to the same coded 422 sentence
 /// rather than a raw 502. Non-SQL engine faults stay 502.
-pub(crate) fn runtime_formula_error(e: BiError) -> BiError {
+pub fn runtime_formula_error(e: BiError) -> BiError {
     match e {
         BiError::Engine(msg) => match BiError::classify_engine(msg) {
             BiError::BadRequest(reason) => {
                 let name = engine_column_name(&reason).unwrap_or_else(|| "query".to_string());
-                formula_invalid(
-                    "calculated column",
-                    &name,
-                    format!("check the formula: {reason}"),
-                )
+                formula_invalid("calculated column", &name, formula_rejected_detail(reason))
             }
             other => other,
         },
@@ -326,7 +328,8 @@ mod tests {
             msg.contains("calculated column \"discount\" is invalid"),
             "{msg}"
         );
-        assert!(msg.contains("check the formula"), "{msg}");
+        assert!(msg.contains("the engine rejected the formula"), "{msg}");
+        assert!(!msg.contains("check the formula"), "{msg}");
         assert!(!msg.starts_with("engine:"), "{msg}");
         assert!(!matches!(mapped, BiError::Engine(_)), "{mapped:?}");
         // A non-SQL engine fault stays an Engine error (a real outage is still a 502).
@@ -346,6 +349,8 @@ mod tests {
         assert_eq!(mapped.code(), Some("calculated_column_invalid"), "{mapped}");
         let msg = mapped.to_string();
         assert!(msg.contains("newcol"), "{msg}");
+        assert!(msg.contains("the engine rejected the formula"), "{msg}");
+        assert!(!msg.contains("check the formula"), "{msg}");
         assert!(!msg.starts_with("engine:"), "{msg}");
         let outage = runtime_formula_error(BiError::Engine("http 503".into()));
         assert!(matches!(outage, BiError::Engine(_)), "{outage:?}");
