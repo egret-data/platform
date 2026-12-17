@@ -165,6 +165,7 @@ def main(harness: Path) -> int:
           and "svc_dbt_default_conformance" in joined)
     check("sr setup: target database and grants",
           "CREATE DATABASE IF NOT EXISTS `conf_sr_dev`" in joined
+          and "GRANT ALL ON DATABASE `conf_sr_dev` TO USER 'svc_dbt_default_conformance'@'%'" in joined
           and "GRANT ALL ON ALL TABLES IN DATABASE `conf_sr_dev`" in joined
           and "GRANT USAGE ON CATALOG default_catalog" in joined)
     check("sr setup: jwt audience is engine", '"required_audience":"engine"' in joined)
@@ -299,6 +300,7 @@ def main(harness: Path) -> int:
         check("sr bootstrap: creates the run-as user and grants",
               "CREATE USER IF NOT EXISTS 'svc_dbt_default_conformance'@'%' "
               "IDENTIFIED WITH authentication_jwt" in bootstrap_sql
+              and "GRANT ALL ON DATABASE `conf_sr_dev` TO USER 'svc_dbt_default_conformance'@'%'" in bootstrap_sql
               and "GRANT ALL ON ALL TABLES IN DATABASE `conf_sr_dev`" in bootstrap_sql)
 
     # StarRocks collect reads tables/columns over the MySQL port and writes rows as JSON.

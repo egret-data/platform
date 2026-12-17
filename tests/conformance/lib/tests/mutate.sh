@@ -9,6 +9,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
 
+orig_args=("$@")
 batch_idx=0
 batch_count=1
 if [[ "${1:-}" == "--batch" ]]; then
@@ -29,7 +30,7 @@ in_scope() { grep -qs 'run-.*\.scope' /proc/self/cgroup 2>/dev/null; }
 if [[ -z "${CONFORMANCE_MUTATE_CAPPED:-}" ]] && ! in_scope; then
   if command -v systemd-run >/dev/null 2>&1; then
     exec systemd-run --user --scope -p MemoryMax=4G -- \
-      env CONFORMANCE_MUTATE_CAPPED=1 bash "$0" "$@"
+      env CONFORMANCE_MUTATE_CAPPED=1 bash "$0" "${orig_args[@]}"
   fi
   ulimit -v 4194304 2>/dev/null || true
 fi
@@ -88,6 +89,7 @@ MUTATIONS=(
   'Y7 starrocks database drops tls_cert pin|lib/drive|                options["tls_cert"] = Path(cert_file).read_text(encoding="utf-8")=>                pass'
   'Z1 starrocks authentication_chain not set|lib/drive|        '"'"'ADMIN SET FRONTEND CONFIG ("authentication_chain"="native,egret_oidc")'"'"',=>        '"'"'SELECT 1'"'"','
   'Z2 starrocks database uses Trino engine|lib/drive|                "engine": "starrocks",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),=>                "engine": "trino",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),'
+  'N1 database grant drops TO USER|lib/drive|f"GRANT ALL ON DATABASE {db} TO USER {user}"=>f"GRANT ALL ON DATABASE {db} TO {user}"'
 )
 
 run_one() {
