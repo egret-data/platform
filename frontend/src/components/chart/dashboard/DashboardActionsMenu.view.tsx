@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { Copy, Folder, FolderMinus, FolderPlus, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
+import { Bell, Copy, Folder, FolderMinus, FolderPlus, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
@@ -9,6 +9,7 @@ import { useDashboardMutations, useDashboards } from "@/api/dashboards";
 import { useFolders, useFolderMutations, useSetFolder } from "@/api/folders";
 import { FolderNameDialog } from "@/components/explore/FolderNameDialog";
 import { ConfirmActionDialog } from "@/components/explore/ConfirmActionDialog";
+import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
 
 /** Metabase's fixed canvas measure. Measured live at an 1800px viewport on localhost:3033: the
@@ -115,11 +116,10 @@ interface RowsProps {
 }
 
 /** The dashboard PAGE's view-mode "…" menu contents: Reset all filters, the folder rows,
- *  Duplicate, Move to trash. Metabase's DashboardActionMenu.tsx:88-163, minus subscriptions
- *  (declined in design §5 — egret has no such backend), Enter fullscreen (already its own header
- *  button) and Edit settings (egret has no dashboard-settings sidebar to open). Every mutation it
- *  calls has existed and been unreachable from this page since the dashboard route was written —
- *  design §3.2.
+ *  Duplicate, Subscribe, Move to trash. Metabase's DashboardActionMenu.tsx:88-163, minus
+ *  Enter fullscreen (already its own header button) and Edit settings (egret has no
+ *  dashboard-settings sidebar to open). Every mutation it calls has existed and been unreachable
+ *  from this page since the dashboard route was written — design §3.2.
  *
  *  IT RENDERS THE MENU rather than being passed to it as children, because two rows have to close
  *  the popover before opening a dialog; hence the controlled `open`.
@@ -137,6 +137,12 @@ export function DashboardViewActionRows({ ws, dashboardId, canResetFilters, onRe
   const { data: folders = [] } = useFolders(ws, "dashboards");
   const { create: createFolder } = useFolderMutations(ws, "dashboards");
   const setFolder = useSetFolder(ws, "dashboards");
+  const features = useWorkspaceFeatures();
+  const can = useWorkspacePermission();
+  // The report create page is behind the alerts entitlement and needs alert:manage. Both are
+  // withheld rather than shown and refused, matching the list page's row menu (which hides
+  // Subscribe with the other manage actions for a reader).
+  const canSubscribe = features.includes("alerts") && can("alert:manage");
   // The detail DTO carries no folder_id (bi.rs:360-372), so the folder this dashboard sits in has
   // to come from the list query — already in the react-query cache whenever the user arrived from
   // the list, and a cheap call when they did not.
@@ -188,6 +194,15 @@ export function DashboardViewActionRows({ ws, dashboardId, canResetFilters, onRe
         >
           <Copy className="h-4 w-4 shrink-0" aria-hidden /> Duplicate
         </button>
+        {canSubscribe && (
+          <button
+            type="button"
+            className={ROW}
+            onClick={() => { setOpen(false); nav(`/explore/${ws}/alerts/new?type=report&kind=dashboard&object=${dashboardId}`); }}
+          >
+            <Bell className="h-4 w-4 shrink-0" aria-hidden /> Subscribe&hellip;
+          </button>
+        )}
         <div role="separator" className="my-1 h-px bg-border" />
         <button type="button" className={ROW} onClick={() => { setOpen(false); setTrashOpen(true); }}>
           <Trash2 className="h-4 w-4 shrink-0" aria-hidden /> Move to trash
