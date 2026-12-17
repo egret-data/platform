@@ -63,6 +63,17 @@ pub struct QuerySpec {
     /// Empty (default) = no truncation = legacy behavior.
     #[serde(default)]
     pub temporal_units: std::collections::HashMap<String, String>,
+    /// Box plot request: compute min/q1/median/q3/max/mean in the query instead of returning
+    /// raw rows for the browser to reduce. Absent = the historical raw-records path (kept for
+    /// old saved/cached specs).
+    #[serde(default)]
+    pub boxplot: Option<BoxplotSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct BoxplotSpec {
+    pub category: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -490,6 +501,9 @@ pub fn build(
     spec: &QuerySpec,
 ) -> Result<String, BiError> {
     let from = source_ref_for(engine, source);
+    if let Some(bp) = &spec.boxplot {
+        return build_boxplot(engine, &from, columns, spec, bp);
+    }
     let aggregate = !spec.metrics.is_empty();
     let mut select: Vec<String> = Vec::new();
 
@@ -668,6 +682,103 @@ pub fn build(
         push_limit(&mut sql, spec.row_limit);
         Ok(sql)
     }
+}
+
+/// The box plot's quartile aggregate. Trino's `approx_percentile` and StarRocks'
+/// `percentile_approx` are approximate (documented divergence from exact quartiles); both return
+/// the same double shape this builder consumes.
+fn boxplot_percentile(engine: Engine, expr: &str, p: &str) -> String {
+    let f = match engine {
+        Engine::Trino => "approx_percentile",
+        Engine::StarRocks => "percentile_approx",
+    };
+    format!("{f}(CAST({expr} AS DOUBLE), {p})")
+}
+
+fn null_safe_eq(engine: Engine, left: &str, right: &str) -> String {
+    match engine {
+        Engine::Trino => format!("{left} IS NOT DISTINCT FROM {right}"),
+        Engine::StarRocks => format!("{left} <=> {right}"),
+    }
+}
+
+fn build_boxplot(
+    engine: Engine,
+    from: &str,
+    columns: &[DatasetColumn],
+    spec: &QuerySpec,
+    bp: &BoxplotSpec,
+) -> Result<String, BiError> {
+    let cat_expr = dim_expr(engine, columns, spec, &bp.category)?;
+    let value_col = find_column(columns, &bp.value)
+        .ok_or_else(|| BiError::BadRequest(format!("unknown column: {}", bp.value)))?;
+    if value_col.type_generic != "numeric" {
+        return Err(BiError::BadRequest(format!(
+            "boxplot value column must be numeric: {}",
+            bp.value
+        )));
+    }
+    if spec.temporal_units.contains_key(&bp.value) {
+        return Err(BiError::BadRequest(format!(
+            "temporal unit on boxplot value column: {}",
+            bp.value
+        )));
+    }
+    let val_expr = column_sql(engine, columns, value_col)?;
+
+    let mut order_fields = Vec::new();
+    for o in &spec.orderby {
+        if o.field != bp.category {
+            return Err(BiError::BadRequest(format!(
+                "boxplot order-by supports only the category column: {}",
+                o.field
+            )));
+        }
+        order_fields.push(o);
+    }
+    let cat_dir = order_fields
+        .first()
+        .map(|o| if o.desc { "DESC" } else { "ASC" })
+        .unwrap_or("ASC");
+
+    let mut predicates = Vec::new();
+    for f in &spec.filters {
+        predicates.push(render_filter(engine, columns, f)?);
+    }
+    predicates.push(format!("({val_expr}) IS NOT NULL"));
+    let where_sql = format!("WHERE {}", predicates.join(" AND "));
+
+    let double_val = "CAST(t.__val AS DOUBLE)";
+    let fence_lo = "s.__q1 - 1.5 * (s.__q3 - s.__q1)";
+    let fence_hi = "s.__q3 + 1.5 * (s.__q3 - s.__q1)";
+    let in_range = format!(
+        "{double_val} >= {fence_lo} AND {double_val} <= {fence_hi}"
+    );
+    let outlier_pred = format!("{double_val} < {fence_lo} OR {double_val} > {fence_hi}");
+    let join_cat = null_safe_eq(engine, "t.__cat", "s.__cat");
+
+    let cat_alias = quote_ident(engine, &bp.category);
+    let min_alias = quote_ident(engine, "min");
+    let q1_alias = quote_ident(engine, "q1");
+    let median_alias = quote_ident(engine, "median");
+    let q3_alias = quote_ident(engine, "q3");
+    let max_alias = quote_ident(engine, "max");
+    let mean_alias = quote_ident(engine, "mean");
+    let outlier_alias = quote_ident(engine, "outlier");
+
+    let sql = format!(
+        "WITH __box_src AS (\n  SELECT {cat_expr} AS __cat, {val_expr} AS __val\n  FROM {from}\n  {where_sql}\n),\n\
+__box_stats AS (\n  SELECT __cat,\n         {pct_q1} AS __q1,\n         {pct_med} AS __median,\n         {pct_q3} AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n\
+__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN {in_range} THEN {double_val} END), s.__q1) AS __min,\n         s.__q1,\n         s.__median,\n         s.__q3,\n         COALESCE(MAX(CASE WHEN {in_range} THEN {double_val} END), s.__q3) AS __max,\n         s.__mean\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n)\n\
+SELECT * FROM (\n  SELECT __cat AS {cat_alias},\n         __min AS {min_alias},\n         __q1 AS {q1_alias},\n         __median AS {median_alias},\n         __q3 AS {q3_alias},\n         __max AS {max_alias},\n         __mean AS {mean_alias},\n         CAST(NULL AS DOUBLE) AS {outlier_alias}\n  FROM __box_plot\n  UNION ALL\n  SELECT s.__cat AS {cat_alias},\n         CAST(NULL AS DOUBLE) AS {min_alias},\n         CAST(NULL AS DOUBLE) AS {q1_alias},\n         CAST(NULL AS DOUBLE) AS {median_alias},\n         CAST(NULL AS DOUBLE) AS {q3_alias},\n         CAST(NULL AS DOUBLE) AS {max_alias},\n         CAST(NULL AS DOUBLE) AS {mean_alias},\n         {double_val} AS {outlier_alias}\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  WHERE {outlier_pred}\n) AS __box_out\n\
+ORDER BY CASE WHEN {outlier_alias} IS NULL THEN 0 ELSE 1 END, {cat_alias} {cat_dir}, {outlier_alias} ASC\n\
+LIMIT {limit}",
+        pct_q1 = boxplot_percentile(engine, "__val", "0.25"),
+        pct_med = boxplot_percentile(engine, "__val", "0.5"),
+        pct_q3 = boxplot_percentile(engine, "__val", "0.75"),
+        limit = spec.row_limit.clamp(1, MAX_CHART_ROWS),
+    );
+    Ok(sql)
 }
 
 fn push_where(
@@ -867,6 +978,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" AS \"region\""), "{sql}");
@@ -896,6 +1008,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![vec!["region".into()], vec!["seg".into()]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         // ROLLUP(region) × ROLLUP(seg) expanded to portable GROUPING SETS
@@ -935,6 +1048,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![vec!["region".into()], vec!["created".into()]],
             temporal_units: tu,
+            boxplot: None,
         }
     }
 
@@ -1037,6 +1151,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: tu,
+            boxplot: None,
         };
         let sql = build(
             Engine::Trino,
@@ -1077,6 +1192,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let cols = vec![date_col, ts_col, col("price", "numeric", None)];
         let metrics = [metric("revenue", "SUM(price)")];
@@ -1110,6 +1226,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(
             Engine::Trino,
@@ -1185,6 +1302,7 @@ mod tests {
             row_limit: 50,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
         assert!(sql.contains("\"id\" AS \"id\""), "{sql}");
@@ -1230,6 +1348,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" = 'EU'"), "{sql}");
@@ -1255,6 +1374,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" NOT LIKE '%spam%'"), "{sql}");
@@ -1272,6 +1392,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         assert!(build(Engine::Trino, &phys(), &cols, &[], &spec).is_err());
     }
@@ -1294,6 +1415,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::StarRocks, &src, &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("`region` AS `region`"), "{sql}");
@@ -1319,6 +1441,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![vec!["region".into(), "nation".into()], vec!["seg".into()]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         // ROLLUP(region, nation) × ROLLUP(seg) → portable GROUPING SETS.
@@ -1350,6 +1473,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![vec!["region".into()], vec!["seg".into()]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         assert!(build(Engine::Trino, &phys(), &cols, &metrics, &spec).is_err());
     }
@@ -1367,6 +1491,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![vec![], vec![]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         assert!(build(Engine::Trino, &phys(), &cols, &metrics, &spec).is_err());
     }
@@ -1448,6 +1573,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("GROUP BY \"region\""), "{sql}");
@@ -1483,6 +1609,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: tu,
+            boxplot: None,
         }
     }
 
@@ -1615,6 +1742,7 @@ mod tests {
                 row_limit: 100,
                 rollup_groups: vec![],
                 temporal_units: std::collections::HashMap::new(),
+                boxplot: None,
             };
             let sql = build(
                 engine,
@@ -1658,6 +1786,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(
             Engine::Trino,
@@ -1766,6 +1895,7 @@ mod tests {
             row_limit: 50,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
         assert!(
@@ -1827,6 +1957,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         let triple = "(\n(\n(\nprice * 2\n) + 1\n) * 3\n)";
@@ -1857,6 +1988,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
         let plus_one = "(\n(\nprice * 2\n) + 1\n)";
@@ -1883,6 +2015,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
         assert_eq!(err.code(), Some("calculated_column_cycle"), "{err}");
@@ -1941,6 +2074,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("AS \"region\""), "{sql}");
@@ -1968,10 +2102,204 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("SUM(newcol)"), "{sql}");
         let preview = build_preview(Engine::Trino, &phys(), &cols, 10).unwrap();
         assert!(preview.contains("price + newcol"), "{preview}");
+    }
+
+    fn boxplot_cols() -> Vec<DatasetColumn> {
+        vec![
+            col("region", "string", None),
+            col("amount", "numeric", None),
+        ]
+    }
+
+    fn boxplot_spec(engine: Engine) -> (Vec<DatasetColumn>, QuerySpec) {
+        let _ = engine;
+        (
+            boxplot_cols(),
+            QuerySpec {
+                metrics: vec![],
+                dimensions: vec![],
+                columns: vec!["region".into(), "amount".into()],
+                filters: vec![Filter {
+                    col: "region".into(),
+                    op: FilterOp::Eq,
+                    value: json!("EU"),
+                }],
+                orderby: vec![OrderBy {
+                    field: "region".into(),
+                    desc: true,
+                }],
+                row_limit: 25,
+                rollup_groups: vec![],
+                temporal_units: std::collections::HashMap::new(),
+                boxplot: Some(BoxplotSpec {
+                    category: "region".into(),
+                    value: "amount".into(),
+                }),
+            },
+        )
+    }
+
+    #[test]
+    fn boxplot_sql_golden_trino() {
+        let (cols, spec) = boxplot_spec(Engine::Trino);
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        let expected = "WITH __box_src AS (\n  SELECT \"region\" AS __cat, \"amount\" AS __val\n  FROM \"c\".\"s\".\"t\"\n  WHERE \"region\" = 'EU' AND (\"amount\") IS NOT NULL\n),\n__box_stats AS (\n  SELECT __cat,\n         approx_percentile(CAST(__val AS DOUBLE), 0.25) AS __q1,\n         approx_percentile(CAST(__val AS DOUBLE), 0.5) AS __median,\n         approx_percentile(CAST(__val AS DOUBLE), 0.75) AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q1) AS __min,\n         s.__q1,\n         s.__median,\n         s.__q3,\n         COALESCE(MAX(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q3) AS __max,\n         s.__mean\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat IS NOT DISTINCT FROM s.__cat\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n)\nSELECT * FROM (\n  SELECT __cat AS \"region\",\n         __min AS \"min\",\n         __q1 AS \"q1\",\n         __median AS \"median\",\n         __q3 AS \"q3\",\n         __max AS \"max\",\n         __mean AS \"mean\",\n         CAST(NULL AS DOUBLE) AS \"outlier\"\n  FROM __box_plot\n  UNION ALL\n  SELECT s.__cat AS \"region\",\n         CAST(NULL AS DOUBLE) AS \"min\",\n         CAST(NULL AS DOUBLE) AS \"q1\",\n         CAST(NULL AS DOUBLE) AS \"median\",\n         CAST(NULL AS DOUBLE) AS \"q3\",\n         CAST(NULL AS DOUBLE) AS \"max\",\n         CAST(NULL AS DOUBLE) AS \"mean\",\n         CAST(t.__val AS DOUBLE) AS \"outlier\"\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat IS NOT DISTINCT FROM s.__cat\n  WHERE CAST(t.__val AS DOUBLE) < s.__q1 - 1.5 * (s.__q3 - s.__q1) OR CAST(t.__val AS DOUBLE) > s.__q3 + 1.5 * (s.__q3 - s.__q1)\n) AS __box_out\nORDER BY CASE WHEN \"outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" DESC, \"outlier\" ASC\nLIMIT 25";
+        assert_eq!(sql, expected);
+    }
+
+    #[test]
+    fn boxplot_sql_golden_starrocks() {
+        let (cols, spec) = boxplot_spec(Engine::StarRocks);
+        let sql = build(Engine::StarRocks, &phys(), &cols, &[], &spec).unwrap();
+        let expected = "WITH __box_src AS (\n  SELECT `region` AS __cat, `amount` AS __val\n  FROM `s`.`t`\n  WHERE `region` = 'EU' AND (`amount`) IS NOT NULL\n),\n__box_stats AS (\n  SELECT __cat,\n         percentile_approx(CAST(__val AS DOUBLE), 0.25) AS __q1,\n         percentile_approx(CAST(__val AS DOUBLE), 0.5) AS __median,\n         percentile_approx(CAST(__val AS DOUBLE), 0.75) AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q1) AS __min,\n         s.__q1,\n         s.__median,\n         s.__q3,\n         COALESCE(MAX(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q3) AS __max,\n         s.__mean\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat <=> s.__cat\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n)\nSELECT * FROM (\n  SELECT __cat AS `region`,\n         __min AS `min`,\n         __q1 AS `q1`,\n         __median AS `median`,\n         __q3 AS `q3`,\n         __max AS `max`,\n         __mean AS `mean`,\n         CAST(NULL AS DOUBLE) AS `outlier`\n  FROM __box_plot\n  UNION ALL\n  SELECT s.__cat AS `region`,\n         CAST(NULL AS DOUBLE) AS `min`,\n         CAST(NULL AS DOUBLE) AS `q1`,\n         CAST(NULL AS DOUBLE) AS `median`,\n         CAST(NULL AS DOUBLE) AS `q3`,\n         CAST(NULL AS DOUBLE) AS `max`,\n         CAST(NULL AS DOUBLE) AS `mean`,\n         CAST(t.__val AS DOUBLE) AS `outlier`\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat <=> s.__cat\n  WHERE CAST(t.__val AS DOUBLE) < s.__q1 - 1.5 * (s.__q3 - s.__q1) OR CAST(t.__val AS DOUBLE) > s.__q3 + 1.5 * (s.__q3 - s.__q1)\n) AS __box_out\nORDER BY CASE WHEN `outlier` IS NULL THEN 0 ELSE 1 END, `region` DESC, `outlier` ASC\nLIMIT 25";
+        assert_eq!(sql, expected);
+    }
+
+    #[test]
+    fn boxplot_uses_calculated_columns_and_keeps_the_null_filter() {
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("qty", "numeric", None),
+            col("amount", "numeric", Some("\"price\" * \"qty\"")),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "amount".into()],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 999_999,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "region".into(),
+                value: "amount".into(),
+            }),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        assert!(
+            sql.contains("(\n\"price\" * \"qty\"\n) AS __val"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("WHERE ((\n\"price\" * \"qty\"\n)) IS NOT NULL"),
+            "{sql}"
+        );
+        // The aggregate sees the whole table: the only LIMIT is the clamped outer one.
+        assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
+        assert!(sql.ends_with("LIMIT 10000"), "{sql}");
+        assert!(sql.contains("ORDER BY CASE WHEN \"outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" ASC"), "{sql}");
+    }
+
+    #[test]
+    fn boxplot_expands_calculated_category_and_chained_value() {
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("double_price", "numeric", Some("price * 2")),
+            col("amount", "numeric", Some("double_price + 1")),
+            col("tier", "string", Some("CASE WHEN region = 'EU' THEN 'A' ELSE 'B' END")),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["tier".into(), "amount".into()],
+            filters: vec![Filter {
+                col: "tier".into(),
+                op: FilterOp::Eq,
+                value: json!("A"),
+            }],
+            orderby: vec![],
+            row_limit: 100,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "tier".into(),
+                value: "amount".into(),
+            }),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        assert!(
+            sql.contains("SELECT (\nCASE WHEN region = 'EU' THEN 'A' ELSE 'B' END\n) AS __cat, (\n(\nprice * 2\n) + 1\n) AS __val"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("WHERE (\nCASE WHEN region = 'EU' THEN 'A' ELSE 'B' END\n) = 'A' AND ((\n(\nprice * 2\n) + 1\n)) IS NOT NULL"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn boxplot_rejects_a_non_numeric_value_column() {
+        let cols = vec![
+            col("region", "string", None),
+            col("name", "string", None),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "name".into()],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "region".into(),
+                value: "name".into(),
+            }),
+        };
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("boxplot value column must be numeric: name"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn boxplot_rejects_an_unknown_column_and_a_non_category_orderby() {
+        let cols = boxplot_cols();
+        let mut spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "amount".into()],
+            filters: vec![],
+            orderby: vec![OrderBy {
+                field: "amount".into(),
+                desc: false,
+            }],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "region".into(),
+                value: "amount".into(),
+            }),
+        };
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("boxplot order-by supports only the category column: amount"),
+            "{err:?}"
+        );
+        spec.orderby = vec![];
+        spec.boxplot = Some(BoxplotSpec {
+            category: "nope".into(),
+            value: "amount".into(),
+        });
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(format!("{err:?}").contains("unknown dimension: nope"), "{err:?}");
+        spec.boxplot = Some(BoxplotSpec {
+            category: "region".into(),
+            value: "nope".into(),
+        });
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(format!("{err:?}").contains("unknown column: nope"), "{err:?}");
     }
 }

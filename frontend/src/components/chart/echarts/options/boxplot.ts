@@ -193,8 +193,19 @@ export function pointsModeFor(cfg: Pick<BoxplotBuildConfig, "whiskers" | "points
   return stored ?? "outliers";
 }
 
-// Metabase-style Box plot: the distribution of a value per category, computed client-side from the
-// raw rows — its own comment says "a boxplot needs unaggregated data", and so does egret's spec.
+export const BOXPLOT_AGGREGATE_COLUMNS = [
+  "min", "q1", "median", "q3", "max", "mean", "outlier",
+] as const;
+
+/** Whether `columns` is the server-aggregated box plot result rather than raw rows. */
+export function isAggregatedBoxplotResult(columns: readonly { name: string }[]): boolean {
+  const names = new Set(columns.map((c) => c.name));
+  return BOXPLOT_AGGREGATE_COLUMNS.every((name) => names.has(name));
+}
+
+// Metabase-style Box plot: the distribution of a value per category. Current queries aggregate the
+// box statistics server-side; the raw-row path stays for an old cached result (or an old saved
+// spec), where `boxStats` derives the same five numbers in the browser.
 export function buildBoxplotOption(
   columns: ResultColumn[],
   rows: unknown[][],
@@ -207,17 +218,9 @@ export function buildBoxplotOption(
   const idx = Object.fromEntries(columns.map((c, i) => [c.name, i]));
   const ci = cfg.category != null ? idx[cfg.category] : undefined;
   const vi = cfg.value != null ? idx[cfg.value] : undefined;
+  const aggregated = isAggregatedBoxplotResult(columns);
 
   const groups = new Map<string, number[]>();
-  if (ci != null && vi != null) {
-    for (const r of rows) {
-      const v = Number(r[vi]);
-      if (!Number.isFinite(v)) continue;
-      const k = String(r[ci] ?? "");
-      const arr = groups.get(k);
-      if (arr) arr.push(v); else groups.set(k, [v]);
-    }
-  }
   /**
    * Sorted, not `[...groups.keys()]`. Map insertion order is the order the ENGINE returned the raw
    * rows in, and a box plot's spec carries `orderby: []` like every other stored chart — measured
@@ -232,26 +235,79 @@ export function buildBoxplotOption(
    * and all-point scatters, the tooltip's `categories[i]`, the aria labels — is indexed the same
    * way and a box cannot end up under another category's label.
    *
-   * The query is deliberately left UNSORTED BY DEFAULT. The backend WOULD honour an `orderby` here
-   * — `push_orderby` runs in the raw-records branch too (`chartquery.rs`) — but a box plot's spec is
-   * raw rows under a `row_limit`, and `ORDER BY category LIMIT n` returns the alphabetically-first n
-   * ROWS: whole categories would vanish from the chart and the ones left would have truncated
-   * distributions. Sorting here fixes the axis without touching which rows the quartiles are
-   * computed from, which is why no descriptor derives an order for a box plot.
+   * The query is deliberately left UNSORTED BY DEFAULT. A box plot's spec would otherwise order
+   * the raw rows under a `row_limit`, and `ORDER BY category LIMIT n` returns the
+   * alphabetically-first n ROWS: whole categories would vanish from the chart and the ones left
+   * would have truncated distributions. Sorting here fixes the axis without touching which rows the
+   * quartiles are computed from, which is why no descriptor derives an order for a box plot.
    *
    * `preserveCategoryOrder` is the case where an author asked for one anyway. The rows then arrive
    * in the order the engine was told to return them, insertion order means something, and sorting
    * it away would make the sort look inert. See the field's own comment.
    */
   const catType = ci != null ? columns[ci].type : "varchar";
-  const categories = sortCategories([...groups.keys()], catType, cfg.preserveCategoryOrder) as string[];
-  const stats = categories.map((k) => boxStats(groups.get(k)!, cfg.whiskers ?? "tukey"));
+  let categories: string[];
+  let stats: BoxStats[];
+  if (aggregated) {
+    type Agg = { box?: BoxStats["box"]; mean?: number; outliers: number[] };
+    const agg = new Map<string, Agg>();
+    const touch = (k: string) => {
+      let g = agg.get(k);
+      if (!g) { g = { outliers: [] }; agg.set(k, g); }
+      return g;
+    };
+    for (const r of rows) {
+      if (ci == null) continue;
+      const k = String(r[ci] ?? "");
+      const outlierRaw = r[idx.outlier];
+      if (outlierRaw != null && outlierRaw !== "") {
+        const v = Number(outlierRaw);
+        if (Number.isFinite(v)) touch(k).outliers.push(v);
+      }
+      const boxRaw = [r[idx.min], r[idx.q1], r[idx.median], r[idx.q3], r[idx.max]];
+      const box = boxRaw.map(Number);
+      if (boxRaw.every((v) => v != null && v !== "") && box.every((v) => Number.isFinite(v))) {
+        const g = touch(k);
+        g.box = box as BoxStats["box"];
+        const mean = Number(r[idx.mean]);
+        g.mean = Number.isFinite(mean) ? mean : undefined;
+      }
+    }
+    const keys = [...agg.keys()].filter((k) => agg.get(k)!.box != null);
+    categories = sortCategories(keys, catType, cfg.preserveCategoryOrder) as string[];
+    stats = categories.map((k) => {
+      const g = agg.get(k)!;
+      const box = g.box!;
+      const outliers = [...g.outliers].sort((a, b) => a - b);
+      const mean = g.mean ?? box[2];
+      if ((cfg.whiskers ?? "tukey") === "min-max") {
+        const lo = outliers.length > 0 ? Math.min(box[0], outliers[0]) : box[0];
+        const hi = outliers.length > 0 ? Math.max(box[4], outliers[outliers.length - 1]) : box[4];
+        return { box: [lo, box[1], box[2], box[3], hi], outliers: [], mean };
+      }
+      return { box, outliers, mean };
+    });
+  } else {
+    if (ci != null && vi != null) {
+      for (const r of rows) {
+        const v = Number(r[vi]);
+        if (!Number.isFinite(v)) continue;
+        const k = String(r[ci] ?? "");
+        const arr = groups.get(k);
+        if (arr) arr.push(v); else groups.set(k, [v]);
+      }
+    }
+    categories = sortCategories([...groups.keys()], catType, cfg.preserveCategoryOrder) as string[];
+    stats = categories.map((k) => boxStats(groups.get(k)!, cfg.whiskers ?? "tukey"));
+  }
   const data = stats.map((s) => s.box);
 
   const pointsMode = pointsModeFor(cfg);
   const outlierPoints = pointsMode === "none" ? [] : stats.flatMap((s, i) => s.outliers.map((v) => [i, v]));
   // "All points" draws the non-outliers too, fainter, so the outliers stay legible among them.
-  const allPoints = pointsMode === "all"
+  // The aggregated result carries no raw non-outlier values (the whole table is counted, only
+  // outliers are returned), so that mode falls back to the outliers alone.
+  const allPoints = !aggregated && pointsMode === "all"
     ? categories.flatMap((k, i) => {
         const out = new Set(stats[i].outliers);
         return groups.get(k)!.filter((v) => !out.has(v)).map((v) => [i, v]);

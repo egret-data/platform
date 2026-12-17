@@ -4088,6 +4088,7 @@ pub struct BiDatasetApi;
         ChartRunResponse,
         egret_core::ColumnMeta,
         crate::chartquery::QuerySpec,
+        crate::chartquery::BoxplotSpec,
         crate::chartquery::Filter,
         crate::chartquery::OrderBy,
         crate::chartquery::FilterOp,

@@ -26,6 +26,7 @@ const NO_SHARED: SharedQueryState = { filters: [], rowLimit: 1000, temporalUnits
  *   control does not render — an inert control is worse than an absent one.
  */
 export function sortableFields(spec: QuerySpec): string[] {
+  if (spec.boxplot) return [spec.boxplot.category];
   const fields = spec.metrics.length > 0
     ? (spec.dimensions.length === 0 ? [] : [...spec.dimensions, ...spec.metrics])
     : spec.columns;

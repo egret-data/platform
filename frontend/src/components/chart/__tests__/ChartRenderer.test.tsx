@@ -2310,6 +2310,21 @@ describe("ChartRenderer box plot Row limit notice (KI-048)", () => {
     expect(screen.getByTestId("echarts")).toBeTruthy();
   });
 
+  it("does not warn when the server aggregated the boxes, even at the Row limit", () => {
+    const aggCols = [
+      { name: "grp", type: "varchar" }, { name: "min", type: "double" }, { name: "q1", type: "double" },
+      { name: "median", type: "double" }, { name: "q3", type: "double" }, { name: "max", type: "double" },
+      { name: "mean", type: "double" }, { name: "outlier", type: "double" },
+    ];
+    const aggRows = [
+      ["a", 1, 2, 3, 4, 5, 3, null],
+      ["b", 1, 2, 3, 4, 5, 3, 100],
+    ];
+    render(<ChartRenderer vizType="boxplot" params={withLimit(2)} columns={aggCols} rows={aggRows} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByTestId("echarts")).toBeTruthy();
+  });
+
   it("does not warn other chart types", () => {
     render(<ChartRenderer vizType="waterfall" params={{ ...withLimit(3), waterfall: { xAxis: "grp", metric: "v" } } as ChartParams} columns={cols} rows={mk(3)} />);
     expect(screen.queryByText(/box plot/i)).toBeNull();

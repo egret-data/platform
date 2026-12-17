@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { labelOverhangRight, buildBoxplotOption, boxStats, pointsModeFor } from "../options/boxplot";
+import { labelOverhangRight, buildBoxplotOption, boxStats, isAggregatedBoxplotResult, pointsModeFor } from "../options/boxplot";
 import { SERIES_PALETTE } from "../palette";
 
 const cols = [{ name: "g", type: "varchar" }, { name: "v", type: "double" }];
@@ -17,6 +17,53 @@ describe("buildBoxplotOption", () => {
     expect(opt.xAxis.data).toEqual(["A", "B"]);
     expect(opt.series[0].data[0]).toEqual([1, 2, 3, 4, 5]);     // A: 1..5
     expect(opt.series[0].data[1]).toEqual([10, 15, 20, 25, 30]); // B: 10,20,30 (interpolated quartiles)
+  });
+
+  describe("server-aggregated quartiles", () => {
+    const aggCols = [
+      { name: "g", type: "varchar" },
+      { name: "min", type: "double" },
+      { name: "q1", type: "double" },
+      { name: "median", type: "double" },
+      { name: "q3", type: "double" },
+      { name: "max", type: "double" },
+      { name: "mean", type: "double" },
+      { name: "outlier", type: "double" },
+    ];
+    const aggRows = [
+      ["A", 2, 4, 6, 8, 10, 5.5, null],
+      ["A", null, null, null, null, null, null, 100],
+      ["B", 10, 15, 20, 25, 30, 20, null],
+      [null, 1, 2, 3, 4, 5, 3, null],
+    ];
+
+    it("is recognised by its aggregate column names", () => {
+      expect(isAggregatedBoxplotResult(aggCols)).toBe(true);
+      expect(isAggregatedBoxplotResult(cols)).toBe(false);
+    });
+
+    it("draws the five numbers, outliers and mean the query returned", () => {
+      const opt = buildBoxplotOption(aggCols, aggRows.slice(0, 3), { category: "g", value: "v" }) as any;
+      expect(opt.xAxis.data).toEqual(["A", "B"]);
+      expect(opt.series[0].data).toEqual([[2, 4, 6, 8, 10], [10, 15, 20, 25, 30]]);
+      const points = pointSeries(opt);
+      expect(points.find((s: any) => s.symbol !== "diamond").data).toEqual([[0, 100]]);
+      expect(points.find((s: any) => s.symbol === "diamond").data).toEqual([[0, 5.5], [1, 20]]);
+    });
+
+    it("maps a NULL category to the same empty key the raw path used", () => {
+      const opt = buildBoxplotOption(aggCols, aggRows, { category: "g", value: "v" }) as any;
+      expect(opt.xAxis.data).toContain("");
+      const i = opt.xAxis.data.indexOf("");
+      expect(opt.series[0].data[i]).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it("rebuilds the raw extremes for Min/Max whiskers from the outlier rows", () => {
+      const opt = buildBoxplotOption(aggCols, aggRows.slice(0, 3),
+        { category: "g", value: "v", whiskers: "min-max" }) as any;
+      expect(opt.series[0].data[0]).toEqual([2, 4, 6, 8, 100]);
+      expect(pointSeries(opt).some((s: any) => s.symbol !== "diamond")).toBe(false);
+    });
   });
 
   it("ignores non-finite values", () => {

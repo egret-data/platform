@@ -1,6 +1,6 @@
 //! Engine-gated chart-builder smoke tests against live Trino. Self-skip unless EGRET_TEST_TRINO_URL is set.
 
-use egret_bi::chartquery::{build, QuerySpec};
+use egret_bi::chartquery::{build, BoxplotSpec, QuerySpec};
 use egret_bi::{DatasetColumn, Metric, SourceSpec};
 use egret_query::execution::connector::{build_connector, ConnSpec};
 use egret_query::execution::model::Limits;
@@ -26,6 +26,23 @@ fn trino_spec() -> Option<ConnSpec> {
     })
 }
 
+fn starrocks_spec() -> Option<ConnSpec> {
+    let base = std::env::var("EGRET_TEST_STARROCKS_URL").ok()?;
+    let url = url::Url::parse(&base).ok()?;
+    Some(ConnSpec {
+        engine: Engine::StarRocks,
+        host: url.host_str()?.to_string(),
+        port: url.port().unwrap_or(9030) as i32,
+        options: ConnOptions {
+            user: Some(if url.username().is_empty() { "root" } else { url.username() }.into()),
+            ..Default::default()
+        },
+        secret: None,
+        session_user: None,
+        bearer_token: None,
+    })
+}
+
 fn dim(name: &str) -> DatasetColumn {
     DatasetColumn {
         column_name: name.into(),
@@ -40,6 +57,14 @@ fn dim(name: &str) -> DatasetColumn {
         filterable: true,
         format: String::new(),
         semantic_type: String::new(),
+    }
+}
+
+fn num(name: &str) -> DatasetColumn {
+    DatasetColumn {
+        data_type: "double".into(),
+        type_generic: "numeric".into(),
+        ..dim(name)
     }
 }
 
@@ -99,6 +124,7 @@ async fn table_chart_runs_on_trino() {
         row_limit: 100,
         rollup_groups: vec![],
         temporal_units: std::collections::HashMap::new(),
+        boxplot: None,
     };
     let sql = build(spec.engine, &orders(), &cols, &metrics, &qs).unwrap();
     let r = run(&spec, &sql).await;
@@ -134,6 +160,7 @@ async fn pivot_rollup_x_rollup_runs_on_trino() {
         row_limit: 1000,
         rollup_groups: vec![vec!["orderpriority".into()], vec!["orderstatus".into()]],
         temporal_units: std::collections::HashMap::new(),
+        boxplot: None,
     };
     let sql = build(spec.engine, &orders(), &cols, &metrics, &qs).unwrap();
     let r = run(&spec, &sql).await;
@@ -248,6 +275,7 @@ async fn calculated_column_chain_compiles_and_runs_on_trino() {
         row_limit: 100,
         rollup_groups: vec![],
         temporal_units: std::collections::HashMap::new(),
+        boxplot: None,
     };
     let sql = build(spec.engine, &orders(), &cols, &metrics, &qs).unwrap();
     assert!(sql.contains("SUM((\n(\ntotalprice * 2\n) + 1\n))"), "{sql}");
@@ -427,4 +455,199 @@ async fn finding_2_lambda_formula_validates_on_trino() {
         d.data_type.to_ascii_lowercase().starts_with("array"),
         "{d:?}"
     );
+}
+
+/// KI-048 live check on Trino: the generated box plot SQL aggregates each category over the
+/// whole filtered table (not a row-capped sample) and exercises the edge cases the plan lists:
+/// single row, all-NULL group, NULL category, ties, mixed-sign decimals and >10k rows.
+#[tokio::test]
+async fn boxplot_query_aggregates_edge_cases_and_more_than_10k_rows_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let src = SourceSpec::Virtual {
+        sql: "SELECT 'A' AS g, 1.0 AS v \
+              UNION ALL SELECT 'A', 2.0 UNION ALL SELECT 'A', 3.0 \
+              UNION ALL SELECT 'A', 4.0 UNION ALL SELECT 'A', 5.0 UNION ALL SELECT 'A', 100.0 \
+              UNION ALL SELECT 'B', -20.0 UNION ALL SELECT 'B', 10.0 \
+              UNION ALL SELECT 'B', 20.0 UNION ALL SELECT 'B', 20.0 UNION ALL SELECT 'B', 30.0 \
+              UNION ALL SELECT 'S', 7.0 \
+              UNION ALL SELECT 'T', 5.0 UNION ALL SELECT 'T', 5.0 \
+              UNION ALL SELECT 'T', 5.0 UNION ALL SELECT 'T', 5.0 \
+              UNION ALL SELECT 'M', -10.5 UNION ALL SELECT 'M', -2.25 UNION ALL SELECT 'M', 5.5 \
+              UNION ALL SELECT 'E', NULL \
+              UNION ALL SELECT NULL, 7.0 \
+              UNION ALL SELECT 'BIG', CAST(x AS DOUBLE) FROM UNNEST(SEQUENCE(1, 10000)) AS t(x) \
+              UNION ALL SELECT 'BIG', 10001.0"
+            .into(),
+    };
+    let cols = vec![dim("g"), num("v")];
+    let qs = QuerySpec {
+        metrics: vec![],
+        dimensions: vec![],
+        columns: vec!["g".into(), "v".into()],
+        filters: vec![],
+        orderby: vec![],
+        row_limit: 100,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+        boxplot: Some(BoxplotSpec {
+            category: "g".into(),
+            value: "v".into(),
+        }),
+    };
+    let sql = build(spec.engine, &src, &cols, &[], &qs).unwrap();
+    let r = run(&spec, &sql).await;
+    assert_eq!(
+        r.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["g", "min", "q1", "median", "q3", "max", "mean", "outlier"]
+    );
+    let summary = |g: Option<&str>| {
+        r.rows
+            .iter()
+            .find(|row| row[0].as_str() == g && row[7].is_null())
+            .unwrap_or_else(|| panic!("missing summary for {g:?}, sql=\n{sql}"))
+    };
+    let outlier = |g: &str| -> Vec<f64> {
+        r.rows
+            .iter()
+            .filter(|row| row[0].as_str() == Some(g) && !row[7].is_null())
+            .filter_map(|row| row[7].as_f64())
+            .collect()
+    };
+    let n = |v: &serde_json::Value| v.as_f64().expect("number");
+    assert!(
+        r.rows.iter().all(|row| row[0].as_str() != Some("E")),
+        "all-NULL group must be absent, sql=\n{sql}"
+    );
+
+    let a = summary(Some("A"));
+    assert_eq!(n(&a[1]), 1.0, "A whisker min");
+    assert_eq!(n(&a[5]), 5.0, "A whisker max");
+    assert!((n(&a[6]) - 115.0 / 6.0).abs() < 1e-6, "A mean {}", n(&a[6]));
+    assert!((n(&a[2]) - 2.25).abs() <= 0.5, "A q1 {}", n(&a[2]));
+    assert!((n(&a[3]) - 3.5).abs() <= 0.5, "A median {}", n(&a[3]));
+    assert!((n(&a[4]) - 4.75).abs() <= 0.5, "A q3 {}", n(&a[4]));
+    assert_eq!(outlier("A"), vec![100.0]);
+
+    let b = summary(Some("B"));
+    assert_eq!(n(&b[1]), 10.0, "B whisker min");
+    assert_eq!(n(&b[2]), 10.0, "B q1 with a tie at 20");
+    assert_eq!(n(&b[3]), 20.0, "B median");
+    assert_eq!(n(&b[4]), 20.0, "B q3");
+    assert_eq!(n(&b[5]), 30.0, "B whisker max");
+    assert!((n(&b[6]) - 12.0).abs() < 1e-6, "B mean {}", n(&b[6]));
+    assert_eq!(outlier("B"), vec![-20.0], "mixed-sign outlier");
+
+    let s = summary(Some("S"));
+    for i in 1..=6 {
+        assert_eq!(n(&s[i]), 7.0, "single-row group column {i}");
+    }
+    assert!(outlier("S").is_empty());
+
+    let t = summary(Some("T"));
+    for i in 1..=6 {
+        assert_eq!(n(&t[i]), 5.0, "all-ties group column {i}");
+    }
+
+    let m = summary(Some("M"));
+    assert_eq!(n(&m[1]), -10.5, "mixed-sign min");
+    assert_eq!(n(&m[5]), 5.5, "mixed-sign max");
+    assert!((n(&m[6]) - (-10.5 - 2.25 + 5.5) / 3.0).abs() < 1e-6, "mixed-sign mean");
+    assert!(n(&m[1]) <= n(&m[2]) && n(&m[2]) <= n(&m[3]) && n(&m[3]) <= n(&m[4]) && n(&m[4]) <= n(&m[5]));
+
+    let null_cat = summary(None);
+    assert_eq!(n(&null_cat[3]), 7.0, "NULL category kept");
+
+    let big = summary(Some("BIG"));
+    // With only the first 100 rows these would be ~25 / 51 / 76 / 51; the whole 10,001-row group
+    // must count. Approximate percentiles, so allow ~1%.
+    assert!((n(&big[2]) - 2501.0).abs() < 100.0, "BIG q1 {}", n(&big[2]));
+    assert!((n(&big[3]) - 5001.0).abs() < 100.0, "BIG median {}", n(&big[3]));
+    assert!((n(&big[4]) - 7501.0).abs() < 100.0, "BIG q3 {}", n(&big[4]));
+    assert!((n(&big[6]) - 5001.0).abs() < 1e-3, "BIG mean {}", n(&big[6]));
+}
+
+/// KI-048 live check on StarRocks: `percentile_approx` dialect SQL, same edge cases minus the
+/// Trino-only >10k row generator (that one is covered by the unit golden and the Trino test).
+#[tokio::test]
+async fn boxplot_query_aggregates_edge_cases_on_starrocks() {
+    let Some(spec) = starrocks_spec() else {
+        eprintln!("skip: EGRET_TEST_STARROCKS_URL not set");
+        return;
+    };
+    let src = SourceSpec::Virtual {
+        sql: "SELECT 'A' AS g, 1.0 AS v \
+              UNION ALL SELECT 'A', 2.0 UNION ALL SELECT 'A', 3.0 \
+              UNION ALL SELECT 'A', 4.0 UNION ALL SELECT 'A', 5.0 UNION ALL SELECT 'A', 100.0 \
+              UNION ALL SELECT 'B', -20.0 UNION ALL SELECT 'B', 10.0 \
+              UNION ALL SELECT 'B', 20.0 UNION ALL SELECT 'B', 20.0 UNION ALL SELECT 'B', 30.0 \
+              UNION ALL SELECT 'S', 7.0 \
+              UNION ALL SELECT 'T', 5.0 UNION ALL SELECT 'T', 5.0 \
+              UNION ALL SELECT 'T', 5.0 UNION ALL SELECT 'T', 5.0 \
+              UNION ALL SELECT 'M', -10.5 UNION ALL SELECT 'M', -2.25 UNION ALL SELECT 'M', 5.5 \
+              UNION ALL SELECT 'E', NULL \
+              UNION ALL SELECT NULL, 7.0"
+            .into(),
+    };
+    let cols = vec![dim("g"), num("v")];
+    let qs = QuerySpec {
+        metrics: vec![],
+        dimensions: vec![],
+        columns: vec!["g".into(), "v".into()],
+        filters: vec![],
+        orderby: vec![],
+        row_limit: 100,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+        boxplot: Some(BoxplotSpec {
+            category: "g".into(),
+            value: "v".into(),
+        }),
+    };
+    let sql = build(spec.engine, &src, &cols, &[], &qs).unwrap();
+    assert!(sql.contains("percentile_approx("), "{sql}");
+    let r = run(&spec, &sql).await;
+    assert_eq!(
+        r.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["g", "min", "q1", "median", "q3", "max", "mean", "outlier"]
+    );
+    let summary = |g: Option<&str>| {
+        r.rows
+            .iter()
+            .find(|row| row[0].as_str() == g && row[7].is_null())
+            .unwrap_or_else(|| panic!("missing summary for {g:?}, sql=\n{sql}"))
+    };
+    let n = |v: &serde_json::Value| v.as_f64().expect("number");
+    assert!(
+        r.rows.iter().all(|row| row[0].as_str() != Some("E")),
+        "all-NULL group must be absent, sql=\n{sql}"
+    );
+
+    let a = summary(Some("A"));
+    assert!((n(&a[6]) - 115.0 / 6.0).abs() < 1e-6, "A mean {}", n(&a[6]));
+    assert!(n(&a[1]) <= n(&a[2]) && n(&a[2]) <= n(&a[3]) && n(&a[3]) <= n(&a[4]) && n(&a[4]) <= n(&a[5]));
+    assert!(r.rows.iter().any(|row| row[0].as_str() == Some("A") && row[7].as_f64() == Some(100.0)));
+
+    let b = summary(Some("B"));
+    assert!((n(&b[6]) - 12.0).abs() < 1e-6, "B mean {}", n(&b[6]));
+    assert!(n(&b[1]) <= n(&b[2]) && n(&b[2]) <= n(&b[3]) && n(&b[3]) <= n(&b[4]) && n(&b[4]) <= n(&b[5]));
+
+    let s = summary(Some("S"));
+    for i in 1..=6 {
+        assert_eq!(n(&s[i]), 7.0, "single-row group column {i}");
+    }
+    let t = summary(Some("T"));
+    for i in 1..=6 {
+        assert_eq!(n(&t[i]), 5.0, "all-ties group column {i}");
+    }
+    let m = summary(Some("M"));
+    assert_eq!(n(&m[1]), -10.5, "mixed-sign min");
+    assert_eq!(n(&m[5]), 5.5, "mixed-sign max");
+    assert!((n(&m[6]) - (-10.5 - 2.25 + 5.5) / 3.0).abs() < 1e-6, "mixed-sign mean");
+    assert!(n(&m[1]) <= n(&m[2]) && n(&m[2]) <= n(&m[3]) && n(&m[3]) <= n(&m[4]) && n(&m[4]) <= n(&m[5]));
+
+    let null_cat = summary(None);
+    assert_eq!(n(&null_cat[3]), 7.0, "NULL category kept");
 }

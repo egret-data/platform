@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { BoxplotSpec } from './boxplotSpec';
 import type { Filter } from './filter';
 import type { OrderBy } from './orderBy';
 import type { QuerySpecTemporalUnits } from './querySpecTemporalUnits';
@@ -22,4 +23,5 @@ export interface QuerySpec {
      * Empty (default) = no truncation = legacy behavior.
      */
   temporal_units?: QuerySpecTemporalUnits;
+  boxplot?: null | BoxplotSpec;
 }

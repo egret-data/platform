@@ -195,9 +195,14 @@ describe("sortableFields", () => {
   });
 
   it("offers a raw-records spec's columns — the third arm of orderby_sql", () => {
-    const spec = simple("boxplot").buildSpec({ category: "category", value: "score" }, NONE);
+    const spec = tableDescriptor().buildSpec({ columns: ["category", "score"], metrics: [] }, NONE);
     expect(spec.metrics).toEqual([]);
     expect(sortableFields(spec)).toEqual(["category", "score"]);
+  });
+
+  it("offers only the category for a box plot, whose query aggregates", () => {
+    const spec = simple("boxplot").buildSpec({ category: "category", value: "score" }, NONE);
+    expect(sortableFields(spec)).toEqual(["category"]);
   });
 
   it("offers nothing for a query that returns one row", () => {

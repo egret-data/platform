@@ -70,6 +70,7 @@ export * from './backfillDtoInputs';
 export * from './biObject';
 export * from './biUsage';
 export * from './blockedPolicy';
+export * from './boxplotSpec';
 export * from './branch';
 export * from './browseColumn';
 export * from './browseEngine';

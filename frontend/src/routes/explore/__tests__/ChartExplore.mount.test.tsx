@@ -427,15 +427,15 @@ describe("the sort control in the Data tab", () => {
     ]), { timeout: 3000 });
   });
 
-  it("offers a raw-records viz's columns, and sends what is picked", async () => {
+  it("offers a box plot's category column, and sends what is picked", async () => {
     lastRanSpec = null;
     await mountChart("c-boxplot");
     await screen.findByDisplayValue("Box plot");
     await userEvent.click(screen.getByRole("combobox", { name: /add a sort/i }));
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["region", "amount"]);
-    await userEvent.click(screen.getByRole("option", { name: "amount" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["region"]);
+    await userEvent.click(screen.getByRole("option", { name: "region" }));
     await waitFor(
-      () => expect(lastRanSpec?.orderby).toEqual([{ field: "amount", desc: false }]),
+      () => expect(lastRanSpec?.orderby).toEqual([{ field: "region", desc: false }]),
       { timeout: 3000 },
     );
   });

@@ -23,7 +23,7 @@ import { buildGaugeOption, type GaugeBuildConfig } from "@/components/chart/echa
 import { BoxplotRowLimitNotice, boxplotRowLimitNotice } from "@/components/chart/BoxplotRowLimitNotice";
 import { FunnelChart } from "@/components/chart/FunnelChart";
 import { buildWaterfallOption, type WaterfallBuildConfig } from "@/components/chart/echarts/options/waterfall";
-import { buildBoxplotOption, type BoxplotBuildConfig } from "@/components/chart/echarts/options/boxplot";
+import { buildBoxplotOption, isAggregatedBoxplotResult, type BoxplotBuildConfig } from "@/components/chart/echarts/options/boxplot";
 import { buildSankeyOption, sankeyProblem, type SankeyBuildConfig } from "@/components/chart/echarts/options/sankey";
 import { ChartTable, type ResultColumn } from "@/components/chart/ChartTable";
 import { PivotTable } from "@/components/chart/pivot/PivotTable";
@@ -989,7 +989,8 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
   if (vizType === "boxplot") {
     // Named for the same reason `gaugeCfg` and `waterfallCfg` are, and annotated for the same one.
     const boxCfg: BoxplotBuildConfig = { ...box, preserveCategoryOrder, columnSettings, metricTypes };
-    const limitNotice = rows.length > 0 && boxplotRowLimitNotice(rows.length, params.spec.row_limit) !== null;
+    const aggregated = isAggregatedBoxplotResult(columns);
+    const limitNotice = !aggregated && rows.length > 0 && boxplotRowLimitNotice(rows.length, params.spec.row_limit) !== null;
     return (
       <div className={cn("h-full w-full", limitNotice && "flex flex-col gap-2")}>
         {limitNotice && <BoxplotRowLimitNotice rowCount={rows.length} rowLimit={params.spec.row_limit} />}

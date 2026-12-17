@@ -79038,6 +79038,21 @@
           }
         }
       },
+      "BoxplotSpec": {
+        "type": "object",
+        "required": [
+          "category",
+          "value"
+        ],
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "Branch": {
         "type": "string",
         "enum": [
@@ -105779,6 +105794,17 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "boxplot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BoxplotSpec",
+                "description": "Box plot request: compute min/q1/median/q3/max/mean in the query instead of returning\nraw rows for the browser to reduce. Absent = the historical raw-records path (kept for\nold saved/cached specs)."
+              }
+            ]
           }
         }
       },
