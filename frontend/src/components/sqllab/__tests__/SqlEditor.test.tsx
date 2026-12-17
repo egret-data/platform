@@ -101,12 +101,33 @@ vi.mock("@/components/monaco/MonacoEditor", () => ({
       };
       beforeMount?.(monaco);
       const editorId = `editor-${++monacoStub.editorSeq}`;
+      const offsetAt = (text: string, lineNumber: number, column: number) => {
+        const lines = text.split("\n");
+        let off = 0;
+        for (let k = 0; k < Math.min(lineNumber - 1, lines.length); k++) off += lines[k].length + 1;
+        const line = lines[lineNumber - 1] ?? "";
+        return off + Math.min(Math.max(column - 1, 0), line.length);
+      };
       // Each editor owns its model, as `@monaco-editor/react` gives it one.
       let model = {
         editorId,
         getValue: () => latest.current,
-        getValueInRange: () => latest.current,
-        getWordUntilPosition: () => ({ word: "", startColumn: 1, endColumn: 1 }),
+        getValueInRange: (range?: { startLineNumber?: number; startColumn?: number; endLineNumber?: number; endColumn?: number }) => {
+          if (!range || range.startLineNumber == null || range.endLineNumber == null) return latest.current;
+          const start = offsetAt(latest.current, range.startLineNumber, range.startColumn ?? 1);
+          const end = offsetAt(latest.current, range.endLineNumber, range.endColumn ?? 1);
+          return latest.current.slice(start, end);
+        },
+        getWordUntilPosition: (position?: { lineNumber?: number; column?: number }) => {
+          if (!position) return { word: "", startColumn: 1, endColumn: 1 };
+          const lines = latest.current.split("\n");
+          const line = lines[(position.lineNumber ?? 1) - 1] ?? "";
+          const column = position.column ?? 1;
+          const before = line.slice(0, Math.max(0, column - 1));
+          const match = /[\w$]*$/.exec(before);
+          const word = match ? match[0] : "";
+          return { word, startColumn: column - word.length, endColumn: column };
+        },
         getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }),
       };
       monacoStub.models.push(model);
@@ -358,5 +379,86 @@ describe("SqlEditor — typing is never overwritten by the caller's echo", () =>
     rerender(<Parent value={"SELECT\n  1"} />);
     expect(monacoStub.text).toBe("SELECT\n  1");
     expect(monacoStub.writes).toEqual(["SELECT\n  1"]);
+  });
+});
+
+/**
+ * KI-090: after `FROM orders o`, `o.` suggests the columns of `orders`; a table
+ * whose columns were never expanded in the Explorer is fetched once, through
+ * the provider, and cached for the next request.
+ */
+describe("SqlEditor — alias completion", () => {
+  beforeEach(() => monacoStub.reset());
+
+  type Suggestion = { label: string; detail?: string };
+  const ask = async (model: unknown, position: unknown): Promise<Suggestion[]> => {
+    const results = await Promise.all(
+      monacoStub.providers
+        .filter((p) => p.language === "sql" && !p.disposed)
+        .map(async (p) => {
+          const result = await Promise.resolve(
+            p.provide(model, position) as unknown as { suggestions: Suggestion[] } | Promise<{ suggestions: Suggestion[] }>,
+          );
+          return result.suggestions;
+        }),
+    );
+    return results.flat();
+  };
+
+  it("suggests fetched columns for `o.` and fetches the table once", async () => {
+    const fetchColumns = vi.fn(async () => [
+      { name: "orderkey", type: "bigint" },
+      { name: "totalprice", type: "double" },
+    ]);
+    const sql = "SELECT o. FROM tpch.tiny.orders o";
+    render(
+      <SqlEditor value={sql} onChange={() => {}} schemaWords={[]} schema={{
+        identifiers: ["tpch.tiny.orders"], tables: ["tpch.tiny.orders"], columnsByTable: {},
+      }} fetchColumns={fetchColumns} />,
+    );
+    const [model] = monacoStub.models;
+    const position = { lineNumber: 1, column: "SELECT o.".length + 1 };
+
+    const first = await ask(model, position);
+    expect(first.map((s) => s.label)).toEqual(["orderkey", "totalprice"]);
+    expect(first.every((s) => s.detail?.includes("tpch.tiny.orders"))).toBe(true);
+    expect(first.map((s) => s.label)).not.toContain("SELECT");
+
+    // Another provider request for the same table hits the cache: one fetch.
+    const second = await ask(model, position);
+    expect(second.map((s) => s.label)).toEqual(["orderkey", "totalprice"]);
+    expect(fetchColumns).toHaveBeenCalledTimes(1);
+    expect(fetchColumns).toHaveBeenCalledWith({ parts: ["tpch", "tiny", "orders"] });
+  });
+
+  it("resolves quoted aliases and lets an alias shadow a table of the same name", async () => {
+    const schema = {
+      identifiers: ["customers", "orders"], tables: ["customers", "orders"],
+      columnsByTable: {
+        customers: [{ name: "customer_name", type: "varchar" }],
+        orders: [{ name: "orderkey", type: "bigint" }],
+      },
+    };
+    render(
+      <>
+        <SqlEditor value='SELECT "o". FROM orders o' onChange={() => {}} schemaWords={[]} schema={schema} />
+        <SqlEditor value="SELECT orders. FROM customers orders" onChange={() => {}} schemaWords={[]} schema={schema} />
+      </>,
+    );
+    const [quotedModel, shadowedModel] = monacoStub.models;
+    const quoted = await ask(quotedModel, { lineNumber: 1, column: 'SELECT "o".'.length + 1 });
+    expect(quoted.map((s) => s.label)).toEqual(["orderkey"]);
+    const shadowed = await ask(shadowedModel, { lineNumber: 1, column: "SELECT orders.".length + 1 });
+    expect(shadowed.map((s) => s.label)).toEqual(["customer_name"]);
+  });
+
+  it("answers a subquery alias with no suggestions and does not fetch", async () => {
+    const fetchColumns = vi.fn(async () => [{ name: "orderkey", type: "bigint" }]);
+    const sql = "SELECT s. FROM (SELECT * FROM orders) s";
+    render(<SqlEditor value={sql} onChange={() => {}} schemaWords={[]} fetchColumns={fetchColumns} />);
+    const [model] = monacoStub.models;
+    const suggestions = await ask(model, { lineNumber: 1, column: "SELECT s.".length + 1 });
+    expect(suggestions).toEqual([]);
+    expect(fetchColumns).not.toHaveBeenCalled();
   });
 });
