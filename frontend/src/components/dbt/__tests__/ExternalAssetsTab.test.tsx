@@ -141,6 +141,20 @@ describe("External assets tab", () => {
     expect(link.getAttribute("href")).toBe(`/pipelines/${WS}/runs/${PROJECT}/r-linked`);
   });
 
+  it("shows the assets and publish history with publisher ids when the members read is forbidden", async () => {
+    setup(READ, (s) => {
+      s.failAlways.set(`GET /api/ws/${WS}/members`, { status: 403, body: { error: "forbidden", code: "forbidden" } });
+      s.setExternalAssetHistory(PROD_ENV_ID, "ext.sales_raw", [
+        { partition_key: "2026-12-15", published_at: "2026-12-15T09:00:00Z", published_by: "u-publisher", run_id: null },
+      ]);
+    });
+    const table = await screen.findByTestId("external-assets-table", undefined, LONG);
+    expect(within(table).getByText("ext.sales_raw")).toBeTruthy();
+    const history = await screen.findByTestId("asset-history-table", undefined, LONG);
+    expect(within(history).getByText("2026-12-15")).toBeTruthy();
+    expect(within(history).getByText("u-publisher")).toBeTruthy();
+  });
+
   it("shows a publisher's workspace name and falls back to the id when the member is unknown", async () => {
     setup(READ, (s) => {
       s.members.push({
