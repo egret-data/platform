@@ -745,4 +745,27 @@ mod tests {
         // A non-SQL engine fault is not mislabelled as a formula error.
         assert_eq!(runtime_formula_error_message("http 503".into()), "http 503");
     }
+
+    #[test]
+    fn engine_error_text_keeps_the_engine_reason_without_the_display_prefix() {
+        use egret_query::execution::EngineError;
+        // The bare reason is what `runtime_formula_error_message` classifies;
+        // the "engine: " Display prefix would hide it.
+        assert_eq!(
+            engine_error_text(EngineError::Engine(
+                "line 1:15: Column 'newcol' cannot be resolved".into()
+            )),
+            "line 1:15: Column 'newcol' cannot be resolved"
+        );
+        // Every other variant keeps the existing Display wording.
+        assert_eq!(
+            engine_error_text(EngineError::NotFound("orders".into())),
+            "not found: orders"
+        );
+        assert_eq!(
+            engine_error_text(EngineError::BadRequest("bad sql".into())),
+            "bad request: bad sql"
+        );
+        assert_eq!(engine_error_text(EngineError::Timeout), "timeout");
+    }
 }
