@@ -1403,7 +1403,7 @@ async fn ds_data(
         tokio_util::sync::CancellationToken::new(),
     )
     .await
-    .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
+    .map_err(|e| BiApiError::from(crate::expr::runtime_formula_error(crate::BiError::from(e))))?;
 
     Ok(Json(ChartRunResponse {
         columns: result.columns,
@@ -2612,7 +2612,7 @@ async fn ch_run(
         tokio_util::sync::CancellationToken::new(),
     )
     .await
-    .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
+    .map_err(|e| BiApiError::from(crate::expr::runtime_formula_error(crate::BiError::from(e))))?;
 
     Ok(Json(ChartRunResponse {
         columns: result.columns,
@@ -2681,7 +2681,7 @@ async fn ch_run_spec(
         tokio_util::sync::CancellationToken::new(),
     )
     .await
-    .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
+    .map_err(|e| BiApiError::from(crate::expr::runtime_formula_error(crate::BiError::from(e))))?;
 
     Ok(Json(ChartRunResponse {
         columns: result.columns,
@@ -3007,7 +3007,7 @@ async fn db_card_run(
         tokio_util::sync::CancellationToken::new(),
     )
     .await
-    .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
+    .map_err(|e| BiApiError::from(crate::expr::runtime_formula_error(crate::BiError::from(e))))?;
 
     Ok(Json(ChartRunResponse {
         columns: result.columns,

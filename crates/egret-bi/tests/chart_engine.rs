@@ -88,7 +88,7 @@ async fn table_chart_runs_on_trino() {
         eprintln!("skip: EGRET_TEST_TRINO_URL not set");
         return;
     };
-    let cols = vec![dim("orderpriority"), num_col("totalprice")];
+    let cols = vec![dim("orderpriority")];
     let metrics = vec![revenue()];
     let qs = QuerySpec {
         metrics: vec!["revenue".into()],
@@ -123,11 +123,7 @@ async fn pivot_rollup_x_rollup_runs_on_trino() {
         eprintln!("skip: EGRET_TEST_TRINO_URL not set");
         return;
     };
-    let cols = vec![
-        dim("orderpriority"),
-        dim("orderstatus"),
-        num_col("totalprice"),
-    ];
+    let cols = vec![dim("orderpriority"), dim("orderstatus")];
     let metrics = vec![revenue()];
     let qs = QuerySpec {
         metrics: vec!["revenue".into()],
@@ -254,7 +250,7 @@ async fn calculated_column_chain_compiles_and_runs_on_trino() {
         temporal_units: std::collections::HashMap::new(),
     };
     let sql = build(spec.engine, &orders(), &cols, &metrics, &qs).unwrap();
-    assert!(sql.contains("SUM(((totalprice * 2) + 1))"), "{sql}");
+    assert!(sql.contains("SUM((\n(\ntotalprice * 2\n) + 1\n))"), "{sql}");
     let r = run(&spec, &sql).await;
     assert!(!r.truncated, "unexpected truncation");
     assert!(r.columns.iter().any(|c| c.name == "revenue"), "sql=\n{sql}");
@@ -325,4 +321,110 @@ async fn validating_calc_and_metric_references_runs_on_trino() {
             .await
             .unwrap_err();
     assert_eq!(err.code(), Some("calculated_column_invalid"), "{err:?}");
+}
+
+/// Finding 5: a formula that parses in the expander but is syntactically wrong for Trino fails
+/// validation with the coded 422 sentence naming the column, and never leaks the raw engine fault.
+#[tokio::test]
+async fn finding_5_syntactically_wrong_formula_is_a_422_sentence_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![dim("orderpriority"), num_col("totalprice")];
+    let err =
+        egret_bi::validate_calculated_column(&spec, &orders(), &cols, "broken", "totalprice *")
+            .await
+            .unwrap_err();
+    assert_eq!(err.code(), Some("calculated_column_invalid"), "{err:?}");
+    assert!(
+        !matches!(err, egret_bi::BiError::Engine(_)),
+        "raw engine fault leaked: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("calculated column \"broken\" is invalid"),
+        "{msg}"
+    );
+    assert!(msg.contains("check the formula"), "{msg}");
+    assert!(!msg.starts_with("engine:"), "{msg}");
+}
+
+/// Finding 1: a trailing `--` comment in a nested calculated column (and in preview) does not
+/// swallow the closing paren or later columns; Trino runs the resulting SQL.
+#[tokio::test]
+async fn finding_1_trailing_comment_formulas_run_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![
+        dim("orderpriority"),
+        num_col("totalprice"),
+        calc_col("commented", "totalprice * 2 -- note"),
+        calc_col("plus_one", "commented + 1"),
+    ];
+    let sql = egret_bi::chartquery::build_preview(spec.engine, &orders(), &cols, 5).unwrap();
+    let r = run(&spec, &sql).await;
+    for name in ["orderpriority", "totalprice", "commented", "plus_one"] {
+        assert!(
+            r.columns.iter().any(|c| c.name == name),
+            "preview missing {name}: {:?}\n{sql}",
+            r.columns.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(r.rows.len(), 5, "sql=\n{sql}");
+}
+
+/// Finding 3: keyword-named calculated columns do not rewrite typed literals or interval units.
+#[tokio::test]
+async fn finding_3_keyword_named_calc_columns_keep_typed_literals_valid_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![
+        num_col("totalprice"),
+        calc_col("date", "totalprice * 2"),
+        calc_col("day", "totalprice + 1"),
+    ];
+    let d = egret_bi::validate_calculated_column(
+        &spec,
+        &orders(),
+        &cols,
+        "typed",
+        "CASE WHEN DATE '2020-01-01' < current_date THEN INTERVAL '1' DAY ELSE INTERVAL '2' HOUR END",
+    )
+    .await
+    .expect("typed literals validate unchanged");
+    assert!(!d.data_type.is_empty());
+    let _ = d;
+}
+
+/// Finding 2: Trino lambdas validate on save with bound parameters in scope.
+#[tokio::test]
+async fn finding_2_lambda_formula_validates_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![
+        dim("orderpriority"),
+        num_col("totalprice"),
+        calc_col("x", "orderpriority"),
+    ];
+    // A calculated column named `x` must not replace the lambda parameter inside its body.
+    let d = egret_bi::validate_calculated_column(
+        &spec,
+        &orders(),
+        &cols,
+        "lambda_calc",
+        "transform(ARRAY[1, 2, 3], x -> x + 1)",
+    )
+    .await
+    .expect("Trino lambda validates with its bound parameter in scope");
+    assert!(
+        d.data_type.to_ascii_lowercase().starts_with("array"),
+        "{d:?}"
+    );
 }

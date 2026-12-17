@@ -495,13 +495,17 @@ async fn chart_data_route_expands_calc_columns_and_refuses_cycles() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sql = body["sql"].as_str().expect("compiled sql");
-    assert!(sql.contains("(price * 2) + 1 AS \"plus_one\""), "{sql}");
+    let plus_one = "(\n(\nprice * 2\n) + 1\n)";
     assert!(
-        sql.contains("GROUP BY \"region\", (price * 2) + 1"),
+        sql.contains(&format!("{plus_one} AS \"plus_one\"")),
         "{sql}"
     );
-    assert!(sql.contains("SUM(((price * 2) + 1)) AS \"rev\""), "{sql}");
-    assert!(sql.contains("WHERE (price * 2) + 1 > 5"), "{sql}");
+    assert!(
+        sql.contains(&format!("GROUP BY \"region\", {plus_one}")),
+        "{sql}"
+    );
+    assert!(sql.contains("SUM((\n(\nprice * 2\n) + 1\n))"), "{sql}");
+    assert!(sql.contains(&format!("WHERE {plus_one} > 5")), "{sql}");
     assert!(sql.contains("ORDER BY \"rev\" DESC"), "{sql}");
 
     // A cycle stored in the snapshot is refused during SQL compilation, not left to the engine.
@@ -527,4 +531,38 @@ async fn chart_data_route_expands_calc_columns_and_refuses_cycles() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["code"], "calculated_column_cycle", "{body}");
+}
+
+#[tokio::test]
+async fn finding_4_chart_data_passes_a_metric_referencing_a_missing_column_through() {
+    let Some(fx) = Fx::new().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    // Saved earlier (strict save validation only), while the source snapshot no longer has
+    // `newcol`: the snapshot has no calculated column matching it, so runtime expansion must
+    // pass it through unchanged instead of refusing with a 422.
+    add_metric(&fx, fx.ds, "missing_col_sum", "SUM(newcol)").await;
+    let (status, body) = fx
+        .req(
+            "POST",
+            &format!("/ws/{}/charts/data", fx.slug),
+            Some(json!({
+                "dataset_id": fx.ds,
+                "query_spec": {
+                    "metrics": ["missing_col_sum"],
+                    "dimensions": ["region"],
+                    "columns": [],
+                    "filters": [],
+                    "orderby": [],
+                    "row_limit": 10,
+                    "rollup_groups": []
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sql = body["sql"].as_str().expect("compiled sql");
+    assert!(sql.contains("SUM(newcol)"), "{sql}");
+    assert!(sql.contains("AS \"missing_col_sum\""), "{sql}");
 }

@@ -229,14 +229,18 @@ fn column_sql(
     c: &DatasetColumn,
 ) -> Result<String, BiError> {
     match &c.expression {
-        Some(_) => crate::calc::expand_calc_column(c, all_columns),
+        Some(_) => {
+            let expanded = crate::calc::expand_calc_column(c, all_columns)?;
+            Ok(format!("(\n{expanded}\n)"))
+        }
         None => Ok(quote_ident(engine, &c.column_name)),
     }
 }
 
 /// Resolve a metric expression with any calculated-column references expanded.
 fn metric_sql(all_columns: &[DatasetColumn], m: &Metric) -> Result<String, BiError> {
-    crate::calc::expand_metric_expr(m, all_columns)
+    let expanded = crate::calc::expand_metric_expr(m, all_columns)?;
+    Ok(format!("(\n{expanded}\n)"))
 }
 
 /// Wrap an already-resolved column expression in its temporal grouping. `inner` is trusted
@@ -866,9 +870,12 @@ mod tests {
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" AS \"region\""), "{sql}");
-        assert!(sql.contains("price/100 AS \"priced\""), "{sql}");
-        assert!(sql.contains("SUM(price) AS \"revenue\""), "{sql}");
-        assert!(sql.contains("GROUP BY \"region\", price/100"), "{sql}");
+        assert!(sql.contains("(\nprice/100\n) AS \"priced\""), "{sql}");
+        assert!(sql.contains("(\nSUM(price)\n) AS \"revenue\""), "{sql}");
+        assert!(
+            sql.contains("GROUP BY \"region\", (\nprice/100\n)"),
+            "{sql}"
+        );
         assert!(sql.contains("LIMIT 100"), "{sql}");
     }
 
@@ -1629,7 +1636,7 @@ mod tests {
             assert!(!sql.contains("ORDER BY SUM("), "{sql}");
             // …while the SELECT list still carries the resolved expression.
             assert!(
-                sql.contains(&format!("SUM(revenue) AS {}", q("revenue"))),
+                sql.contains(&format!("(\nSUM(revenue)\n) AS {}", q("revenue"))),
                 "{sql}"
             );
         }
@@ -1660,7 +1667,7 @@ mod tests {
             &spec,
         )
         .unwrap();
-        assert!(sql.contains("ORDER BY SUM(revenue) DESC"), "{sql}");
+        assert!(sql.contains("ORDER BY (\nSUM(revenue)\n) DESC"), "{sql}");
     }
 
     /// The same shadowing, one step further along: an EXTRACTION unit is not idempotent, so
@@ -1822,13 +1829,15 @@ mod tests {
             temporal_units: std::collections::HashMap::new(),
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
-        assert!(sql.contains("((price * 2) + 1) * 3 AS \"triple\""), "{sql}");
+        let triple = "(\n(\n(\nprice * 2\n) + 1\n) * 3\n)";
+        let metric = "(\nSUM((\n(\nprice * 2\n) + 1\n))\n)";
+        assert!(sql.contains(&format!("{triple} AS \"triple\"")), "{sql}");
         assert!(
-            sql.contains("GROUP BY \"region\", ((price * 2) + 1) * 3"),
+            sql.contains(&format!("GROUP BY \"region\", {triple}")),
             "{sql}"
         );
-        assert!(sql.contains("SUM(((price * 2) + 1)) AS \"rev\""), "{sql}");
-        assert!(sql.contains("WHERE ((price * 2) + 1) * 3 > 10"), "{sql}");
+        assert!(sql.contains(&format!("{metric} AS \"rev\"")), "{sql}");
+        assert!(sql.contains(&format!("WHERE {triple} > 10")), "{sql}");
         assert!(sql.contains("ORDER BY \"triple\" ASC"), "{sql}");
     }
 
@@ -1850,8 +1859,12 @@ mod tests {
             temporal_units: std::collections::HashMap::new(),
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
-        assert!(sql.contains("(price * 2) + 1 AS \"plus_one\""), "{sql}");
-        assert!(sql.contains("WHERE (price * 2) + 1 >= 2"), "{sql}");
+        let plus_one = "(\n(\nprice * 2\n) + 1\n)";
+        assert!(
+            sql.contains(&format!("{plus_one} AS \"plus_one\"")),
+            "{sql}"
+        );
+        assert!(sql.contains(&format!("WHERE {plus_one} >= 2")), "{sql}");
     }
 
     #[test]
@@ -1883,11 +1896,82 @@ mod tests {
         assert!(sql.starts_with("SELECT "), "{sql}");
         assert!(sql.contains("\"region\" AS \"region\""), "{sql}");
         assert!(sql.contains("\"price\" AS \"price\""), "{sql}");
-        assert!(sql.contains("price * 2 AS \"double_price\""), "{sql}");
-        assert!(sql.contains("(price * 2) + 1 AS \"plus_one\""), "{sql}");
+        assert!(sql.contains("(\nprice * 2\n) AS \"double_price\""), "{sql}");
+        assert!(
+            sql.contains("(\n(\nprice * 2\n) + 1\n) AS \"plus_one\""),
+            "{sql}"
+        );
         // The last calculated column must not be dropped.
-        assert!(sql.contains("((price * 2) + 1) * 3 AS \"triple\""), "{sql}");
+        assert!(
+            sql.contains("(\n(\n(\nprice * 2\n) + 1\n) * 3\n) AS \"triple\""),
+            "{sql}"
+        );
         assert!(sql.contains("FROM \"c\".\"s\".\"t\""), "{sql}");
         assert!(sql.ends_with("\nLIMIT 200"), "{sql}");
+    }
+
+    #[test]
+    fn finding_1_preview_and_chart_with_trailing_line_comment_keep_later_columns() {
+        use sqlparser::dialect::GenericDialect;
+        use sqlparser::parser::Parser;
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("commented", "numeric", Some("price * 2 -- note")),
+            col("after", "numeric", Some("commented + 1")),
+        ];
+        let preview = build_preview(Engine::Trino, &phys(), &cols, 50).unwrap();
+        assert!(preview.contains("AS \"commented\""), "{preview}");
+        assert!(preview.contains("AS \"after\""), "{preview}");
+        assert!(
+            Parser::parse_sql(&GenericDialect {}, &preview).is_ok(),
+            "preview with a trailing comment must stay valid SQL: {preview}"
+        );
+        let metrics = vec![metric("rev", "SUM(commented) -- note")];
+        let spec = QuerySpec {
+            metrics: vec!["rev".into()],
+            dimensions: vec!["region".into()],
+            columns: vec![],
+            filters: vec![Filter {
+                col: "commented".into(),
+                op: FilterOp::Gt,
+                value: json!(1),
+            }],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
+        assert!(sql.contains("AS \"region\""), "{sql}");
+        assert!(sql.contains("AS \"rev\""), "{sql}");
+        assert!(
+            Parser::parse_sql(&GenericDialect {}, &sql).is_ok(),
+            "chart SQL with a trailing comment must stay valid: {sql}"
+        );
+    }
+
+    #[test]
+    fn finding_4_runtime_build_passes_unknown_metric_and_calc_identifiers_through() {
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("missing_ref", "numeric", Some("price + newcol")),
+        ];
+        let metrics = vec![metric("rev", "SUM(newcol)")];
+        let spec = QuerySpec {
+            metrics: vec!["rev".into()],
+            dimensions: vec!["region".into()],
+            columns: vec![],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
+        assert!(sql.contains("SUM(newcol)"), "{sql}");
+        let preview = build_preview(Engine::Trino, &phys(), &cols, 10).unwrap();
+        assert!(preview.contains("price + newcol"), "{preview}");
     }
 }

@@ -123,6 +123,56 @@ const EXTRA_KEYWORDS: &[&str] = &[
     "DESC",
 ];
 
+/// Keywords that introduce a typed literal when an unquoted identifier is followed directly by
+/// a string literal (`DATE '2020-01-01'`, `INTERVAL '1' DAY`, `DECIMAL '10.3'`). A calculated
+/// column with such a name must not rewrite the literal's type keyword.
+const TYPED_LITERAL_KEYWORDS: &[&str] = &[
+    "DATE",
+    "TIME",
+    "TIMESTAMP",
+    "INTERVAL",
+    "DECIMAL",
+    "NUMERIC",
+    "INTEGER",
+    "INT",
+    "BIGINT",
+    "SMALLINT",
+    "TINYINT",
+    "DOUBLE",
+    "REAL",
+    "FLOAT",
+    "BOOLEAN",
+    "BOOL",
+    "CHAR",
+    "VARCHAR",
+    "JSON",
+];
+
+/// Interval units that sqlparser may tokenize as bare words after `INTERVAL '<n>'`, including
+/// `TO` ranges (`INTERVAL '1' DAY TO HOUR`).
+const INTERVAL_UNITS: &[&str] = &[
+    "YEAR",
+    "YEARS",
+    "QUARTER",
+    "QUARTERS",
+    "MONTH",
+    "MONTHS",
+    "WEEK",
+    "WEEKS",
+    "DAY",
+    "DAYS",
+    "HOUR",
+    "HOURS",
+    "MINUTE",
+    "MINUTES",
+    "SECOND",
+    "SECONDS",
+    "MILLISECOND",
+    "MILLISECONDS",
+    "MICROSECOND",
+    "MICROSECONDS",
+];
+
 #[derive(Clone, Copy)]
 enum Subject<'a> {
     CalculatedColumn(&'a str),
@@ -207,7 +257,7 @@ pub(crate) fn expand_calc_column(
         columns,
         &mut stack,
         Subject::CalculatedColumn(&column.column_name),
-        true,
+        false,
     )
 }
 
@@ -222,7 +272,7 @@ pub(crate) fn expand_metric_expr(
         columns,
         &mut stack,
         Subject::Metric(&metric.metric_name),
-        true,
+        false,
     )
 }
 
@@ -300,6 +350,7 @@ fn expand_with(
 
     let mut out = String::with_capacity(formula.len());
     let mut cursor = 0usize;
+    let lambdas = lambda_scopes(&tokens);
     for (i, t) in tokens.iter().enumerate() {
         if matches!(t.token, Token::EOF) {
             break;
@@ -307,8 +358,16 @@ fn expand_with(
         let Token::Word(w) = &t.token else {
             continue;
         };
-        let Some(replacement) =
-            resolve_word(tokens.as_slice(), i, w, columns, stack, subject, strict)?
+        let Some(replacement) = resolve_word(
+            tokens.as_slice(),
+            i,
+            w,
+            columns,
+            stack,
+            subject,
+            strict,
+            &lambdas,
+        )?
         else {
             continue;
         };
@@ -329,6 +388,7 @@ fn expand_with(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_word(
     tokens: &[TokenWithSpan],
     idx: usize,
@@ -337,35 +397,51 @@ fn resolve_word(
     stack: &mut Vec<String>,
     subject: Subject<'_>,
     strict: bool,
+    lambdas: &[LambdaScope],
 ) -> Result<Option<String>, BiError> {
     let quoted = w.quote_style.is_some();
     if is_skipped_context(tokens, idx) {
         return Ok(None);
     }
-    // A physical source column wins over a calculated one with the same name (case-insensitively
-    // for bare identifiers, exactly for quoted ones): the dataset's formula must not silently
-    // shadow an underlying column of the same name.
-    if match_physical(columns, &w.value, quoted).is_some() {
+    // A lambda parameter is in scope across its body and never names a dataset column, even
+    // when a calculated column has the same name.
+    if in_lambda_binding(idx, &w.value, lambdas) {
         return Ok(None);
     }
-    if let Some(calc) = match_calc(columns, &w.value, quoted) {
-        let name = calc.column_name.clone();
-        if let Some(pos) = stack.iter().position(|s| *s == name) {
-            let mut path = stack[pos..].to_vec();
-            path.push(name);
-            return Err(cycle(&path));
+    // A typed literal's type keyword or interval unit is syntax, not a column reference.
+    if typed_literal_position(tokens, idx, w) {
+        return Ok(None);
+    }
+    // A physical source column wins over a calculated one with the same name: the dataset's
+    // formula must not silently shadow an underlying column. Exact quoted names win first, then
+    // case-insensitive matches (Trino identifiers are case-insensitive, quoted ones included).
+    if quoted {
+        if find_physical(columns, &w.value, true).is_some() {
+            return Ok(None);
         }
-        if stack.len() >= MAX_CALC_DEPTH {
-            let mut chain = stack.clone();
-            chain.push(name);
-            return Err(depth_limit(subject, &chain));
+        if let Some(calc) = find_calc(columns, &w.value, true) {
+            let replacement = expand_reference(calc, columns, stack, subject, strict)?;
+            return Ok(Some(replacement));
         }
-        let expr = calc.expression.clone().unwrap_or_default();
-        stack.push(name.clone());
-        let expanded = expand_with(&expr, columns, stack, subject, strict);
-        stack.pop();
-        let expanded = expanded?;
-        return Ok(Some(format!("({expanded})")));
+        if find_physical(columns, &w.value, false).is_some() {
+            return Ok(None);
+        }
+        if let Some(calc) = find_calc(columns, &w.value, false) {
+            let replacement = expand_reference(calc, columns, stack, subject, strict)?;
+            return Ok(Some(replacement));
+        }
+    } else {
+        if find_physical(columns, &w.value, true).is_some()
+            || find_physical(columns, &w.value, false).is_some()
+        {
+            return Ok(None);
+        }
+        if let Some(calc) =
+            find_calc(columns, &w.value, true).or_else(|| find_calc(columns, &w.value, false))
+        {
+            let replacement = expand_reference(calc, columns, stack, subject, strict)?;
+            return Ok(Some(replacement));
+        }
     }
     if !quoted && is_keyword(w) {
         return Ok(None);
@@ -382,54 +458,58 @@ fn resolve_word(
     Err(invalid(subject, format!("unknown column \"{}\"", w.value)))
 }
 
-fn match_physical<'a>(
-    columns: &'a [DatasetColumn],
-    value: &str,
-    quoted: bool,
-) -> Option<&'a DatasetColumn> {
-    let is_phys = |c: &&DatasetColumn| c.expression.is_none();
-    if quoted {
-        columns
-            .iter()
-            .filter(is_phys)
-            .find(|c| c.column_name == value)
-    } else {
-        columns
-            .iter()
-            .filter(is_phys)
-            .find(|c| c.column_name == value)
-            .or_else(|| {
-                columns
-                    .iter()
-                    .filter(is_phys)
-                    .find(|c| c.column_name.eq_ignore_ascii_case(value))
-            })
+fn expand_reference(
+    calc: &DatasetColumn,
+    columns: &[DatasetColumn],
+    stack: &mut Vec<String>,
+    subject: Subject<'_>,
+    strict: bool,
+) -> Result<String, BiError> {
+    let name = calc.column_name.clone();
+    if let Some(pos) = stack.iter().position(|s| *s == name) {
+        let mut path = stack[pos..].to_vec();
+        path.push(name);
+        return Err(cycle(&path));
     }
+    if stack.len() >= MAX_CALC_DEPTH {
+        let mut chain = stack.clone();
+        chain.push(name);
+        return Err(depth_limit(subject, &chain));
+    }
+    let expr = calc.expression.clone().unwrap_or_default();
+    stack.push(name);
+    let expanded = expand_with(&expr, columns, stack, subject, strict);
+    stack.pop();
+    let expanded = expanded?;
+    Ok(format!("(\n{expanded}\n)"))
 }
 
-fn match_calc<'a>(
+fn find_physical<'a>(
     columns: &'a [DatasetColumn],
     value: &str,
-    quoted: bool,
+    exact: bool,
 ) -> Option<&'a DatasetColumn> {
-    let is_calc = |c: &&DatasetColumn| c.expression.is_some();
-    if quoted {
-        columns
-            .iter()
-            .filter(is_calc)
-            .find(|c| c.column_name == value)
-    } else {
-        columns
-            .iter()
-            .filter(is_calc)
-            .find(|c| c.column_name == value)
-            .or_else(|| {
-                columns
-                    .iter()
-                    .filter(is_calc)
-                    .find(|c| c.column_name.eq_ignore_ascii_case(value))
-            })
-    }
+    columns.iter().filter(|c| c.expression.is_none()).find(|c| {
+        if exact {
+            c.column_name == value
+        } else {
+            c.column_name.eq_ignore_ascii_case(value)
+        }
+    })
+}
+
+fn find_calc<'a>(
+    columns: &'a [DatasetColumn],
+    value: &str,
+    exact: bool,
+) -> Option<&'a DatasetColumn> {
+    columns.iter().filter(|c| c.expression.is_some()).find(|c| {
+        if exact {
+            c.column_name == value
+        } else {
+            c.column_name.eq_ignore_ascii_case(value)
+        }
+    })
 }
 
 fn is_keyword(w: &sqlparser::tokenizer::Word) -> bool {
@@ -439,6 +519,161 @@ fn is_keyword(w: &sqlparser::tokenizer::Word) -> bool {
     EXTRA_KEYWORDS
         .iter()
         .any(|k| k.eq_ignore_ascii_case(&w.value))
+}
+
+struct LambdaScope {
+    param_indices: Vec<usize>,
+    body_start: usize,
+    end: usize,
+    params: Vec<String>,
+}
+
+fn lambda_scopes(tokens: &[TokenWithSpan]) -> Vec<LambdaScope> {
+    let mut scopes = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if !matches!(t.token, Token::Arrow) {
+            continue;
+        }
+        let Some((prev_idx, prev)) = prev_sig(tokens, i) else {
+            continue;
+        };
+        let mut param_indices = Vec::new();
+        let mut params = Vec::new();
+        match prev {
+            Token::Word(w) => {
+                param_indices.push(prev_idx);
+                params.push(w.value.clone());
+            }
+            Token::RParen => {
+                let Some(lp) = matching_lparen(tokens, prev_idx) else {
+                    continue;
+                };
+                for (k, tok) in tokens.iter().enumerate().take(prev_idx).skip(lp + 1) {
+                    if let Token::Word(w) = &tok.token {
+                        param_indices.push(k);
+                        params.push(w.value.clone());
+                    }
+                }
+            }
+            _ => continue,
+        }
+        if params.is_empty() {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut end = tokens.len();
+        for (k, tok) in tokens.iter().enumerate().skip(i + 1) {
+            match &tok.token {
+                Token::LParen => depth += 1,
+                Token::RParen => {
+                    if depth == 0 {
+                        end = k;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                Token::Comma if depth == 0 => {
+                    end = k;
+                    break;
+                }
+                Token::EOF => {
+                    end = k;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        scopes.push(LambdaScope {
+            param_indices,
+            body_start: i + 1,
+            end,
+            params,
+        });
+    }
+    scopes
+}
+
+fn matching_lparen(tokens: &[TokenWithSpan], rparen: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut j = rparen;
+    loop {
+        match &tokens[j].token {
+            Token::RParen => depth += 1,
+            Token::LParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+        if j == 0 {
+            return None;
+        }
+        j -= 1;
+    }
+}
+
+fn in_lambda_binding(idx: usize, value: &str, scopes: &[LambdaScope]) -> bool {
+    scopes.iter().any(|s| {
+        s.param_indices.contains(&idx)
+            || (idx >= s.body_start
+                && idx < s.end
+                && s.params.iter().any(|p| p.eq_ignore_ascii_case(value)))
+    })
+}
+
+fn typed_literal_position(
+    tokens: &[TokenWithSpan],
+    idx: usize,
+    w: &sqlparser::tokenizer::Word,
+) -> bool {
+    if w.quote_style.is_some() {
+        return false;
+    }
+    if TYPED_LITERAL_KEYWORDS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(&w.value))
+        && matches!(
+            next_sig(tokens, idx).map(|(_, t)| t),
+            Some(Token::SingleQuotedString(_))
+        )
+    {
+        return true;
+    }
+    INTERVAL_UNITS
+        .iter()
+        .any(|u| u.eq_ignore_ascii_case(&w.value))
+        && interval_unit_position(tokens, idx)
+}
+
+fn interval_unit_position(tokens: &[TokenWithSpan], idx: usize) -> bool {
+    let mut j = idx;
+    for _ in 0..4 {
+        let Some((k, t)) = prev_sig(tokens, j) else {
+            return false;
+        };
+        match t {
+            Token::SingleQuotedString(_) => {
+                return matches!(
+                    prev_sig(tokens, k),
+                    Some((_, Token::Word(w)))
+                        if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("INTERVAL")
+                );
+            }
+            Token::Word(w)
+                if w.quote_style.is_none()
+                    && (w.value.eq_ignore_ascii_case("TO")
+                        || INTERVAL_UNITS
+                            .iter()
+                            .any(|u| u.eq_ignore_ascii_case(&w.value))) =>
+            {
+                j = k;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn is_skipped_context(tokens: &[TokenWithSpan], idx: usize) -> bool {
@@ -555,7 +790,7 @@ mod tests {
         ];
         let c = cols.iter().find(|c| c.column_name == "c").unwrap();
         let expanded = expand_calc_column(c, &cols).unwrap();
-        assert_eq!(expanded, "((price * 2) + 1) * 3");
+        assert_eq!(expanded, "(\n(\nprice * 2\n) + 1\n) * 3");
     }
 
     #[test]
@@ -568,7 +803,7 @@ mod tests {
         ];
         let d = cols.iter().find(|c| c.column_name == "d").unwrap();
         let expanded = expand_calc_column(d, &cols).unwrap();
-        assert_eq!(expanded, "(a + b) * 2");
+        assert_eq!(expanded, "(\na + b\n) * 2");
     }
 
     #[test]
@@ -628,24 +863,26 @@ mod tests {
     }
 
     #[test]
-    fn bare_reference_matches_case_insensitively_and_quoted_is_exact() {
+    fn bare_reference_matches_case_insensitively_and_quoted_too() {
         let cols = vec![phys("price"), calc("Total", "price * 2")];
         let other = calc("other", "total + 1");
-        assert_eq!(calculate(&cols, &other), "(price * 2) + 1");
+        assert_eq!(calculate(&cols, &other), "(\nprice * 2\n) + 1");
         let quoted = calc("q", "\"Total\" + 1");
-        assert_eq!(calculate(&cols, &quoted), "(price * 2) + 1");
-        let wrong_quoted = calc("w", "\"total\" + 1");
-        let cols2 = vec![
-            phys("price"),
-            calc("Total", "price * 2"),
-            wrong_quoted.clone(),
-        ];
-        // Quoted identifiers are case-sensitive: `"total"` matches neither `Total` nor a
-        // physical column, so it is refused as an unknown column.
-        let err = expand_calc_column(&wrong_quoted, &cols2).unwrap_err();
+        assert_eq!(calculate(&cols, &quoted), "(\nprice * 2\n) + 1");
+        let quoted_lower = calc("w", "\"total\" + 1");
+        assert_eq!(calculate(&cols, &quoted_lower), "(\nprice * 2\n) + 1");
+        // A quoted identifier matching neither a physical nor a calculated column is refused.
+        let unknown = calc("u", "\"missing\" + 1");
+        let cols2 = vec![phys("price"), calc("Total", "price * 2"), unknown.clone()];
+        let err = expand_calc_column(&unknown, &cols2);
+        assert!(
+            err.is_ok(),
+            "runtime expansion passes unknown identifiers through"
+        );
+        let err = validate_calc_formula("u", "\"missing\" + 1", &cols).unwrap_err();
         let (code, msg) = err_code(err);
         assert_eq!(code, "calculated_column_invalid");
-        assert!(msg.contains("total"), "{msg}");
+        assert!(msg.contains("missing"), "{msg}");
     }
 
     fn calculate(cols: &[DatasetColumn], c: &DatasetColumn) -> String {
@@ -666,7 +903,7 @@ mod tests {
         assert_eq!(expand_calc_column(total, &cols).unwrap(), "total * 2");
         // Inside another formula, bare `total` stays source; quoted `"Total"` expands the calc.
         let other = calc("other", "total + \"Total\"");
-        assert_eq!(calculate(&cols, &other), "total + (total * 2)");
+        assert_eq!(calculate(&cols, &other), "total + (\ntotal * 2\n)");
     }
 
     #[test]
@@ -681,7 +918,7 @@ mod tests {
         // columns slice it was given.
         assert_eq!(
             validate_calc_formula("x", "secret_calc + 1", &other_dataset).unwrap(),
-            "(price * 99) + 1"
+            "(\nprice * 99\n) + 1"
         );
     }
 
@@ -724,7 +961,138 @@ mod tests {
         };
         assert_eq!(
             expand_metric_expr(&m, &cols).unwrap(),
-            "SUM(((price * 2) + 1))"
+            "SUM((\n(\nprice * 2\n) + 1\n))"
         );
+    }
+
+    #[test]
+    fn finding_1_trailing_line_comment_in_nested_calc_does_not_swallow_closing_paren() {
+        use sqlparser::parser::Parser;
+        let cols = vec![
+            phys("price"),
+            calc("a", "price * 2 -- note"),
+            calc("b", "a + 1"),
+        ];
+        let b = cols.iter().find(|c| c.column_name == "b").unwrap();
+        let expanded = expand_calc_column(b, &cols).unwrap();
+        assert_eq!(expanded, "(\nprice * 2 -- note\n) + 1");
+        assert!(!expanded.contains("-- note)"), "{expanded}");
+        let sql = format!("SELECT (\n{expanded}\n) AS b FROM t");
+        assert!(
+            Parser::parse_sql(&GenericDialect {}, &sql).is_ok(),
+            "line comment must end before the closing paren: {sql}"
+        );
+        // The strict validation path expands the same way.
+        let validated = validate_calc_formula("b", "a + 1", &cols).unwrap();
+        assert_eq!(validated, "(\nprice * 2 -- note\n) + 1");
+    }
+
+    #[test]
+    fn finding_2_lambda_parameters_shadow_calculated_columns_inside_lambda_body() {
+        let cols = vec![phys("arr"), phys("price"), calc("x", "price * 2")];
+        assert_eq!(
+            validate_calc_formula("f", "transform(arr, x -> x + 1)", &cols).unwrap(),
+            "transform(arr, x -> x + 1)"
+        );
+        assert_eq!(
+            validate_calc_formula("g", "transform(arr, (x, y) -> x + y + price)", &cols).unwrap(),
+            "transform(arr, (x, y) -> x + y + price)"
+        );
+        // Outside the lambda body `x` still names the calculated column.
+        assert_eq!(
+            validate_calc_formula("h", "x + transform(arr, x -> x + 1)", &cols).unwrap(),
+            "(\nprice * 2\n) + transform(arr, x -> x + 1)"
+        );
+        assert_eq!(
+            validate_calc_formula("i", "any_match(arr, x -> x > 0) AND x > 1", &cols).unwrap(),
+            "any_match(arr, x -> x > 0) AND (\nprice * 2\n) > 1"
+        );
+    }
+
+    #[test]
+    fn finding_3_typed_literals_and_interval_units_are_not_rewritten() {
+        let cols = vec![
+            phys("price"),
+            calc("date", "price * 2"),
+            calc("time", "price + 1"),
+            calc("timestamp", "price + 2"),
+            calc("interval", "price + 3"),
+            calc("decimal", "price + 4"),
+            calc("day", "price * 3"),
+            calc("hour", "price * 4"),
+        ];
+        for formula in [
+            "INTERVAL '1' DAY",
+            "INTERVAL '1' DAY TO HOUR",
+            "DATE '2020-01-01'",
+            "TIME '12:00:00'",
+            "TIMESTAMP '2020-01-01 00:00:00'",
+            "DECIMAL '10.3'",
+        ] {
+            assert_eq!(
+                validate_calc_formula("f", formula, &cols).unwrap(),
+                formula,
+                "{formula}"
+            );
+        }
+        // Quoted keyword still names the column; a bare column use elsewhere still expands.
+        assert_eq!(
+            validate_calc_formula("f", "\"day\" + 1", &cols).unwrap(),
+            "(\nprice * 3\n) + 1"
+        );
+        assert_eq!(
+            validate_calc_formula("f", "day + 1", &cols).unwrap(),
+            "(\nprice * 3\n) + 1"
+        );
+        assert_eq!(
+            validate_calc_formula("f", "date + 1", &cols).unwrap(),
+            "(\nprice * 2\n) + 1"
+        );
+    }
+
+    #[test]
+    fn finding_4_runtime_expansion_passes_unknown_identifiers_through_and_strict_save_refuses() {
+        let cols = vec![phys("price"), calc("a", "price * 2")];
+        let m = Metric {
+            id: uuid::Uuid::nil(),
+            metric_name: "rev".into(),
+            expression: "SUM(nope)".into(),
+            data_type: "double".into(),
+            type_generic: "numeric".into(),
+            verbose_name: String::new(),
+            description: String::new(),
+            ordinal: 0,
+            format: String::new(),
+            certified: false,
+            certified_by: String::new(),
+            certification_details: String::new(),
+        };
+        assert_eq!(expand_metric_expr(&m, &cols).unwrap(), "SUM(nope)");
+        let c = calc("c", "a + gone");
+        assert_eq!(
+            expand_calc_column(&c, &cols).unwrap(),
+            "(\nprice * 2\n) + gone"
+        );
+        let err = validate_calc_formula("c", "a + gone", &cols).unwrap_err();
+        let (code, msg) = err_code(err);
+        assert_eq!(code, "calculated_column_invalid");
+        assert!(msg.contains("gone"), "{msg}");
+    }
+
+    #[test]
+    fn finding_6_quoted_identifier_matching_is_case_insensitive() {
+        let cols = vec![phys("price"), calc("Total", "price * 2")];
+        assert_eq!(
+            validate_calc_formula("f", "\"PRICE\" + 1", &cols).unwrap(),
+            "\"PRICE\" + 1"
+        );
+        assert_eq!(
+            validate_calc_formula("f", "\"TOTAL\" + 1", &cols).unwrap(),
+            "(\nprice * 2\n) + 1"
+        );
+        let err = validate_calc_formula("f", "\"NOPE\" + 1", &cols).unwrap_err();
+        let (code, msg) = err_code(err);
+        assert_eq!(code, "calculated_column_invalid");
+        assert!(msg.contains("NOPE"), "{msg}");
     }
 }

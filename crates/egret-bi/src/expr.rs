@@ -104,7 +104,7 @@ async fn probe_expression(
     expanded: &str,
 ) -> Result<DescribedExpr, BiError> {
     let probe = format!(
-        "SELECT {expanded} AS _egret_expr FROM {}",
+        "SELECT (\n{expanded}\n) AS _egret_expr FROM {}",
         source_ref_for(spec.engine, source)
     );
     let cols = build_connector(spec)
@@ -137,6 +137,48 @@ fn formula_probe_error(kind: &str, name: &str, e: BiError) -> BiError {
         },
         other => other,
     }
+}
+
+/// At chart/dashboard run and preview, an unknown identifier in a saved formula has been passed
+/// through to the engine unchanged; map the engine's SQL rejection to the same coded 422 sentence
+/// rather than a raw 502. Non-SQL engine faults stay 502.
+pub(crate) fn runtime_formula_error(e: BiError) -> BiError {
+    match e {
+        BiError::Engine(msg) => match BiError::classify_engine(msg) {
+            BiError::BadRequest(reason) => {
+                let name = engine_column_name(&reason).unwrap_or_else(|| "query".to_string());
+                formula_invalid(
+                    "calculated column",
+                    &name,
+                    format!("check the formula: {reason}"),
+                )
+            }
+            other => other,
+        },
+        other => other,
+    }
+}
+
+fn engine_column_name(reason: &str) -> Option<String> {
+    let lower = reason.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find("column ") {
+        let after = from + pos + "column ".len();
+        let rest = reason[after..].trim_start();
+        let mut chars = rest.chars();
+        if let Some(quote) = chars.next() {
+            if quote == '\'' || quote == '"' {
+                let inner = &rest[quote.len_utf8()..];
+                if let Some(end) = inner.find(quote) {
+                    if end > 0 {
+                        return Some(inner[..end].to_string());
+                    }
+                }
+            }
+        }
+        from = after;
+    }
+    None
 }
 
 /// Validate a calculated column formula:
@@ -198,7 +240,7 @@ pub async fn validate_metric_expression_on_dataset(
 /// the condition a chart puts a metric in, so it fails here instead of inside the first chart.
 fn aggregate_probe(engine: Engine, source: &SourceSpec, expr: &str) -> String {
     format!(
-        "SELECT count(*) AS _egret_n, {expr} AS _egret_expr FROM {}",
+        "SELECT count(*) AS _egret_n, (\n{expr}\n) AS _egret_expr FROM {}",
         source_ref_for(engine, source)
     )
 }
@@ -264,8 +306,48 @@ mod tests {
         let sql = aggregate_probe(Engine::Trino, &src, "totalprice");
         assert_eq!(
             sql,
-            "SELECT count(*) AS _egret_n, totalprice AS _egret_expr FROM \"tpch\".\"tiny\".\"orders\""
+            "SELECT count(*) AS _egret_n, (\ntotalprice\n) AS _egret_expr FROM \"tpch\".\"tiny\".\"orders\""
         );
         assert!(!sql.to_ascii_lowercase().contains("group by"));
+    }
+
+    #[test]
+    fn finding_5_formula_probe_error_maps_engine_sql_errors_to_a_422_sentence() {
+        // A Trino parse/analysis error becomes the coded 422 sentence naming the formula, not the
+        // raw engine fault (mutation: returning `e` unchanged must fail this test).
+        let mapped = formula_probe_error(
+            "calculated column",
+            "discount",
+            BiError::Engine("line 1:22: mismatched input '*'".into()),
+        );
+        assert_eq!(mapped.code(), Some("calculated_column_invalid"), "{mapped}");
+        let msg = mapped.to_string();
+        assert!(
+            msg.contains("calculated column \"discount\" is invalid"),
+            "{msg}"
+        );
+        assert!(msg.contains("check the formula"), "{msg}");
+        assert!(!msg.starts_with("engine:"), "{msg}");
+        assert!(!matches!(mapped, BiError::Engine(_)), "{mapped:?}");
+        // A non-SQL engine fault stays an Engine error (a real outage is still a 502).
+        let outage = formula_probe_error(
+            "calculated column",
+            "discount",
+            BiError::Engine("connect: connection refused".into()),
+        );
+        assert!(matches!(outage, BiError::Engine(_)), "{outage:?}");
+    }
+
+    #[test]
+    fn runtime_formula_error_maps_unknown_column_engine_errors_and_names_the_column() {
+        let mapped = runtime_formula_error(BiError::Engine(
+            "line 1:15: Column 'newcol' cannot be resolved".into(),
+        ));
+        assert_eq!(mapped.code(), Some("calculated_column_invalid"), "{mapped}");
+        let msg = mapped.to_string();
+        assert!(msg.contains("newcol"), "{msg}");
+        assert!(!msg.starts_with("engine:"), "{msg}");
+        let outage = runtime_formula_error(BiError::Engine("http 503".into()));
+        assert!(matches!(outage, BiError::Engine(_)), "{outage:?}");
     }
 }
