@@ -13,9 +13,15 @@ own stack) and keeps the ids it created in out/<project>/drive-state.json so the
 
 The scenario's `seed` action runs `dbt seed`; `run` runs `dbt build` (seeds, models and tests in
 dependency order, the equivalent of the Cosmos DAG's AFTER_EACH tasks). Both go through a dbt job
-on an environment; the pipeline path (release -> deploy -> pipeline run) needs an environment whose
-deployment is approved by someone other than the requester, which a throw-away stack does not have.
-`full_refresh` is a no-op on the fresh schema this stack creates.
+on an environment. `full_refresh` is a no-op on the fresh schema this stack creates.
+
+The `produce` and `consumer` actions drive asset pipelines (G2) on the same stack: they create a
+release from the stack's git head, deploy it to the staging environment (the default staging
+policy auto-activates with no approval) and call Run now. `produce` runs a named pipeline for a
+partition and waits for its success and asset publication; `consumer` waits (bounded by
+`timeout_s`), settles for `settle_s`, and records how many runs of the named consumer pipeline
+exist for that partition. Collect writes pipeline runs into `nodes.json` (and the consumer step
+observations) and asset/run events into `assets.json`.
 """
 from __future__ import annotations
 
@@ -33,10 +39,23 @@ from pathlib import Path
 
 WORKSPACE = "default"
 ENVIRONMENT_NAME = "conformance"
-PROJECT_NAME = "basic_cosmos_dag"
+DEFAULT_PROJECT_NAME = "basic_cosmos_dag"
 
 TERMINAL_OK = {"success"}
 TERMINAL_FAILED = {"error", "cancelled", "timed_out"}
+ACTIVE = {"queued", "waiting", "running"}
+
+# Pipeline run status -> the three outcomes compare understands.
+RUN_STATUS = {
+    "success": "success",
+    "error": "fail",
+    "fail": "fail",
+    "timed_out": "fail",
+    "cancelled": "fail",
+    "queued": "fail",
+    "waiting": "fail",
+    "running": "fail",
+}
 
 # dbt's per-node status -> the three outcomes compare understands.
 NODE_STATUS = {
@@ -59,6 +78,66 @@ class DriveError(Exception):
 
 def note(message: str) -> None:
     print(f"conformance: drive: {message}", file=sys.stderr)
+
+
+def project_name() -> str:
+    return os.environ.get("CONFORMANCE_PROJECT") or DEFAULT_PROJECT_NAME
+
+
+def scenario_step(path: Path, sid: str) -> dict:
+    """Flat key/value fields of one step in a conformance scenario.yaml.
+
+    Nested list values (such as `seeds:`) are ignored, like `lib/steps`; a step's scalar
+    parameters (`target`, `partition`, `asset`, `expect_runs`, `settle_s`, `timeout_s`) are
+    returned as strings. Missing file or step returns {}.
+    """
+    if not path.is_file():
+        return {}
+    steps: list[dict] = []
+    in_steps = False
+    step_indent: int | None = None
+    current: dict | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip() or line.strip() == "---":
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        if indent == 0:
+            in_steps = content.split(":", 1)[0].strip() == "steps"
+            step_indent = None
+            current = None
+            continue
+        if not in_steps:
+            continue
+        if content.startswith("- "):
+            if step_indent is None:
+                step_indent = indent
+            if indent != step_indent:
+                continue
+            current = {}
+            steps.append(current)
+            content = content[2:].strip()
+        if current is None or ":" not in content:
+            continue
+        key, value = content.split(":", 1)
+        value = value.strip()
+        if value and not value.startswith(("[", "{")):
+            current[key.strip()] = value.strip("\"'")
+    for step in steps:
+        if step.get("id") == sid:
+            return step
+    return {}
+
+
+def step_float(step: dict, key: str, default: float) -> float:
+    raw = (step or {}).get(key)
+    if raw is None:
+        raw = os.environ.get("CONFORMANCE_STEP_TIMEOUT", str(default))
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
 
 
 def stack_env() -> dict[str, str]:
@@ -235,17 +314,17 @@ def ensure(client: Client, env: dict[str, str], state: dict) -> dict:
             "value": "stub-token",
         })
 
-    project = client.find(f"{ws}/dbt/projects", PROJECT_NAME)
+    project = client.find(f"{ws}/dbt/projects", project_name())
     if project is None:
         project = client.post(f"{ws}/dbt/projects", {
-            "name": PROJECT_NAME,
+            "name": project_name(),
             "repo_url": env["CONFORMANCE_GIT_URL"],
             "default_branch": "main",
             "git_secret_id": secret["id"],
             "engine_database_id": db["id"],
             "dev_catalog": "memory",
         })
-        note(f"project {PROJECT_NAME} {project['id']} created")
+        note(f"project {project_name()} {project['id']} created")
 
     proj = f"{ws}/dbt/projects/{project['id']}"
     environment = client.find(f"{proj}/environments", ENVIRONMENT_NAME)
@@ -321,13 +400,18 @@ def wait_for_run(client: Client, state: dict, run: dict, timeout: float) -> dict
         run = client.get(f"{proj}/runs/{run['id']}")
 
 
-def run_step(client: Client, env: dict[str, str], state: dict, sid: str, action: str) -> dict:
+def run_step(client: Client, env: dict[str, str], state: dict, sid: str, action: str,
+             step: dict | None = None) -> dict:
     if action == "seed":
-        name, steps = f"{PROJECT_NAME}_seed", ["seed"]
+        name, steps = f"{project_name()}_seed", ["seed"]
     elif action == "run":
-        name, steps = PROJECT_NAME, ["build"]
+        name, steps = project_name(), ["build"]
+    elif action == "produce":
+        return run_produce(client, env, state, sid, step or {})
+    elif action == "consumer":
+        return run_consumer(client, env, state, sid, step or {})
     else:
-        raise DriveError(f"step {sid}: unknown action '{action}' (seed or run)", 2)
+        raise DriveError(f"step {sid}: unknown action '{action}' (seed, run, produce or consumer)", 2)
     job = job_id(client, env, state, name, steps)
     proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
     started = client.post(f"{proj}/jobs/{job}/run", {})
@@ -338,6 +422,210 @@ def run_step(client: Client, env: dict[str, str], state: dict, sid: str, action:
     save_state(state)
     note(f"step {sid}: {done['status']} in {done.get('error') or 'ok'}")
     return done
+
+
+def paged_items(client: Client, path: str) -> list[dict]:
+    """Follow `next_cursor` pages of a list endpoint and return every item."""
+    sep = "&" if "?" in path else "?"
+    out: list[dict] = []
+    cursor = None
+    while True:
+        url = path + (f"{sep}cursor={urllib.parse.quote(str(cursor))}" if cursor else "")
+        page = client.get(url)
+        if isinstance(page, dict):
+            out.extend(page.get("items") or [])
+            cursor = page.get("next_cursor")
+        else:
+            out.extend(page or [])
+            cursor = None
+        if not cursor:
+            return out
+
+
+def compose_exec(env: dict[str, str], service: str, *args: str) -> str:
+    cmd = [
+        "docker", "compose", "-p", env["CONFORMANCE_STACK"],
+        "-f", env["CONFORMANCE_COMPOSE_FILE"],
+        "exec", "-T", service, *args,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise DriveError(f"docker compose exec {service} failed: {result.stderr.strip()[:800]}")
+    return result.stdout
+
+
+def githost_head_sha(env: dict[str, str]) -> str:
+    owner = env.get("CONFORMANCE_GIT_OWNER", "conformance")
+    repo = env.get("CONFORMANCE_GIT_REPO", "")
+    if not repo:
+        raise DriveError("stack env has no CONFORMANCE_GIT_REPO", 3)
+    out = compose_exec(
+        env, "githost-stub", "git", "-C", f"/data/repos/{owner}/{repo}.git",
+        "rev-parse", "refs/heads/main",
+    )
+    sha = out.strip()
+    if len(sha) != 40:
+        raise DriveError(f"unexpected head sha for {owner}/{repo}: {sha[:80]!r}")
+    return sha
+
+
+def ensure_deployed(client: Client, env: dict[str, str], state: dict) -> dict:
+    """Create the head release if needed and deploy it to the staging environment."""
+    if state.get("deployed_release_id"):
+        return state
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    sha = githost_head_sha(env)
+    releases = paged_items(client, f"{proj}/releases?limit=100")
+    release = next((r for r in releases if r.get("sha") == sha), None)
+    if release is None:
+        release = client.post(f"{proj}/releases", {"sha": sha})
+        note(f"release {release.get('label') or release.get('id')} created from {sha[:12]}")
+    release_id = release["id"]
+    dep = client.post(
+        f"{proj}/environments/{state['environment_id']}/deployments",
+        {"release_id": release_id, "kind": "promote"},
+    )
+    deadline = time.monotonic() + 120
+    while dep.get("status") != "active":
+        status = dep.get("status")
+        note(f"deployment {dep.get('id')}: {status}")
+        if status in ("failed", "rejected", "cancelled", "superseded"):
+            raise DriveError(f"deployment {dep.get('id')} ended {status}")
+        if status == "pending_approval":
+            raise DriveError(f"deployment {dep.get('id')} waits for approval: use a staging environment")
+        if time.monotonic() >= deadline:
+            raise DriveError(f"deployment {dep.get('id')} still {status} after 120s")
+        if not dep.get("id"):
+            raise DriveError(f"deployment response has no id: {dep!r}")
+        time.sleep(1)
+        dep = client.get(f"{proj}/deployments/{dep['id']}")
+    state["release_id"] = release_id
+    state["deployed_release_id"] = release_id
+    state["deployment_id"] = dep.get("id")
+    save_state(state)
+    note(f"environment {state['environment_id']} deployed release {release_id}")
+    return state
+
+
+def wait_for_publication(client: Client, state: dict, asset: str, partition: str,
+                         run_id: str, timeout: float) -> None:
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    path = (f"{proj}/environments/{state['environment_id']}/assets/"
+            f"{urllib.parse.quote(asset)}/partitions?limit=500")
+    deadline = time.monotonic() + timeout
+    while True:
+        page = client.get(path)
+        items = page.get("items") if isinstance(page, dict) else page
+        for item in items or []:
+            if item.get("partition_key") == partition and item.get("run_id") == run_id:
+                return
+        if time.monotonic() >= deadline:
+            raise DriveError(
+                f"asset {asset} partition {partition} not published by run {run_id} after {timeout:.0f}s"
+            )
+        time.sleep(min(1.0, max(0.01, deadline - time.monotonic())))
+
+
+def run_produce(client: Client, env: dict[str, str], state: dict, sid: str, step: dict) -> dict:
+    target = step.get("target") or step.get("pipeline") or ""
+    if not target:
+        raise DriveError(f"step {sid}: produce needs a target pipeline", 2)
+    partition = step.get("partition", "")
+    asset = step.get("asset", "")
+    ensure_deployed(client, env, state)
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    body = {"partition": partition} if partition else {}
+    started = client.post(
+        f"{proj}/environments/{state['environment_id']}/pipelines/{target}/runs", body
+    )
+    timeout = max(5.0, step_float(step, "timeout_s", 600.0) - 5.0)
+    done = wait_for_run(client, state, started, timeout=timeout)
+    run_id = done["id"]
+    if asset:
+        wait_for_publication(client, state, asset, partition, run_id, timeout)
+        state.setdefault("asset_events", []).append(
+            {"asset": asset, "event": "published", "partition": partition}
+        )
+    state["asset_flow"] = True
+    state["last_run"] = run_id
+    state.setdefault("runs", []).append(run_id)
+    state.setdefault("produce_runs", []).append({
+        "step": sid, "pipeline": target, "partition": partition, "id": run_id, "asset": asset,
+    })
+    save_state(state)
+    note(f"step {sid}: pipeline {target} on {partition} success"
+         + (f", asset {asset} published" if asset else ""))
+    return done
+
+
+def consumer_matches(runs: list[dict], target: str, partition: str) -> list[dict]:
+    return sorted(
+        (r for r in runs
+         if r.get("pipeline") == target and (r.get("partition") or "") == (partition or "")),
+        key=lambda r: (r.get("queued_at") or "", r.get("id") or ""),
+    )
+
+
+def observe_consumer(client: Client, state: dict, sid: str, target: str, partition: str,
+                     expect: int, timeout: float, settle: float) -> dict:
+    """Wait for `expect` consumer runs (when > 0), settle, then record the observed count.
+
+    `expect == 0` does not wait for a run: it observes after the settle window, so a run that
+    appeared anyway is recorded as a failed expectation for `compare` to report (exit 1).
+    A positive expectation that never arrives raises DriveError (exit 5).
+    """
+    deadline = time.monotonic() + timeout
+
+    def snapshot() -> list[dict]:
+        proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+        runs = paged_items(client, f"{proj}/runs?environment={state['environment_id']}&limit=100")
+        return consumer_matches(runs, target, partition)
+
+    if expect > 0:
+        while True:
+            runs = snapshot()
+            if len(runs) >= expect and all(r.get("status") not in ACTIVE for r in runs):
+                break
+            if time.monotonic() >= deadline:
+                raise DriveError(
+                    f"step {sid}: expected {expect} run(s) of pipeline {target} for {partition}, "
+                    f"saw {len(runs)} after {timeout:.0f}s"
+                )
+            time.sleep(min(1.0, max(0.01, deadline - time.monotonic())))
+    if settle > 0:
+        time.sleep(settle)
+    runs = snapshot()
+    observed = len(runs)
+    ok = observed == expect
+    check = {
+        "pipeline": target,
+        "partition": partition,
+        "expect": expect,
+        "observed": observed,
+        "ok": ok,
+        "runs": [{"id": r.get("id"), "status": r.get("status")} for r in runs],
+    }
+    state.setdefault("consumer_checks", {})[sid] = check
+    state["asset_flow"] = True
+    save_state(state)
+    note(f"step {sid}: consumer {target} on {partition}: expected {expect}, observed {observed}"
+         + ("" if ok else " (mismatch)"))
+    return check
+
+
+def run_consumer(client: Client, env: dict[str, str], state: dict, sid: str, step: dict) -> dict:
+    del env
+    target = step.get("target") or step.get("pipeline") or ""
+    if not target:
+        raise DriveError(f"step {sid}: consumer needs a target pipeline", 2)
+    partition = step.get("partition", "")
+    try:
+        expect = int(step.get("expect_runs", "1"))
+    except ValueError:
+        raise DriveError(f"step {sid}: expect_runs must be an integer", 2) from None
+    timeout = max(5.0, step_float(step, "timeout_s", 600.0) - 5.0)
+    settle = step_float(step, "settle_s", 2.0)
+    return observe_consumer(client, state, sid, target, partition, expect, timeout, settle)
 
 
 def trino_query(trino_url: str, sql: str, user: str = "egret") -> tuple[list[str], list[list]]:
@@ -395,14 +683,7 @@ def nodes_for_run(client: Client, state: dict, run: dict) -> dict[str, str]:
     return nodes_from_results(artifact.get("results") or [])
 
 
-def collect(client: Client, env: dict[str, str], state: dict) -> None:
-    if not state.get("last_run"):
-        raise DriveError("collect: no run recorded; run a scenario step first", 5)
-    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
-    run = client.get(f"{proj}/runs/{state['last_run']}")
-
-    nodes = nodes_for_run(client, state, run)
-
+def collect_tables(env: dict[str, str], state: dict) -> dict[str, list]:
     schema = state["target_schema"]
     _, table_rows = trino_query(
         env["TRINO_BASE_URL"],
@@ -416,16 +697,62 @@ def collect(client: Client, env: dict[str, str], state: dict) -> None:
             f"SELECT * FROM memory.{quote_ident(schema)}.{quote_ident(name)}",
         )
         tables[name] = [dict(zip(columns, row)) for row in data]
+    return tables
+
+
+def collect_asset_flow(client: Client, env: dict[str, str], state: dict) -> tuple[dict, dict, list]:
+    proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+    runs = paged_items(client, f"{proj}/runs?environment={state['environment_id']}&limit=100")
+    pipeline_runs = [r for r in runs if r.get("pipeline")]
+    pipeline_runs.sort(key=lambda r: (r.get("queued_at") or "", r.get("id") or ""))
+    consumer_targets = {
+        check.get("pipeline")
+        for check in state.get("consumer_checks", {}).values()
+        if check.get("pipeline")
+    }
+    counts: dict[tuple[str, str], int] = {}
+    consumer_events: list[dict] = []
+    nodes: dict[str, str] = {}
+    for run in pipeline_runs:
+        name = run.get("pipeline") or ""
+        partition = run.get("partition") or ""
+        key = (name, partition)
+        counts[key] = counts.get(key, 0) + 1
+        occurrence = counts[key]
+        status = run.get("status") or "error"
+        nodes[f"{name}@{partition}#{occurrence}"] = RUN_STATUS.get(status, status)
+        if name in consumer_targets:
+            consumer_events.append({
+                "asset": name, "event": "run", "partition": partition, "occurrence": occurrence,
+            })
+    for sid, check in sorted(state.get("consumer_checks", {}).items()):
+        nodes[f"consumer_step.{sid}"] = "success" if check.get("ok") else "fail"
+    assets = list(state.get("asset_events", [])) + consumer_events
+    tables = collect_tables(env, state)
+    return tables, nodes, assets
+
+
+def collect(client: Client, env: dict[str, str], state: dict) -> None:
+    if state.get("asset_flow"):
+        tables, nodes, assets = collect_asset_flow(client, env, state)
+    else:
+        if not state.get("last_run"):
+            raise DriveError("collect: no run recorded; run a scenario step first", 5)
+        proj = f"/api/ws/{WORKSPACE}/dbt/projects/{state['project_id']}"
+        run = client.get(f"{proj}/runs/{state['last_run']}")
+        nodes = nodes_for_run(client, state, run)
+        tables = collect_tables(env, state)
+        assets = []
 
     actual = os.environ.get("CONFORMANCE_ACTUAL_DIR", "")
     if not actual:
         raise DriveError("collect: CONFORMANCE_ACTUAL_DIR is not set", 5)
     out = Path(actual)
     out.mkdir(parents=True, exist_ok=True)
-    for name, value in (("tables", tables), ("nodes", nodes), ("assets", [])):
+    for name, value in (("tables", tables), ("nodes", nodes), ("assets", assets)):
         (out / f"{name}.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n",
                                           encoding="utf-8")
-    note(f"collected {len(tables)} tables, {len(nodes)} nodes, 0 assets from run {run['id']}")
+    note(f"collected {len(tables)} tables, {len(nodes)} nodes, {len(assets)} assets")
 
 
 def main(argv: list[str]) -> int:
@@ -446,7 +773,11 @@ def main(argv: list[str]) -> int:
         if args.command == "step":
             sid = os.environ.get("CONFORMANCE_STEP_ID", "")
             action = os.environ.get("CONFORMANCE_STEP_ACTION", "")
-            run_step(client, env, state, sid, action)
+            step: dict = {}
+            project_dir = os.environ.get("CONFORMANCE_PROJECT_DIR", "")
+            if project_dir:
+                step = scenario_step(Path(project_dir) / "scenario.yaml", sid)
+            run_step(client, env, state, sid, action, step)
             return 0
         collect(client, env, state)
         return 0

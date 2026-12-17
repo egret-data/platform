@@ -1,0 +1,18 @@
+name: produce_a
+description: Build raw_a and publish the raw_a asset (Airflow Dataset raw_a)
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: schedule
+    cron: "0 0 * * *"
+    timezone: UTC
+on_overlap: skip
+steps:
+  - id: raw_a
+    type: dbt.build
+    params:
+      select: raw_a
+    publish_assets:
+      - raw_a

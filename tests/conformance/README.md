@@ -75,6 +75,7 @@ tests/conformance/
     airflow/           original DAGs
     dbt/               the dbt project, copied verbatim at the pinned commit
     egret/             pipelines written by hand following the G0 guide
+                       (pipeline.yaml, or pipelines/*.yml for several pipelines)
     scenario.yaml      scenario description + ignored columns
     golden/            tables.json, nodes.json, assets.json
   out/<project>/       actual/ + compare.json + steps.tsv + report.md (git-ignored)
@@ -123,6 +124,11 @@ as an order-independent multiset; missing or unexpected events fail):
 [ { "asset": "mart.customers", "event": "published" } ]
 ```
 
+Asset-flow projects may add fields (`partition`, `occurrence`) and pipeline events to asset events;
+`g2_dataset_conditions` records producer publications and consumer runs, and `nodes.json` carries
+pipeline runs (`<pipeline>@<partition>#<occurrence>`) plus consumer step observations
+(`consumer_step.<step id>`).
+
 `scenario.yaml` contract (matches the `basic_cosmos_dag` project):
 
 - Valid top-level keys: **`name`**, **`engine`**, **`dbt_version`**, **`steps`**, **`ignored_columns`**.
@@ -146,6 +152,17 @@ ignored_columns:
   mart.customers: [updated_at]
 ```
 
+Step actions: `seed` and `run` drive dbt jobs; `produce` runs a named pipeline (`target`) for a
+`partition` and waits for its success and optional `asset` publication; `consumer` waits (bounded
+by `timeout_s`), settles for `settle_s` (default 2 s), then records whether the consumer pipeline
+(`target`) has `expect_runs` runs for the partition. `expect_runs: 0` never waits for a run: a run
+that appears becomes a failed `consumer_step.<id>` node so `compare` reports it (exit 1). A
+positive expectation that times out fails the step (exit 5, named `scenario:<id>`).
+
+`g2_dataset_conditions` uses `produce`/`consumer` for Airflow Dataset `&`/`|` vs Egret asset
+conditions. Its `golden/` holds a sentinel golden validated against the Egret run, not an Airflow
+recording (see its `golden/README.md`).
+
 Golden must not be empty: `golden/tables.json`, `golden/nodes.json` and `golden/assets.json` must
 each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error: empty golden`).
 
@@ -158,22 +175,29 @@ rows, missing/extra table, node and asset event, empty golden, unknown scenario 
 `lib/tests/run-harness-tests.sh` runs `run.sh` itself in a sandbox with fake provision, step and
 collect commands (no Docker, no Egret): match, a diff, reordered rows (pass), an extra asset (diff),
 missing and empty golden (no stack started), a step timeout and a failing step (named in
-`steps.tsv`), a provision error and timeout, teardown after each failure, a failing teardown, the
-Airflow guard, `--record-golden`, and two concurrent projects with the same schema name.
+`steps.tsv`), a consumer step that expects no run but a run appears (diff, exit 1), a consumer wait
+step timeout (exit 5, named step), a provision error and timeout, teardown after each failure, a
+failing teardown, the Airflow guard, `--record-golden`, and two concurrent projects with the same
+schema name.
 
 `lib/tests/run-stack-drive-tests.sh` covers the real drivers without Docker or Egret: a fake
 `docker` checks the compose file (one project per run, no fixed host port, conformance label,
-`down -v`), the missing-image guard and the stale-stack sweep (dead pid swept; live pid, foreign
-prefix, prefix-of-prefix and mixed-case project kept or swept correctly); `lib/tests/test_drive.py`
-checks the driver's decisions (a terminal `error` fails the step, unknown actions are refused,
-nodes come from `run_results.json`, `collect` writes tables as rows). The Python test runs under
-`timeout 60`, and its fake client stops after 1000 polls so a missing deadline fails fast instead
-of looping.
+`down -v`, and the g2 project's compose identical to the Trino default), the missing-image guard
+and the stale-stack sweep (dead pid swept; live pid, foreign prefix, prefix-of-prefix and
+mixed-case project kept or swept correctly); `lib/tests/test_drive.py` checks the driver's
+decisions (a terminal `error` fails the step, unknown actions are refused, nodes come from
+`run_results.json`, `collect` writes tables as rows, consumer observation mismatch and timeout,
+asset-flow collect). `lib/tests/test_g2_project.py` checks the consumer pipeline condition truth
+table, the four scenario outcomes and sentinel-golden compare (including the unexpected-run
+mismatch). Both Python tests run under `timeout 60`, and fake clients stop after 1000 polls so a
+missing deadline fails fast instead of looping.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 24 places and requires the test files to go
-red for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a
-systemd scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance
-test` runs all three test files.
+`lib/tests/mutate.sh` breaks a copy of the harness in 27 places (including three G2 mutations:
+collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
+and the consumer step ignoring a run when none is expected) and requires the test files to go red
+for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
+scope, or `ulimit -v`) and wraps each test script in a timeout. `make -C tests/conformance test`
+runs all three test files.
 
 ## Recording golden (described only; Airflow is not installed)
 
@@ -200,10 +224,10 @@ in PR 19 when the suite is green (to avoid a red run occupying the runner every 
 - `guard` checks Docker containers, host processes and Kubernetes pods only; it does **not** yet
   check for an Airflow metadata database (plan section 7) — TODO.
 - Nightly schedule is intentionally deferred to PR 19.
-- `run` goes through a dbt **job** (`dbt build` on a staging environment), not the release →
-  deploy → pipeline path: a deployment of a production-like environment needs an approval from
-  someone other than the requester, which a throw-away stack does not have. `full_refresh` is a
-  no-op on the fresh schema each run creates.
+- `run` goes through a dbt **job** (`dbt build` on a staging environment); `produce`/`consumer`
+  use the release → deploy → pipeline run path on the staging environment, whose default
+  promotion policy auto-activates (no approval needed). `full_refresh` is a no-op on the fresh
+  schema each run creates.
 - A project without `publish_assets` collects `assets: []`, and `compare` refuses an empty golden,
   so a real golden for such a project needs an asset contract first (or an explicit empty-assets
   mode) — TODO.

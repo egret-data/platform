@@ -1,0 +1,34 @@
+[
+  {
+    "asset": "consumer",
+    "event": "run",
+    "occurrence": 1,
+    "partition": "2026-01-01"
+  },
+  {
+    "asset": "consumer",
+    "event": "run",
+    "occurrence": 1,
+    "partition": "2026-01-02"
+  },
+  {
+    "asset": "raw_a",
+    "event": "published",
+    "partition": "2026-01-01"
+  },
+  {
+    "asset": "raw_a",
+    "event": "published",
+    "partition": "2026-01-01"
+  },
+  {
+    "asset": "raw_b",
+    "event": "published",
+    "partition": "2026-01-01"
+  },
+  {
+    "asset": "raw_c",
+    "event": "published",
+    "partition": "2026-01-02"
+  }
+]

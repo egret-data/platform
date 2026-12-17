@@ -1,0 +1,14 @@
+# Pinned source for the g2_dataset_conditions conformance project.
+# Written for this repository; there is no upstream project to copy. The Airflow side,
+# dbt project and Egret pipelines all live under this directory at:
+#   tests/conformance/projects/g2_dataset_conditions
+repository: local (egret-data/platform)
+repo_path: tests/conformance/projects/g2_dataset_conditions/airflow
+license: same as this repository
+dags:
+  - producer_a.py
+  - producer_b.py
+  - producer_c.py
+  - consumer.py
+dbt_project: tests/conformance/projects/g2_dataset_conditions/dbt
+egret_pipelines: tests/conformance/projects/g2_dataset_conditions/egret/pipelines

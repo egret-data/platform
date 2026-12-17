@@ -146,11 +146,36 @@ has "$FAKE_DOCKER_LOG" 'label=com.docker.compose.project=egretconf-proj-x-999999
 eq "steps: nested seeds list is not a step" \
   "$("$SRC/lib/steps" "$PROJECT/scenario.yaml" | wc -l | tr -d ' ')" 2
 
+# 6b. g2_dataset_conditions: scenario steps, multiple pipelines seeded, compose unchanged.
+G2="$SRC/projects/g2_dataset_conditions"
+eq "g2 scenario: eight steps" \
+  "$("$SRC/lib/steps" "$G2/scenario.yaml" | wc -l | tr -d ' ')" 8
+setup
+CONFORMANCE_PROJECT_DIR="$G2" "$STACK" print-compose >"$WORK/g2-compose.yml" 2>/dev/null
+has "$WORK/out/stack/seed/conformance__proj/pipelines/produce_a.yml" 'name: produce_a'
+has "$WORK/out/stack/seed/conformance__proj/pipelines/produce_b.yml" 'name: produce_b'
+has "$WORK/out/stack/seed/conformance__proj/pipelines/produce_c.yml" 'name: produce_c'
+has "$WORK/out/stack/seed/conformance__proj/pipelines/consumer.yml" 'name: consumer'
+setup
+"$STACK" print-compose >"$WORK/basic-compose.yml" 2>/dev/null
+if cmp -s "$WORK/g2-compose.yml" "$WORK/basic-compose.yml"; then
+  ok "g2 compose file is unchanged from the Trino default"
+else
+  bad "g2 compose file differs from the Trino default"
+fi
+
 # 7. drive decisions (terminal failure, collect, sql) with a fake client
 if ! timeout 60 python3 "$HERE/test_drive.py" "$SRC"; then
   bad "drive unit tests"
 else
   ok "drive unit tests"
+fi
+
+# 8. g2_dataset_conditions project checks (condition semantics, collect + compare)
+if ! timeout 60 python3 "$HERE/test_g2_project.py" "$SRC"; then
+  bad "g2 project tests"
+else
+  ok "g2 project tests"
 fi
 
 printf '\nstack/drive tests: %d passed, %d failed\n' "$PASS" "$FAIL"

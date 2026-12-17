@@ -114,6 +114,33 @@ eq "failing step: exit 5" "$RC" 5
 eq "failing step: later steps did not run" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed "
 eq "failing step (halfway): teardown ran" "$(lines "$LOG/tear.log")" 1
 
+# The consumer step expects "no run" but a consumer run appears: compare reports it, exit 1.
+new_case consumer-no-run-mismatch
+export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"; python3 -c "import json,sys;p=sys.argv[1];g=sys.argv[2];d=json.load(open(p));d[\"consumer_step.only_a_no_consumer\"]=\"fail\";json.dump(d,open(p,\"w\"));g=json.load(open(g));g[\"consumer_step.only_a_no_consumer\"]=\"success\";json.dump(g,open(sys.argv[3],\"w\"))" "$CONFORMANCE_ACTUAL_DIR/nodes.json" "$FIX/golden/nodes.json" "$CONFORMANCE_PROJECT_DIR/golden/nodes.json"'
+run proj
+eq "consumer step expects no run but a run appears: exit 1" "$RC" 1
+grep -q 'consumer_step.only_a_no_consumer: FAIL' <<<"$OUT"; expect "consumer mismatch: names the step" $?
+
+# A scenario wait step that exceeds its timeout is exit 5 and names the step.
+new_case consumer-wait-timeout
+cat >"$C/tests/conformance/projects/proj/scenario.yaml" <<'YAML'
+name: proj
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: consumer_wait
+    action: consumer
+    target: consumer
+    partition: "2026-01-01"
+    expect_runs: 1
+    timeout_s: 1
+ignored_columns: {}
+YAML
+export CONFORMANCE_STEP_CMD='[ "$CONFORMANCE_STEP_ID" = consumer_wait ] && sleep 30; true'
+run proj
+eq "consumer wait step timeout: exit 5" "$RC" 5
+grep -q 'scenario:consumer_wait.124.timed out after 1s' "$C/tests/conformance/out/proj/steps.tsv"; expect "consumer wait timeout: names the step in steps.tsv" $?
+
 new_case collect-fails
 export CONFORMANCE_COLLECT_CMD='exit 9'
 run proj

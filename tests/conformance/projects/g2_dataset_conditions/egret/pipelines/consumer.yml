@@ -1,0 +1,20 @@
+name: consumer
+description: Build consumer when (raw_a & raw_b) | raw_c is published for the partition
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    condition:
+      any:
+        - all:
+            - asset: raw_a
+            - asset: raw_b
+        - asset: raw_c
+on_overlap: skip
+steps:
+  - id: consumer
+    type: dbt.build
+    params:
+      select: consumer
