@@ -17855,7 +17855,7 @@ export const getDbtReloadPolicyUrl = (workspace: string,
 }
 
 /**
- * Also runs by itself on a push to the default branch. 422 `policy_invalid` or `policy_below_floor` when the file is not usable; the previous policy stays in force. Audited.
+ * Manual reload; it does not run on a push to the default branch. Change-request reads may re-read the policy at the base commit and keep the stored allowlist. 422 `policy_invalid` or `policy_below_floor` when the file is not usable; the previous policy stays in force. Audited.
  * @summary Reload `egret.yml` from the default branch
  */
 export const dbtReloadPolicy = async (workspace: string,
