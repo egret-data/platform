@@ -781,9 +781,7 @@ fn build_boxplot(
     let double_val = "CAST(t.__val AS DOUBLE)";
     let fence_lo = "s.__q1 - 1.5 * (s.__q3 - s.__q1)";
     let fence_hi = "s.__q3 + 1.5 * (s.__q3 - s.__q1)";
-    let in_range = format!(
-        "{double_val} >= {fence_lo} AND {double_val} <= {fence_hi}"
-    );
+    let in_range = format!("{double_val} >= {fence_lo} AND {double_val} <= {fence_hi}");
     let outlier_pred = format!("{double_val} < {fence_lo} OR {double_val} > {fence_hi}");
     let join_cat = null_safe_eq(engine, "t.__cat", "s.__cat");
 
@@ -2188,12 +2186,30 @@ mod tests {
         // Literal expected strings are avoided on purpose: behaviour tests live in
         // `tests/chart_engine.rs` (real Trino) and must be what kills mutations.
         assert!(sql.starts_with("WITH __box_src AS ("), "{sql}");
-        assert!(sql.contains("approx_percentile(CAST(__val AS DOUBLE), 0.25) AS __q1"), "{sql}");
-        assert!(sql.contains("t.__cat IS NOT DISTINCT FROM s.__cat"), "{sql}");
-        assert!(sql.contains("MIN(CAST(t.__val AS DOUBLE)) AS __raw_min"), "{sql}");
-        assert!(sql.contains("MAX(CAST(t.__val AS DOUBLE)) AS __raw_max"), "{sql}");
-        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"), "{sql}");
-        assert!(sql.contains("n.__dropped AS \"__box_outliers_dropped\""), "{sql}");
+        assert!(
+            sql.contains("approx_percentile(CAST(__val AS DOUBLE), 0.25) AS __q1"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("t.__cat IS NOT DISTINCT FROM s.__cat"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("MIN(CAST(t.__val AS DOUBLE)) AS __raw_min"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("MAX(CAST(t.__val AS DOUBLE)) AS __raw_max"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("n.__dropped AS \"__box_outliers_dropped\""),
+            "{sql}"
+        );
         assert!(sql.contains("p.__min AS \"__box_min\""), "{sql}");
         assert!(sql.contains("p.__cat AS \"region\""), "{sql}");
         assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
@@ -2204,10 +2220,19 @@ mod tests {
     fn boxplot_sql_shape_starrocks() {
         let (cols, spec) = boxplot_spec(Engine::StarRocks);
         let sql = build(Engine::StarRocks, &phys(), &cols, &[], &spec).unwrap();
-        assert!(sql.contains("percentile_approx(CAST(__val AS DOUBLE), 0.25) AS __q1"), "{sql}");
+        assert!(
+            sql.contains("percentile_approx(CAST(__val AS DOUBLE), 0.25) AS __q1"),
+            "{sql}"
+        );
         assert!(sql.contains("t.__cat <=> s.__cat"), "{sql}");
-        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"), "{sql}");
-        assert!(sql.contains("n.__dropped AS `__box_outliers_dropped`"), "{sql}");
+        assert!(
+            sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("n.__dropped AS `__box_outliers_dropped`"),
+            "{sql}"
+        );
         assert!(sql.contains("p.__min AS `__box_min`"), "{sql}");
         assert!(sql.contains("p.__cat AS `region`"), "{sql}");
         assert!(sql.ends_with("LIMIT 25"), "{sql}");
@@ -2304,10 +2329,7 @@ mod tests {
             }),
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
-        assert!(
-            sql.contains("(\n\"price\" * \"qty\"\n) AS __val"),
-            "{sql}"
-        );
+        assert!(sql.contains("(\n\"price\" * \"qty\"\n) AS __val"), "{sql}");
         assert!(
             sql.contains("WHERE ((\n\"price\" * \"qty\"\n)) IS NOT NULL"),
             "{sql}"
@@ -2315,7 +2337,12 @@ mod tests {
         // The aggregate sees the whole table: the only LIMIT is the clamped outer one.
         assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
         assert!(sql.ends_with("LIMIT 10000"), "{sql}");
-        assert!(sql.contains("ORDER BY CASE WHEN \"__box_outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" ASC"), "{sql}");
+        assert!(
+            sql.contains(
+                "ORDER BY CASE WHEN \"__box_outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" ASC"
+            ),
+            "{sql}"
+        );
     }
 
     #[test]
@@ -2325,7 +2352,11 @@ mod tests {
             col("price", "numeric", None),
             col("double_price", "numeric", Some("price * 2")),
             col("amount", "numeric", Some("double_price + 1")),
-            col("tier", "string", Some("CASE WHEN region = 'EU' THEN 'A' ELSE 'B' END")),
+            col(
+                "tier",
+                "string",
+                Some("CASE WHEN region = 'EU' THEN 'A' ELSE 'B' END"),
+            ),
         ];
         let spec = QuerySpec {
             metrics: vec![],
@@ -2358,10 +2389,7 @@ mod tests {
 
     #[test]
     fn boxplot_rejects_a_non_numeric_value_column() {
-        let cols = vec![
-            col("region", "string", None),
-            col("name", "string", None),
-        ];
+        let cols = vec![col("region", "string", None), col("name", "string", None)];
         let spec = QuerySpec {
             metrics: vec![],
             dimensions: vec![],
@@ -2405,7 +2433,8 @@ mod tests {
         };
         let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
         assert!(
-            format!("{err:?}").contains("boxplot order-by supports only the category column: amount"),
+            format!("{err:?}")
+                .contains("boxplot order-by supports only the category column: amount"),
             "{err:?}"
         );
         spec.orderby = vec![];
@@ -2414,12 +2443,18 @@ mod tests {
             value: "amount".into(),
         });
         let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
-        assert!(format!("{err:?}").contains("unknown dimension: nope"), "{err:?}");
+        assert!(
+            format!("{err:?}").contains("unknown dimension: nope"),
+            "{err:?}"
+        );
         spec.boxplot = Some(BoxplotSpec {
             category: "region".into(),
             value: "nope".into(),
         });
         let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
-        assert!(format!("{err:?}").contains("unknown column: nope"), "{err:?}");
+        assert!(
+            format!("{err:?}").contains("unknown column: nope"),
+            "{err:?}"
+        );
     }
 }

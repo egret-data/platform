@@ -15,7 +15,6 @@ use egret_bi::{
 };
 use egret_metastore::Db;
 use egret_workspace::members::MemberRepo;
-use http_body_util::BodyExt;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -219,22 +218,41 @@ async fn boxplot_query_spec_compiles_per_dialect_and_refuses_non_numeric_value()
     let sr_ds = seed_dataset(&st, ws, sr_db, "Orders StarRocks").await;
     let app = chart_router().with_state(st);
 
-    let (status, body) = post_chart_data(&app, &slug, &token, boxplot_body(trino_ds, "region", "amount")).await;
+    let (status, body) = post_chart_data(
+        &app,
+        &slug,
+        &token,
+        boxplot_body(trino_ds, "region", "amount"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sql = body["sql"].as_str().expect("sql");
-    assert!(sql.contains("approx_percentile(CAST(__val AS DOUBLE), 0.25)"), "{sql}");
+    assert!(
+        sql.contains("approx_percentile(CAST(__val AS DOUBLE), 0.25)"),
+        "{sql}"
+    );
     assert!(sql.contains("(\"amount\") IS NOT NULL"), "{sql}");
     assert!(sql.contains("LIMIT 100"), "{sql}");
     assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
 
-    let (status, body) = post_chart_data(&app, &slug, &token, boxplot_body(sr_ds, "region", "amount")).await;
+    let (status, body) =
+        post_chart_data(&app, &slug, &token, boxplot_body(sr_ds, "region", "amount")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sql = body["sql"].as_str().expect("sql");
-    assert!(sql.contains("percentile_approx(CAST(__val AS DOUBLE), 0.25)"), "{sql}");
+    assert!(
+        sql.contains("percentile_approx(CAST(__val AS DOUBLE), 0.25)"),
+        "{sql}"
+    );
     assert!(sql.contains("`region`"), "{sql}");
     assert!(sql.contains("t.__cat <=> s.__cat"), "{sql}");
 
-    let (status, body) = post_chart_data(&app, &slug, &token, boxplot_body(trino_ds, "region", "label")).await;
+    let (status, body) = post_chart_data(
+        &app,
+        &slug,
+        &token,
+        boxplot_body(trino_ds, "region", "label"),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
         body["error"]
@@ -262,7 +280,13 @@ async fn boxplot_query_spec_compiles_per_dialect_and_refuses_non_numeric_value()
     }
 
     // The aggregate output aliases are prefixed, so a category named `min`/`q1`/... cannot collide.
-    let (status, body) = post_chart_data(&app, &slug, &token, boxplot_body(trino_ds, "region", "amount")).await;
+    let (status, body) = post_chart_data(
+        &app,
+        &slug,
+        &token,
+        boxplot_body(trino_ds, "region", "amount"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sql = body["sql"].as_str().expect("sql");
     assert!(sql.contains("AS \"__box_min\""), "{sql}");
@@ -281,5 +305,8 @@ async fn boxplot_query_spec_compiles_per_dialect_and_refuses_non_numeric_value()
     assert_eq!(status, StatusCode::OK, "{body}");
     let sql = body["sql"].as_str().expect("sql");
     assert!(!sql.contains("approx_percentile"), "{sql}");
-    assert!(sql.contains("SELECT \"region\" AS \"region\", \"amount\" AS \"amount\""), "{sql}");
+    assert!(
+        sql.contains("SELECT \"region\" AS \"region\", \"amount\" AS \"amount\""),
+        "{sql}"
+    );
 }
