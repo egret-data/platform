@@ -4295,6 +4295,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         branches: std::sync::Arc::new(egret_dbt::GitBranchProbe),
         commits: std::sync::Arc::new(egret_dbt::GitCommitInspector),
         studio: dbt_studio.clone(),
+        supported_dbt_versions: config.dbt.supported_dbt_versions(),
+        supported_job_dbt_versions: config.dbt.job_supported_dbt_versions(),
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id()),
             engines: egret_dbt::EngineDirectory::new(db.clone()),

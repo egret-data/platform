@@ -747,8 +747,12 @@ pub struct DbtConfig {
 pub struct DbtPodConfig {
     /// Namespace of the pods, PVCs and per-session Secrets. Chart-managed, not egret's own.
     pub namespace: String,
-    /// The session image (`dbt-image/Dockerfile`). Required for `launcher = "kubernetes"`.
+    /// The session image for dbt 1.10 (`dbt-image/Dockerfile`). Required for `launcher = "kubernetes"`.
     pub image: String,
+    /// The image for dbt 1.11 (`EGRET_DBT__POD__IMAGE_1_11`). Unset or blank = not offered.
+    pub image_1_11: Option<String>,
+    /// The image for dbt 1.12 (`EGRET_DBT__POD__IMAGE_1_12`). Unset or blank = not offered.
+    pub image_1_12: Option<String>,
     pub image_pull_policy: String,
     /// An existing `kubernetes.io/dockerconfigjson` Secret in `namespace` for pulling `image`.
     pub pull_secret: Option<String>,
@@ -856,6 +860,8 @@ impl Default for DbtPodConfig {
         Self {
             namespace: "egret-dbt".into(),
             image: String::new(),
+            image_1_11: None,
+            image_1_12: None,
             image_pull_policy: "IfNotPresent".into(),
             pull_secret: None,
             cpu_request: "250m".into(),
@@ -937,9 +943,66 @@ fn quantity_value(s: &str) -> u128 {
 }
 
 impl DbtPodConfig {
+    /// The image configured for a dbt minor: `1.10` is `image`, `1.11`/`1.12` are their keys.
+    /// A blank value counts as unset; an unknown minor has no image.
+    pub fn image_for(&self, minor: &str) -> Option<&str> {
+        dbt_image_for(
+            &self.image,
+            self.image_1_11.as_deref(),
+            self.image_1_12.as_deref(),
+            minor,
+        )
+    }
+
+    /// The minors this config has an image for, in order.
+    pub fn supported_dbt_versions(&self) -> Vec<&'static str> {
+        ["1.10", "1.11", "1.12"]
+            .into_iter()
+            .filter(|v| self.image_for(v).is_some())
+            .collect()
+    }
+
+    /// The config key that holds the image for `minor`.
+    pub fn image_key(minor: &str) -> String {
+        if minor == "1.10" {
+            "dbt.pod.image".to_string()
+        } else {
+            format!("dbt.pod.image_{}", minor.replace('.', "_"))
+        }
+    }
+
+    /// The message for a stored version whose image is not configured: names the version and
+    /// the key an operator sets.
+    pub fn unavailable_message(minor: &str) -> String {
+        format!(
+            "dbt version {minor} has no image configured ({})",
+            Self::image_key(minor)
+        )
+    }
+
+    /// The same message with the `dbt_version_unavailable` code prefix, for a launcher refusal.
+    pub fn unavailable_error(minor: &str) -> String {
+        format!(
+            "dbt_version_unavailable: {}",
+            Self::unavailable_message(minor)
+        )
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.image.trim().is_empty() {
             return Err("dbt.launcher = \"kubernetes\" requires dbt.pod.image".into());
+        }
+        for (key, v) in [
+            ("image_1_11", &self.image_1_11),
+            ("image_1_12", &self.image_1_12),
+        ] {
+            if let Some(v) = v {
+                if !v.trim().is_empty() && v.chars().any(char::is_whitespace) {
+                    return Err(format!(
+                        "dbt.pod.{key} must not contain whitespace or a newline"
+                    ));
+                }
+            }
         }
         if !is_dns_label(&self.namespace) {
             return Err("dbt.pod.namespace must be a valid namespace name".into());
@@ -988,7 +1051,49 @@ impl DbtPodConfig {
     }
 }
 
+/// The one lookup rule for a dbt minor's image: `1.10` is `image`, `1.11`/`1.12` are their
+/// keys, anything else has none. A blank value counts as unset.
+pub fn dbt_image_for<'a>(
+    image: &'a str,
+    image_1_11: Option<&'a str>,
+    image_1_12: Option<&'a str>,
+    minor: &str,
+) -> Option<&'a str> {
+    let raw = match minor {
+        "1.10" => Some(image),
+        "1.11" => image_1_11,
+        "1.12" => image_1_12,
+        _ => None,
+    }?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 impl DbtConfig {
+    /// The dbt minors this server can run in sessions (and validate project and environment
+    /// versions against): the configured pod images, except that the dev subprocess launcher
+    /// only ever runs the default image.
+    pub fn supported_dbt_versions(&self) -> Vec<&'static str> {
+        if self.launcher == "subprocess" {
+            return vec!["1.10"];
+        }
+        if self.launcher == "kubernetes" || self.job_executor == "kubernetes" {
+            return self.pod.supported_dbt_versions();
+        }
+        vec!["1.10"]
+    }
+
+    /// The dbt minors job runs can use: the configured pod images for the Kubernetes executor,
+    /// and only `1.10` for the dev process executor, which runs the host's own dbt. With no job
+    /// executor (`none`) there are no job runs.
+    pub fn job_supported_dbt_versions(&self) -> Vec<&'static str> {
+        match self.job_executor.as_str() {
+            "process" => vec!["1.10"],
+            "kubernetes" => self.pod.supported_dbt_versions(),
+            _ => self.supported_dbt_versions(),
+        }
+    }
+
     fn validate_timing(&self) -> Result<(), String> {
         if self.policy_wait_secs == 0 {
             return Err("dbt.policy_wait_secs must be greater than 0".into());
@@ -5155,6 +5260,142 @@ values = { allowed-images = [] }
         d = dbt_k8s();
         d.policy_wait_secs = 0;
         assert!(d.validate().unwrap_err().contains("policy_wait_secs"));
+    }
+
+    #[test]
+    fn dbt_pod_images_per_minor_and_blank_values_are_unset() {
+        let d = dbt_k8s();
+        assert_eq!(d.supported_dbt_versions(), vec!["1.10"]);
+        assert_eq!(
+            d.pod.image_for("1.10"),
+            Some("ghcr.io/egret-data/egret-dbt:1")
+        );
+        assert_eq!(d.pod.image_for("1.11"), None);
+        assert_eq!(d.pod.image_for("1.12"), None);
+        for unknown in ["1.9", "1.13", "1.10.2", ""] {
+            assert_eq!(d.pod.image_for(unknown), None, "{unknown}");
+        }
+        let mut d = dbt_k8s();
+        d.pod.image_1_11 = Some("i:11".into());
+        d.pod.image_1_12 = Some("i:12".into());
+        assert_eq!(d.pod.supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+        assert_eq!(d.pod.image_for("1.11"), Some("i:11"));
+        assert_eq!(d.pod.image_for("1.12"), Some("i:12"));
+        assert_eq!(d.supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+        // Blank means unset: the minor is not supported.
+        for blank in ["", "  ", "\t", "\n"] {
+            let mut d = dbt_k8s();
+            d.pod.image_1_11 = Some(blank.into());
+            assert!(d.validate().is_ok(), "{blank:?}");
+            assert_eq!(d.pod.image_for("1.11"), None, "{blank:?}");
+            assert_eq!(d.pod.supported_dbt_versions(), vec!["1.10"], "{blank:?}");
+        }
+        // A set image with whitespace or a newline is a config error naming the key.
+        for bad in ["i:11 ", "i: 11", "i:11\n"] {
+            let mut d = dbt_k8s();
+            d.pod.image_1_11 = Some(bad.into());
+            let e = d.validate().unwrap_err();
+            assert!(e.contains("dbt.pod.image_1_11"), "{bad:?}: {e}");
+        }
+        let mut d = dbt_k8s();
+        d.pod.image_1_12 = Some("i:12\n".into());
+        assert!(d.validate().unwrap_err().contains("dbt.pod.image_1_12"));
+        // The dev subprocess launcher only ever runs 1.10, whatever images are configured, even
+        // when a Kubernetes job executor is configured with 1.12 (its job set stays the pod's).
+        let sub = DbtConfig {
+            launcher: "subprocess".into(),
+            allow_dev_launcher: true,
+            command: vec!["x".into()],
+            job_executor: "kubernetes".into(),
+            pod: DbtPodConfig {
+                image: "i:10".into(),
+                image_1_12: Some("i:12".into()),
+                ..DbtPodConfig::default()
+            },
+            ..DbtConfig::default()
+        };
+        assert_eq!(sub.supported_dbt_versions(), vec!["1.10"]);
+        assert_eq!(sub.job_supported_dbt_versions(), vec!["1.10", "1.12"]);
+    }
+
+    #[test]
+    fn dbt_job_supported_versions_follow_the_job_executor() {
+        // The Kubernetes session launcher offers the configured images to sessions, but the dev
+        // process job executor only runs the host's dbt 1.10.
+        let mut d = dbt_k8s();
+        d.pod.image_1_11 = Some("i:11".into());
+        d.pod.image_1_12 = Some("i:12".into());
+        d.job_executor = "process".into();
+        d.allow_dev_launcher = true;
+        assert_eq!(d.supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+        assert_eq!(d.job_supported_dbt_versions(), vec!["1.10"]);
+        // The Kubernetes job executor runs the configured per-minor images.
+        d.job_executor = "kubernetes".into();
+        d.allow_dev_launcher = false;
+        assert_eq!(d.job_supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+        // With no job executor there are no job runs; the set follows the launcher.
+        d.job_executor = "none".into();
+        assert_eq!(d.job_supported_dbt_versions(), vec!["1.10", "1.11", "1.12"]);
+    }
+
+    #[test]
+    fn dbt_pod_images_read_from_the_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env(
+                "EGRET_DBT__POD__IMAGE_1_11",
+                "ghcr.io/egret-data/egret-dbt-1.11:x",
+            );
+            jail.set_env(
+                "EGRET_DBT__POD__IMAGE_1_12",
+                "ghcr.io/egret-data/egret-dbt-1.12:x",
+            );
+            let cfg = Config::load()?;
+            assert_eq!(
+                cfg.dbt.pod.image_for("1.11"),
+                Some("ghcr.io/egret-data/egret-dbt-1.11:x")
+            );
+            assert_eq!(
+                cfg.dbt.pod.image_for("1.12"),
+                Some("ghcr.io/egret-data/egret-dbt-1.12:x")
+            );
+            Ok(())
+        });
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("EGRET_DBT__POD__IMAGE", "i:10");
+            jail.set_env("EGRET_DBT__POD__IMAGE_1_11", "  ");
+            let cfg = Config::load()?;
+            assert_eq!(cfg.dbt.pod.image_for("1.11"), None);
+            assert_eq!(cfg.dbt.pod.supported_dbt_versions(), vec!["1.10"]);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_dbt_chart_renders_the_optional_minor_images() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/helm/egret");
+        let read = |p: &str| {
+            std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("cannot read {p}: {e}"))
+        };
+        let values = read("values.yaml");
+        assert!(
+            values.contains("    image_1_11: \"\"\n"),
+            "1.11 default empty"
+        );
+        assert!(
+            values.contains("    image_1_12: \"\"\n"),
+            "1.12 default empty"
+        );
+        let deployment = read("templates/backend-deployment.yaml");
+        for key in [
+            "{{- with .Values.dbt.pod.image_1_11 }}",
+            "EGRET_DBT__POD__IMAGE_1_11, value: {{ . | quote }}",
+            "{{- with .Values.dbt.pod.image_1_12 }}",
+            "EGRET_DBT__POD__IMAGE_1_12, value: {{ . | quote }}",
+        ] {
+            assert!(deployment.contains(key), "{key}");
+        }
     }
 
     #[test]

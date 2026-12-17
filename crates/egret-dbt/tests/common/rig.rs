@@ -46,6 +46,8 @@ pub struct FakeLauncher {
     pub tls_port: Mutex<Option<u16>>,
     /// The bearer of the latest launch.
     pub bearer: Mutex<Option<String>>,
+    /// The dbt version of every launch.
+    pub versions: Mutex<Vec<String>>,
     /// The git sidecar's bearer of the latest launch.
     pub git_bearer: Mutex<Option<String>>,
     /// While true, `adopt` fails (the pod is gone or not ready after a restart).
@@ -66,6 +68,7 @@ pub struct FakeLauncher {
 impl DbtSessionLauncher for FakeLauncher {
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
         self.launches.fetch_add(1, Ordering::SeqCst);
+        self.versions.lock().unwrap().push(spec.dbt_version.clone());
         let gate = self.gate.lock().unwrap().clone();
         if let Some(g) = gate {
             g.notified().await;

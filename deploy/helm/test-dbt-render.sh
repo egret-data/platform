@@ -159,3 +159,11 @@ grep -q 'secretName: my-ca' "$tmp/own.yaml" && grep -q 'CA_PREV_CERT_FILE, value
 helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes >"$tmp/job.yaml"
 ! grep -q 'dbt-ca\|POD__TLS' "$tmp/job.yaml" || { echo "job executor alone renders session TLS"; exit 1; }
 echo "dbt mTLS render OK"
+# G7c: the per-minor image env vars render only when set (empty default = not offered)
+helm template egret . -n egret "${on[@]}" \
+  --set dbt.pod.image_1_11=registry.example/egret-dbt:1.11 \
+  --set dbt.pod.image_1_12=registry.example/egret-dbt:1.12 >"$tmp/minors.yaml"
+grep -q 'EGRET_DBT__POD__IMAGE_1_11, value: "registry.example/egret-dbt:1.11"' "$tmp/minors.yaml" || { echo "IMAGE_1_11 not rendered"; exit 1; }
+grep -q 'EGRET_DBT__POD__IMAGE_1_12, value: "registry.example/egret-dbt:1.12"' "$tmp/minors.yaml" || { echo "IMAGE_1_12 not rendered"; exit 1; }
+! grep -q 'EGRET_DBT__POD__IMAGE_1_1' "$tmp/on.yaml" || { echo "unset minor images rendered"; exit 1; }
+echo "dbt minor images OK"

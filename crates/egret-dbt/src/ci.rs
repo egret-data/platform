@@ -120,6 +120,16 @@ fn mask_secret(line: &str, forms: &[String]) -> String {
     s
 }
 
+/// The CI run's dbt version: the environment's, or the project's when the CI environment has none
+/// or its value is empty (D3).
+fn effective_dbt_version(env_version: Option<&str>, project_version: &str) -> String {
+    env_version
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(project_version)
+        .to_string()
+}
+
 #[derive(FromRow)]
 struct Loaded {
     id: Uuid,
@@ -136,6 +146,7 @@ struct Loaded {
     env_id: Option<Uuid>,
     env_catalog: Option<String>,
     env_version: Option<String>,
+    project_version: String,
     env_vars: Option<Value>,
     run_as: Option<String>,
     no_baseline: Option<String>,
@@ -280,6 +291,7 @@ impl CiRunner {
             "SELECT r.id, r.project_id, r.cr_id, cr.number AS cr_number, r.head_sha, r.schema_name, \
                     p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
                     e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
+                    p.dbt_version AS project_version, \
                     e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, \
                     (SELECT de.release_id FROM dbt.environments de \
                       WHERE de.id = COALESCE(s.defer_environment_id, \
@@ -408,7 +420,7 @@ impl CiRunner {
             generate_docs: false,
             target_catalog: l.env_catalog.clone().unwrap_or_default(),
             target_schema: l.schema_name.clone(),
-            dbt_version: l.env_version.clone().unwrap_or_default(),
+            dbt_version: effective_dbt_version(l.env_version.as_deref(), &l.project_version),
             env_vars: vars,
             // A CI run never gets an environment's secrets.
             secret_env: json!({}),
@@ -565,6 +577,7 @@ impl CiRunner {
                     rel.sha AS head_sha, 'ci_' || substr(replace(p.id::text,'-',''),1,8) || '_0' AS schema_name, \
                     p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
                     e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
+                    p.dbt_version AS project_version, \
                     e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release, \
                     (SELECT de.target_catalog FROM dbt.environments de \
                       WHERE de.id = COALESCE(s.defer_environment_id, \
@@ -1756,6 +1769,15 @@ mod failure_summary_tests {
         let log = format!("Database Error in model m (p)\n  {}\n", "y".repeat(900));
         let s = failure_summary("e", &log, "x");
         assert!(s.chars().count() <= 301 && !s.contains('\n'), "{s}");
+    }
+
+    #[test]
+    fn the_ci_run_takes_the_environments_version_or_the_projects_when_empty() {
+        assert_eq!(effective_dbt_version(Some("1.11"), "1.12"), "1.11");
+        assert_eq!(effective_dbt_version(Some(" 1.11 "), "1.12"), "1.11");
+        assert_eq!(effective_dbt_version(None, "1.12"), "1.12");
+        assert_eq!(effective_dbt_version(Some(""), "1.12"), "1.12");
+        assert_eq!(effective_dbt_version(Some("   "), "1.12"), "1.12");
     }
 
     #[test]

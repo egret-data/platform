@@ -224,7 +224,9 @@ impl PodWapBuilder {
 
     async fn load(&self, j: &DeployJob) -> Result<Ctx, String> {
         sqlx::query_as(
-            "SELECT p.repo_url, p.default_branch, p.subdirectory, r.dbt_version, r.sha, e.env_vars \
+            "SELECT p.repo_url, p.default_branch, p.subdirectory, \
+                    CASE WHEN btrim(e.dbt_version) = '' THEN p.dbt_version ELSE e.dbt_version END AS dbt_version, \
+                    r.sha, e.env_vars \
                FROM dbt.environments e \
                JOIN dbt.projects p ON p.id = e.project_id \
                JOIN dbt.releases r ON r.project_id = p.id \

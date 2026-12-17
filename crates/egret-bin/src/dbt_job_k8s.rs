@@ -135,8 +135,12 @@ fn job_labels(run: &RunPlanRow, instance: &str) -> BTreeMap<String, String> {
 }
 
 /// The job pod. Pure (unit-tested without a cluster). No Secret, no PVC, no ports, no service
-/// account token; one container as uid 1000 that only sleeps.
-pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
+/// account token; one container as uid 1000 that only sleeps. Both containers run the image for
+/// `run.dbt_version`; a minor without a configured image is refused.
+pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Result<Pod, String> {
+    let image = cfg
+        .image_for(&run.dbt_version)
+        .ok_or_else(|| egret_config::DbtPodConfig::unavailable_error(&run.dbt_version))?;
     let resources = || ResourceRequirements {
         requests: Some(BTreeMap::from([
             ("cpu".to_string(), Quantity(cfg.cpu_request.clone())),
@@ -150,7 +154,7 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
     };
     let container = Container {
         name: DBT.to_string(),
-        image: Some(cfg.image.clone()),
+        image: Some(image.to_string()),
         image_pull_policy: Some(cfg.image_pull_policy.clone()),
         // Keeps the image's tini ENTRYPOINT; replaces its CMD (the session server).
         args: Some(["sleep", "infinity"].map(str::to_string).to_vec()),
@@ -176,7 +180,7 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
     // exec on stdin. It mounts neither /work nor dbt's home or tmp.
     let gate = Container {
         name: GATE.to_string(),
-        image: Some(cfg.image.clone()),
+        image: Some(image.to_string()),
         image_pull_policy: Some(cfg.image_pull_policy.clone()),
         args: Some(
             ["python", "-m", "egret_dbt_server.job_gate", "serve"]
@@ -215,7 +219,7 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
         ]),
         ..Default::default()
     };
-    Pod {
+    Ok(Pod {
         metadata: ObjectMeta {
             name: Some(job_pod_name(run.id)),
             namespace: Some(cfg.namespace.clone()),
@@ -254,7 +258,7 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
             ..Default::default()
         }),
         status: None,
-    }
+    })
 }
 
 fn is_job_pod(meta: &ObjectMeta, instance: &str) -> bool {
@@ -503,7 +507,7 @@ impl JobExecutor for KubernetesJobExecutor {
     }
 
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
-        let pod = build_job_pod(run, &self.cfg);
+        let pod = build_job_pod(run, &self.cfg)?;
         let name = job_pod_name(run.id);
         // Until this function returns, the run has no `pod_ref`: hide the pod from `pods()`.
         let _starting = Starting::new(&self.starting, &name);
@@ -1079,6 +1083,8 @@ mod tests {
         K8sDbtConfig {
             namespace: "egret-dbt".into(),
             image: "ghcr.io/egret-data/egret-dbt:1".into(),
+            image_1_11: None,
+            image_1_12: None,
             image_pull_policy: "IfNotPresent".into(),
             pull_secret: Some("regcred".into()),
             cpu_request: "250m".into(),
@@ -1463,7 +1469,7 @@ mod tests {
     #[test]
     fn the_session_launcher_never_matches_a_job_pod() {
         let r = run();
-        let pod = build_job_pod(&r, &cfg());
+        let pod = build_job_pod(&r, &cfg()).unwrap();
         assert!(
             !crate::dbt_pod_k8s::is_egret_dbt(&pod.metadata),
             "no volume label"
@@ -1621,7 +1627,7 @@ mod tests {
 
     #[test]
     fn the_gate_has_its_own_uid_and_mounts_and_no_secret_at_start() {
-        let pod = build_job_pod(&run(), &cfg());
+        let pod = build_job_pod(&run(), &cfg()).unwrap();
         let cs = pod.spec.unwrap().containers;
         let names: Vec<&str> = cs.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["dbt", "gate"]);
@@ -1878,8 +1884,62 @@ mod tests {
     }
 
     #[test]
+    fn both_containers_use_the_image_for_the_runs_dbt_version() {
+        let mut c = cfg();
+        c.image_1_11 = Some("img:11".into());
+        c.image_1_12 = Some("img:12".into());
+        for (version, want) in [
+            ("1.10", "ghcr.io/egret-data/egret-dbt:1"),
+            ("1.11", "img:11"),
+            ("1.12", "img:12"),
+        ] {
+            let mut r = run();
+            r.dbt_version = version.into();
+            let cs = build_job_pod(&r, &c).unwrap().spec.unwrap().containers;
+            for ct in &cs {
+                assert_eq!(ct.image.as_deref(), Some(want), "{version}: {}", ct.name);
+            }
+            assert_eq!(cs.len(), 2, "dbt and gate");
+        }
+        // A minor whose image is not configured is refused, naming version and config key.
+        let c = cfg();
+        let mut r = run();
+        r.dbt_version = "1.12".into();
+        let err = build_job_pod(&r, &c).unwrap_err();
+        assert!(
+            err.contains("dbt_version_unavailable")
+                && err.contains("1.12")
+                && err.contains("dbt.pod.image_1_12"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_dbt_version_has_no_image_creates_no_pod() {
+        let f = Arc::new(Fake::default());
+        let e = KubernetesJobExecutor::new(f.clone(), f.clone(), cfg())
+            .with_timing(Duration::from_millis(5), Duration::from_millis(50));
+        let mut r = run();
+        r.dbt_version = "1.12".into();
+        let err = e.start(&r, "main").await.unwrap_err();
+        assert!(
+            err.contains("dbt_version_unavailable")
+                && err.contains("1.12")
+                && err.contains("dbt.pod.image_1_12"),
+            "{err}"
+        );
+        assert!(
+            f.created.lock().unwrap().is_empty(),
+            "the fake cluster saw no create call"
+        );
+        assert!(f.deleted().is_empty(), "nothing to delete");
+        assert!(f.execs.lock().unwrap().is_empty(), "no exec");
+        assert!(e.starting.lock().unwrap().is_empty(), "no starting mark");
+    }
+
+    #[test]
     fn the_job_pod_runs_as_the_pinned_service_account_with_no_token() {
-        let pod = build_job_pod(&run(), &cfg());
+        let pod = build_job_pod(&run(), &cfg()).unwrap();
         let spec = pod.spec.unwrap();
         assert_eq!(spec.service_account_name.as_deref(), Some("egret-dbt-job"));
         assert_eq!(spec.automount_service_account_token, Some(false));

@@ -3263,11 +3263,24 @@ async fn apply_dashboard_update(
             egret_core::Error::InvalidInput("width must be 'fixed' or 'full'".into()).into(),
         );
     }
-    // Held, not written — see pending_baseline.
-    let baseline = pending_baseline(st, id, ctx.workspace_id.0).await;
     // `UpdateDashboard` is a plain struct of owned values, so this cannot fail; on the impossible
     // branch we keep the save working and lose one history entry rather than 500-ing.
     let snapshot = serde_json::to_value(&b).ok();
+    // A PUT that changes nothing is not an edit: return 200 with the live dashboard, without
+    // bumping updated_at or appending a revision. Revert keeps recording its own revision as
+    // documented, so this shortcut is for the PUT path only. See `normalise_dashboard_snapshot`.
+    if kind == "edit" {
+        if let (Some(next), Ok(Some(current))) = (
+            snapshot.as_ref(),
+            st.dashboards.snapshot_current(id, ctx.workspace_id.0).await,
+        ) {
+            if crate::model::dashboards_equal(&current, next) {
+                return load_dashboard(st, id, ctx).await;
+            }
+        }
+    }
+    // Held, not written — see pending_baseline.
+    let baseline = pending_baseline(st, id, ctx.workspace_id.0).await;
 
     st.dashboards
         .update(
@@ -3311,7 +3324,7 @@ async fn apply_dashboard_update(
     ),
     request_body = UpdateDashboard,
     responses(
-        (status = 200, description = "Dashboard metadata + layout replaced", body = DashboardDetailDto),
+        (status = 200, description = "Dashboard metadata + layout replaced, or the current dashboard returned unchanged (no revision recorded) when the PUT changes nothing", body = DashboardDetailDto),
         (status = 400, description = "Invalid layout (tab/card mismatch) or width not 'fixed'/'full'", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dashboard:manage permission", body = ErrorBody),
@@ -3319,6 +3332,12 @@ async fn apply_dashboard_update(
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
+/// Replace a dashboard's metadata and layout.
+///
+/// A PUT whose body describes the same dashboard as the current state — ignoring key order,
+/// number spelling, server-managed fields and card/tab ids — returns `200` with the current
+/// dashboard and records no revision. Reverting to a revision always records a new revision, even
+/// when its content matches the current dashboard.
 async fn db_update(
     State(st): State<BiState>,
     WsContext(ctx): WsContext,

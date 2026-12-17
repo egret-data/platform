@@ -425,6 +425,7 @@ impl SessionManager {
             schema,
         };
         let volume_key = format!("{}-{}-{}", ws.simple(), project.id.simple(), user.simple());
+        let dbt_version = project.dbt_version.clone();
         // The pod may exist before its reference is recorded; the cell lets the watcher below
         // stop it if the start task panics in that window.
         let pod_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -437,7 +438,9 @@ impl SessionManager {
         }
         let work = {
             let (this, cell) = (Arc::clone(&this), Arc::clone(&pod_cell));
-            tokio::spawn(async move { this.bring_up(rec, volume_key, req, cell).await })
+            tokio::spawn(
+                async move { this.bring_up(rec, volume_key, req, cell, dbt_version).await },
+            )
         };
         let id = dto.id;
         tokio::spawn(async move {
@@ -487,6 +490,7 @@ impl SessionManager {
         volume_key: String,
         req: ProvisionRequest,
         pod_cell: Arc<Mutex<Option<String>>>,
+        dbt_version: String,
     ) {
         let id = rec.dto.id;
         let bearer = random_token();
@@ -507,6 +511,7 @@ impl SessionManager {
             bearer: bearer.clone(),
             git_bearer: git_bearer.clone(),
             tls,
+            dbt_version,
         };
         let launched = match self.launcher.launch(&spec).await {
             Ok(l) => l,
@@ -1286,7 +1291,13 @@ mod tests {
         poison_while_holding(&pod_cell, "poison pod_cell");
 
         manager
-            .bring_up(rec, "ws-project-user".into(), req, Arc::clone(&pod_cell))
+            .bring_up(
+                rec,
+                "ws-project-user".into(),
+                req,
+                Arc::clone(&pod_cell),
+                "1.10".into(),
+            )
             .await;
 
         // bring_up overwrote the poisoned cell with the newly launched pod, then failed to

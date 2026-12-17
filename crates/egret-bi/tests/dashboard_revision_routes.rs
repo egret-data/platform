@@ -209,6 +209,54 @@ async fn revert(fx: &Fx, revision_id: &str) -> StatusCode {
         .status()
 }
 
+/// Assert that the revisions gained exactly one entry, it is now the newest, it has `kind`, and
+/// the history stayed inside its 20-entry cap. Checks the newest revision id as well as the
+/// length, since a capped history could replace an entry without growing.
+async fn assert_one_new_revision(
+    fx: &Fx,
+    before: &[serde_json::Value],
+    kind: &str,
+    what: &str,
+) -> Vec<serde_json::Value> {
+    let after = revisions(fx).await;
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "{what}: must record exactly one revision"
+    );
+    assert!(after.len() <= 20, "{what}: stayed within the history cap");
+    let prior_newest = before.first().and_then(|r| r["id"].as_str());
+    assert_ne!(
+        after[0]["id"].as_str(),
+        prior_newest,
+        "{what}: the new revision is the newest one"
+    );
+    assert_eq!(after[0]["kind"], kind, "{what}");
+    assert_eq!(after[0]["is_current"], true, "{what}");
+    if let Some(prior) = prior_newest {
+        assert_eq!(
+            after[1]["id"].as_str(),
+            Some(prior),
+            "{what}: the prior newest entry is kept"
+        );
+    }
+    after
+}
+
+/// Assert that no revision was added or replaced: same length and same newest revision id.
+fn assert_revisions_unchanged(
+    before: &[serde_json::Value],
+    after: &[serde_json::Value],
+    what: &str,
+) {
+    assert_eq!(after.len(), before.len(), "{what}");
+    assert_eq!(
+        after.first().and_then(|r| r["id"].as_str()),
+        before.first().and_then(|r| r["id"].as_str()),
+        "{what}: no new newest revision"
+    );
+}
+
 fn text_card(col: i32) -> String {
     format!(
         r#"{{"chart_id":null,"card_type":"text","grid_col":{col},"grid_row":0,"size_x":6,"size_y":4,"options":{{}},"tab_index":null}}"#
@@ -357,11 +405,12 @@ async fn revert_keeps_the_id_of_a_card_that_still_exists() {
     let ids = card_ids(&fx).await;
     assert_eq!(ids.len(), 2);
 
-    // An ordinary re-save: both cards re-send their ids, so THIS revision's snapshot carries them.
+    // A real re-save (second card moved) that re-sends both ids: an unchanged re-save would be a
+    // no-op and add no revision, so move the second card to make this revision exist with ids.
     assert_eq!(
         put(
             &fx,
-            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 6)])
+            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 7)])
         )
         .await,
         StatusCode::OK
@@ -433,6 +482,272 @@ async fn a_legacy_id_free_snapshot_still_reverts() {
     fx.st.dashboards.delete(fx.dash).await.unwrap();
 }
 
+async fn put_status(fx: &Fx, body: &str) -> (StatusCode, serde_json::Value) {
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/ws/{}/dashboards/{}", fx.slug, fx.dash))
+                .header("Cookie", format!("egret_session={}", fx.tok))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, v)
+}
+
+#[tokio::test]
+async fn identical_put_returns_200_and_adds_no_revision() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let body = put_body(&[text_card(0), text_card(6)]);
+    assert_eq!(put(&fx, &body).await, StatusCode::OK);
+    let before = dashboard(&fx).await;
+    let revs_before = revisions(&fx).await;
+    assert_eq!(revs_before.len(), 2, "baseline + first edit");
+
+    let (status, reply) = put_status(&fx, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["name"], before["name"]);
+    let revs_after = revisions(&fx).await;
+    assert_revisions_unchanged(
+        &revs_before,
+        &revs_after,
+        "an unchanged PUT adds no revision",
+    );
+    assert_eq!(revs_after[0]["kind"], revs_before[0]["kind"]);
+    let after = dashboard(&fx).await;
+    assert_eq!(
+        after["updated_at"], before["updated_at"],
+        "an unchanged PUT must not bump updated_at"
+    );
+    assert_eq!(after["cards"], before["cards"]);
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn noop_put_ignores_key_order_float_format_and_server_fields() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let first = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{"threshold":1,"nested":{"b":2,"a":[1,2]}},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, first).await, StatusCode::OK);
+    let before = dashboard(&fx).await;
+    let revs_before = revisions(&fx).await;
+
+    // Reordered keys, 1.0 for 1, and server-managed fields the PUT does not own.
+    let second = r#"{"updated_at":"1999-01-01T00:00:00Z","updated_by":"someone","revision":99,"width":"fixed","parameters":[],"description":"","name":"Rev","tabs":[],"cards":[{"tab_index":null,"options":{"nested":{"a":[1.0,2.0],"b":2.0},"threshold":1.0},"size_y":4,"size_x":6,"grid_row":0,"grid_col":0,"card_type":"text","chart_id":null}]}"#;
+    let (status, _) = put_status(&fx, second).await;
+    assert_eq!(status, StatusCode::OK);
+    let revs_after = revisions(&fx).await;
+    assert_revisions_unchanged(
+        &revs_before,
+        &revs_after,
+        "formatting and server fields are not a change",
+    );
+    assert_eq!(dashboard(&fx).await["updated_at"], before["updated_at"]);
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_optional_fields_equal_their_write_defaults() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let explicit = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"chart","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, explicit).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await;
+
+    // Omitting the fields the API defaults on write: chart_id -> null, card_type -> "chart",
+    // options -> {}, tab_index -> null, plus description/parameters/width.
+    let minimal = r#"{"name":"Rev","cards":[{"grid_col":0,"grid_row":0,"size_x":6,"size_y":4}]}"#;
+    assert_eq!(put(&fx, minimal).await, StatusCode::OK);
+    let revs_after = revisions(&fx).await;
+    assert_revisions_unchanged(
+        &revs_before,
+        &revs_after,
+        "missing fields with write defaults are not a change",
+    );
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn stacked_array_order_is_a_real_change() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let first = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{"cols":["a","b"]},"tab_index":null}]}"#;
+    let swapped = r#"{"name":"Rev","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{"cols":["b","a"]},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, first).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await;
+    assert_eq!(put(&fx, swapped).await, StatusCode::OK);
+    let revs = assert_one_new_revision(
+        &fx,
+        &revs_before,
+        "edit",
+        "array order inside options is meaningful",
+    )
+    .await;
+
+    // Card order is meaningful too.
+    let two = put_body(&[text_card(0), text_card(6)]);
+    assert_eq!(put(&fx, &two).await, StatusCode::OK);
+    let revs = assert_one_new_revision(&fx, &revs, "edit", "adding a card").await;
+    let reversed = put_body(&[text_card(6), text_card(0)]);
+    assert_eq!(put(&fx, &reversed).await, StatusCode::OK);
+    assert_one_new_revision(&fx, &revs, "edit", "reordering cards").await;
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+#[tokio::test]
+async fn noop_put_does_not_disturb_a_later_real_change() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let body = put_body(&[text_card(0)]);
+    assert_eq!(put(&fx, &body).await, StatusCode::OK);
+    let revs_before = revisions(&fx).await;
+    assert_eq!(revs_before.len(), 2, "baseline + first edit");
+    assert_eq!(put(&fx, &body).await, StatusCode::OK);
+    let revs_after_noop = revisions(&fx).await;
+    assert_revisions_unchanged(&revs_before, &revs_after_noop, "a repeated identical PUT");
+
+    let changed = r#"{"name":"Rev renamed","description":"","parameters":[],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, changed).await, StatusCode::OK);
+    assert_one_new_revision(&fx, &revs_after_noop, "edit", "a real change after a no-op").await;
+    assert_eq!(dashboard(&fx).await["name"], "Rev renamed");
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+/// A revert records a revision even when the target revision's content matches the current
+/// dashboard. Only the PUT (`edit`) path has the no-op shortcut; revert is always an event.
+#[tokio::test]
+async fn revert_to_the_current_content_still_records_a_revision() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    assert_eq!(
+        put(&fx, &put_body(&[text_card(0), text_card(6)])).await,
+        StatusCode::OK
+    );
+    let revs = revisions(&fx).await;
+    assert_eq!(revs.len(), 2, "baseline + first edit");
+    let edit_id = revs[0]["id"].as_str().unwrap().to_string();
+
+    // The PUT snapshot carried no card ids, so compare the layout content, not the ids the
+    // revert generated.
+    let without_ids = |cards: serde_json::Value| -> Vec<serde_json::Value> {
+        cards
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let mut c = c.clone();
+                c.as_object_mut().unwrap().remove("id");
+                c
+            })
+            .collect()
+    };
+    let cards_before = without_ids(dashboard(&fx).await["cards"].clone());
+
+    // Current dashboard is exactly this revision's content.
+    assert_eq!(revert(&fx, &edit_id).await, StatusCode::OK);
+    let after =
+        assert_one_new_revision(&fx, &revs, "revert", "revert to the current content").await;
+    assert_eq!(after[0]["kind"], "revert");
+    assert_eq!(after[0]["is_current"], true);
+    assert_eq!(
+        without_ids(dashboard(&fx).await["cards"].clone()),
+        cards_before
+    );
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
+fn text_card_on_tab(col: i32, tab_index: Option<usize>) -> String {
+    let tab_index = tab_index
+        .map(|i| i.to_string())
+        .unwrap_or_else(|| "null".into());
+    format!(
+        r#"{{"chart_id":null,"card_type":"text","grid_col":{col},"grid_row":0,"size_x":6,"size_y":4,"options":{{}},"tab_index":{tab_index}}}"#
+    )
+}
+
+/// Every real layout field that the no-op comparison must notice records exactly one revision:
+/// dashboard `width`, `description`, `parameters`, `tabs` (including a tab rename that leaves
+/// every card's `tab_index` untouched), and a card move to another tab (`tab_index`). Each step
+/// is a separate PUT, so a field the comparison ignored fails its own assertion instead of
+/// riding on a later change.
+#[tokio::test]
+async fn each_real_field_change_records_exactly_one_revision() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let base = r#"{"name":"Rev","description":"d0","parameters":[{"a":1}],"width":"fixed","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#;
+    assert_eq!(put(&fx, base).await, StatusCode::OK);
+    let mut revs = revisions(&fx).await;
+    assert_eq!(revs.len(), 2, "baseline + first edit");
+
+    let tabs = r#"[{"name":"A","position":0},{"name":"B","position":1}]"#;
+    let renamed_tabs = r#"[{"name":"A2","position":0},{"name":"B","position":1}]"#;
+    let steps: [(&str, String); 6] = [
+        (
+            "width",
+            r#"{"name":"Rev","description":"d0","parameters":[{"a":1}],"width":"full","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#.to_string(),
+        ),
+        (
+            "description",
+            r#"{"name":"Rev","description":"d1","parameters":[{"a":1}],"width":"full","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#.to_string(),
+        ),
+        (
+            "parameters",
+            r#"{"name":"Rev","description":"d1","parameters":[{"a":2}],"width":"full","tabs":[],"cards":[{"chart_id":null,"card_type":"text","grid_col":0,"grid_row":0,"size_x":6,"size_y":4,"options":{},"tab_index":null}]}"#.to_string(),
+        ),
+        (
+            "tabs",
+            format!(
+                r#"{{"name":"Rev","description":"d1","parameters":[{{"a":2}}],"width":"full","tabs":{tabs},"cards":[{}]}}"#,
+                text_card_on_tab(0, Some(0))
+            ),
+        ),
+        (
+            "tab_index",
+            format!(
+                r#"{{"name":"Rev","description":"d1","parameters":[{{"a":2}}],"width":"full","tabs":{tabs},"cards":[{}]}}"#,
+                text_card_on_tab(0, Some(1))
+            ),
+        ),
+        (
+            "tab_name",
+            format!(
+                r#"{{"name":"Rev","description":"d1","parameters":[{{"a":2}}],"width":"full","tabs":{renamed_tabs},"cards":[{}]}}"#,
+                text_card_on_tab(0, Some(1))
+            ),
+        ),
+    ];
+    for (field, body) in steps {
+        assert_eq!(put(&fx, &body).await, StatusCode::OK, "{field}");
+        revs = assert_one_new_revision(&fx, &revs, "edit", field).await;
+    }
+    fx.st.dashboards.delete(fx.dash).await.unwrap();
+}
+
 /// The same guarantee for a BASELINE revision, whose snapshot comes from `snapshot_current`
 /// rather than from a request body.
 ///
@@ -467,11 +782,12 @@ async fn revert_to_a_baseline_keeps_the_ids_it_snapshotted() {
     let ids = card_ids(&fx).await;
     assert_eq!(ids.len(), 2);
 
-    // First routed save: captures the baseline (the two cards above) and keeps their ids.
+    // First routed save: a real change (second card moved) so it captures the baseline (the two
+    // cards above) and keeps their ids. An identical re-save is a no-op and records nothing.
     assert_eq!(
         put(
             &fx,
-            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 6)])
+            &put_body(&[text_card_with_id(&ids[0], 0), text_card_with_id(&ids[1], 7)])
         )
         .await,
         StatusCode::OK

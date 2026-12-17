@@ -49,6 +49,13 @@ pub struct DbtState {
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
     /// routes at 503 `dbt_not_configured` after their permission check.
     pub studio: Option<Arc<crate::sessions::SessionManager>>,
+    /// The dbt minors this server can run in sessions: the configured pod images, or only `1.10`
+    /// for the dev subprocess launcher (`DbtConfig::supported_dbt_versions`).
+    pub supported_dbt_versions: Vec<&'static str>,
+    /// The dbt minors job runs can use: the configured pod images for the Kubernetes executor,
+    /// or only `1.10` for the dev process executor
+    /// (`DbtConfig::job_supported_dbt_versions`).
+    pub supported_job_dbt_versions: Vec<&'static str>,
     /// dbt runs: invocation history, engine lookup and the per-run engine token.
     pub runs: crate::runs::Runs,
     /// Job runs: the ephemeral-pod runner and its store.

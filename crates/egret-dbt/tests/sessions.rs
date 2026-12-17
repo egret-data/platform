@@ -196,6 +196,57 @@ async fn stopping_while_the_pod_is_starting_leaves_no_pod_behind() {
 }
 
 #[tokio::test]
+async fn a_session_launches_with_the_projects_dbt_version() {
+    let r = rig().await;
+    sqlx::query("UPDATE dbt.projects SET dbt_version = '1.12' WHERE id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    let fx = r.fx.with_supported_dbt_versions(vec!["1.10", "1.12"]);
+    let r = Rig {
+        fx,
+        launcher: r.launcher,
+        prov: r.prov,
+        dev: r.dev,
+        project: r.project,
+    };
+    let (s, v) = r.start(&r.dev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    r.settle(&r.dev).await;
+    assert_eq!(
+        *r.launcher.versions.lock().unwrap(),
+        vec!["1.12".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_stored_version_whose_image_was_removed_is_refused_before_a_pod_starts() {
+    let mut r = rig().await;
+    sqlx::query("UPDATE dbt.projects SET dbt_version = '1.12' WHERE id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    r.fx = r.fx.with_supported_dbt_versions(vec!["1.10"]);
+    let (s, v) = r.start(&r.dev).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "dbt_version_unavailable");
+    let err = v["error"].as_str().unwrap();
+    assert!(
+        err.contains("1.12") && err.contains("dbt.pod.image_1_12"),
+        "the message names the version and the config key: {err}"
+    );
+    assert_eq!(
+        r.launcher.launches.load(Ordering::SeqCst),
+        0,
+        "no pod is launched"
+    );
+    let (s, _) = r.get(&r.dev).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "no session row was created");
+}
+
+#[tokio::test]
 async fn an_engine_that_cannot_enforce_a_personal_schema_is_refused() {
     let r = rig().await;
     // The profile changed after the project was created (engine re-linked to OPA).

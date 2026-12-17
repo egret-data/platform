@@ -566,6 +566,8 @@ fn mount(
         branches: Arc::new(FakeBranches),
         commits: Arc::new(FakeCommits),
         studio: manager.clone(),
+        supported_dbt_versions: vec!["1.10"],
+        supported_job_dbt_versions: vec!["1.10"],
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()),
             engines: egret_dbt::EngineDirectory::new(db.clone()),
@@ -648,6 +650,25 @@ impl Fixture {
         flows: Arc<dyn egret_dbt_api::ports::PipelineFlowPort>,
     ) -> Self {
         Self::build(None, Some(exec), None, Some(flows)).await
+    }
+
+    /// The same fixture offering these dbt minors in sessions and jobs (the runtime set a
+    /// config would give).
+    #[allow(dead_code)]
+    pub fn with_supported_dbt_versions(mut self, versions: Vec<&'static str>) -> Self {
+        self.state.supported_job_dbt_versions = versions.clone();
+        self.state.supported_dbt_versions = versions;
+        self.router = router_of(&self.state);
+        self
+    }
+
+    /// The same fixture offering these dbt minors to job runs only (a process job executor on a
+    /// server whose sessions use the pod images, say).
+    #[allow(dead_code)]
+    pub fn with_job_supported_dbt_versions(mut self, versions: Vec<&'static str>) -> Self {
+        self.state.supported_job_dbt_versions = versions;
+        self.router = router_of(&self.state);
+        self
     }
 
     /// The same fixture with `wait.object` locations looked at by `probe` at validate and release.

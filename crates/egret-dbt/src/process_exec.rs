@@ -214,6 +214,17 @@ fn write_starrocks_profile(pod_dir: &Path, engine: &Value) -> Result<PathBuf, St
 #[async_trait]
 impl JobExecutor for ProcessJobExecutor {
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
+        // This executor runs the host's dbt (1.10); it has no per-minor image. Refuse before
+        // creating the directory or spawning anything, so it never silently runs 1.10 for a run
+        // that asked for another minor.
+        if !run.dbt_version.is_empty() && run.dbt_version != crate::validate::DEFAULT_DBT_VERSION {
+            return Err(format!(
+                "dbt_version_unavailable: dbt version {} has no image for the process job executor \
+                 (dbt.job_executor = \"process\" runs {} only)",
+                run.dbt_version,
+                crate::validate::DEFAULT_DBT_VERSION
+            ));
+        }
         let pod = pod_name(run.id);
         let dir = self.dir(&pod).ok_or("bad run")?;
         tokio::fs::create_dir_all(&dir)
@@ -543,6 +554,66 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
+
+    fn run_plan(dbt_version: &str) -> RunPlanRow {
+        RunPlanRow {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            workspace_id: Uuid::new_v4(),
+            job_id: Some(Uuid::new_v4()),
+            freshness: false,
+            environment_id: Uuid::new_v4(),
+            release_id: None,
+            pinned_sha: None,
+            git_ref: None,
+            steps: vec!["build".into()],
+            timeout_s: 60,
+            generate_docs: false,
+            env_git_ref: None,
+            target_catalog: "c".into(),
+            target_schema: "s".into(),
+            dbt_version: dbt_version.into(),
+            env_vars: serde_json::json!({}),
+            secret_env: serde_json::json!({}),
+            secret_values: Default::default(),
+            run_as_principal: "svc-nightly".into(),
+            engine_database_id: Uuid::new_v4(),
+            repo_url: "/nonexistent/egret-test-repo".into(),
+            default_branch: "main".into(),
+            subdirectory: "".into(),
+            defer_environment_id: None,
+            defer_job_id: None,
+        }
+    }
+
+    /// The process executor runs the host's dbt (1.10). It refuses any other version before
+    /// creating the pod directory or spawning anything; an empty version and 1.10 proceed.
+    #[tokio::test]
+    async fn start_refuses_a_dbt_version_other_than_1_10_before_spawning() {
+        let root = std::env::temp_dir().join(format!("egret-proc-ver-{}", Uuid::new_v4()));
+        let marker = root.join("spawned");
+        let script = root.join("fake-dbt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec = ProcessJobExecutor::new(root.join("pods"), script.to_str().unwrap());
+        for bad in ["1.11", "1.12", " 1.10"] {
+            let err = exec.start(&run_plan(bad), "main").await.unwrap_err();
+            assert!(err.contains("dbt_version_unavailable"), "{bad:?}: {err}");
+            assert!(
+                err.contains(bad) && err.contains("dbt.job_executor"),
+                "{bad:?}: {err}"
+            );
+            assert!(!root.join("pods").exists(), "no pod directory for {bad:?}");
+            assert!(!marker.exists(), "nothing spawned for {bad:?}");
+        }
+        // Empty or 1.10 passes the guard: the failure is the git checkout, not the version.
+        for ok in ["", "1.10"] {
+            let err = exec.start(&run_plan(ok), "main").await.unwrap_err();
+            assert!(!err.contains("dbt_version_unavailable"), "{ok:?}: {err}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Staging goes through a temp file of its own per call: concurrent calls (two session
     /// commands, a retry) never collide on a shared name, each succeeds, `manifest.json` is

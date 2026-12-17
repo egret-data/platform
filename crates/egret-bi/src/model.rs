@@ -236,6 +236,116 @@ pub fn validate_layout(tabs: &[NewTabInput], cards: &[CardInput]) -> Result<(), 
     Ok(())
 }
 
+/// Server-managed fields that may ride along in a dashboard body or snapshot but are not part of
+/// the layout a user edits. Changing only these is not a change.
+const SERVER_MANAGED_DASHBOARD_FIELDS: [&str; 8] = [
+    "updated_at",
+    "updated_by",
+    "created_at",
+    "created_by",
+    "revision",
+    "revision_id",
+    "revisions",
+    "id",
+];
+
+/// Canonical form of a dashboard PUT body (or its stored equivalent) for no-op detection.
+///
+/// Key order does not matter, numbers compare numerically (`1.0 == 1`), and server-managed fields
+/// plus card/tab ids are dropped: ids are client hints that `replace_layout` reconciles, and a
+/// re-sent body from a seed script carries none while the stored snapshot carries the generated
+/// ones. Arrays are NOT sorted — card order and array order inside options are real state.
+pub fn normalise_dashboard_snapshot(value: &serde_json::Value) -> serde_json::Value {
+    let Some(obj) = value.as_object() else {
+        return normalise_json(value);
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in obj {
+        if SERVER_MANAGED_DASHBOARD_FIELDS.contains(&k.as_str()) {
+            continue;
+        }
+        let norm = match k.as_str() {
+            "tabs" | "cards" => normalise_layout_items(v),
+            _ => normalise_json(v),
+        };
+        out.insert(k.clone(), norm);
+    }
+    sorted_object(out)
+}
+
+/// True when two dashboard bodies describe the same layout.
+pub fn dashboards_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    normalise_dashboard_snapshot(a) == normalise_dashboard_snapshot(b)
+}
+
+fn normalise_layout_items(value: &serde_json::Value) -> serde_json::Value {
+    let Some(items) = value.as_array() else {
+        return normalise_json(value);
+    };
+    serde_json::Value::Array(
+        items
+            .iter()
+            .map(|item| match item.as_object() {
+                Some(obj) => {
+                    let mut out = serde_json::Map::new();
+                    for (k, v) in obj {
+                        if k == "id" {
+                            continue;
+                        }
+                        out.insert(k.clone(), normalise_json(v));
+                    }
+                    sorted_object(out)
+                }
+                None => normalise_json(item),
+            })
+            .collect(),
+    )
+}
+
+fn normalise_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(normalise_json).collect())
+        }
+        serde_json::Value::Object(obj) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in obj {
+                out.insert(k.clone(), normalise_json(v));
+            }
+            sorted_object(out)
+        }
+        serde_json::Value::Number(n) => normalise_number(n),
+        other => other.clone(),
+    }
+}
+
+fn normalise_number(n: &serde_json::Number) -> serde_json::Value {
+    if let Some(i) = n.as_i64() {
+        return serde_json::Value::from(i);
+    }
+    if let Some(u) = n.as_u64() {
+        return serde_json::Value::from(u);
+    }
+    let f = n.as_f64().unwrap_or(0.0);
+    if f == 0.0 {
+        return serde_json::Value::from(0);
+    }
+    if f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_992.0 {
+        return serde_json::Value::from(f as i64);
+    }
+    serde_json::Value::from(f)
+}
+
+fn sorted_object(map: serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    let mut pairs: Vec<(String, serde_json::Value)> = map.into_iter().collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = serde_json::Map::new();
+    for (k, v) in pairs {
+        out.insert(k, v);
+    }
+    serde_json::Value::Object(out)
+}
+
 pub fn dashboard_tab_dto(t: crate::dashboard::DashboardTab) -> DashboardTabDto {
     DashboardTabDto {
         id: t.id.to_string(),
@@ -353,5 +463,87 @@ mod tests {
         assert!(validate_layout(&[tab()], &[card(Some(1))]).is_err()); // out of range
         assert!(validate_layout(&[tab()], &[card(Some(0))]).is_ok()); // valid with tabs
         assert!(validate_layout(&[], &[card(None)]).is_ok()); // valid tabless
+    }
+
+    #[test]
+    fn normalise_ignores_key_order_and_number_spelling() {
+        use super::dashboards_equal;
+        let a = serde_json::json!({
+            "name": "D", "description": "", "parameters": [],
+            "width": "fixed", "tabs": [], "cards": [{
+                "chart_id": null, "card_type": "text", "grid_col": 0, "grid_row": 0,
+                "size_x": 6, "size_y": 4, "options": {"b": 1, "a": {"y": 2, "x": 1.0}},
+                "tab_index": null
+            }]
+        });
+        let b = serde_json::json!({
+            "width": "fixed", "cards": [{
+                "tab_index": null, "options": {"a": {"x": 1, "y": 2.0}, "b": 1.0},
+                "size_y": 4, "size_x": 6, "grid_row": 0, "grid_col": 0,
+                "card_type": "text", "chart_id": null
+            }],
+            "tabs": [], "parameters": [], "description": "", "name": "D"
+        });
+        assert!(dashboards_equal(&a, &b));
+    }
+
+    #[test]
+    fn normalise_keeps_array_order() {
+        use super::dashboards_equal;
+        let a = serde_json::json!({ "options": {"cols": [1, 2]} });
+        let b = serde_json::json!({ "options": {"cols": [2, 1]} });
+        assert!(!dashboards_equal(&a, &b), "array order is state");
+        let cards_a = serde_json::json!({ "cards": [{"grid_col": 0}, {"grid_col": 6}] });
+        let cards_b = serde_json::json!({ "cards": [{"grid_col": 6}, {"grid_col": 0}] });
+        assert!(!dashboards_equal(&cards_a, &cards_b), "card order is state");
+    }
+
+    #[test]
+    fn normalise_ignores_server_fields_and_layout_ids() {
+        use super::dashboards_equal;
+        let stored = serde_json::json!({
+            "name": "D",
+            "tabs": [{"id": "t1", "name": "A", "position": 0}],
+            "cards": [{"id": "c1", "card_type": "text", "grid_col": 0}]
+        });
+        let incoming = serde_json::json!({
+            "updated_at": "2026-01-01T00:00:00Z",
+            "updated_by": "u1",
+            "revision": 7,
+            "revision_id": "r1",
+            "name": "D",
+            "tabs": [{"name": "A", "position": 0}],
+            "cards": [{"card_type": "text", "grid_col": 0}]
+        });
+        assert!(dashboards_equal(&stored, &incoming));
+    }
+
+    #[test]
+    fn normalise_treats_missing_and_null_as_different() {
+        use super::dashboards_equal;
+        assert!(!dashboards_equal(
+            &serde_json::json!({ "a": null }),
+            &serde_json::json!({})
+        ));
+    }
+
+    #[test]
+    fn normalise_keeps_u64_above_i64_max_exact() {
+        use super::dashboards_equal;
+        let a = serde_json::json!({ "n": 18446744073709551615u64 });
+        let b = serde_json::json!({ "n": 18446744073709551614u64 });
+        assert!(
+            !dashboards_equal(&a, &b),
+            "u64 above i64::MAX must not lose precision through f64"
+        );
+        assert!(dashboards_equal(
+            &a,
+            &serde_json::json!({ "n": 18446744073709551615u64 })
+        ));
+
+        let p: serde_json::Value = serde_json::from_str(r#"{"n":18446744073709551615}"#).unwrap();
+        let q: serde_json::Value = serde_json::from_str(r#"{"n":18446744073709551614}"#).unwrap();
+        assert!(!dashboards_equal(&p, &q), "the raw JSON path keeps u64 too");
+        assert!(dashboards_equal(&p, &a));
     }
 }

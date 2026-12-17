@@ -85,6 +85,8 @@ jobs:
           - egret-renderer
           - egret-apps
           - egret-dbt
+          - egret-dbt-1.11
+          - egret-dbt-1.12
           - egret-plugin-host
           - egret-task-helper
         arch: [amd64, arm64]
@@ -98,7 +100,9 @@ jobs:
           - { image: egret-frontend, context: frontend, dockerfile: frontend/Dockerfile, cache-mode: min }
           - { image: egret-renderer, context: renderer, dockerfile: renderer/Dockerfile, cache-mode: min }
           - { image: egret-apps, context: apps-image, dockerfile: apps-image/Dockerfile, cache-mode: max }
-          - { image: egret-dbt, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max }
+          - { image: egret-dbt, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max, dbtMinor: "1.10" }
+          - { image: egret-dbt-1.11, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max, dbtMinor: "1.11" }
+          - { image: egret-dbt-1.12, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max, dbtMinor: "1.12" }
           - { image: egret-plugin-host, context: plugin-host, dockerfile: deploy/docker/plugin-host.Dockerfile, cache-mode: max }
           - { image: egret-task-helper, context: deploy/docker, dockerfile: deploy/docker/task-helper.Dockerfile, cache-mode: max }
     env:
@@ -156,6 +160,7 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platform }}
+          build-args: ${{ matrix.dbtMinor && format('DBT_MINOR={0}', matrix.dbtMinor) || '' }}
           labels: ${{ steps.meta.outputs.labels }}
           # Pushed: by digest only, `merge` tags the manifest list. Not pushed: loaded, for Trivy.
           outputs: ${{ env.PUSH == 'true' && format('type=image,name={0}/{1},push-by-digest=true,name-canonical=true,push=true', env.IMAGE_PREFIX, matrix.image) || format('type=docker,name=egret-ci/{0}:scan', matrix.image) }}
@@ -276,6 +281,8 @@ jobs:
           - egret-renderer
           - egret-apps
           - egret-dbt
+          - egret-dbt-1.11
+          - egret-dbt-1.12
           - egret-plugin-host
           - egret-task-helper
     steps:

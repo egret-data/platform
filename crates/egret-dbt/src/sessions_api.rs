@@ -46,6 +46,13 @@ pub async fn start(
     let ws = ctx.workspace_id.0;
     // Workspace-scoped: a project of another workspace is a 404.
     let p = st.projects.get(ws, project).await?;
+    // A stored version whose image is no longer configured is refused before a session (or a
+    // pod) is created; it never silently runs the 1.10 image.
+    if !st.supported_dbt_versions.contains(&p.dbt_version.as_str()) {
+        return Err(ApiError::Domain(DbtHttpError::DbtVersionUnavailable(
+            p.dbt_version.clone(),
+        )));
+    }
     let info = st
         .projects
         .engine_info(ws, p.engine_database_id)

@@ -232,7 +232,7 @@ pub async fn create(
         engine_database_id: req.engine_database_id,
         dev_catalog: validate::dev_catalog(&req.dev_catalog)?,
         dbt_version: match req.dbt_version.as_deref() {
-            Some(v) => validate::dbt_version(v)?,
+            Some(v) => validate::dbt_version(v, &st.supported_dbt_versions)?,
             None => validate::DEFAULT_DBT_VERSION.to_string(),
         },
     };
@@ -310,7 +310,7 @@ pub async fn update(
         }
     }
     if let Some(v) = &req.dbt_version {
-        next.dbt_version = validate::dbt_version(v)?;
+        next.dbt_version = validate::dbt_version(v, &st.supported_dbt_versions)?;
         changed.push("dbt_version");
     }
     if let Some(sid) = req.git_secret_id {
