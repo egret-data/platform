@@ -308,6 +308,15 @@ dbt:
       # opened to exactly these CIDRs, e.g. ["10.20.30.0/24"]. In-cluster engines need nothing
       # here (the engine namespace rule covers them). Public engines are reached on 443/extraPorts.
       engineCidrs: []
+      # StarRocks: dbt pods and jobs reach the FE query port (MySQL protocol) directly, with the JWT
+      # over TLS; the CA in the connection's `tls_cert` reaches the pod inline (no mount needed).
+      # Off by default: turn it on when a StarRocks connection is used by dbt. `cidrs` adds an FE
+      # outside the cluster on a private address (e.g. ["10.20.30.0/24"]); a public FE needs nothing
+      # here but its port in `extraPorts`.
+      starrocks:
+        enabled: false
+        port: 9030
+        cidrs: []
       # Egress TCP ports to public addresses besides 443 (https git, dbt hub) and 22 (ssh git).
       extraPorts: []
 
