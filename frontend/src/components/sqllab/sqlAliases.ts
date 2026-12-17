@@ -44,7 +44,7 @@ const NON_ALIAS_KEYWORDS = new Set([
   "qualify", "for", "returning", "set", "tablesample", "lateral", "and", "or",
   "when", "then", "else", "end", "by", "asc", "desc", "nulls", "partition", "over",
   "rows", "range", "distinct", "all", "not", "in", "is", "null", "true", "false",
-  "exists", "between", "like", "ilike",
+  "exists", "between", "like", "ilike", "pivot", "unpivot",
 ]);
 
 export function tokenizeSql(sql: string): SqlToken[] {
@@ -198,24 +198,42 @@ function closingParen(tokens: SqlToken[], openIdx: number): number {
   return tokens.length - 1;
 }
 
-function readDottedRef(tokens: SqlToken[], i: number): { ref: TableRef; next: number } | null {
+function readDottedRef(tokens: SqlToken[], i: number, depth: number): { ref: TableRef; next: number } | null {
   const first = tokens[i];
-  if (!isIdent(first) || first.depth !== 0) return null;
+  if (!isIdent(first) || first.depth !== depth) return null;
   const parts = [first.value];
   let j = i + 1;
-  while (isPunct(tokens[j], ".") && tokens[j].depth === 0 && isIdent(tokens[j + 1]) && tokens[j + 1].depth === 0) {
+  while (isPunct(tokens[j], ".") && tokens[j].depth === depth && isIdent(tokens[j + 1]) && tokens[j + 1].depth === depth) {
     parts.push(tokens[j + 1].value);
     j += 2;
   }
   return { ref: { parts }, next: j };
 }
 
-function consumeAlias(tokens: SqlToken[], i: number, aliases: AliasMap, target: AliasTarget): number {
+function skipTablesample(tokens: SqlToken[], i: number, depth: number): number {
+  let k = i + 1;
+  if (isIdent(tokens[k]) && tokens[k].depth === depth) k++;
+  if (isPunct(tokens[k], "(") && tokens[k].depth === depth) k = closingParen(tokens, k) + 1;
+  if (isKeyword(tokens[k], "repeatable") && tokens[k].depth === depth) {
+    k++;
+    if (isPunct(tokens[k], "(") && tokens[k].depth === depth) k = closingParen(tokens, k) + 1;
+  }
+  return k;
+}
+
+function consumeAlias(tokens: SqlToken[], i: number, aliases: AliasMap, target: AliasTarget, depth: number): number {
   let k = i;
   let viaAs = false;
-  if (isKeyword(tokens[k], "as")) { viaAs = true; k++; }
+  for (;;) {
+    if (isKeyword(tokens[k], "as") && tokens[k].depth === depth) { viaAs = true; k++; continue; }
+    if (!viaAs && isKeyword(tokens[k], "tablesample") && tokens[k].depth === depth) {
+      k = skipTablesample(tokens, k, depth);
+      continue;
+    }
+    break;
+  }
   const alias = tokens[k];
-  if (!isIdent(alias) || alias.depth !== 0) return i;
+  if (!isIdent(alias) || alias.depth !== depth) return i;
   if (!alias.quoted && (NON_ALIAS_KEYWORDS.has(alias.value.toLowerCase()) || (viaAs && NON_ALIAS_KEYWORDS.has(alias.value.toLowerCase())))) {
     return i;
   }
@@ -223,49 +241,91 @@ function consumeAlias(tokens: SqlToken[], i: number, aliases: AliasMap, target: 
   return k + 1;
 }
 
-function parseTableSource(tokens: SqlToken[], i: number, aliases: AliasMap): number {
+function parseTableSource(tokens: SqlToken[], i: number, aliases: AliasMap, depth: number): number {
   const tok = tokens[i];
   if (!tok) return i;
-  if (isPunct(tok, "(") && tok.depth === 0) {
+  if (isPunct(tok, "(") && tok.depth === depth) {
     const close = closingParen(tokens, i);
     // Alias of a derived table: in scope by name but no columns to suggest.
-    return consumeAlias(tokens, close + 1, aliases, null);
+    return consumeAlias(tokens, close + 1, aliases, null, depth);
   }
-  const parsed = readDottedRef(tokens, i);
+  const parsed = readDottedRef(tokens, i, depth);
   if (!parsed) return i;
-  return consumeAlias(tokens, parsed.next, aliases, parsed.ref);
+  return consumeAlias(tokens, parsed.next, aliases, parsed.ref, depth);
 }
 
-function parseTableList(tokens: SqlToken[], i: number, aliases: AliasMap): number {
+function parseTableList(tokens: SqlToken[], i: number, aliases: AliasMap, depth: number): number {
   let next = i;
   for (;;) {
-    const after = parseTableSource(tokens, next, aliases);
+    const after = parseTableSource(tokens, next, aliases, depth);
     if (after === next) return next;
     next = after;
-    if (isPunct(tokens[next], ",") && tokens[next].depth === 0) { next++; continue; }
+    if (isPunct(tokens[next], ",") && tokens[next].depth === depth) { next++; continue; }
     return next;
   }
 }
 
-/** Aliases declared at the top level of one statement's tokens. */
-export function aliasesInTokens(tokens: SqlToken[]): AliasMap {
-  const aliases: AliasMap = new Map();
-  let i = 0;
-  while (i < tokens.length) {
+function collectAliasesInRange(
+  tokens: SqlToken[],
+  depth: number,
+  start: number,
+  end: number,
+  aliases: AliasMap,
+): void {
+  let i = start;
+  while (i < end) {
     const tok = tokens[i];
-    if (tok.depth === 0 && (isKeyword(tok, "from") || isKeyword(tok, "join"))) {
-      const next = parseTableList(tokens, i + 1, aliases);
+    if (tok.depth === depth && (isKeyword(tok, "from") || isKeyword(tok, "join"))) {
+      const next = parseTableList(tokens, i + 1, aliases, depth);
       i = Math.max(i + 1, next);
       continue;
     }
     i++;
   }
+}
+
+interface ParenScope { openIdx: number; closeIdx: number; contentDepth: number }
+
+function enclosingScopes(tokens: SqlToken[], offset: number): ParenScope[] {
+  const stack: number[] = [];
+  const scopes: ParenScope[] = [];
+  const push = (openIdx: number, closeIdx: number) => {
+    scopes.push({ openIdx, closeIdx, contentDepth: tokens[openIdx].depth + 1 });
+  };
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const tok = tokens[idx];
+    if (isPunct(tok, "(")) stack.push(idx);
+    else if (isPunct(tok, ")")) {
+      const open = stack.pop();
+      if (open !== undefined) push(open, idx);
+    }
+  }
+  for (const open of stack) push(open, tokens.length);
+  return scopes
+    .filter((s) => {
+      const openEnd = tokens[s.openIdx].end;
+      const closeStart = s.closeIdx < tokens.length ? tokens[s.closeIdx].start : Infinity;
+      return openEnd <= offset && offset <= closeStart;
+    })
+    .sort((a, b) => a.contentDepth - b.contentDepth);
+}
+
+/** Aliases declared at the top level of one statement's tokens. */
+export function aliasesInTokens(tokens: SqlToken[]): AliasMap {
+  const aliases: AliasMap = new Map();
+  collectAliasesInRange(tokens, 0, 0, tokens.length, aliases);
   return aliases;
 }
 
 /** Aliases in the statement containing `offset` (cursor offset in characters). */
 export function aliasesAt(sql: string, offset: number): AliasMap {
-  return aliasesInTokens(statementTokens(sql, offset));
+  const tokens = statementTokens(sql, offset);
+  const aliases: AliasMap = new Map();
+  collectAliasesInRange(tokens, 0, 0, tokens.length, aliases);
+  for (const scope of enclosingScopes(tokens, offset)) {
+    collectAliasesInRange(tokens, scope.contentDepth, scope.openIdx + 1, scope.closeIdx, aliases);
+  }
+  return aliases;
 }
 
 /**

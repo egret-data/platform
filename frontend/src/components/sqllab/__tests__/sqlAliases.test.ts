@@ -84,6 +84,43 @@ describe("sql alias resolver — negatives first", () => {
     expect(aliasMap(sql, "SELECT o.".length)).toEqual({ o: "orders" });
   });
 
+  it("resolves an alias declared inside a CTE or subquery that contains the cursor", () => {
+    const cte = "WITH x AS (SELECT * FROM orders o WHERE o.)";
+    expect(aliasMap(cte, cte.length - 1)).toEqual({ o: "orders" });
+
+    const sub = "SELECT * FROM (SELECT o. FROM orders o) s";
+    expect(aliasMap(sub, sub.indexOf("o. FROM") + 2)).toEqual({ o: "orders", s: null });
+  });
+
+  it("collects aliases from nested enclosing scopes outward", () => {
+    const sql = "SELECT * FROM (SELECT * FROM (SELECT o. FROM orders o JOIN customers c ON 1 = 1) i) y";
+    expect(aliasMap(sql, sql.indexOf("o. FROM orders") + 2))
+      .toEqual({ o: "orders", c: "customers", i: null, y: null });
+  });
+
+  it("does not leak an alias from a sibling subquery", () => {
+    const sql = "SELECT * FROM (SELECT * FROM orders o) s1, (SELECT o. FROM customers c) s2";
+    const map = aliasMap(sql, sql.indexOf("o. FROM") + 2);
+    expect(map).not.toHaveProperty("o");
+    expect(map).toEqual({ c: "customers", s1: null, s2: null });
+  });
+
+  it("lets an inner alias shadow an outer alias with the same name", () => {
+    const sql = "SELECT * FROM orders o WHERE EXISTS (SELECT * FROM customers o WHERE o.)";
+    expect(aliasMap(sql, sql.lastIndexOf("WHERE o.") + "WHERE o.".length)).toEqual({ o: "customers" });
+  });
+
+  it("does not treat a CTE name used as a table as an alias", () => {
+    const sql = "WITH x AS (SELECT * FROM orders o) SELECT x. FROM x";
+    expect(aliasMap(sql, sql.indexOf("x. FROM") + 2)).toEqual({});
+  });
+
+  it("does not take PIVOT as an alias and reads an alias after TABLESAMPLE", () => {
+    expect(aliasMap("SELECT * FROM orders PIVOT (SUM(total) FOR status IN ('a'))")).toEqual({});
+    expect(aliasMap("SELECT * FROM orders TABLESAMPLE BERNOULLI (10) t")).toEqual({ t: "orders" });
+    expect(aliasMap("SELECT * FROM orders TABLESAMPLE BERNOULLI (10) AS t")).toEqual({ t: "orders" });
+  });
+
   it("currentStatement branches on semicolons outside strings and comments", () => {
     const sql = "SELECT 1 FROM a x; SELECT 'a;b' FROM b y";
     expect(currentStatement(sql, "SELECT 1".length).trim()).toBe("SELECT 1 FROM a x");
