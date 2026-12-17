@@ -32,7 +32,7 @@ vi.mock("@/api/dashboards", () => ({
 vi.mock("@/api/charts", async (orig) => ({
   ...(await orig<typeof import("@/api/charts")>()),
   useCharts: () => ({ data: [{ id: "c1", dataset_id: "ds1", name: "Sales", viz_type: "table", description: "",
-    params: { spec: { metrics: ["rev"], dimensions: ["region"], columns: [], filters: [], orderby: [], row_limit: 1000, rollup_groups: [] } },
+    params: { spec: { metrics: ["rev"], dimensions: ["region"], columns: [], filters: [{ col: "status", op: "eq", value: "F" }], orderby: [], row_limit: 1000, rollup_groups: [] } },
     created_by: null, updated_at: "" }] }),
 }));
 vi.mock("@/api/datasets", () => ({
@@ -113,18 +113,32 @@ describe("DashboardView click behaviour", () => {
     renderAt("/explore/eng/dashboards/d1?region=US");
     fireEvent.click(screen.getByTestId("cardclick-k2"));
     fireEvent.click(screen.getByText("See these records"));
-    expect(recordsFilters()).toHaveLength(2);
-    expect(recordsFilters()).toEqual(expect.arrayContaining([
+    // Both values on the same column are kept: they combine with AND semantics.
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
       { col: "region", op: "eq", value: "US" },
       { col: "region", op: "eq", value: "EU" },
-    ]));
+    ]);
+  });
+
+  it("includes the chart's own saved filters in See these records", () => {
+    renderAt();
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
   });
 
   it("leaves the drill query unchanged when a dashboard filter has no value", () => {
     renderAt();
     fireEvent.click(screen.getByTestId("cardclick-k2"));
     fireEvent.click(screen.getByText("See these records"));
-    expect(recordsFilters()).toEqual([{ col: "region", op: "eq", value: "EU" }]);
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
   });
 
   it("passes a date-range dashboard filter as its two bounds", () => {
@@ -132,28 +146,36 @@ describe("DashboardView click behaviour", () => {
     renderAt(`/explore/eng/dashboards/d1?d=${range}`);
     fireEvent.click(screen.getByTestId("cardclick-k2"));
     fireEvent.click(screen.getByText("See these records"));
-    expect(recordsFilters()).toEqual(expect.arrayContaining([
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
       { col: "order_date", op: "ge", value: "2025-01-01" },
       { col: "order_date", op: "le", value: "2025-02-01" },
-    ]));
+      { col: "region", op: "eq", value: "EU" },
+    ]);
   });
 
   it("does not pass a dashboard filter that is not mapped to the clicked card", () => {
     renderAt("/explore/eng/dashboards/d1?country=FR");
     fireEvent.click(screen.getByTestId("cardclick-k2"));
     fireEvent.click(screen.getByText("See these records"));
-    expect(recordsFilters()).toEqual([{ col: "region", op: "eq", value: "EU" }]);
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
   });
 
-  it("passes a cross-filter value as a dashboard filter", () => {
+  it("passes a cross-filter value and deduplicates the identical drill filter", () => {
     renderAt();
     fireEvent.click(screen.getByTestId("cardclick-k1"));
     expect(screen.getByLabelText("Region").textContent).toContain("EU");
     fireEvent.click(screen.getByTestId("cardclick-k2"));
     fireEvent.click(screen.getByText("See these records"));
-    expect(recordsFilters()).toEqual(expect.arrayContaining([
+    expect(recordsFilters().filter((f) => (f as { col: string }).col === "region")).toEqual([
       { col: "region", op: "eq", value: "EU" },
-    ]));
-    expect(recordsFilters()).toHaveLength(2);
+    ]);
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
   });
 });
