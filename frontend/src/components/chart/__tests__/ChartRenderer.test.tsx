@@ -2310,18 +2310,29 @@ describe("ChartRenderer box plot Row limit notice (KI-048)", () => {
     expect(screen.getByTestId("echarts")).toBeTruthy();
   });
 
-  it("does not warn when the server aggregated the boxes, even at the Row limit", () => {
+  it("does not warn when the server aggregated the boxes, and shows dropped outliers instead", () => {
     const aggCols = [
-      { name: "grp", type: "varchar" }, { name: "min", type: "double" }, { name: "q1", type: "double" },
-      { name: "median", type: "double" }, { name: "q3", type: "double" }, { name: "max", type: "double" },
-      { name: "mean", type: "double" }, { name: "outlier", type: "double" },
+      { name: "grp", type: "varchar" },
+      { name: "__box_min", type: "double" }, { name: "__box_q1", type: "double" },
+      { name: "__box_median", type: "double" }, { name: "__box_q3", type: "double" },
+      { name: "__box_max", type: "double" }, { name: "__box_mean", type: "double" },
+      { name: "__box_raw_min", type: "double" }, { name: "__box_raw_max", type: "double" },
+      { name: "__box_outlier", type: "double" }, { name: "__box_outliers_dropped", type: "bigint" },
     ];
     const aggRows = [
-      ["a", 1, 2, 3, 4, 5, 3, null],
-      ["b", 1, 2, 3, 4, 5, 3, 100],
+      ["a", 1, 2, 3, 4, 5, 3, 1, 5, null, 0],
+      ["b", 1, 2, 3, 4, 5, 3, 1, 5, null, 0],
     ];
-    render(<ChartRenderer vizType="boxplot" params={withLimit(2)} columns={aggCols} rows={aggRows} />);
+    const { unmount } = render(<ChartRenderer vizType="boxplot" params={withLimit(2)} columns={aggCols} rows={aggRows} />);
     expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByTestId("echarts")).toBeTruthy();
+    unmount();
+
+    const capped = [aggRows[0].map((v, i) => (i === aggRows[0].length - 1 ? 3 : v))];
+    render(<ChartRenderer vizType="boxplot" params={withLimit(2)} columns={aggCols} rows={capped} />);
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toMatch(/3 outliers not shown/);
+    expect(notice.textContent).toMatch(/Raise the Row limit or filter/);
     expect(screen.getByTestId("echarts")).toBeTruthy();
   });
 

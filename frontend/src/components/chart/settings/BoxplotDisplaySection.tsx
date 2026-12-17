@@ -18,12 +18,14 @@ import { ColorPicker } from "./ColorPicker";
 type Props = {
   config: BoxplotConfig;
   onChange: (patch: Partial<BoxplotConfig>) => void;
+  /** True when the result came back server-aggregated (no raw rows to draw every point from). */
+  aggregated?: boolean;
 };
 
 function RadioRow({ label, value, options, onChange }: {
   label: string;
   value: string;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; disabled?: boolean }[];
   onChange: (v: string) => void;
 }) {
   return (
@@ -32,8 +34,11 @@ function RadioRow({ label, value, options, onChange }: {
       <RadioGroup value={value} onValueChange={onChange} aria-label={label} className="gap-1.5">
         {options.map((o) => (
           <div key={o.value} className="flex items-center gap-2">
-            <RadioGroupItem value={o.value} id={`bp-${label}-${o.value}`} />
-            <Label htmlFor={`bp-${label}-${o.value}`} className="text-sm font-normal">{o.label}</Label>
+            <RadioGroupItem value={o.value} id={`bp-${label}-${o.value}`} disabled={o.disabled} />
+            <Label htmlFor={`bp-${label}-${o.value}`}
+              className={o.disabled ? "text-sm font-normal text-muted-foreground" : "text-sm font-normal"}>
+              {o.label}
+            </Label>
           </div>
         ))}
       </RadioGroup>
@@ -41,16 +46,21 @@ function RadioRow({ label, value, options, onChange }: {
   );
 }
 
-export function BoxplotDisplaySection({ config, onChange }: Props) {
+export function BoxplotDisplaySection({ config, onChange, aggregated = false }: Props) {
   const whiskers = config.whiskers ?? "tukey";
   // Min/Max whiskers reach the extremes, so nothing is an outlier: Metabase drops "Outliers only"
   // from the list and reads a stored "outliers" as "none". Reflecting that here keeps the selected
   // radio and the chart in agreement — otherwise the panel shows a choice that draws nothing.
-  const points = pointsModeFor(config);
+  const storedPoints = pointsModeFor(config);
+  // An aggregated result has no raw non-outlier values to draw, so "All points" is disabled and a
+  // stored "all" is shown as what the chart actually draws.
+  const points = aggregated && storedPoints === "all"
+    ? (whiskers === "min-max" ? "none" : "outliers")
+    : storedPoints;
   const pointOptions = [
     { value: "none", label: "None" },
     ...(whiskers === "min-max" ? [] : [{ value: "outliers", label: "Outliers only" }]),
-    { value: "all", label: "All points" },
+    { value: "all", label: "All points", disabled: aggregated },
   ];
 
   return (
@@ -70,6 +80,11 @@ export function BoxplotDisplaySection({ config, onChange }: Props) {
         options={pointOptions}
         onChange={(v) => onChange({ points: v as BoxplotConfig["points"] })}
       />
+      {aggregated && (
+        <p className="text-xs text-muted-foreground">
+          Only outliers are available for server-computed box plots
+        </p>
+      )}
       <Toggle id="bp-mean" label="Show mean" checked={config.showMean !== false}
         onChange={(v) => onChange({ showMean: v ? undefined : false })} />
       <Toggle id="bp-values" label="Show values on data points" checked={!!config.showLabels}

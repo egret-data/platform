@@ -243,6 +243,32 @@ async fn boxplot_query_spec_compiles_per_dialect_and_refuses_non_numeric_value()
         "{body}"
     );
 
+    // A box plot aggregates its category and value columns itself; metrics, dimensions or a
+    // rollup passed alongside `boxplot` are refused with a clear sentence instead of ignored.
+    for (field, value) in [
+        ("metrics", serde_json::json!(["revenue"])),
+        ("dimensions", serde_json::json!(["region"])),
+        ("rollup_groups", serde_json::json!([["region"]])),
+    ] {
+        let mut mixed = boxplot_body(trino_ds, "region", "amount");
+        mixed["query_spec"][field] = value;
+        let (status, body) = post_chart_data(&app, &slug, &token, mixed).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+        let msg = body["error"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("box plot query cannot also set") && msg.contains(field),
+            "{field}: {body}"
+        );
+    }
+
+    // The aggregate output aliases are prefixed, so a category named `min`/`q1`/... cannot collide.
+    let (status, body) = post_chart_data(&app, &slug, &token, boxplot_body(trino_ds, "region", "amount")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sql = body["sql"].as_str().expect("sql");
+    assert!(sql.contains("AS \"__box_min\""), "{sql}");
+    assert!(sql.contains("AS \"__box_outliers_dropped\""), "{sql}");
+    assert!(sql.contains("p.__cat AS \"region\""), "{sql}");
+
     // An old raw-records spec (no `boxplot` field) still compiles as before.
     let old = serde_json::json!({
         "dataset_id": trino_ds,

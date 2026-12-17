@@ -4,6 +4,7 @@ import { ScalarDisplaySection } from "@/components/chart/settings/ScalarDisplayS
 import { WaterfallBarsSection, WaterfallFormatSection } from "@/components/chart/settings/WaterfallDisplaySection";
 import { ChartAxesSection } from "@/components/chart/settings/ChartAxesSection";
 import { BoxplotDisplaySection } from "@/components/chart/settings/BoxplotDisplaySection";
+import { isAggregatedBoxplotResult } from "@/components/chart/echarts/options/boxplot";
 import { SankeyDisplaySection } from "@/components/chart/settings/SankeyDisplaySection";
 import { TrendComparisonsSection } from "@/components/chart/settings/TrendComparisonsSection";
 import type { TrendComparison } from "@/components/chart/trend-comparison";
@@ -350,8 +351,9 @@ const sankeyDisplay: VizControl<Cfg>[] = [
 const boxplotDisplay: VizControl<Cfg>[] = [
   {
     id: "display", section: "display",
-    render: ({ config, onChange }: VizControlProps<Cfg>) => (
+    render: ({ config, onChange, resultColumns }: VizControlProps<Cfg>) => (
       <BoxplotDisplaySection config={config as BoxplotConfig}
+        aggregated={isAggregatedBoxplotResult(resultColumns)}
         onChange={onChange as (p: Partial<BoxplotConfig>) => void} />
     ),
   },

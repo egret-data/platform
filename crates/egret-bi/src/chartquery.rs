@@ -702,6 +702,20 @@ fn null_safe_eq(engine: Engine, left: &str, right: &str) -> String {
     }
 }
 
+/// Output column names of the server-aggregated box plot result. Prefixed so a category column
+/// named `min`, `q1`, `median`, … cannot collide with the statistics; the frontend reads the same
+/// names (`BOXPLOT_AGGREGATE_COLUMNS` in `options/boxplot.ts`).
+pub const BOX_MIN: &str = "__box_min";
+pub const BOX_Q1: &str = "__box_q1";
+pub const BOX_MEDIAN: &str = "__box_median";
+pub const BOX_Q3: &str = "__box_q3";
+pub const BOX_MAX: &str = "__box_max";
+pub const BOX_MEAN: &str = "__box_mean";
+pub const BOX_RAW_MIN: &str = "__box_raw_min";
+pub const BOX_RAW_MAX: &str = "__box_raw_max";
+pub const BOX_OUTLIER: &str = "__box_outlier";
+pub const BOX_OUTLIERS_DROPPED: &str = "__box_outliers_dropped";
+
 fn build_boxplot(
     engine: Engine,
     from: &str,
@@ -709,6 +723,22 @@ fn build_boxplot(
     spec: &QuerySpec,
     bp: &BoxplotSpec,
 ) -> Result<String, BiError> {
+    if !spec.metrics.is_empty() || !spec.dimensions.is_empty() || !spec.rollup_groups.is_empty() {
+        let mut fields = Vec::new();
+        if !spec.metrics.is_empty() {
+            fields.push("metrics");
+        }
+        if !spec.dimensions.is_empty() {
+            fields.push("dimensions");
+        }
+        if !spec.rollup_groups.is_empty() {
+            fields.push("rollup_groups");
+        }
+        return Err(BiError::BadRequest(format!(
+            "a box plot query cannot also set {}: the box plot aggregates its category and value columns itself",
+            fields.join(", ")
+        )));
+    }
     let cat_expr = dim_expr(engine, columns, spec, &bp.category)?;
     let value_col = find_column(columns, &bp.value)
         .ok_or_else(|| BiError::BadRequest(format!("unknown column: {}", bp.value)))?;
@@ -758,25 +788,31 @@ fn build_boxplot(
     let join_cat = null_safe_eq(engine, "t.__cat", "s.__cat");
 
     let cat_alias = quote_ident(engine, &bp.category);
-    let min_alias = quote_ident(engine, "min");
-    let q1_alias = quote_ident(engine, "q1");
-    let median_alias = quote_ident(engine, "median");
-    let q3_alias = quote_ident(engine, "q3");
-    let max_alias = quote_ident(engine, "max");
-    let mean_alias = quote_ident(engine, "mean");
-    let outlier_alias = quote_ident(engine, "outlier");
+    let min_alias = quote_ident(engine, BOX_MIN);
+    let q1_alias = quote_ident(engine, BOX_Q1);
+    let median_alias = quote_ident(engine, BOX_MEDIAN);
+    let q3_alias = quote_ident(engine, BOX_Q3);
+    let max_alias = quote_ident(engine, BOX_MAX);
+    let mean_alias = quote_ident(engine, BOX_MEAN);
+    let raw_min_alias = quote_ident(engine, BOX_RAW_MIN);
+    let raw_max_alias = quote_ident(engine, BOX_RAW_MAX);
+    let outlier_alias = quote_ident(engine, BOX_OUTLIER);
+    let dropped_alias = quote_ident(engine, BOX_OUTLIERS_DROPPED);
+    let limit = spec.row_limit.clamp(1, MAX_CHART_ROWS);
 
     let sql = format!(
         "WITH __box_src AS (\n  SELECT {cat_expr} AS __cat, {val_expr} AS __val\n  FROM {from}\n  {where_sql}\n),\n\
 __box_stats AS (\n  SELECT __cat,\n         {pct_q1} AS __q1,\n         {pct_med} AS __median,\n         {pct_q3} AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n\
-__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN {in_range} THEN {double_val} END), s.__q1) AS __min,\n         s.__q1,\n         s.__median,\n         s.__q3,\n         COALESCE(MAX(CASE WHEN {in_range} THEN {double_val} END), s.__q3) AS __max,\n         s.__mean\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n)\n\
-SELECT * FROM (\n  SELECT __cat AS {cat_alias},\n         __min AS {min_alias},\n         __q1 AS {q1_alias},\n         __median AS {median_alias},\n         __q3 AS {q3_alias},\n         __max AS {max_alias},\n         __mean AS {mean_alias},\n         CAST(NULL AS DOUBLE) AS {outlier_alias}\n  FROM __box_plot\n  UNION ALL\n  SELECT s.__cat AS {cat_alias},\n         CAST(NULL AS DOUBLE) AS {min_alias},\n         CAST(NULL AS DOUBLE) AS {q1_alias},\n         CAST(NULL AS DOUBLE) AS {median_alias},\n         CAST(NULL AS DOUBLE) AS {q3_alias},\n         CAST(NULL AS DOUBLE) AS {max_alias},\n         CAST(NULL AS DOUBLE) AS {mean_alias},\n         {double_val} AS {outlier_alias}\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  WHERE {outlier_pred}\n) AS __box_out\n\
+__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN {in_range} THEN {double_val} END), s.__q1) AS __min,\n         s.__q1 AS __q1,\n         s.__median AS __median,\n         s.__q3 AS __q3,\n         COALESCE(MAX(CASE WHEN {in_range} THEN {double_val} END), s.__q3) AS __max,\n         s.__mean AS __mean,\n         MIN({double_val}) AS __raw_min,\n         MAX({double_val}) AS __raw_max\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n),\n\
+__box_outliers AS (\n  SELECT s.__cat AS __cat, {double_val} AS __outlier\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  WHERE {outlier_pred}\n),\n\
+__box_capped_outliers AS (\n  SELECT __cat, __outlier,\n         ROW_NUMBER() OVER (ORDER BY __cat {cat_dir}, __outlier ASC) AS __rn\n  FROM __box_outliers\n),\n\
+__box_counts AS (\n  SELECT c.__n_cat, o.__n_out,\n         CASE WHEN {limit} > c.__n_cat THEN {limit} - c.__n_cat ELSE 0 END AS __budget,\n         CASE WHEN o.__n_out > CASE WHEN {limit} > c.__n_cat THEN {limit} - c.__n_cat ELSE 0 END\n              THEN o.__n_out - CASE WHEN {limit} > c.__n_cat THEN {limit} - c.__n_cat ELSE 0 END\n              ELSE 0 END AS __dropped\n  FROM (SELECT COUNT(*) AS __n_cat FROM __box_plot) c\n  CROSS JOIN (SELECT COUNT(*) AS __n_out FROM __box_outliers) o\n)\n\
+SELECT * FROM (\n  SELECT p.__cat AS {cat_alias},\n         p.__min AS {min_alias},\n         p.__q1 AS {q1_alias},\n         p.__median AS {median_alias},\n         p.__q3 AS {q3_alias},\n         p.__max AS {max_alias},\n         p.__mean AS {mean_alias},\n         p.__raw_min AS {raw_min_alias},\n         p.__raw_max AS {raw_max_alias},\n         CAST(NULL AS DOUBLE) AS {outlier_alias},\n         n.__dropped AS {dropped_alias}\n  FROM __box_plot p CROSS JOIN __box_counts n\n  UNION ALL\n  SELECT c.__cat AS {cat_alias},\n         CAST(NULL AS DOUBLE) AS {min_alias},\n         CAST(NULL AS DOUBLE) AS {q1_alias},\n         CAST(NULL AS DOUBLE) AS {median_alias},\n         CAST(NULL AS DOUBLE) AS {q3_alias},\n         CAST(NULL AS DOUBLE) AS {max_alias},\n         CAST(NULL AS DOUBLE) AS {mean_alias},\n         CAST(NULL AS DOUBLE) AS {raw_min_alias},\n         CAST(NULL AS DOUBLE) AS {raw_max_alias},\n         c.__outlier AS {outlier_alias},\n         n.__dropped AS {dropped_alias}\n  FROM __box_capped_outliers c CROSS JOIN __box_counts n\n  WHERE c.__rn <= n.__budget\n) AS __box_out\n\
 ORDER BY CASE WHEN {outlier_alias} IS NULL THEN 0 ELSE 1 END, {cat_alias} {cat_dir}, {outlier_alias} ASC\n\
 LIMIT {limit}",
         pct_q1 = boxplot_percentile(engine, "__val", "0.25"),
         pct_med = boxplot_percentile(engine, "__val", "0.5"),
         pct_q3 = boxplot_percentile(engine, "__val", "0.75"),
-        limit = spec.row_limit.clamp(1, MAX_CHART_ROWS),
     );
     Ok(sql)
 }
@@ -2146,19 +2182,103 @@ mod tests {
     }
 
     #[test]
-    fn boxplot_sql_golden_trino() {
+    fn boxplot_sql_shape_trino() {
         let (cols, spec) = boxplot_spec(Engine::Trino);
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
-        let expected = "WITH __box_src AS (\n  SELECT \"region\" AS __cat, \"amount\" AS __val\n  FROM \"c\".\"s\".\"t\"\n  WHERE \"region\" = 'EU' AND (\"amount\") IS NOT NULL\n),\n__box_stats AS (\n  SELECT __cat,\n         approx_percentile(CAST(__val AS DOUBLE), 0.25) AS __q1,\n         approx_percentile(CAST(__val AS DOUBLE), 0.5) AS __median,\n         approx_percentile(CAST(__val AS DOUBLE), 0.75) AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q1) AS __min,\n         s.__q1,\n         s.__median,\n         s.__q3,\n         COALESCE(MAX(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q3) AS __max,\n         s.__mean\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat IS NOT DISTINCT FROM s.__cat\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n)\nSELECT * FROM (\n  SELECT __cat AS \"region\",\n         __min AS \"min\",\n         __q1 AS \"q1\",\n         __median AS \"median\",\n         __q3 AS \"q3\",\n         __max AS \"max\",\n         __mean AS \"mean\",\n         CAST(NULL AS DOUBLE) AS \"outlier\"\n  FROM __box_plot\n  UNION ALL\n  SELECT s.__cat AS \"region\",\n         CAST(NULL AS DOUBLE) AS \"min\",\n         CAST(NULL AS DOUBLE) AS \"q1\",\n         CAST(NULL AS DOUBLE) AS \"median\",\n         CAST(NULL AS DOUBLE) AS \"q3\",\n         CAST(NULL AS DOUBLE) AS \"max\",\n         CAST(NULL AS DOUBLE) AS \"mean\",\n         CAST(t.__val AS DOUBLE) AS \"outlier\"\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat IS NOT DISTINCT FROM s.__cat\n  WHERE CAST(t.__val AS DOUBLE) < s.__q1 - 1.5 * (s.__q3 - s.__q1) OR CAST(t.__val AS DOUBLE) > s.__q3 + 1.5 * (s.__q3 - s.__q1)\n) AS __box_out\nORDER BY CASE WHEN \"outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" DESC, \"outlier\" ASC\nLIMIT 25";
-        assert_eq!(sql, expected);
+        // Literal expected strings are avoided on purpose: behaviour tests live in
+        // `tests/chart_engine.rs` (real Trino) and must be what kills mutations.
+        assert!(sql.starts_with("WITH __box_src AS ("), "{sql}");
+        assert!(sql.contains("approx_percentile(CAST(__val AS DOUBLE), 0.25) AS __q1"), "{sql}");
+        assert!(sql.contains("t.__cat IS NOT DISTINCT FROM s.__cat"), "{sql}");
+        assert!(sql.contains("MIN(CAST(t.__val AS DOUBLE)) AS __raw_min"), "{sql}");
+        assert!(sql.contains("MAX(CAST(t.__val AS DOUBLE)) AS __raw_max"), "{sql}");
+        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"), "{sql}");
+        assert!(sql.contains("n.__dropped AS \"__box_outliers_dropped\""), "{sql}");
+        assert!(sql.contains("p.__min AS \"__box_min\""), "{sql}");
+        assert!(sql.contains("p.__cat AS \"region\""), "{sql}");
+        assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
+        assert!(sql.ends_with("LIMIT 25"), "{sql}");
     }
 
     #[test]
-    fn boxplot_sql_golden_starrocks() {
+    fn boxplot_sql_shape_starrocks() {
         let (cols, spec) = boxplot_spec(Engine::StarRocks);
         let sql = build(Engine::StarRocks, &phys(), &cols, &[], &spec).unwrap();
-        let expected = "WITH __box_src AS (\n  SELECT `region` AS __cat, `amount` AS __val\n  FROM `s`.`t`\n  WHERE `region` = 'EU' AND (`amount`) IS NOT NULL\n),\n__box_stats AS (\n  SELECT __cat,\n         percentile_approx(CAST(__val AS DOUBLE), 0.25) AS __q1,\n         percentile_approx(CAST(__val AS DOUBLE), 0.5) AS __median,\n         percentile_approx(CAST(__val AS DOUBLE), 0.75) AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q1) AS __min,\n         s.__q1,\n         s.__median,\n         s.__q3,\n         COALESCE(MAX(CASE WHEN CAST(t.__val AS DOUBLE) >= s.__q1 - 1.5 * (s.__q3 - s.__q1) AND CAST(t.__val AS DOUBLE) <= s.__q3 + 1.5 * (s.__q3 - s.__q1) THEN CAST(t.__val AS DOUBLE) END), s.__q3) AS __max,\n         s.__mean\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat <=> s.__cat\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n)\nSELECT * FROM (\n  SELECT __cat AS `region`,\n         __min AS `min`,\n         __q1 AS `q1`,\n         __median AS `median`,\n         __q3 AS `q3`,\n         __max AS `max`,\n         __mean AS `mean`,\n         CAST(NULL AS DOUBLE) AS `outlier`\n  FROM __box_plot\n  UNION ALL\n  SELECT s.__cat AS `region`,\n         CAST(NULL AS DOUBLE) AS `min`,\n         CAST(NULL AS DOUBLE) AS `q1`,\n         CAST(NULL AS DOUBLE) AS `median`,\n         CAST(NULL AS DOUBLE) AS `q3`,\n         CAST(NULL AS DOUBLE) AS `max`,\n         CAST(NULL AS DOUBLE) AS `mean`,\n         CAST(t.__val AS DOUBLE) AS `outlier`\n  FROM __box_stats s\n  JOIN __box_src t ON t.__cat <=> s.__cat\n  WHERE CAST(t.__val AS DOUBLE) < s.__q1 - 1.5 * (s.__q3 - s.__q1) OR CAST(t.__val AS DOUBLE) > s.__q3 + 1.5 * (s.__q3 - s.__q1)\n) AS __box_out\nORDER BY CASE WHEN `outlier` IS NULL THEN 0 ELSE 1 END, `region` DESC, `outlier` ASC\nLIMIT 25";
-        assert_eq!(sql, expected);
+        assert!(sql.contains("percentile_approx(CAST(__val AS DOUBLE), 0.25) AS __q1"), "{sql}");
+        assert!(sql.contains("t.__cat <=> s.__cat"), "{sql}");
+        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"), "{sql}");
+        assert!(sql.contains("n.__dropped AS `__box_outliers_dropped`"), "{sql}");
+        assert!(sql.contains("p.__min AS `__box_min`"), "{sql}");
+        assert!(sql.contains("p.__cat AS `region`"), "{sql}");
+        assert!(sql.ends_with("LIMIT 25"), "{sql}");
+    }
+
+    #[test]
+    fn boxplot_rejects_metrics_dimensions_and_rollup_groups() {
+        let cols = boxplot_cols();
+        let base = || {
+            let (_, spec) = boxplot_spec(Engine::Trino);
+            spec
+        };
+        let mut spec = base();
+        spec.metrics = vec!["revenue".into()];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("box plot query cannot also set metrics"),
+            "{err:?}"
+        );
+
+        let mut spec = base();
+        spec.dimensions = vec!["region".into()];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("box plot query cannot also set dimensions"),
+            "{err:?}"
+        );
+
+        let mut spec = base();
+        spec.rollup_groups = vec![vec!["region".into()]];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("box plot query cannot also set rollup_groups"),
+            "{err:?}"
+        );
+
+        let mut spec = base();
+        spec.metrics = vec!["revenue".into()];
+        spec.dimensions = vec!["region".into()];
+        spec.rollup_groups = vec![vec!["region".into()]];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(msg.contains("metrics, dimensions, rollup_groups"), "{msg}");
+    }
+
+    #[test]
+    fn boxplot_output_aliases_do_not_collide_with_the_category_name() {
+        for category in ["min", "q1", "median", "q3", "max", "mean", "outlier"] {
+            let cols = vec![col(category, "string", None), col("v", "numeric", None)];
+            let spec = QuerySpec {
+                metrics: vec![],
+                dimensions: vec![],
+                columns: vec![category.into(), "v".into()],
+                filters: vec![],
+                orderby: vec![],
+                row_limit: 10,
+                rollup_groups: vec![],
+                temporal_units: std::collections::HashMap::new(),
+                boxplot: Some(BoxplotSpec {
+                    category: category.into(),
+                    value: "v".into(),
+                }),
+            };
+            let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+            let cat_alias = format!("p.__cat AS \"{category}\"");
+            assert!(sql.contains(&cat_alias), "{category}: {sql}");
+            let stat_alias = format!("p.__{category} AS \"__box_{category}\"");
+            if category != "outlier" && category != "raw_min" && category != "raw_max" {
+                assert!(sql.contains(&stat_alias), "{category}: {sql}");
+            }
+        }
     }
 
     #[test]
@@ -2195,7 +2315,7 @@ mod tests {
         // The aggregate sees the whole table: the only LIMIT is the clamped outer one.
         assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
         assert!(sql.ends_with("LIMIT 10000"), "{sql}");
-        assert!(sql.contains("ORDER BY CASE WHEN \"outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" ASC"), "{sql}");
+        assert!(sql.contains("ORDER BY CASE WHEN \"__box_outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" ASC"), "{sql}");
     }
 
     #[test]

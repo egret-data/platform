@@ -501,19 +501,39 @@ async fn boxplot_query_aggregates_edge_cases_and_more_than_10k_rows_on_trino() {
     let r = run(&spec, &sql).await;
     assert_eq!(
         r.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-        vec!["g", "min", "q1", "median", "q3", "max", "mean", "outlier"]
+        vec![
+            "g", "__box_min", "__box_q1", "__box_median", "__box_q3", "__box_max",
+            "__box_mean", "__box_raw_min", "__box_raw_max", "__box_outlier",
+            "__box_outliers_dropped",
+        ]
+    );
+    let ix = |name: &str| {
+        r.columns
+            .iter()
+            .position(|c| c.name == name)
+            .unwrap_or_else(|| panic!("missing column {name}"))
+    };
+    let (i_min, i_q1, i_med, i_q3, i_max) =
+        (ix("__box_min"), ix("__box_q1"), ix("__box_median"), ix("__box_q3"), ix("__box_max"));
+    let (i_mean, i_raw_min, i_raw_max, i_outlier, i_dropped) = (
+        ix("__box_mean"), ix("__box_raw_min"), ix("__box_raw_max"), ix("__box_outlier"),
+        ix("__box_outliers_dropped"),
+    );
+    assert!(
+        r.rows.iter().all(|row| row[i_dropped].as_i64() == Some(0)),
+        "nothing dropped under a generous row limit, sql=\n{sql}"
     );
     let summary = |g: Option<&str>| {
         r.rows
             .iter()
-            .find(|row| row[0].as_str() == g && row[7].is_null())
+            .find(|row| row[0].as_str() == g && row[i_outlier].is_null())
             .unwrap_or_else(|| panic!("missing summary for {g:?}, sql=\n{sql}"))
     };
     let outlier = |g: &str| -> Vec<f64> {
         r.rows
             .iter()
-            .filter(|row| row[0].as_str() == Some(g) && !row[7].is_null())
-            .filter_map(|row| row[7].as_f64())
+            .filter(|row| row[0].as_str() == Some(g) && !row[i_outlier].is_null())
+            .filter_map(|row| row[i_outlier].as_f64())
             .collect()
     };
     let n = |v: &serde_json::Value| v.as_f64().expect("number");
@@ -523,50 +543,55 @@ async fn boxplot_query_aggregates_edge_cases_and_more_than_10k_rows_on_trino() {
     );
 
     let a = summary(Some("A"));
-    assert_eq!(n(&a[1]), 1.0, "A whisker min");
-    assert_eq!(n(&a[5]), 5.0, "A whisker max");
-    assert!((n(&a[6]) - 115.0 / 6.0).abs() < 1e-6, "A mean {}", n(&a[6]));
-    assert!((n(&a[2]) - 2.25).abs() <= 0.5, "A q1 {}", n(&a[2]));
-    assert!((n(&a[3]) - 3.5).abs() <= 0.5, "A median {}", n(&a[3]));
-    assert!((n(&a[4]) - 4.75).abs() <= 0.5, "A q3 {}", n(&a[4]));
+    assert_eq!(n(&a[i_min]), 1.0, "A whisker min");
+    assert_eq!(n(&a[i_max]), 5.0, "A whisker max");
+    assert_eq!(n(&a[i_raw_min]), 1.0, "A raw min");
+    assert_eq!(n(&a[i_raw_max]), 100.0, "A raw max");
+    assert!((n(&a[i_mean]) - 115.0 / 6.0).abs() < 1e-6, "A mean {}", n(&a[i_mean]));
+    assert!((n(&a[i_q1]) - 2.25).abs() <= 0.5, "A q1 {}", n(&a[i_q1]));
+    assert!((n(&a[i_med]) - 3.5).abs() <= 0.5, "A median {}", n(&a[i_med]));
+    assert!((n(&a[i_q3]) - 4.75).abs() <= 0.5, "A q3 {}", n(&a[i_q3]));
     assert_eq!(outlier("A"), vec![100.0]);
 
     let b = summary(Some("B"));
-    assert_eq!(n(&b[1]), 10.0, "B whisker min");
-    assert_eq!(n(&b[2]), 10.0, "B q1 with a tie at 20");
-    assert_eq!(n(&b[3]), 20.0, "B median");
-    assert_eq!(n(&b[4]), 20.0, "B q3");
-    assert_eq!(n(&b[5]), 30.0, "B whisker max");
-    assert!((n(&b[6]) - 12.0).abs() < 1e-6, "B mean {}", n(&b[6]));
+    assert_eq!(n(&b[i_min]), 10.0, "B whisker min");
+    assert_eq!(n(&b[i_q1]), 10.0, "B q1 with a tie at 20");
+    assert_eq!(n(&b[i_med]), 20.0, "B median");
+    assert_eq!(n(&b[i_q3]), 20.0, "B q3");
+    assert_eq!(n(&b[i_max]), 30.0, "B whisker max");
+    assert_eq!(n(&b[i_raw_min]), -20.0, "B raw min");
+    assert_eq!(n(&b[i_raw_max]), 30.0, "B raw max");
+    assert!((n(&b[i_mean]) - 12.0).abs() < 1e-6, "B mean {}", n(&b[i_mean]));
     assert_eq!(outlier("B"), vec![-20.0], "mixed-sign outlier");
 
     let s = summary(Some("S"));
-    for i in 1..=6 {
+    for i in [i_min, i_q1, i_med, i_q3, i_max, i_mean, i_raw_min, i_raw_max] {
         assert_eq!(n(&s[i]), 7.0, "single-row group column {i}");
     }
     assert!(outlier("S").is_empty());
 
     let t = summary(Some("T"));
-    for i in 1..=6 {
+    for i in [i_min, i_q1, i_med, i_q3, i_max, i_mean, i_raw_min, i_raw_max] {
         assert_eq!(n(&t[i]), 5.0, "all-ties group column {i}");
     }
 
     let m = summary(Some("M"));
-    assert_eq!(n(&m[1]), -10.5, "mixed-sign min");
-    assert_eq!(n(&m[5]), 5.5, "mixed-sign max");
-    assert!((n(&m[6]) - (-10.5 - 2.25 + 5.5) / 3.0).abs() < 1e-6, "mixed-sign mean");
-    assert!(n(&m[1]) <= n(&m[2]) && n(&m[2]) <= n(&m[3]) && n(&m[3]) <= n(&m[4]) && n(&m[4]) <= n(&m[5]));
+    assert_eq!(n(&m[i_min]), -10.5, "mixed-sign min");
+    assert_eq!(n(&m[i_max]), 5.5, "mixed-sign max");
+    assert!((n(&m[i_mean]) - (-10.5 - 2.25 + 5.5) / 3.0).abs() < 1e-6, "mixed-sign mean");
+    assert!(n(&m[i_min]) <= n(&m[i_q1]) && n(&m[i_q1]) <= n(&m[i_med])
+        && n(&m[i_med]) <= n(&m[i_q3]) && n(&m[i_q3]) <= n(&m[i_max]));
 
     let null_cat = summary(None);
-    assert_eq!(n(&null_cat[3]), 7.0, "NULL category kept");
+    assert_eq!(n(&null_cat[i_med]), 7.0, "NULL category kept");
 
     let big = summary(Some("BIG"));
     // With only the first 100 rows these would be ~25 / 51 / 76 / 51; the whole 10,001-row group
     // must count. Approximate percentiles, so allow ~1%.
-    assert!((n(&big[2]) - 2501.0).abs() < 100.0, "BIG q1 {}", n(&big[2]));
-    assert!((n(&big[3]) - 5001.0).abs() < 100.0, "BIG median {}", n(&big[3]));
-    assert!((n(&big[4]) - 7501.0).abs() < 100.0, "BIG q3 {}", n(&big[4]));
-    assert!((n(&big[6]) - 5001.0).abs() < 1e-3, "BIG mean {}", n(&big[6]));
+    assert!((n(&big[i_q1]) - 2501.0).abs() < 100.0, "BIG q1 {}", n(&big[i_q1]));
+    assert!((n(&big[i_med]) - 5001.0).abs() < 100.0, "BIG median {}", n(&big[i_med]));
+    assert!((n(&big[i_q3]) - 7501.0).abs() < 100.0, "BIG q3 {}", n(&big[i_q3]));
+    assert!((n(&big[i_mean]) - 5001.0).abs() < 1e-3, "BIG mean {}", n(&big[i_mean]));
 }
 
 /// KI-048 live check on StarRocks: `percentile_approx` dialect SQL, same edge cases minus the
@@ -611,12 +636,27 @@ async fn boxplot_query_aggregates_edge_cases_on_starrocks() {
     let r = run(&spec, &sql).await;
     assert_eq!(
         r.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-        vec!["g", "min", "q1", "median", "q3", "max", "mean", "outlier"]
+        vec![
+            "g", "__box_min", "__box_q1", "__box_median", "__box_q3", "__box_max",
+            "__box_mean", "__box_raw_min", "__box_raw_max", "__box_outlier",
+            "__box_outliers_dropped",
+        ]
+    );
+    let ix = |name: &str| {
+        r.columns
+            .iter()
+            .position(|c| c.name == name)
+            .unwrap_or_else(|| panic!("missing column {name}"))
+    };
+    let (i_min, i_q1, i_med, i_q3, i_max) =
+        (ix("__box_min"), ix("__box_q1"), ix("__box_median"), ix("__box_q3"), ix("__box_max"));
+    let (i_mean, i_raw_min, i_raw_max, i_outlier) = (
+        ix("__box_mean"), ix("__box_raw_min"), ix("__box_raw_max"), ix("__box_outlier"),
     );
     let summary = |g: Option<&str>| {
         r.rows
             .iter()
-            .find(|row| row[0].as_str() == g && row[7].is_null())
+            .find(|row| row[0].as_str() == g && row[i_outlier].is_null())
             .unwrap_or_else(|| panic!("missing summary for {g:?}, sql=\n{sql}"))
     };
     let n = |v: &serde_json::Value| v.as_f64().expect("number");
@@ -626,28 +666,228 @@ async fn boxplot_query_aggregates_edge_cases_on_starrocks() {
     );
 
     let a = summary(Some("A"));
-    assert!((n(&a[6]) - 115.0 / 6.0).abs() < 1e-6, "A mean {}", n(&a[6]));
-    assert!(n(&a[1]) <= n(&a[2]) && n(&a[2]) <= n(&a[3]) && n(&a[3]) <= n(&a[4]) && n(&a[4]) <= n(&a[5]));
-    assert!(r.rows.iter().any(|row| row[0].as_str() == Some("A") && row[7].as_f64() == Some(100.0)));
+    assert!((n(&a[i_mean]) - 115.0 / 6.0).abs() < 1e-6, "A mean {}", n(&a[i_mean]));
+    assert_eq!(n(&a[i_raw_max]), 100.0, "A raw max");
+    assert!(n(&a[i_min]) <= n(&a[i_q1]) && n(&a[i_q1]) <= n(&a[i_med])
+        && n(&a[i_med]) <= n(&a[i_q3]) && n(&a[i_q3]) <= n(&a[i_max]));
+    assert!(r.rows.iter().any(|row| row[0].as_str() == Some("A") && row[i_outlier].as_f64() == Some(100.0)));
 
     let b = summary(Some("B"));
-    assert!((n(&b[6]) - 12.0).abs() < 1e-6, "B mean {}", n(&b[6]));
-    assert!(n(&b[1]) <= n(&b[2]) && n(&b[2]) <= n(&b[3]) && n(&b[3]) <= n(&b[4]) && n(&b[4]) <= n(&b[5]));
+    assert!((n(&b[i_mean]) - 12.0).abs() < 1e-6, "B mean {}", n(&b[i_mean]));
+    assert_eq!(n(&b[i_raw_min]), -20.0, "B raw min");
+    assert!(n(&b[i_min]) <= n(&b[i_q1]) && n(&b[i_q1]) <= n(&b[i_med])
+        && n(&b[i_med]) <= n(&b[i_q3]) && n(&b[i_q3]) <= n(&b[i_max]));
 
     let s = summary(Some("S"));
-    for i in 1..=6 {
+    for i in [i_min, i_q1, i_med, i_q3, i_max, i_mean, i_raw_min, i_raw_max] {
         assert_eq!(n(&s[i]), 7.0, "single-row group column {i}");
     }
     let t = summary(Some("T"));
-    for i in 1..=6 {
+    for i in [i_min, i_q1, i_med, i_q3, i_max, i_mean, i_raw_min, i_raw_max] {
         assert_eq!(n(&t[i]), 5.0, "all-ties group column {i}");
     }
     let m = summary(Some("M"));
-    assert_eq!(n(&m[1]), -10.5, "mixed-sign min");
-    assert_eq!(n(&m[5]), 5.5, "mixed-sign max");
-    assert!((n(&m[6]) - (-10.5 - 2.25 + 5.5) / 3.0).abs() < 1e-6, "mixed-sign mean");
-    assert!(n(&m[1]) <= n(&m[2]) && n(&m[2]) <= n(&m[3]) && n(&m[3]) <= n(&m[4]) && n(&m[4]) <= n(&m[5]));
+    assert_eq!(n(&m[i_min]), -10.5, "mixed-sign min");
+    assert_eq!(n(&m[i_max]), 5.5, "mixed-sign max");
+    assert!((n(&m[i_mean]) - (-10.5 - 2.25 + 5.5) / 3.0).abs() < 1e-6, "mixed-sign mean");
+    assert!(n(&m[i_min]) <= n(&m[i_q1]) && n(&m[i_q1]) <= n(&m[i_med])
+        && n(&m[i_med]) <= n(&m[i_q3]) && n(&m[i_q3]) <= n(&m[i_max]));
 
     let null_cat = summary(None);
-    assert_eq!(n(&null_cat[3]), 7.0, "NULL category kept");
+    assert_eq!(n(&null_cat[i_med]), 7.0, "NULL category kept");
+}
+
+/// Live behaviour check for the 1.5 × IQR fence itself: 49 sits just inside the high fence and 51
+/// just outside it. A mutation widening the fence to 3.0 × IQR makes 51 a non-outlier, so
+/// asserting the exact outlier list kills it through the query result, not a SQL string.
+#[tokio::test]
+async fn boxplot_outliers_respect_the_1_5_iqr_fence_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    // 40% zeros, 20% tens, 40% twenties → Q1=0, median=10, Q3=20, IQR=20 → fences -30 and 50.
+    let src = SourceSpec::Virtual {
+        sql: "SELECT 'G' AS g, CAST(0.0 AS DOUBLE) AS v FROM UNNEST(SEQUENCE(1, 400)) AS s(x) \
+              UNION ALL SELECT 'G', 10.0 FROM UNNEST(SEQUENCE(1, 200)) AS s(x) \
+              UNION ALL SELECT 'G', 20.0 FROM UNNEST(SEQUENCE(1, 400)) AS s(x) \
+              UNION ALL SELECT 'G', 49.0 UNION ALL SELECT 'G', 51.0"
+            .into(),
+    };
+    let cols = vec![dim("g"), num("v")];
+    let qs = QuerySpec {
+        metrics: vec![],
+        dimensions: vec![],
+        columns: vec!["g".into(), "v".into()],
+        filters: vec![],
+        orderby: vec![],
+        row_limit: 100,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+        boxplot: Some(BoxplotSpec { category: "g".into(), value: "v".into() }),
+    };
+    let sql = build(spec.engine, &src, &cols, &[], &qs).unwrap();
+    let r = run(&spec, &sql).await;
+    let ix = |name: &str| r.columns.iter().position(|c| c.name == name).expect(name);
+    let (i_min, i_max, i_raw_max, i_outlier) =
+        (ix("__box_min"), ix("__box_max"), ix("__box_raw_max"), ix("__box_outlier"));
+    let summary = r.rows.iter().find(|row| row[i_outlier].is_null()).expect("summary row");
+    assert_eq!(summary[i_min].as_f64(), Some(0.0), "whisker min");
+    assert_eq!(summary[i_max].as_f64(), Some(49.0), "whisker max stays inside the 1.5×IQR fence");
+    assert_eq!(summary[i_raw_max].as_f64(), Some(51.0), "raw max is handed to Min/Max whiskers");
+    let outliers: Vec<f64> = r
+        .rows
+        .iter()
+        .filter_map(|row| row[i_outlier].as_f64())
+        .collect();
+    assert_eq!(outliers, vec![51.0], "49 is inside the fence; only 51 is outside, sql=\n{sql}");
+}
+
+/// Live behaviour check for the row budget: summary rows always come first, outliers are capped
+/// separately to `row_limit - summary rows`, and the dropped count is returned to the UI.
+#[tokio::test]
+async fn boxplot_limits_outliers_without_cutting_summaries_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let src = SourceSpec::Virtual {
+        sql: "SELECT 'A' AS g, CAST(0.0 AS DOUBLE) AS v FROM UNNEST(SEQUENCE(1, 100)) AS s(x) \
+              UNION ALL SELECT 'A', 100.0 UNION ALL SELECT 'A', 101.0 UNION ALL SELECT 'A', 102.0 \
+              UNION ALL SELECT 'B', 0.0 FROM UNNEST(SEQUENCE(1, 100)) AS s(x) \
+              UNION ALL SELECT 'B', 200.0"
+            .into(),
+    };
+    let cols = vec![dim("g"), num("v")];
+    let qs = |row_limit: i64| QuerySpec {
+        metrics: vec![],
+        dimensions: vec![],
+        columns: vec!["g".into(), "v".into()],
+        filters: vec![],
+        orderby: vec![],
+        row_limit,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+        boxplot: Some(BoxplotSpec { category: "g".into(), value: "v".into() }),
+    };
+
+    // 2 categories, 4 outliers (A: 100, 101, 102; B: 200).
+    let sql = build(spec.engine, &src, &cols, &[], &qs(3)).unwrap();
+    let r = run(&spec, &sql).await;
+    let ix = |name: &str| r.columns.iter().position(|c| c.name == name).expect(name);
+    let (i_min, i_outlier, i_dropped) =
+        (ix("__box_min"), ix("__box_outlier"), ix("__box_outliers_dropped"));
+    assert_eq!(r.rows.len(), 3, "2 summaries + 1 outlier, sql=\n{sql}");
+    // Summary rows come before outlier rows (ORDER BY flip kills this).
+    assert!(r.rows[0][i_outlier].is_null() && r.rows[0][i_min].is_f64(), "row 0 summary, sql=\n{sql}");
+    assert!(r.rows[1][i_outlier].is_null() && r.rows[1][i_min].is_f64(), "row 1 summary, sql=\n{sql}");
+    assert_eq!(
+        r.rows.iter().map(|row| row[0].as_str()).collect::<Vec<_>>(),
+        vec![Some("A"), Some("B"), Some("A")],
+        "summaries sorted, then the first capped outlier, sql=\n{sql}"
+    );
+    assert_eq!(r.rows[2][i_outlier].as_f64(), Some(100.0));
+    assert!(
+        r.rows.iter().all(|row| row[i_dropped].as_i64() == Some(3)),
+        "4 outliers, budget 1 → 3 dropped, sql=\n{sql}"
+    );
+
+    // Row limit 2 leaves no room for outliers, but both summary rows still come back.
+    let sql = build(spec.engine, &src, &cols, &[], &qs(2)).unwrap();
+    let r = run(&spec, &sql).await;
+    let ix = |name: &str| r.columns.iter().position(|c| c.name == name).expect(name);
+    let (i_outlier, i_dropped) = (ix("__box_outlier"), ix("__box_outliers_dropped"));
+    assert_eq!(
+        r.rows.iter().map(|row| row[0].as_str()).collect::<Vec<_>>(),
+        vec![Some("A"), Some("B")],
+        "summaries are never cut by outliers, sql=\n{sql}"
+    );
+    assert!(r.rows.iter().all(|row| row[i_outlier].is_null()));
+    assert!(r.rows.iter().all(|row| row[i_dropped].as_i64() == Some(4)));
+}
+
+/// Live behaviour check for the whisker `COALESCE` fallback (mutation M5 removes it).
+///
+/// Trino inlines `__box_src` at each reference, so a volatile value expression is evaluated
+/// independently for the percentiles and for the joined rows. With one row the quartiles are r1
+/// and the joined value is r2 != r1 (continuous random): no joined value lies inside the
+/// zero-width fences [r1, r1], so `MIN(CASE ...)` is NULL and only `COALESCE(MIN(...), s.__q1)`
+/// keeps min/max non-null. Removing the COALESCE makes the summary row return NULL min/max.
+#[tokio::test]
+async fn boxplot_whisker_coalesce_falls_back_when_no_joined_value_is_in_range_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let src = SourceSpec::Virtual {
+        sql: "SELECT 'G' AS g, 0.0 AS v".into(),
+    };
+    let mut value_col = num("v");
+    value_col.expression = Some("random()".into());
+    let cols = vec![dim("g"), value_col];
+    let qs = QuerySpec {
+        metrics: vec![],
+        dimensions: vec![],
+        columns: vec!["g".into(), "v".into()],
+        filters: vec![],
+        orderby: vec![],
+        row_limit: 100,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+        boxplot: Some(BoxplotSpec { category: "g".into(), value: "v".into() }),
+    };
+    let sql = build(spec.engine, &src, &cols, &[], &qs).unwrap();
+    let r = run(&spec, &sql).await;
+    let ix = |name: &str| r.columns.iter().position(|c| c.name == name).expect(name);
+    let (i_min, i_q1, i_q3, i_max, i_outlier) = (
+        ix("__box_min"), ix("__box_q1"), ix("__box_q3"), ix("__box_max"), ix("__box_outlier"),
+    );
+    let summary = r
+        .rows
+        .iter()
+        .find(|row| row[i_outlier].is_null())
+        .unwrap_or_else(|| panic!("missing summary row, sql=\n{sql}"));
+    assert!(summary[i_min].as_f64().is_some(), "whisker min fell back to Q1, got null");
+    assert!(summary[i_max].as_f64().is_some(), "whisker max fell back to Q3, got null");
+    assert_eq!(summary[i_min].as_f64(), summary[i_q1].as_f64());
+    assert_eq!(summary[i_max].as_f64(), summary[i_q3].as_f64());
+}
+
+/// Live behaviour check for collision-proof output aliases: a category column literally named
+/// `min` must not overwrite the statistic column.
+#[tokio::test]
+async fn boxplot_category_named_like_a_statistic_keeps_distinct_columns_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let src = SourceSpec::Virtual {
+        sql: "SELECT 'A' AS min, 1.0 AS v UNION ALL SELECT 'A', 2.0 \
+              UNION ALL SELECT 'A', 3.0 UNION ALL SELECT 'A', 4.0 UNION ALL SELECT 'A', 5.0"
+            .into(),
+    };
+    let cols = vec![dim("min"), num("v")];
+    let qs = QuerySpec {
+        metrics: vec![],
+        dimensions: vec![],
+        columns: vec!["min".into(), "v".into()],
+        filters: vec![],
+        orderby: vec![],
+        row_limit: 100,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+        boxplot: Some(BoxplotSpec { category: "min".into(), value: "v".into() }),
+    };
+    let sql = build(spec.engine, &src, &cols, &[], &qs).unwrap();
+    let r = run(&spec, &sql).await;
+    let names: Vec<&str> = r.columns.iter().map(|c| c.name.as_str()).collect();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "duplicate output names: {names:?}");
+    assert!(names.contains(&"min") && names.contains(&"__box_min"), "{names:?}");
+    let ci = names.iter().position(|n| *n == "min").unwrap();
+    let mi = names.iter().position(|n| *n == "__box_min").unwrap();
+    let summary = r.rows.iter().find(|row| row[ci].as_str() == Some("A")).expect("summary");
+    assert_eq!(summary[mi].as_f64(), Some(1.0), "min statistic not shadowed");
 }

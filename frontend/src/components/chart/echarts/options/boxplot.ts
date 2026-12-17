@@ -193,14 +193,41 @@ export function pointsModeFor(cfg: Pick<BoxplotBuildConfig, "whiskers" | "points
   return stored ?? "outliers";
 }
 
+/**
+ * Output column names of the server-aggregated box plot result. The statistics are prefixed so a
+ * category column named `min`, `q1`, `median`, … cannot collide with them (the Rust builder uses
+ * the same names in `crates/egret-bi/src/chartquery.rs`).
+ */
 export const BOXPLOT_AGGREGATE_COLUMNS = [
-  "min", "q1", "median", "q3", "max", "mean", "outlier",
+  "__box_min", "__box_q1", "__box_median", "__box_q3", "__box_max", "__box_mean",
+  "__box_raw_min", "__box_raw_max", "__box_outlier", "__box_outliers_dropped",
 ] as const;
 
 /** Whether `columns` is the server-aggregated box plot result rather than raw rows. */
 export function isAggregatedBoxplotResult(columns: readonly { name: string }[]): boolean {
   const names = new Set(columns.map((c) => c.name));
   return BOXPLOT_AGGREGATE_COLUMNS.every((name) => names.has(name));
+}
+
+/**
+ * Outliers the server left out because the Row limit was filled by the box rows first. Null when
+ * the result is not aggregated (the raw-row path has its own Row limit notice) or no rows came
+ * back; zero when nothing was dropped.
+ */
+export function boxplotOutliersDropped(
+  columns: readonly { name: string }[],
+  rows: unknown[][],
+): number | null {
+  if (!isAggregatedBoxplotResult(columns) || rows.length === 0) return null;
+  const i = columns.findIndex((c) => c.name === "__box_outliers_dropped");
+  if (i < 0) return null;
+  let max = 0;
+  for (const r of rows) {
+    if (r[i] == null) continue;
+    const n = Number(r[i]);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max;
 }
 
 // Metabase-style Box plot: the distribution of a value per category. Current queries aggregate the
@@ -249,28 +276,45 @@ export function buildBoxplotOption(
   let categories: string[];
   let stats: BoxStats[];
   if (aggregated) {
-    type Agg = { box?: BoxStats["box"]; mean?: number; outliers: number[] };
+    type Agg = { box?: BoxStats["box"]; rawMin?: number; rawMax?: number; mean?: number; outliers: number[] };
     const agg = new Map<string, Agg>();
     const touch = (k: string) => {
       let g = agg.get(k);
       if (!g) { g = { outliers: [] }; agg.set(k, g); }
       return g;
     };
+    const at = (name: string) => columns.findIndex((c) => c.name === name);
+    const iMin = at("__box_min");
+    const iQ1 = at("__box_q1");
+    const iMedian = at("__box_median");
+    const iQ3 = at("__box_q3");
+    const iMax = at("__box_max");
+    const iMean = at("__box_mean");
+    const iRawMin = at("__box_raw_min");
+    const iRawMax = at("__box_raw_max");
+    const iOutlier = at("__box_outlier");
+    const finiteOrNaN = (v: unknown) => (v != null && v !== "" ? Number(v) : NaN);
     for (const r of rows) {
       if (ci == null) continue;
       const k = String(r[ci] ?? "");
-      const outlierRaw = r[idx.outlier];
+      const outlierRaw = r[iOutlier];
       if (outlierRaw != null && outlierRaw !== "") {
         const v = Number(outlierRaw);
         if (Number.isFinite(v)) touch(k).outliers.push(v);
       }
-      const boxRaw = [r[idx.min], r[idx.q1], r[idx.median], r[idx.q3], r[idx.max]];
+      const boxRaw = [r[iMin], r[iQ1], r[iMedian], r[iQ3], r[iMax]];
       const box = boxRaw.map(Number);
       if (boxRaw.every((v) => v != null && v !== "") && box.every((v) => Number.isFinite(v))) {
         const g = touch(k);
         g.box = box as BoxStats["box"];
-        const mean = Number(r[idx.mean]);
+        const mean = finiteOrNaN(r[iMean]);
         g.mean = Number.isFinite(mean) ? mean : undefined;
+        // The summary row carries the true extremes too, so Min/Max whiskers never depend on
+        // outlier rows the Row limit may have dropped.
+        const rawMin = finiteOrNaN(r[iRawMin]);
+        const rawMax = finiteOrNaN(r[iRawMax]);
+        g.rawMin = Number.isFinite(rawMin) ? rawMin : undefined;
+        g.rawMax = Number.isFinite(rawMax) ? rawMax : undefined;
       }
     }
     const keys = [...agg.keys()].filter((k) => agg.get(k)!.box != null);
@@ -281,8 +325,8 @@ export function buildBoxplotOption(
       const outliers = [...g.outliers].sort((a, b) => a - b);
       const mean = g.mean ?? box[2];
       if ((cfg.whiskers ?? "tukey") === "min-max") {
-        const lo = outliers.length > 0 ? Math.min(box[0], outliers[0]) : box[0];
-        const hi = outliers.length > 0 ? Math.max(box[4], outliers[outliers.length - 1]) : box[4];
+        const lo = g.rawMin ?? box[0];
+        const hi = g.rawMax ?? box[4];
         return { box: [lo, box[1], box[2], box[3], hi], outliers: [], mean };
       }
       return { box, outliers, mean };
