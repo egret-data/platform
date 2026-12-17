@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -33,10 +33,8 @@ const chartRows = [
 ];
 
 const dashboardRows = [
-  { id: "d1", name: "Sales", description: "", card_count: 3, updated_at: "2026-12-01T00:00:00Z", bookmarked: false, certified: false, can_manage: true },
-  { id: "d2", name: "Ops", description: "", card_count: 1, updated_at: "2026-12-01T00:00:00Z", bookmarked: false, certified: false, can_manage: true },
-  { id: "d3", name: "Restricted", description: "", card_count: 1, updated_at: "2026-12-01T00:00:00Z", bookmarked: false, certified: false, can_manage: true },
-  { id: "d4", name: "Empty", description: "", card_count: 0, updated_at: "2026-12-01T00:00:00Z", bookmarked: false, certified: false, can_manage: true },
+  { id: "d1", name: "Sales", chart_ids: ["c1", "c2"] },
+  { id: "d2", name: "Ops", chart_ids: ["c3"] },
 ];
 
 describe("UsageTab dashboards (KI-108)", () => {
@@ -46,9 +44,9 @@ describe("UsageTab dashboards (KI-108)", () => {
     toast.success.mockReset();
   });
 
-  test("a dataset with no charts shows both empty states and makes no dashboard calls", async () => {
+  test("a dataset with no charts or dashboards shows both empty states from one request", async () => {
     fetchMock.mockImplementation(async (url: string) => {
-      if (String(url) === "/api/ws/eng/datasets/ds1/usage") return json([]);
+      if (String(url) === "/api/ws/eng/datasets/ds1/usage") return json({ charts: [], dashboards: [] });
       throw new Error(`unexpected GET ${url}`);
     });
     renderUi(<UsageTab ws="eng" datasetId="ds1" />);
@@ -60,56 +58,35 @@ describe("UsageTab dashboards (KI-108)", () => {
     ]);
   });
 
-  test("lists each dashboard once, skips dashboards with other charts and ignores a 403 detail", async () => {
+  test("lists the charts and dashboards from one usage request", async () => {
     fetchMock.mockImplementation(async (url: string) => {
-      const u = String(url);
-      if (u === "/api/ws/eng/datasets/ds1/usage") return json(chartRows);
-      if (u === "/api/ws/eng/dashboards") return json(dashboardRows);
-      if (u === "/api/ws/eng/dashboards/d1") {
-        return json({ id: "d1", name: "Sales", cards: [
-          { chart_id: "c1" }, { chart_id: "c2" }, { chart_id: "c3" },
-        ] });
-      }
-      if (u === "/api/ws/eng/dashboards/d2") {
-        return json({ id: "d2", name: "Ops", cards: [{ chart_id: "other-chart" }] });
-      }
-      if (u === "/api/ws/eng/dashboards/d3") return json({ error: "forbidden" }, 403);
-      throw new Error(`unexpected GET ${u}`);
+      if (String(url) === "/api/ws/eng/datasets/ds1/usage") return json({ charts: chartRows, dashboards: dashboardRows });
+      throw new Error(`unexpected GET ${url}`);
     });
     renderUi(<UsageTab ws="eng" datasetId="ds1" />);
 
-    const dashboards = (await screen.findByRole("heading", { name: "Dashboards" })).closest("section") as HTMLElement;
+    expect(await screen.findByText("Revenue by region")).toBeInTheDocument();
+    expect(screen.getByText("Orders table")).toBeInTheDocument();
+    const dashboards = screen.getByRole("heading", { name: "Dashboards" }).closest("section") as HTMLElement;
     const sales = await within(dashboards).findByRole("link", { name: /Sales/ });
     expect(sales).toHaveAttribute("href", "/explore/eng/dashboards/d1");
-    expect(within(dashboards).getAllByRole("link", { name: /Sales/ })).toHaveLength(1);
-    expect(within(dashboards).queryByText("Ops")).toBeNull();
-    expect(within(dashboards).queryByText("Restricted")).toBeNull();
-    expect(within(dashboards).getByText("1 dashboard uses this dataset")).toBeInTheDocument();
-
-    await waitFor(() => {
-      const urls = fetchMock.mock.calls.map(([url]) => `GET ${String(url)}`);
-      expect(urls).toEqual(expect.arrayContaining([
-        "GET /api/ws/eng/datasets/ds1/usage",
-        "GET /api/ws/eng/dashboards",
-        "GET /api/ws/eng/dashboards/d1",
-        "GET /api/ws/eng/dashboards/d2",
-        "GET /api/ws/eng/dashboards/d3",
-      ]));
-      expect(urls).toHaveLength(5);
-      expect(urls).not.toContain("GET /api/ws/eng/dashboards/d4");
-    });
+    expect(within(dashboards).getByRole("link", { name: /Ops/ })).toHaveAttribute("href", "/explore/eng/dashboards/d2");
+    expect(within(dashboards).getByText("2 dashboards use this dataset")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.map(([url]) => `GET ${String(url)}`)).toEqual([
+      "GET /api/ws/eng/datasets/ds1/usage",
+    ]);
   });
 
   test("a chart in no dashboard still shows the dashboards empty state", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       const u = String(url);
-      if (u === "/api/ws/eng/datasets/ds1/usage") return json([chartRows[0]]);
-      if (u === "/api/ws/eng/dashboards") return json([dashboardRows[1]]);
-      if (u === "/api/ws/eng/dashboards/d2") return json({ id: "d2", cards: [{ chart_id: "other-chart" }] });
+      if (u === "/api/ws/eng/datasets/ds1/usage") return json({ charts: [chartRows[0]], dashboards: [] });
       throw new Error(`unexpected GET ${u}`);
     });
     renderUi(<UsageTab ws="eng" datasetId="ds1" />);
     expect(await screen.findByText("No dashboards use this dataset yet.")).toBeInTheDocument();
     expect(screen.getByText("1 chart built on this dataset")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

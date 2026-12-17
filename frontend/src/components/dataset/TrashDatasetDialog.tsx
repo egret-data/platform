@@ -19,7 +19,7 @@ export function TrashDatasetDialog({ ws, dataset, onOpenChange, onConfirm }: {
   onConfirm: () => void;
 }) {
   const usage = useDatasetUsage(ws, dataset?.id ?? null);
-  const charts = usage.data ?? [];
+  const charts = usage.data?.charts ?? [];
   const n = charts.length;
   const description = usage.isPending
     ? "Checking which charts use this dataset…"

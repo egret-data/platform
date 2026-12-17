@@ -1,11 +1,10 @@
-import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { BarChart3, ExternalLink, LayoutDashboard } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/explore/EmptyState";
-import { useDatasetDashboardUsage, useDatasetUsage } from "@/api/datasets";
+import { useDatasetUsage } from "@/api/datasets";
 import { ChartTypeIcon } from "@/components/dataset/ChartList";
 
 interface Props {
@@ -17,8 +16,6 @@ interface Props {
 // this used?" view (Superset's Charts tab / Metabase's usage panel). Read-only.
 export function UsageTab({ ws, datasetId }: Props) {
   const { data, isLoading, isError, error } = useDatasetUsage(ws, datasetId);
-  const chartIds = useMemo(() => (data ?? []).map((c) => c.id), [data]);
-  const dashboardUsage = useDatasetDashboardUsage(ws, chartIds);
 
   if (isLoading) {
     return <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>;
@@ -31,7 +28,8 @@ export function UsageTab({ ws, datasetId }: Props) {
     );
   }
 
-  const charts = data ?? [];
+  const charts = data?.charts ?? [];
+  const dashboards = data?.dashboards ?? [];
 
   return (
     <div className="space-y-6">
@@ -73,19 +71,15 @@ export function UsageTab({ ws, datasetId }: Props) {
 
       <section>
         <h3 className="mb-2 text-sm font-medium">Dashboards</h3>
-        {dashboardUsage.isLoading ? (
-          <div className="space-y-2">{[0, 1].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
-        ) : dashboardUsage.isError ? (
-          <p className="text-xs text-muted-foreground">Dashboards could not be loaded.</p>
-        ) : dashboardUsage.dashboards.length === 0 ? (
+        {dashboards.length === 0 ? (
           <EmptyState variant="dashed" icon={LayoutDashboard} title="No dashboards use this dataset yet." />
         ) : (
           <>
             <p className="mb-3 text-xs text-muted-foreground">
-              {dashboardUsage.dashboards.length} dashboard{dashboardUsage.dashboards.length === 1 ? " uses" : "s use"} this dataset
+              {dashboards.length} dashboard{dashboards.length === 1 ? " uses" : "s use"} this dataset
             </p>
             <ul className="divide-y rounded-md border">
-              {dashboardUsage.dashboards.map((d) => (
+              {dashboards.map((d) => (
                 <li key={d.id}>
                   <Link
                     to={`/explore/${ws}/dashboards/${d.id}`}
