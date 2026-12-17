@@ -906,6 +906,11 @@ export type dashboardsDbCardRunResponse404 = {
   status: 404
 }
 
+export type dashboardsDbCardRunResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type dashboardsDbCardRunResponse500 = {
   data: ErrorBody
   status: 500
@@ -919,7 +924,7 @@ export type dashboardsDbCardRunResponse502 = {
 export type dashboardsDbCardRunResponseSuccess = (dashboardsDbCardRunResponse200) & {
   headers: Headers;
 };
-export type dashboardsDbCardRunResponseError = (dashboardsDbCardRunResponse400 | dashboardsDbCardRunResponse401 | dashboardsDbCardRunResponse403 | dashboardsDbCardRunResponse404 | dashboardsDbCardRunResponse500 | dashboardsDbCardRunResponse502) & {
+export type dashboardsDbCardRunResponseError = (dashboardsDbCardRunResponse400 | dashboardsDbCardRunResponse401 | dashboardsDbCardRunResponse403 | dashboardsDbCardRunResponse404 | dashboardsDbCardRunResponse422 | dashboardsDbCardRunResponse500 | dashboardsDbCardRunResponse502) & {
   headers: Headers;
 };
 

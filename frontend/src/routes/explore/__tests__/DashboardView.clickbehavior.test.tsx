@@ -6,12 +6,16 @@ import DashboardView from "../DashboardView";
 
 const dashboard = {
   id: "d1", name: "Ops", description: "", created_by: null, updated_at: "",
-  parameters: [{ id: "pr", name: "Region", slug: "region", type: "text", operator: "is" }],
+  parameters: [
+    { id: "pr", name: "Region", slug: "region", type: "text", operator: "is" },
+    { id: "pd", name: "Date", slug: "d", type: "date", operator: "range" },
+    { id: "pu", name: "Country", slug: "country", type: "text", operator: "is" },
+  ],
   cards: [
     { id: "k1", chart_id: "c1", card_type: "chart", grid_col: 0, grid_row: 0, size_x: 6, size_y: 4,
       options: { clickBehavior: { type: "crossfilter", parameterMapping: { pr: "region" } } } },
     { id: "k2", chart_id: "c1", card_type: "chart", grid_col: 0, grid_row: 4, size_x: 6, size_y: 4,
-      options: { clickBehavior: { type: "menu" } } },
+      options: { clickBehavior: { type: "menu" }, paramMappings: { pr: "region", pd: "order_date" } } },
   ],
 };
 vi.mock("@/api/dashboards", () => ({
@@ -28,7 +32,7 @@ vi.mock("@/api/dashboards", () => ({
 vi.mock("@/api/charts", async (orig) => ({
   ...(await orig<typeof import("@/api/charts")>()),
   useCharts: () => ({ data: [{ id: "c1", dataset_id: "ds1", name: "Sales", viz_type: "table", description: "",
-    params: { spec: { metrics: ["rev"], dimensions: ["region"], columns: [], filters: [], orderby: [], row_limit: 1000, rollup_groups: [] } },
+    params: { spec: { metrics: ["rev"], dimensions: ["region"], columns: [], filters: [{ col: "status", op: "eq", value: "F" }], orderby: [], row_limit: 1000, rollup_groups: [] } },
     created_by: null, updated_at: "" }] }),
 }));
 vi.mock("@/api/datasets", () => ({
@@ -48,18 +52,27 @@ vi.mock("@/components/chart/dashboard/DashboardCardView", () => ({
       onClick={() => onValueClick?.({ dims: [{ col: "region", value: "EU" }] }, 0, 0)} />,
 }));
 vi.mock("@/components/chart/DrillRecordsDialog", () => ({
-  DrillRecordsDialog: ({ open, columns }: { open: boolean; columns: { name: string }[] }) =>
-    open ? <div data-testid="records-columns">{columns.map((c) => c.name).join(",")}</div> : null,
+  DrillRecordsDialog: ({ open, columns, filters }: { open: boolean; columns: { name: string }[]; filters: unknown[] }) =>
+    open ? (
+      <div>
+        <div data-testid="records-columns">{columns.map((c) => c.name).join(",")}</div>
+        <div data-testid="records-filters">{JSON.stringify(filters)}</div>
+      </div>
+    ) : null,
 }));
 
-function renderAt() {
+function renderAt(path = "/explore/eng/dashboards/d1") {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={["/explore/eng/dashboards/d1"]}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes><Route path="/explore/:workspace/dashboards/:id" element={<DashboardView />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function recordsFilters(): unknown[] {
+  return JSON.parse(screen.getByTestId("records-filters").textContent ?? "[]") as unknown[];
 }
 
 describe("DashboardView click behaviour", () => {
@@ -92,5 +105,77 @@ describe("DashboardView click behaviour", () => {
     fireEvent.click(screen.getByTestId("cardclick-k2"));
     expect(screen.getByText(/Filter by/).textContent).toContain("Khu vực");
     expect(screen.getByText(/Filter by/).textContent).not.toContain("region");
+  });
+
+  // KI-070: "See these records" used to send only the clicked cell's filters and showed rows the
+  // dashboard's active filters excluded.
+  it("passes the active dashboard filter and the drill filter to See these records", () => {
+    renderAt("/explore/eng/dashboards/d1?region=US");
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    // Both values on the same column are kept: they combine with AND semantics.
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "US" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
+  });
+
+  it("includes the chart's own saved filters in See these records", () => {
+    renderAt();
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
+  });
+
+  it("leaves the drill query unchanged when a dashboard filter has no value", () => {
+    renderAt();
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
+  });
+
+  it("passes a date-range dashboard filter as its two bounds", () => {
+    const range = encodeURIComponent(JSON.stringify(["2025-01-01", "2025-02-01"]));
+    renderAt(`/explore/eng/dashboards/d1?d=${range}`);
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "order_date", op: "ge", value: "2025-01-01" },
+      { col: "order_date", op: "le", value: "2025-02-01" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
+  });
+
+  it("does not pass a dashboard filter that is not mapped to the clicked card", () => {
+    renderAt("/explore/eng/dashboards/d1?country=FR");
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
+  });
+
+  it("passes a cross-filter value and deduplicates the identical drill filter", () => {
+    renderAt();
+    fireEvent.click(screen.getByTestId("cardclick-k1"));
+    expect(screen.getByLabelText("Region").textContent).toContain("EU");
+    fireEvent.click(screen.getByTestId("cardclick-k2"));
+    fireEvent.click(screen.getByText("See these records"));
+    expect(recordsFilters().filter((f) => (f as { col: string }).col === "region")).toEqual([
+      { col: "region", op: "eq", value: "EU" },
+    ]);
+    expect(recordsFilters()).toEqual([
+      { col: "status", op: "eq", value: "F" },
+      { col: "region", op: "eq", value: "EU" },
+    ]);
   });
 });

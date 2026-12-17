@@ -29,6 +29,7 @@ import {
   datasetsDsRemove,
   datasetsDsRestore,
   datasetsDsTrash,
+  datasetsDsUsage,
   datasetsDsUpdate,
   datasetsDsUpdateColumn,
   datasetsDsUpdateMetric,
@@ -39,6 +40,7 @@ import {
   useDatasetsDsList,
 } from "./generated/datasets/datasets";
 import { getChartsChListQueryKey } from "./generated/charts/charts";
+import type { DatasetUsageDto, DatasetUsageResponse } from "./generated/model";
 
 export type DatasetKind = "physical" | "virtual";
 export interface DatasetSummary {
@@ -60,7 +62,6 @@ export interface DatasetMetric {
   verbose_name: string; description: string; ordinal: number; format: string;
   certified: boolean; certified_by: string; certification_details: string;
 }
-export interface DatasetUsage { id: string; name: string; viz_type: string; trashed: boolean }
 export interface DatasetDetail {
   id: string; name: string; description: string; database_id: string; kind: DatasetKind;
   catalog: string | null; schema: string | null; table: string | null; sql: string | null;
@@ -269,16 +270,15 @@ export function useDatasetMutations(ws: string, id: string) {
   };
 }
 
-async function fetchDatasetUsage(ws: string, id: string, all: boolean): Promise<DatasetUsage[]> {
-  const r = await fetch(`/api/ws/${encodeURIComponent(ws)}/datasets/${id}/usage${all ? "?include_trashed=true" : ""}`, { credentials: "same-origin" });
-  if (!r.ok) throw new Error(`usage failed: ${r.status}`);
-  return (await r.json()) as DatasetUsage[];
+async function fetchDatasetUsage(ws: string, id: string, all: boolean): Promise<DatasetUsageResponse> {
+  const r = await datasetsDsUsage(ws, id, all ? { include_trashed: true } : undefined);
+  return r.data as DatasetUsageResponse;
 }
 
-/** Charts built on the dataset. `includeTrashed` adds the trashed ones: everything a delete takes. */
+/** Charts built on the dataset, and the dashboards showing them. `includeTrashed` adds trashed charts: everything a delete takes. */
 export function useDatasetUsage(ws: string, id: string | null, opts?: { includeTrashed?: boolean }) {
   const all = !!opts?.includeTrashed;
-  return useQuery<DatasetUsage[]>({
+  return useQuery<DatasetUsageResponse>({
     queryKey: ["datasets", ws, "usage", id ?? "", all],
     enabled: !!id,
     queryFn: () => fetchDatasetUsage(ws, id as string, all),
@@ -297,7 +297,7 @@ export function useDatasetsUsage(ws: string, ids: string[]) {
     })),
   });
   return {
-    byId: Object.fromEntries(ids.map((id, i) => [id, results[i]?.data ?? []])) as Record<string, DatasetUsage[]>,
+    byId: Object.fromEntries(ids.map((id, i) => [id, (results[i]?.data as DatasetUsageResponse | undefined)?.charts ?? []])) as Record<string, DatasetUsageDto[]>,
     isPending: results.some((r) => r.isPending),
     isError: results.some((r) => r.isError),
   };

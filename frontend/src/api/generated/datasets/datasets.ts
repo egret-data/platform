@@ -33,7 +33,7 @@ import type {
   DatasetDetailDto,
   DatasetRefreshDto,
   DatasetSummaryDto,
-  DatasetUsageDto,
+  DatasetUsageResponse,
   DatasetsDsDeleteColumnByQueryParams,
   DatasetsDsDeleteMetricParams,
   DatasetsDsListParams,
@@ -1032,6 +1032,11 @@ export type datasetsDsAddColumnResponse404 = {
   status: 404
 }
 
+export type datasetsDsAddColumnResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsAddColumnResponse500 = {
   data: ErrorBody
   status: 500
@@ -1040,7 +1045,7 @@ export type datasetsDsAddColumnResponse500 = {
 export type datasetsDsAddColumnResponseSuccess = (datasetsDsAddColumnResponse200) & {
   headers: Headers;
 };
-export type datasetsDsAddColumnResponseError = (datasetsDsAddColumnResponse400 | datasetsDsAddColumnResponse401 | datasetsDsAddColumnResponse403 | datasetsDsAddColumnResponse404 | datasetsDsAddColumnResponse500) & {
+export type datasetsDsAddColumnResponseError = (datasetsDsAddColumnResponse400 | datasetsDsAddColumnResponse401 | datasetsDsAddColumnResponse403 | datasetsDsAddColumnResponse404 | datasetsDsAddColumnResponse422 | datasetsDsAddColumnResponse500) & {
   headers: Headers;
 };
 
@@ -1264,6 +1269,11 @@ export type datasetsDsUpdateColumnResponse404 = {
   status: 404
 }
 
+export type datasetsDsUpdateColumnResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsUpdateColumnResponse500 = {
   data: ErrorBody
   status: 500
@@ -1272,7 +1282,7 @@ export type datasetsDsUpdateColumnResponse500 = {
 export type datasetsDsUpdateColumnResponseSuccess = (datasetsDsUpdateColumnResponse200) & {
   headers: Headers;
 };
-export type datasetsDsUpdateColumnResponseError = (datasetsDsUpdateColumnResponse400 | datasetsDsUpdateColumnResponse401 | datasetsDsUpdateColumnResponse403 | datasetsDsUpdateColumnResponse404 | datasetsDsUpdateColumnResponse500) & {
+export type datasetsDsUpdateColumnResponseError = (datasetsDsUpdateColumnResponse400 | datasetsDsUpdateColumnResponse401 | datasetsDsUpdateColumnResponse403 | datasetsDsUpdateColumnResponse404 | datasetsDsUpdateColumnResponse422 | datasetsDsUpdateColumnResponse500) & {
   headers: Headers;
 };
 
@@ -1486,6 +1496,11 @@ export type datasetsDsDataResponse404 = {
   status: 404
 }
 
+export type datasetsDsDataResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsDataResponse500 = {
   data: ErrorBody
   status: 500
@@ -1499,7 +1514,7 @@ export type datasetsDsDataResponse502 = {
 export type datasetsDsDataResponseSuccess = (datasetsDsDataResponse200) & {
   headers: Headers;
 };
-export type datasetsDsDataResponseError = (datasetsDsDataResponse400 | datasetsDsDataResponse401 | datasetsDsDataResponse403 | datasetsDsDataResponse404 | datasetsDsDataResponse500 | datasetsDsDataResponse502) & {
+export type datasetsDsDataResponseError = (datasetsDsDataResponse400 | datasetsDsDataResponse401 | datasetsDsDataResponse403 | datasetsDsDataResponse404 | datasetsDsDataResponse422 | datasetsDsDataResponse500 | datasetsDsDataResponse502) & {
   headers: Headers;
 };
 
@@ -1827,6 +1842,11 @@ export type datasetsDsAddMetricResponse404 = {
   status: 404
 }
 
+export type datasetsDsAddMetricResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsAddMetricResponse500 = {
   data: ErrorBody
   status: 500
@@ -1835,7 +1855,7 @@ export type datasetsDsAddMetricResponse500 = {
 export type datasetsDsAddMetricResponseSuccess = (datasetsDsAddMetricResponse200) & {
   headers: Headers;
 };
-export type datasetsDsAddMetricResponseError = (datasetsDsAddMetricResponse400 | datasetsDsAddMetricResponse401 | datasetsDsAddMetricResponse403 | datasetsDsAddMetricResponse404 | datasetsDsAddMetricResponse500) & {
+export type datasetsDsAddMetricResponseError = (datasetsDsAddMetricResponse400 | datasetsDsAddMetricResponse401 | datasetsDsAddMetricResponse403 | datasetsDsAddMetricResponse404 | datasetsDsAddMetricResponse422 | datasetsDsAddMetricResponse500) & {
   headers: Headers;
 };
 
@@ -1944,6 +1964,11 @@ export type datasetsDsUpdateMetricResponse409 = {
   status: 409
 }
 
+export type datasetsDsUpdateMetricResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsUpdateMetricResponse500 = {
   data: ErrorBody
   status: 500
@@ -1952,7 +1977,7 @@ export type datasetsDsUpdateMetricResponse500 = {
 export type datasetsDsUpdateMetricResponseSuccess = (datasetsDsUpdateMetricResponse200) & {
   headers: Headers;
 };
-export type datasetsDsUpdateMetricResponseError = (datasetsDsUpdateMetricResponse400 | datasetsDsUpdateMetricResponse401 | datasetsDsUpdateMetricResponse403 | datasetsDsUpdateMetricResponse404 | datasetsDsUpdateMetricResponse409 | datasetsDsUpdateMetricResponse500) & {
+export type datasetsDsUpdateMetricResponseError = (datasetsDsUpdateMetricResponse400 | datasetsDsUpdateMetricResponse401 | datasetsDsUpdateMetricResponse403 | datasetsDsUpdateMetricResponse404 | datasetsDsUpdateMetricResponse409 | datasetsDsUpdateMetricResponse422 | datasetsDsUpdateMetricResponse500) & {
   headers: Headers;
 };
 
@@ -2583,7 +2608,7 @@ export const useDatasetsDsTrash = <TError = ErrorBody,
       return useMutation(getDatasetsDsTrashMutationOptions(options), queryClient);
     }
     export type datasetsDsUsageResponse200 = {
-  data: DatasetUsageDto[]
+  data: DatasetUsageResponse
   status: 200
 }
 
@@ -2624,7 +2649,7 @@ export const getDatasetsDsUsageUrl = (workspace: string,
 }
 
 /**
- * @summary List the charts that use a dataset
+ * @summary List the charts and dashboards that use a dataset
  */
 export const datasetsDsUsage = async (workspace: string,
     id: string,
@@ -2707,7 +2732,7 @@ export function useDatasetsDsUsage<TData = Awaited<ReturnType<typeof datasetsDsU
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary List the charts that use a dataset
+ * @summary List the charts and dashboards that use a dataset
  */
 
 export function useDatasetsDsUsage<TData = Awaited<ReturnType<typeof datasetsDsUsage>>, TError = ErrorBody>(

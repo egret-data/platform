@@ -3189,6 +3189,7 @@ dependencies = [
  "http-body-util",
  "serde",
  "serde_json",
+ "sqlparser",
  "sqlx",
  "thiserror 2.0.20",
  "tokio",

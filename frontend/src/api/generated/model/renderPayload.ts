@@ -6,12 +6,18 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { RenderCard } from './renderCard';
+import type { RenderTab } from './renderTab';
 
 export interface RenderPayload {
   kind: string;
   id: string;
   title: string;
   cards: RenderCard[];
+  /**
+     * The dashboard's tabs in `position` order. Empty for a chart report or a
+     * tabless dashboard.
+     */
+  tabs: RenderTab[];
   /**
      * The dashboard's parameter definitions, verbatim. The print page resolves
      * them to filters with `applyParamsToChart` — the SAME module the

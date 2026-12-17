@@ -8,9 +8,9 @@
 
 /**
  * Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.
- * There is deliberately NO client SQL field — the endpoint always runs
- * `SELECT * FROM <the dataset's own source>`, so a shared reader can preview
- * only the dataset its grant covers. Unknown fields are ignored.
+ * There is deliberately NO client SQL field — the endpoint always runs a
+ * bounded `SELECT <dataset columns> FROM <the dataset's own source>`, so a
+ * shared reader can preview only the dataset its grant covers. Unknown fields are ignored.
  */
 export interface DatasetDataBody {
   /**

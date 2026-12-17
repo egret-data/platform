@@ -63,6 +63,17 @@ pub struct QuerySpec {
     /// Empty (default) = no truncation = legacy behavior.
     #[serde(default)]
     pub temporal_units: std::collections::HashMap<String, String>,
+    /// Box plot request: compute min/q1/median/q3/max/mean in the query instead of returning
+    /// raw rows for the browser to reduce. Absent = the historical raw-records path (kept for
+    /// old saved/cached specs).
+    #[serde(default)]
+    pub boxplot: Option<BoxplotSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct BoxplotSpec {
+    pub category: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -221,13 +232,26 @@ pub(crate) fn sql_literal(
     }
 }
 
-/// Resolve a column to its SQL expression: a calculated column uses its stored expression;
-/// a physical column uses its quoted identifier.
-fn column_sql(engine: Engine, c: &DatasetColumn) -> String {
+/// Resolve a column to its SQL expression: a calculated column uses its stored expression with
+/// any calculated-column references expanded; a physical column uses its quoted identifier.
+fn column_sql(
+    engine: Engine,
+    all_columns: &[DatasetColumn],
+    c: &DatasetColumn,
+) -> Result<String, BiError> {
     match &c.expression {
-        Some(expr) => expr.clone(),
-        None => quote_ident(engine, &c.column_name),
+        Some(_) => {
+            let expanded = crate::calc::expand_calc_column(c, all_columns)?;
+            Ok(format!("(\n{expanded}\n)"))
+        }
+        None => Ok(quote_ident(engine, &c.column_name)),
     }
+}
+
+/// Resolve a metric expression with any calculated-column references expanded.
+fn metric_sql(all_columns: &[DatasetColumn], m: &Metric) -> Result<String, BiError> {
+    let expanded = crate::calc::expand_metric_expr(m, all_columns)?;
+    Ok(format!("(\n{expanded}\n)"))
 }
 
 /// Wrap an already-resolved column expression in its temporal grouping. `inner` is trusted
@@ -292,7 +316,7 @@ fn dim_expr(
 ) -> Result<String, BiError> {
     let c = find_column(columns, name)
         .ok_or_else(|| BiError::BadRequest(format!("unknown dimension: {name}")))?;
-    let base = column_sql(engine, c);
+    let base = column_sql(engine, columns, c)?;
     match spec.temporal_units.get(name) {
         None => Ok(base),
         Some(tok) => {
@@ -350,7 +374,7 @@ fn render_filter(engine: Engine, columns: &[DatasetColumn], f: &Filter) -> Resul
         .ok_or_else(|| BiError::BadRequest(format!("unknown filter column: {}", f.col)))?;
     // Filters compare the raw column, never the temporal bucket — a date range must match the
     // real timestamp, not the truncated group key.
-    let lhs = column_sql(engine, c);
+    let lhs = column_sql(engine, columns, c)?;
     let tg = c.type_generic.as_str();
     let pred = match f.op {
         FilterOp::IsNull => format!("{lhs} IS NULL"),
@@ -451,13 +475,13 @@ fn orderby_sql(
         return Ok(quote_ident(engine, field));
     }
     if let Some(m) = find_metric(metrics, field) {
-        return Ok(m.expression.clone());
+        return metric_sql(columns, m);
     }
     if spec.dimensions.iter().any(|d| d == field) {
         return dim_expr(engine, columns, spec, field);
     }
     if let Some(c) = find_column(columns, field) {
-        return Ok(column_sql(engine, c));
+        return column_sql(engine, columns, c);
     }
     Err(BiError::BadRequest(format!(
         "unknown order-by field: {field}"
@@ -477,6 +501,9 @@ pub fn build(
     spec: &QuerySpec,
 ) -> Result<String, BiError> {
     let from = source_ref_for(engine, source);
+    if let Some(bp) = &spec.boxplot {
+        return build_boxplot(engine, &from, columns, spec, bp);
+    }
     let aggregate = !spec.metrics.is_empty();
     let mut select: Vec<String> = Vec::new();
 
@@ -564,7 +591,11 @@ pub fn build(
         for name in &spec.metrics {
             let m = find_metric(metrics, name)
                 .ok_or_else(|| BiError::BadRequest(format!("unknown metric: {name}")))?;
-            select.push(format!("{} AS {}", m.expression, quote_ident(engine, name)));
+            select.push(format!(
+                "{} AS {}",
+                metric_sql(columns, m)?,
+                quote_ident(engine, name)
+            ));
         }
         if has_rollup {
             for (i, e) in dim_exprs.iter().enumerate() {
@@ -641,7 +672,7 @@ pub fn build(
                 .ok_or_else(|| BiError::BadRequest(format!("unknown column: {name}")))?;
             select.push(format!(
                 "{} AS {}",
-                column_sql(engine, c),
+                column_sql(engine, columns, c)?,
                 quote_ident(engine, name)
             ));
         }
@@ -651,6 +682,137 @@ pub fn build(
         push_limit(&mut sql, spec.row_limit);
         Ok(sql)
     }
+}
+
+/// The box plot's quartile aggregate. Trino's `approx_percentile` and StarRocks'
+/// `percentile_approx` are approximate (documented divergence from exact quartiles); both return
+/// the same double shape this builder consumes.
+fn boxplot_percentile(engine: Engine, expr: &str, p: &str) -> String {
+    let f = match engine {
+        Engine::Trino => "approx_percentile",
+        Engine::StarRocks => "percentile_approx",
+    };
+    format!("{f}(CAST({expr} AS DOUBLE), {p})")
+}
+
+fn null_safe_eq(engine: Engine, left: &str, right: &str) -> String {
+    match engine {
+        Engine::Trino => format!("{left} IS NOT DISTINCT FROM {right}"),
+        Engine::StarRocks => format!("{left} <=> {right}"),
+    }
+}
+
+/// Output column names of the server-aggregated box plot result. Prefixed so a category column
+/// named `min`, `q1`, `median`, … cannot collide with the statistics; the frontend reads the same
+/// names (`BOXPLOT_AGGREGATE_COLUMNS` in `options/boxplot.ts`).
+pub const BOX_MIN: &str = "__box_min";
+pub const BOX_Q1: &str = "__box_q1";
+pub const BOX_MEDIAN: &str = "__box_median";
+pub const BOX_Q3: &str = "__box_q3";
+pub const BOX_MAX: &str = "__box_max";
+pub const BOX_MEAN: &str = "__box_mean";
+pub const BOX_RAW_MIN: &str = "__box_raw_min";
+pub const BOX_RAW_MAX: &str = "__box_raw_max";
+pub const BOX_OUTLIER: &str = "__box_outlier";
+pub const BOX_OUTLIERS_DROPPED: &str = "__box_outliers_dropped";
+
+fn build_boxplot(
+    engine: Engine,
+    from: &str,
+    columns: &[DatasetColumn],
+    spec: &QuerySpec,
+    bp: &BoxplotSpec,
+) -> Result<String, BiError> {
+    if !spec.metrics.is_empty() || !spec.dimensions.is_empty() || !spec.rollup_groups.is_empty() {
+        let mut fields = Vec::new();
+        if !spec.metrics.is_empty() {
+            fields.push("metrics");
+        }
+        if !spec.dimensions.is_empty() {
+            fields.push("dimensions");
+        }
+        if !spec.rollup_groups.is_empty() {
+            fields.push("rollup_groups");
+        }
+        return Err(BiError::BadRequest(format!(
+            "a box plot query cannot also set {}: the box plot aggregates its category and value columns itself",
+            fields.join(", ")
+        )));
+    }
+    let cat_expr = dim_expr(engine, columns, spec, &bp.category)?;
+    let value_col = find_column(columns, &bp.value)
+        .ok_or_else(|| BiError::BadRequest(format!("unknown column: {}", bp.value)))?;
+    if value_col.type_generic != "numeric" {
+        return Err(BiError::BadRequest(format!(
+            "boxplot value column must be numeric: {}",
+            bp.value
+        )));
+    }
+    if spec.temporal_units.contains_key(&bp.value) {
+        return Err(BiError::BadRequest(format!(
+            "temporal unit on boxplot value column: {}",
+            bp.value
+        )));
+    }
+    let val_expr = column_sql(engine, columns, value_col)?;
+
+    let mut order_fields = Vec::new();
+    for o in &spec.orderby {
+        if o.field != bp.category {
+            return Err(BiError::BadRequest(format!(
+                "boxplot order-by supports only the category column: {}",
+                o.field
+            )));
+        }
+        order_fields.push(o);
+    }
+    let cat_dir = order_fields
+        .first()
+        .map(|o| if o.desc { "DESC" } else { "ASC" })
+        .unwrap_or("ASC");
+
+    let mut predicates = Vec::new();
+    for f in &spec.filters {
+        predicates.push(render_filter(engine, columns, f)?);
+    }
+    predicates.push(format!("({val_expr}) IS NOT NULL"));
+    let where_sql = format!("WHERE {}", predicates.join(" AND "));
+
+    let double_val = "CAST(t.__val AS DOUBLE)";
+    let fence_lo = "s.__q1 - 1.5 * (s.__q3 - s.__q1)";
+    let fence_hi = "s.__q3 + 1.5 * (s.__q3 - s.__q1)";
+    let in_range = format!("{double_val} >= {fence_lo} AND {double_val} <= {fence_hi}");
+    let outlier_pred = format!("{double_val} < {fence_lo} OR {double_val} > {fence_hi}");
+    let join_cat = null_safe_eq(engine, "t.__cat", "s.__cat");
+
+    let cat_alias = quote_ident(engine, &bp.category);
+    let min_alias = quote_ident(engine, BOX_MIN);
+    let q1_alias = quote_ident(engine, BOX_Q1);
+    let median_alias = quote_ident(engine, BOX_MEDIAN);
+    let q3_alias = quote_ident(engine, BOX_Q3);
+    let max_alias = quote_ident(engine, BOX_MAX);
+    let mean_alias = quote_ident(engine, BOX_MEAN);
+    let raw_min_alias = quote_ident(engine, BOX_RAW_MIN);
+    let raw_max_alias = quote_ident(engine, BOX_RAW_MAX);
+    let outlier_alias = quote_ident(engine, BOX_OUTLIER);
+    let dropped_alias = quote_ident(engine, BOX_OUTLIERS_DROPPED);
+    let limit = spec.row_limit.clamp(1, MAX_CHART_ROWS);
+
+    let sql = format!(
+        "WITH __box_src AS (\n  SELECT {cat_expr} AS __cat, {val_expr} AS __val\n  FROM {from}\n  {where_sql}\n),\n\
+__box_stats AS (\n  SELECT __cat,\n         {pct_q1} AS __q1,\n         {pct_med} AS __median,\n         {pct_q3} AS __q3,\n         AVG(CAST(__val AS DOUBLE)) AS __mean\n  FROM __box_src\n  GROUP BY __cat\n),\n\
+__box_plot AS (\n  SELECT s.__cat AS __cat,\n         COALESCE(MIN(CASE WHEN {in_range} THEN {double_val} END), s.__q1) AS __min,\n         s.__q1 AS __q1,\n         s.__median AS __median,\n         s.__q3 AS __q3,\n         COALESCE(MAX(CASE WHEN {in_range} THEN {double_val} END), s.__q3) AS __max,\n         s.__mean AS __mean,\n         MIN({double_val}) AS __raw_min,\n         MAX({double_val}) AS __raw_max\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  GROUP BY s.__cat, s.__q1, s.__median, s.__q3, s.__mean\n),\n\
+__box_outliers AS (\n  SELECT s.__cat AS __cat, {double_val} AS __outlier\n  FROM __box_stats s\n  JOIN __box_src t ON {join_cat}\n  WHERE {outlier_pred}\n),\n\
+__box_capped_outliers AS (\n  SELECT __cat, __outlier,\n         ROW_NUMBER() OVER (ORDER BY __cat {cat_dir}, __outlier ASC) AS __rn\n  FROM __box_outliers\n),\n\
+__box_counts AS (\n  SELECT c.__n_cat, o.__n_out,\n         CASE WHEN {limit} > c.__n_cat THEN {limit} - c.__n_cat ELSE 0 END AS __budget,\n         CASE WHEN o.__n_out > CASE WHEN {limit} > c.__n_cat THEN {limit} - c.__n_cat ELSE 0 END\n              THEN o.__n_out - CASE WHEN {limit} > c.__n_cat THEN {limit} - c.__n_cat ELSE 0 END\n              ELSE 0 END AS __dropped\n  FROM (SELECT COUNT(*) AS __n_cat FROM __box_plot) c\n  CROSS JOIN (SELECT COUNT(*) AS __n_out FROM __box_outliers) o\n)\n\
+SELECT * FROM (\n  SELECT p.__cat AS {cat_alias},\n         p.__min AS {min_alias},\n         p.__q1 AS {q1_alias},\n         p.__median AS {median_alias},\n         p.__q3 AS {q3_alias},\n         p.__max AS {max_alias},\n         p.__mean AS {mean_alias},\n         p.__raw_min AS {raw_min_alias},\n         p.__raw_max AS {raw_max_alias},\n         CAST(NULL AS DOUBLE) AS {outlier_alias},\n         n.__dropped AS {dropped_alias}\n  FROM __box_plot p CROSS JOIN __box_counts n\n  UNION ALL\n  SELECT c.__cat AS {cat_alias},\n         CAST(NULL AS DOUBLE) AS {min_alias},\n         CAST(NULL AS DOUBLE) AS {q1_alias},\n         CAST(NULL AS DOUBLE) AS {median_alias},\n         CAST(NULL AS DOUBLE) AS {q3_alias},\n         CAST(NULL AS DOUBLE) AS {max_alias},\n         CAST(NULL AS DOUBLE) AS {mean_alias},\n         CAST(NULL AS DOUBLE) AS {raw_min_alias},\n         CAST(NULL AS DOUBLE) AS {raw_max_alias},\n         c.__outlier AS {outlier_alias},\n         n.__dropped AS {dropped_alias}\n  FROM __box_capped_outliers c CROSS JOIN __box_counts n\n  WHERE c.__rn <= n.__budget\n) AS __box_out\n\
+ORDER BY CASE WHEN {outlier_alias} IS NULL THEN 0 ELSE 1 END, {cat_alias} {cat_dir}, {outlier_alias} ASC\n\
+LIMIT {limit}",
+        pct_q1 = boxplot_percentile(engine, "__val", "0.25"),
+        pct_med = boxplot_percentile(engine, "__val", "0.5"),
+        pct_q3 = boxplot_percentile(engine, "__val", "0.75"),
+    );
+    Ok(sql)
 }
 
 fn push_where(
@@ -695,6 +857,34 @@ fn push_orderby(
 fn push_limit(sql: &mut String, row_limit: i64) {
     let n = row_limit.clamp(1, MAX_CHART_ROWS);
     sql.push_str(&format!("\nLIMIT {n}"));
+}
+
+/// Build the dataset-preview SQL: every dataset column in order, with calculated columns
+/// resolved to their (expanded) expressions, bounded by `limit`. Falls back to `SELECT *` only
+/// when the dataset has no column snapshot at all.
+pub fn build_preview(
+    engine: Engine,
+    source: &SourceSpec,
+    columns: &[DatasetColumn],
+    limit: i64,
+) -> Result<String, BiError> {
+    let from = source_ref_for(engine, source);
+    let n = limit.clamp(1, MAX_CHART_ROWS);
+    if columns.is_empty() {
+        return Ok(format!("SELECT *\nFROM {from}\nLIMIT {n}"));
+    }
+    let mut select = Vec::with_capacity(columns.len());
+    for c in columns {
+        select.push(format!(
+            "{} AS {}",
+            column_sql(engine, columns, c)?,
+            quote_ident(engine, &c.column_name)
+        ));
+    }
+    Ok(format!(
+        "SELECT {}\nFROM {from}\nLIMIT {n}",
+        select.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -809,6 +999,7 @@ mod tests {
     fn build_aggregate_groups_by_dimension_expression() {
         let cols = vec![
             col("region", "string", None),
+            col("price", "numeric", None),
             col("priced", "numeric", Some("price/100")),
         ];
         let metrics = vec![metric("revenue", "SUM(price)")];
@@ -821,18 +1012,26 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" AS \"region\""), "{sql}");
-        assert!(sql.contains("price/100 AS \"priced\""), "{sql}");
-        assert!(sql.contains("SUM(price) AS \"revenue\""), "{sql}");
-        assert!(sql.contains("GROUP BY \"region\", price/100"), "{sql}");
+        assert!(sql.contains("(\nprice/100\n) AS \"priced\""), "{sql}");
+        assert!(sql.contains("(\nSUM(price)\n) AS \"revenue\""), "{sql}");
+        assert!(
+            sql.contains("GROUP BY \"region\", (\nprice/100\n)"),
+            "{sql}"
+        );
         assert!(sql.contains("LIMIT 100"), "{sql}");
     }
 
     #[test]
     fn build_rollup_adds_grouping_markers() {
-        let cols = vec![col("region", "string", None), col("seg", "string", None)];
+        let cols = vec![
+            col("region", "string", None),
+            col("seg", "string", None),
+            col("price", "numeric", None),
+        ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -843,6 +1042,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![vec!["region".into()], vec!["seg".into()]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         // ROLLUP(region) × ROLLUP(seg) expanded to portable GROUPING SETS
@@ -882,13 +1082,18 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![vec!["region".into()], vec!["created".into()]],
             temporal_units: tu,
+            boxplot: None,
         }
     }
 
     fn temporal_cols() -> Vec<DatasetColumn> {
         let mut c = col("created", "datetime", None);
         c.is_temporal = true;
-        vec![col("region", "string", None), c]
+        vec![
+            col("region", "string", None),
+            c,
+            col("price", "numeric", None),
+        ]
     }
 
     /// The invariant the whole fix exists to hold: whatever a dimension's expression is, the three
@@ -980,6 +1185,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: tu,
+            boxplot: None,
         };
         let sql = build(
             Engine::Trino,
@@ -1020,8 +1226,9 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
-        let cols = vec![date_col, ts_col];
+        let cols = vec![date_col, ts_col, col("price", "numeric", None)];
         let metrics = [metric("revenue", "SUM(price)")];
 
         let d = build(Engine::Trino, &phys(), &cols, &metrics, &spec("d")).unwrap();
@@ -1053,11 +1260,12 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(
             Engine::Trino,
             &phys(),
-            &[col("region", "string", None)],
+            &[col("region", "string", None), col("price", "numeric", None)],
             &[metric("revenue", "SUM(price)")],
             &spec,
         )
@@ -1111,7 +1319,11 @@ mod tests {
 
     #[test]
     fn build_raw_records_selects_columns_no_group_by() {
-        let cols = vec![col("id", "numeric", None), col("name", "string", None)];
+        let cols = vec![
+            col("id", "numeric", None),
+            col("name", "string", None),
+            col("price", "numeric", None),
+        ];
         let spec = QuerySpec {
             metrics: vec![],
             dimensions: vec![],
@@ -1124,6 +1336,7 @@ mod tests {
             row_limit: 50,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
         assert!(sql.contains("\"id\" AS \"id\""), "{sql}");
@@ -1133,7 +1346,11 @@ mod tests {
 
     #[test]
     fn build_filters_use_where_and_escape() {
-        let cols = vec![col("region", "string", None), col("qty", "numeric", None)];
+        let cols = vec![
+            col("region", "string", None),
+            col("qty", "numeric", None),
+            col("price", "numeric", None),
+        ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1165,6 +1382,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" = 'EU'"), "{sql}");
@@ -1175,7 +1393,7 @@ mod tests {
 
     #[test]
     fn not_like_filter_renders_not_like() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1190,6 +1408,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("\"region\" NOT LIKE '%spam%'"), "{sql}");
@@ -1197,7 +1416,7 @@ mod tests {
 
     #[test]
     fn build_rejects_unknown_names() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let spec = QuerySpec {
             metrics: vec!["nope".into()],
             dimensions: vec![],
@@ -1207,13 +1426,14 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         assert!(build(Engine::Trino, &phys(), &cols, &[], &spec).is_err());
     }
 
     #[test]
     fn build_aggregate_starrocks_uses_backticks() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let src = SourceSpec::Physical {
             catalog: None,
@@ -1229,6 +1449,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::StarRocks, &src, &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("`region` AS `region`"), "{sql}");
@@ -1242,6 +1463,7 @@ mod tests {
             col("region", "string", None),
             col("nation", "string", None),
             col("seg", "string", None),
+            col("price", "numeric", None),
         ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
@@ -1253,6 +1475,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![vec!["region".into(), "nation".into()], vec!["seg".into()]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         // ROLLUP(region, nation) × ROLLUP(seg) → portable GROUPING SETS.
@@ -1269,7 +1492,11 @@ mod tests {
 
     #[test]
     fn build_rejects_rollup_name_not_in_dimensions() {
-        let cols = vec![col("region", "string", None), col("seg", "string", None)];
+        let cols = vec![
+            col("region", "string", None),
+            col("seg", "string", None),
+            col("price", "numeric", None),
+        ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1280,13 +1507,14 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![vec!["region".into()], vec!["seg".into()]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         assert!(build(Engine::Trino, &phys(), &cols, &metrics, &spec).is_err());
     }
 
     #[test]
     fn build_rejects_all_empty_rollup_groups() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1297,6 +1525,7 @@ mod tests {
             row_limit: 10,
             rollup_groups: vec![vec![], vec![]],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         assert!(build(Engine::Trino, &phys(), &cols, &metrics, &spec).is_err());
     }
@@ -1367,7 +1596,7 @@ mod tests {
 
     #[test]
     fn empty_temporal_units_leaves_sql_unchanged() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1378,6 +1607,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
         assert!(sql.contains("GROUP BY \"region\""), "{sql}");
@@ -1413,12 +1643,13 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: tu,
+            boxplot: None,
         }
     }
 
     #[test]
     fn dimension_truncation_select_and_group_match() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = spec_with_unit("created_at", "month");
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
@@ -1434,7 +1665,7 @@ mod tests {
 
     #[test]
     fn dimension_unit_on_non_temporal_is_rejected() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = spec_with_unit("region", "month");
         let err = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap_err();
@@ -1443,7 +1674,7 @@ mod tests {
 
     #[test]
     fn dimension_unknown_unit_is_rejected() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = spec_with_unit("created_at", "fortnight");
         let err = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap_err();
@@ -1452,7 +1683,7 @@ mod tests {
 
     #[test]
     fn temporal_unit_for_unknown_dimension_is_rejected() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         // unit keyed to a column that is NOT in dimensions (e.g. a typo)
         let mut spec = spec_with_unit("created_at", "month");
@@ -1468,7 +1699,7 @@ mod tests {
     /// this test has always been for — ORDER BY agrees with GROUP BY — is unchanged.
     #[test]
     fn orderby_on_grouped_temporal_dim_matches_the_group_key() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let mut spec = spec_with_unit("created_at", "month");
         spec.orderby = vec![OrderBy {
@@ -1545,6 +1776,7 @@ mod tests {
                 row_limit: 100,
                 rollup_groups: vec![],
                 temporal_units: std::collections::HashMap::new(),
+                boxplot: None,
             };
             let sql = build(
                 engine,
@@ -1566,7 +1798,7 @@ mod tests {
             assert!(!sql.contains("ORDER BY SUM("), "{sql}");
             // …while the SELECT list still carries the resolved expression.
             assert!(
-                sql.contains(&format!("SUM(revenue) AS {}", q("revenue"))),
+                sql.contains(&format!("(\nSUM(revenue)\n) AS {}", q("revenue"))),
                 "{sql}"
             );
         }
@@ -1588,6 +1820,7 @@ mod tests {
             row_limit: 100,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(
             Engine::Trino,
@@ -1597,7 +1830,7 @@ mod tests {
             &spec,
         )
         .unwrap();
-        assert!(sql.contains("ORDER BY SUM(revenue) DESC"), "{sql}");
+        assert!(sql.contains("ORDER BY (\nSUM(revenue)\n) DESC"), "{sql}");
     }
 
     /// The same shadowing, one step further along: an EXTRACTION unit is not idempotent, so
@@ -1616,7 +1849,7 @@ mod tests {
             let sql = build(
                 engine,
                 &phys(),
-                &[tcol("created_at")],
+                &[tcol("created_at"), col("price", "numeric", None)],
                 &[metric("revenue", "SUM(price)")],
                 &spec,
             )
@@ -1675,6 +1908,7 @@ mod tests {
     fn orderby_in_raw_records_names_the_projection() {
         let cols = vec![
             col("id", "numeric", None),
+            col("price", "numeric", None),
             col("priced", "numeric", Some("price/100")),
         ];
         let spec = QuerySpec {
@@ -1695,6 +1929,7 @@ mod tests {
             row_limit: 50,
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
         };
         let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
         assert!(
@@ -1715,13 +1950,510 @@ mod tests {
         let err = build(
             Engine::Trino,
             &phys(),
-            &[tcol("created_at")],
+            &[tcol("created_at"), col("price", "numeric", None)],
             &[metric("revenue", "SUM(price)")],
             &spec,
         )
         .unwrap_err();
         assert!(
             format!("{err:?}").contains("unknown order-by field"),
+            "{err:?}"
+        );
+    }
+
+    fn calc_chain_cols() -> Vec<DatasetColumn> {
+        vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("double_price", "numeric", Some("price * 2")),
+            col("plus_one", "numeric", Some("double_price + 1")),
+            col("triple", "numeric", Some("plus_one * 3")),
+        ]
+    }
+
+    #[test]
+    fn calculated_column_references_expand_two_and_three_levels_with_parentheses() {
+        let cols = calc_chain_cols();
+        let metrics = vec![metric("rev", "SUM(plus_one)")];
+        let spec = QuerySpec {
+            metrics: vec!["rev".into()],
+            dimensions: vec!["region".into(), "triple".into()],
+            columns: vec![],
+            filters: vec![Filter {
+                col: "triple".into(),
+                op: FilterOp::Gt,
+                value: json!(10),
+            }],
+            orderby: vec![OrderBy {
+                field: "triple".into(),
+                desc: false,
+            }],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
+        let triple = "(\n(\n(\nprice * 2\n) + 1\n) * 3\n)";
+        let metric = "(\nSUM((\n(\nprice * 2\n) + 1\n))\n)";
+        assert!(sql.contains(&format!("{triple} AS \"triple\"")), "{sql}");
+        assert!(
+            sql.contains(&format!("GROUP BY \"region\", {triple}")),
+            "{sql}"
+        );
+        assert!(sql.contains(&format!("{metric} AS \"rev\"")), "{sql}");
+        assert!(sql.contains(&format!("WHERE {triple} > 10")), "{sql}");
+        assert!(sql.contains("ORDER BY \"triple\" ASC"), "{sql}");
+    }
+
+    #[test]
+    fn calculated_column_references_expand_in_raw_records_and_filters() {
+        let cols = calc_chain_cols();
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "plus_one".into()],
+            filters: vec![Filter {
+                col: "plus_one".into(),
+                op: FilterOp::Ge,
+                value: json!(2),
+            }],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        let plus_one = "(\n(\nprice * 2\n) + 1\n)";
+        assert!(
+            sql.contains(&format!("{plus_one} AS \"plus_one\"")),
+            "{sql}"
+        );
+        assert!(sql.contains(&format!("WHERE {plus_one} >= 2")), "{sql}");
+    }
+
+    #[test]
+    fn build_refuses_a_calculated_column_cycle() {
+        let cols = vec![
+            col("price", "numeric", None),
+            col("a", "numeric", Some("b + 1")),
+            col("b", "numeric", Some("a + 1")),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["a".into()],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
+        };
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert_eq!(err.code(), Some("calculated_column_cycle"), "{err}");
+        assert!(err.to_string().contains("a → b → a"), "{err}");
+    }
+
+    #[test]
+    fn build_preview_includes_all_calculated_columns() {
+        let cols = calc_chain_cols();
+        let sql = build_preview(Engine::Trino, &phys(), &cols, 200).unwrap();
+        assert!(sql.starts_with("SELECT "), "{sql}");
+        assert!(sql.contains("\"region\" AS \"region\""), "{sql}");
+        assert!(sql.contains("\"price\" AS \"price\""), "{sql}");
+        assert!(sql.contains("(\nprice * 2\n) AS \"double_price\""), "{sql}");
+        assert!(
+            sql.contains("(\n(\nprice * 2\n) + 1\n) AS \"plus_one\""),
+            "{sql}"
+        );
+        // The last calculated column must not be dropped.
+        assert!(
+            sql.contains("(\n(\n(\nprice * 2\n) + 1\n) * 3\n) AS \"triple\""),
+            "{sql}"
+        );
+        assert!(sql.contains("FROM \"c\".\"s\".\"t\""), "{sql}");
+        assert!(sql.ends_with("\nLIMIT 200"), "{sql}");
+    }
+
+    #[test]
+    fn finding_1_preview_and_chart_with_trailing_line_comment_keep_later_columns() {
+        use sqlparser::dialect::GenericDialect;
+        use sqlparser::parser::Parser;
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("commented", "numeric", Some("price * 2 -- note")),
+            col("after", "numeric", Some("commented + 1")),
+        ];
+        let preview = build_preview(Engine::Trino, &phys(), &cols, 50).unwrap();
+        assert!(preview.contains("AS \"commented\""), "{preview}");
+        assert!(preview.contains("AS \"after\""), "{preview}");
+        assert!(
+            Parser::parse_sql(&GenericDialect {}, &preview).is_ok(),
+            "preview with a trailing comment must stay valid SQL: {preview}"
+        );
+        let metrics = vec![metric("rev", "SUM(commented) -- note")];
+        let spec = QuerySpec {
+            metrics: vec!["rev".into()],
+            dimensions: vec!["region".into()],
+            columns: vec![],
+            filters: vec![Filter {
+                col: "commented".into(),
+                op: FilterOp::Gt,
+                value: json!(1),
+            }],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
+        assert!(sql.contains("AS \"region\""), "{sql}");
+        assert!(sql.contains("AS \"rev\""), "{sql}");
+        assert!(
+            Parser::parse_sql(&GenericDialect {}, &sql).is_ok(),
+            "chart SQL with a trailing comment must stay valid: {sql}"
+        );
+    }
+
+    #[test]
+    fn finding_4_runtime_build_passes_unknown_metric_and_calc_identifiers_through() {
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("missing_ref", "numeric", Some("price + newcol")),
+        ];
+        let metrics = vec![metric("rev", "SUM(newcol)")];
+        let spec = QuerySpec {
+            metrics: vec!["rev".into()],
+            dimensions: vec!["region".into()],
+            columns: vec![],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: None,
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
+        assert!(sql.contains("SUM(newcol)"), "{sql}");
+        let preview = build_preview(Engine::Trino, &phys(), &cols, 10).unwrap();
+        assert!(preview.contains("price + newcol"), "{preview}");
+    }
+
+    fn boxplot_cols() -> Vec<DatasetColumn> {
+        vec![
+            col("region", "string", None),
+            col("amount", "numeric", None),
+        ]
+    }
+
+    fn boxplot_spec(engine: Engine) -> (Vec<DatasetColumn>, QuerySpec) {
+        let _ = engine;
+        (
+            boxplot_cols(),
+            QuerySpec {
+                metrics: vec![],
+                dimensions: vec![],
+                columns: vec!["region".into(), "amount".into()],
+                filters: vec![Filter {
+                    col: "region".into(),
+                    op: FilterOp::Eq,
+                    value: json!("EU"),
+                }],
+                orderby: vec![OrderBy {
+                    field: "region".into(),
+                    desc: true,
+                }],
+                row_limit: 25,
+                rollup_groups: vec![],
+                temporal_units: std::collections::HashMap::new(),
+                boxplot: Some(BoxplotSpec {
+                    category: "region".into(),
+                    value: "amount".into(),
+                }),
+            },
+        )
+    }
+
+    #[test]
+    fn boxplot_sql_shape_trino() {
+        let (cols, spec) = boxplot_spec(Engine::Trino);
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        // Literal expected strings are avoided on purpose: behaviour tests live in
+        // `tests/chart_engine.rs` (real Trino) and must be what kills mutations.
+        assert!(sql.starts_with("WITH __box_src AS ("), "{sql}");
+        assert!(
+            sql.contains("approx_percentile(CAST(__val AS DOUBLE), 0.25) AS __q1"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("t.__cat IS NOT DISTINCT FROM s.__cat"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("MIN(CAST(t.__val AS DOUBLE)) AS __raw_min"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("MAX(CAST(t.__val AS DOUBLE)) AS __raw_max"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("n.__dropped AS \"__box_outliers_dropped\""),
+            "{sql}"
+        );
+        assert!(sql.contains("p.__min AS \"__box_min\""), "{sql}");
+        assert!(sql.contains("p.__cat AS \"region\""), "{sql}");
+        assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
+        assert!(sql.ends_with("LIMIT 25"), "{sql}");
+    }
+
+    #[test]
+    fn boxplot_sql_shape_starrocks() {
+        let (cols, spec) = boxplot_spec(Engine::StarRocks);
+        let sql = build(Engine::StarRocks, &phys(), &cols, &[], &spec).unwrap();
+        assert!(
+            sql.contains("percentile_approx(CAST(__val AS DOUBLE), 0.25) AS __q1"),
+            "{sql}"
+        );
+        assert!(sql.contains("t.__cat <=> s.__cat"), "{sql}");
+        assert!(
+            sql.contains("ROW_NUMBER() OVER (ORDER BY __cat DESC, __outlier ASC)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("n.__dropped AS `__box_outliers_dropped`"),
+            "{sql}"
+        );
+        assert!(sql.contains("p.__min AS `__box_min`"), "{sql}");
+        assert!(sql.contains("p.__cat AS `region`"), "{sql}");
+        assert!(sql.ends_with("LIMIT 25"), "{sql}");
+    }
+
+    #[test]
+    fn boxplot_rejects_metrics_dimensions_and_rollup_groups() {
+        let cols = boxplot_cols();
+        let base = || {
+            let (_, spec) = boxplot_spec(Engine::Trino);
+            spec
+        };
+        let mut spec = base();
+        spec.metrics = vec!["revenue".into()];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("box plot query cannot also set metrics"),
+            "{err:?}"
+        );
+
+        let mut spec = base();
+        spec.dimensions = vec!["region".into()];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("box plot query cannot also set dimensions"),
+            "{err:?}"
+        );
+
+        let mut spec = base();
+        spec.rollup_groups = vec![vec!["region".into()]];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("box plot query cannot also set rollup_groups"),
+            "{err:?}"
+        );
+
+        let mut spec = base();
+        spec.metrics = vec!["revenue".into()];
+        spec.dimensions = vec!["region".into()];
+        spec.rollup_groups = vec![vec!["region".into()]];
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(msg.contains("metrics, dimensions, rollup_groups"), "{msg}");
+    }
+
+    #[test]
+    fn boxplot_output_aliases_do_not_collide_with_the_category_name() {
+        for category in ["min", "q1", "median", "q3", "max", "mean", "outlier"] {
+            let cols = vec![col(category, "string", None), col("v", "numeric", None)];
+            let spec = QuerySpec {
+                metrics: vec![],
+                dimensions: vec![],
+                columns: vec![category.into(), "v".into()],
+                filters: vec![],
+                orderby: vec![],
+                row_limit: 10,
+                rollup_groups: vec![],
+                temporal_units: std::collections::HashMap::new(),
+                boxplot: Some(BoxplotSpec {
+                    category: category.into(),
+                    value: "v".into(),
+                }),
+            };
+            let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+            let cat_alias = format!("p.__cat AS \"{category}\"");
+            assert!(sql.contains(&cat_alias), "{category}: {sql}");
+            let stat_alias = format!("p.__{category} AS \"__box_{category}\"");
+            if category != "outlier" && category != "raw_min" && category != "raw_max" {
+                assert!(sql.contains(&stat_alias), "{category}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn boxplot_uses_calculated_columns_and_keeps_the_null_filter() {
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("qty", "numeric", None),
+            col("amount", "numeric", Some("\"price\" * \"qty\"")),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "amount".into()],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 999_999,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "region".into(),
+                value: "amount".into(),
+            }),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        assert!(sql.contains("(\n\"price\" * \"qty\"\n) AS __val"), "{sql}");
+        assert!(
+            sql.contains("WHERE ((\n\"price\" * \"qty\"\n)) IS NOT NULL"),
+            "{sql}"
+        );
+        // The aggregate sees the whole table: the only LIMIT is the clamped outer one.
+        assert_eq!(sql.matches("LIMIT").count(), 1, "{sql}");
+        assert!(sql.ends_with("LIMIT 10000"), "{sql}");
+        assert!(
+            sql.contains(
+                "ORDER BY CASE WHEN \"__box_outlier\" IS NULL THEN 0 ELSE 1 END, \"region\" ASC"
+            ),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn boxplot_expands_calculated_category_and_chained_value() {
+        let cols = vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("double_price", "numeric", Some("price * 2")),
+            col("amount", "numeric", Some("double_price + 1")),
+            col(
+                "tier",
+                "string",
+                Some("CASE WHEN region = 'EU' THEN 'A' ELSE 'B' END"),
+            ),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["tier".into(), "amount".into()],
+            filters: vec![Filter {
+                col: "tier".into(),
+                op: FilterOp::Eq,
+                value: json!("A"),
+            }],
+            orderby: vec![],
+            row_limit: 100,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "tier".into(),
+                value: "amount".into(),
+            }),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        assert!(
+            sql.contains("SELECT (\nCASE WHEN region = 'EU' THEN 'A' ELSE 'B' END\n) AS __cat, (\n(\nprice * 2\n) + 1\n) AS __val"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("WHERE (\nCASE WHEN region = 'EU' THEN 'A' ELSE 'B' END\n) = 'A' AND ((\n(\nprice * 2\n) + 1\n)) IS NOT NULL"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn boxplot_rejects_a_non_numeric_value_column() {
+        let cols = vec![col("region", "string", None), col("name", "string", None)];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "name".into()],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "region".into(),
+                value: "name".into(),
+            }),
+        };
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("boxplot value column must be numeric: name"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn boxplot_rejects_an_unknown_column_and_a_non_category_orderby() {
+        let cols = boxplot_cols();
+        let mut spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "amount".into()],
+            filters: vec![],
+            orderby: vec![OrderBy {
+                field: "amount".into(),
+                desc: false,
+            }],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+            boxplot: Some(BoxplotSpec {
+                category: "region".into(),
+                value: "amount".into(),
+            }),
+        };
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}")
+                .contains("boxplot order-by supports only the category column: amount"),
+            "{err:?}"
+        );
+        spec.orderby = vec![];
+        spec.boxplot = Some(BoxplotSpec {
+            category: "nope".into(),
+            value: "amount".into(),
+        });
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("unknown dimension: nope"),
+            "{err:?}"
+        );
+        spec.boxplot = Some(BoxplotSpec {
+            category: "region".into(),
+            value: "nope".into(),
+        });
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("unknown column: nope"),
             "{err:?}"
         );
     }

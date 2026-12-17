@@ -76,6 +76,21 @@ function StaticOptions({ slug, values, onLoaded }: { slug: string; values: strin
   return null;
 }
 
+/** Deduplicate filters by (column, operator, value). Two identical filters would draw the
+ *  same condition twice in the records dialog title and send it twice; distinct values on the
+ *  same column are both kept, because filters combine with AND semantics. */
+function dedupeFilters(filters: ChartFilter[]): ChartFilter[] {
+  const seen = new Set<string>();
+  const out: ChartFilter[] = [];
+  for (const f of filters) {
+    const key = `${f.col}\u0000${f.op}\u0000${"value" in f ? String(JSON.stringify(f.value)) : ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(f);
+  }
+  return out;
+}
+
 export default function DashboardView() {
   const { workspace: ws, id } = useParams() as { workspace: string; id: string };
   const { data: dash, isLoading, isError } = useDashboard(ws, id);
@@ -167,7 +182,7 @@ export default function DashboardView() {
   // Drill state — must be declared above the early return (Rules of Hooks).
   /** Where the pointer went down on a card, to tell a click from the end of a drag. */
   const pressRef = useRef<{ x: number; y: number } | null>(null);
-  const [drillMenu, setDrillMenu] = useState<{ ctx: DrillContext; x: number; y: number; datasetId: string | null; labels: FieldLabels } | null>(null);
+  const [drillMenu, setDrillMenu] = useState<{ ctx: DrillContext; x: number; y: number; datasetId: string | null; labels: FieldLabels; recordFilters: ChartFilter[] } | null>(null);
   const [records, setRecords] = useState<{ filters: ChartFilter[]; datasetId: string | null } | null>(null);
   // Load the drilled dataset's columns so the records dialog can SELECT them (no-op while records is null).
   const recordsDataset = useDataset(ws, records?.datasetId ?? null);
@@ -369,7 +384,15 @@ export default function DashboardView() {
       const cs = withDatasetDefaults(datasetDefaultsFor(chart.dataset_id) ?? {}, shellSettings(chart.params).columnSettings);
       for (const [name, fmt] of Object.entries(cs)) if (fmt.column_title) labels[name] = fmt.column_title;
     }
-    setDrillMenu({ ctx, x, y, datasetId, labels });
+    const mappings = (card.options.paramMappings as Record<string, string>) ?? {};
+    // The card's saved spec filters plus its active dashboard-parameter filters (and any
+    // cross-filter value they carry), so "See these records" shows the rows behind THIS card,
+    // not the whole dataset (KI-070).
+    const recordFilters = dedupeFilters([
+      ...(chart?.params.spec.filters ?? []),
+      ...paramFiltersForCard(parameters, filterDrafts.appliedValues, mappings),
+    ]);
+    setDrillMenu({ ctx, x, y, datasetId, labels, recordFilters });
   }
 
   function startEdit() {
@@ -1103,7 +1126,7 @@ export default function DashboardView() {
               dashboard.cards.some((c) => ((c.options.paramMappings as Record<string, string>) ?? {})[p.id] === f.col));
             if (target) filterDrafts.setValue(target.slug, f.value);
           }}
-          onSeeRecords={(fs) => setRecords({ filters: fs, datasetId: drillMenu.datasetId })}
+          onSeeRecords={(fs) => setRecords({ filters: dedupeFilters([...drillMenu.recordFilters, ...fs]), datasetId: drillMenu.datasetId })}
           onClose={() => setDrillMenu(null)} />
       )}
       <DrillRecordsDialog

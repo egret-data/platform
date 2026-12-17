@@ -72,6 +72,8 @@ struct Fx {
     editor: String,
     /// ws_viewer: dataset:read only.
     viewer: String,
+    /// A custom workspace role holding dataset:read but not dashboard:read.
+    no_dash: String,
     owner: Uuid,
     ds: Uuid,
     metric: Uuid,
@@ -124,6 +126,21 @@ async fn setup() -> Option<Fx> {
     .unwrap();
     let owner = user(&db, ws, "ws_editor").await;
     let viewer_id = user(&db, ws, "ws_viewer").await;
+    let no_dash_role_name = format!("b2_no_dash_{}", Uuid::new_v4().simple());
+    let no_dash_role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) \
+         VALUES ('workspace', $1, 'dataset:read without dashboard:read') RETURNING id",
+    )
+    .bind(&no_dash_role_name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'dataset:read')")
+        .bind(no_dash_role)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let no_dash_id = user(&db, ws, &no_dash_role_name).await;
 
     let db_id: Uuid = sqlx::query_scalar(
         "INSERT INTO query.databases (workspace_id, name, engine, host, port, options) \
@@ -194,12 +211,14 @@ async fn setup() -> Option<Fx> {
     };
     let editor = session(owner).await;
     let viewer = session(viewer_id).await;
+    let no_dash = session(no_dash_id).await;
     Some(Fx {
         app: dataset_router().with_state(st),
         slug,
         ws,
         editor,
         viewer,
+        no_dash,
         owner,
         ds,
         metric,
@@ -219,6 +238,33 @@ async fn chart(fx: &Fx, name: &str, viz: &str, params: serde_json::Value) -> Uui
     .bind(viz)
     .bind(params)
     .bind(fx.owner)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn dashboard(fx: &Fx, workspace_id: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.dashboards (workspace_id, name, created_by) \
+         VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(name)
+    .bind(fx.owner)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn card(fx: &Fx, dashboard_id: Uuid, chart_id: Option<Uuid>, card_type: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.dashboard_cards \
+         (dashboard_id, chart_id, card_type, grid_col, grid_row, size_x, size_y, options, ordinal) \
+         VALUES ($1, $2, $3, 0, 0, 4, 4, '{}'::jsonb, 0) RETURNING id",
+    )
+    .bind(dashboard_id)
+    .bind(chart_id)
+    .bind(card_type)
     .fetch_one(&fx.db.pool)
     .await
     .unwrap()
@@ -859,7 +905,7 @@ async fn usage_names_each_charts_type_and_detail_says_when_trashed() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    let mut types: Vec<&str> = body
+    let mut types: Vec<&str> = body["charts"]
         .as_array()
         .unwrap()
         .iter()
@@ -867,6 +913,7 @@ async fn usage_names_each_charts_type_and_detail_says_when_trashed() {
         .collect();
     types.sort();
     assert_eq!(types, ["bar", "table"]);
+    assert_eq!(body["dashboards"], json!([]));
 
     let (_, d) = req(&fx, &fx.viewer, "GET", &ds_path(&fx), None).await;
     assert_eq!(d["deleted_at"], serde_json::Value::Null);
@@ -904,7 +951,7 @@ async fn usage_with_trashed_lists_every_chart_a_delete_would_take() {
         None,
     )
     .await;
-    assert_eq!(chart_ids(&json!({"charts": body})), [live.to_string()]);
+    assert_eq!(chart_ids(&body), [live.to_string()]);
     let (_, body) = req(
         &fx,
         &fx.viewer,
@@ -913,9 +960,188 @@ async fn usage_with_trashed_lists_every_chart_a_delete_would_take() {
         None,
     )
     .await;
-    assert_eq!(
-        chart_ids(&json!({"charts": body})),
-        [live.to_string(), gone.to_string()]
+    assert_eq!(chart_ids(&body), [live.to_string(), gone.to_string()]);
+    assert_eq!(body["charts"][1]["trashed"], true);
+}
+
+// ── dataset Usage dashboards ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn usage_with_no_charts_returns_no_dashboards() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let (st, body) = req(
+        &fx,
+        &fx.viewer,
+        "GET",
+        &format!("{}/usage", ds_path(&fx)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"charts": [], "dashboards": []}));
+}
+
+#[tokio::test]
+async fn dashboards_using_charts_with_no_charts_issues_no_query() {
+    let db = Db::connect_lazy("postgres://egret:egret@127.0.0.1:1/none").unwrap();
+    let repo = DatasetRepo::new(db);
+    let rows = repo
+        .dashboards_using_charts(Uuid::new_v4(), &[])
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+}
+
+#[tokio::test]
+async fn usage_lists_a_dashboard_once_with_its_dataset_charts_sorted_and_deduped() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let c1 = chart(&fx, "b2-c1", "bar", bar_on_revenue()).await;
+    let c2 = chart(&fx, "b2-c2", "table", table_of_columns()).await;
+    let c3 = chart(&fx, "b2-c3", "bar", bar_on_revenue()).await;
+    let dash = dashboard(&fx, fx.ws, "Sales board").await;
+    card(&fx, dash, Some(c3), "chart").await;
+    card(&fx, dash, Some(c1), "chart").await;
+    card(&fx, dash, Some(c1), "chart").await;
+    card(&fx, dash, Some(c2), "chart").await;
+
+    let (st, body) = req(
+        &fx,
+        &fx.viewer,
+        "GET",
+        &format!("{}/usage", ds_path(&fx)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let dashboards = body["dashboards"].as_array().unwrap();
+    assert_eq!(dashboards.len(), 1, "{body}");
+    assert_eq!(dashboards[0]["id"], dash.to_string());
+    assert_eq!(dashboards[0]["name"], "Sales board");
+    let mut expected = vec![c1.to_string(), c2.to_string(), c3.to_string()];
+    expected.sort();
+    let got: Vec<String> = dashboards[0]["chart_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[tokio::test]
+async fn usage_never_lists_a_dashboard_from_another_workspace() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let c1 = chart(&fx, "b2-c1", "bar", bar_on_revenue()).await;
+    let other_ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Other Test', $2, 'active') RETURNING id",
+    )
+    .bind(format!("b2-other-{}", Uuid::new_v4().simple()))
+    .bind(fx.owner)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    let foreign = dashboard(&fx, other_ws, "Foreign board").await;
+    card(&fx, foreign, Some(c1), "chart").await;
+
+    let (st, body) = req(
+        &fx,
+        &fx.viewer,
+        "GET",
+        &format!("{}/usage", ds_path(&fx)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["dashboards"], json!([]));
+}
+
+#[tokio::test]
+async fn usage_skips_a_trashed_dashboard_like_the_dashboard_list() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let c1 = chart(&fx, "b2-c1", "bar", bar_on_revenue()).await;
+    let live = dashboard(&fx, fx.ws, "Live board").await;
+    let trashed = dashboard(&fx, fx.ws, "Trashed board").await;
+    card(&fx, live, Some(c1), "chart").await;
+    card(&fx, trashed, Some(c1), "chart").await;
+    sqlx::query("UPDATE analytics.dashboards SET deleted_at = now() WHERE id = $1")
+        .bind(trashed)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    let (st, body) = req(
+        &fx,
+        &fx.viewer,
+        "GET",
+        &format!("{}/usage", ds_path(&fx)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let dashboards = body["dashboards"].as_array().unwrap();
+    assert_eq!(dashboards.len(), 1, "{body}");
+    assert_eq!(dashboards[0]["id"], live.to_string());
+}
+
+#[tokio::test]
+async fn usage_without_dashboard_read_keeps_charts_and_hides_dashboard_names() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let c1 = chart(&fx, "b2-c1", "bar", bar_on_revenue()).await;
+    let dash = dashboard(&fx, fx.ws, "Secret Board").await;
+    card(&fx, dash, Some(c1), "chart").await;
+
+    let (st, body) = req(
+        &fx,
+        &fx.no_dash,
+        "GET",
+        &format!("{}/usage", ds_path(&fx)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(chart_ids(&body), [c1.to_string()]);
+    assert_eq!(body["dashboards"], json!([]));
+    assert!(
+        !body.to_string().contains("Secret Board"),
+        "dashboard name leaked: {body}"
     );
-    assert_eq!(body[1]["trashed"], true);
+}
+
+#[tokio::test]
+async fn usage_skips_a_dashboard_with_only_text_cards() {
+    let Some(fx) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let _c1 = chart(&fx, "b2-c1", "bar", bar_on_revenue()).await;
+    let dash = dashboard(&fx, fx.ws, "Text board").await;
+    card(&fx, dash, None, "text").await;
+    card(&fx, dash, None, "heading").await;
+
+    let (st, body) = req(
+        &fx,
+        &fx.viewer,
+        "GET",
+        &format!("{}/usage", ds_path(&fx)),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["dashboards"], json!([]));
 }

@@ -27,11 +27,12 @@ describe("the nine simple descriptors", () => {
     expect(spec.orderby).toEqual([{ field: "order_date", desc: false }]);
   });
 
-  it("keeps boxplot on raw columns", () => {
+  it("keeps boxplot on raw columns and asks the query to aggregate the boxes", () => {
     const spec = byKey.boxplot.buildSpec({ category: "region", value: "revenue" }, SHARED);
     expect(spec.columns).toEqual(["region", "revenue"]);
     expect(spec.metrics).toEqual([]);
     expect(spec.dimensions).toEqual([]);
+    expect(spec.boxplot).toEqual({ category: "region", value: "revenue" });
   });
 
   it("keeps sankey's two dimensions in source→target order", () => {

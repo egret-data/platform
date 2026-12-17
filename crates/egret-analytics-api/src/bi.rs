@@ -273,6 +273,23 @@ pub struct DatasetUsageDto {
     pub trashed: bool,
 }
 
+/// A dashboard holding at least one chart built on a dataset (dataset Usage view).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DatasetDashboardUsageDto {
+    pub id: String,
+    pub name: String,
+    /// The ids of the dataset's charts placed on the dashboard, sorted.
+    pub chart_ids: Vec<String>,
+}
+
+/// The charts that use a dataset, and the dashboards that show them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DatasetUsageResponse {
+    pub charts: Vec<DatasetUsageDto>,
+    /// Empty when `dashboard:read` is missing, so dashboard names never leak.
+    pub dashboards: Vec<DatasetDashboardUsageDto>,
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct AddColumnBody {
     pub column_name: String,

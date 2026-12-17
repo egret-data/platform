@@ -8,13 +8,14 @@ import { DashboardViewActionRows } from "../DashboardActionsMenu.view";
 // `vi.mock` factories are hoisted above every top-level binding in the file, so the doubles they
 // close over must be created by `vi.hoisted` — a plain `const` here throws
 // "Cannot access 'x' before initialization" the moment a factory runs.
-const { nav, duplicate, trash, setFolder, createFolder, success } = vi.hoisted(() => ({
+const { nav, duplicate, trash, setFolder, createFolder, success, workspace } = vi.hoisted(() => ({
   nav: vi.fn(),
   duplicate: { mutateAsync: vi.fn().mockResolvedValue({ id: "d2" }) },
   trash: { mutateAsync: vi.fn().mockResolvedValue(undefined) },
   setFolder: { mutateAsync: vi.fn().mockResolvedValue(undefined) },
   createFolder: { mutateAsync: vi.fn().mockResolvedValue({ id: "f9" }) },
   success: vi.fn(),
+  workspace: { features: ["alerts"], permissions: ["alert:manage"] },
 }));
 
 vi.mock("react-router-dom", async (orig) => ({
@@ -36,6 +37,13 @@ vi.mock("@/api/folders", () => ({
 
 vi.mock("sonner", () => ({ toast: { success, error: vi.fn() } }));
 
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspaceFeatures: () => workspace.features,
+  useWorkspacePermission: () => (perm?: string | readonly string[]) =>
+    perm === undefined ||
+    (typeof perm === "string" ? workspace.permissions.includes(perm) : perm.some((p) => workspace.permissions.includes(p))),
+}));
+
 function renderRows(over: Partial<ComponentProps<typeof DashboardViewActionRows>> = {}) {
   return render(
     <MemoryRouter>
@@ -49,12 +57,16 @@ function renderRows(over: Partial<ComponentProps<typeof DashboardViewActionRows>
 const openMenu = async (user: ReturnType<typeof userEvent.setup>) =>
   user.click(screen.getByRole("button", { name: "dashboard actions" }));
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  workspace.features = ["alerts"];
+  workspace.permissions = ["alert:manage"];
+});
 
 describe("DashboardViewActionRows", () => {
   it("offers Metabase's view-mode actions, by role and name", async () => {
-    // Metabase DashboardActionMenu.tsx:88-163, minus subscriptions (design §5, no backend),
-    // fullscreen (already its own header button) and Edit settings (no sidebar to open).
+    // Metabase DashboardActionMenu.tsx:88-163, minus fullscreen (already its own header button)
+    // and Edit settings (no sidebar to open).
     const user = userEvent.setup();
     renderRows();
     await openMenu(user);
@@ -125,5 +137,33 @@ describe("DashboardViewActionRows", () => {
     await openMenu(user);
     expect(await screen.findByRole("button", { name: "Duplicate" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reset all filters" })).toBeNull();
+  });
+
+  // KI-077: Subscribe was only in the dashboard list's row menu. The page's ⋯ menu now offers
+  // the same entry point, using the same URL as the list (DashboardActionsMenu.tsx:58-65).
+  it("offers Subscribe and opens the prefilled report form for this dashboard", async () => {
+    const user = userEvent.setup();
+    renderRows();
+    await openMenu(user);
+    await user.click(await screen.findByRole("button", { name: "Subscribe…" }));
+    expect(nav).toHaveBeenCalledWith("/explore/demo/alerts/new?type=report&kind=dashboard&object=d1");
+  });
+
+  it("hides Subscribe when the user may not manage alerts", async () => {
+    workspace.permissions = [];
+    const user = userEvent.setup();
+    renderRows();
+    await openMenu(user);
+    expect(await screen.findByRole("button", { name: "Duplicate" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Subscribe…" })).toBeNull();
+  });
+
+  it("hides Subscribe when the alerts feature is off", async () => {
+    workspace.features = ["dashboards"];
+    const user = userEvent.setup();
+    renderRows();
+    await openMenu(user);
+    expect(await screen.findByRole("button", { name: "Duplicate" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Subscribe…" })).toBeNull();
   });
 });

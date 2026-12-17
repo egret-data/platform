@@ -1,5 +1,6 @@
 //! BI layer: SQL Lab (saved queries + schema introspection) and dataset persistence.
 
+mod calc;
 pub mod catalog_tags;
 pub mod chart;
 pub mod chartparams;
@@ -28,7 +29,10 @@ pub use dataset::{
     SourceSpec,
 };
 pub use error::{BiApiError, BiError};
-pub use expr::{validate_expression, validate_metric_expression, DescribedExpr};
+pub use expr::{
+    validate_calculated_column, validate_expression, validate_metric_expression,
+    validate_metric_expression_on_dataset, DescribedExpr,
+};
 pub use routes::{
     chart_router, compile_chart_sql, conn_spec_granted, dashboard_router, dataset_router,
     folder_router, resolve_delegation, sqllab_router, BiState,

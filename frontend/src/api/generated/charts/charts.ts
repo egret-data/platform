@@ -338,6 +338,11 @@ export type chartsChDataResponse404 = {
   status: 404
 }
 
+export type chartsChDataResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type chartsChDataResponse500 = {
   data: ErrorBody
   status: 500
@@ -346,7 +351,7 @@ export type chartsChDataResponse500 = {
 export type chartsChDataResponseSuccess = (chartsChDataResponse200) & {
   headers: Headers;
 };
-export type chartsChDataResponseError = (chartsChDataResponse400 | chartsChDataResponse401 | chartsChDataResponse403 | chartsChDataResponse404 | chartsChDataResponse500) & {
+export type chartsChDataResponseError = (chartsChDataResponse400 | chartsChDataResponse401 | chartsChDataResponse403 | chartsChDataResponse404 | chartsChDataResponse422 | chartsChDataResponse500) & {
   headers: Headers;
 };
 
@@ -448,6 +453,11 @@ export type chartsChRunSpecResponse404 = {
   status: 404
 }
 
+export type chartsChRunSpecResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type chartsChRunSpecResponse500 = {
   data: ErrorBody
   status: 500
@@ -461,7 +471,7 @@ export type chartsChRunSpecResponse502 = {
 export type chartsChRunSpecResponseSuccess = (chartsChRunSpecResponse200) & {
   headers: Headers;
 };
-export type chartsChRunSpecResponseError = (chartsChRunSpecResponse400 | chartsChRunSpecResponse401 | chartsChRunSpecResponse403 | chartsChRunSpecResponse404 | chartsChRunSpecResponse500 | chartsChRunSpecResponse502) & {
+export type chartsChRunSpecResponseError = (chartsChRunSpecResponse400 | chartsChRunSpecResponse401 | chartsChRunSpecResponse403 | chartsChRunSpecResponse404 | chartsChRunSpecResponse422 | chartsChRunSpecResponse500 | chartsChRunSpecResponse502) & {
   headers: Headers;
 };
 
@@ -1136,6 +1146,11 @@ export type chartsChRunResponse404 = {
   status: 404
 }
 
+export type chartsChRunResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type chartsChRunResponse500 = {
   data: ErrorBody
   status: 500
@@ -1149,7 +1164,7 @@ export type chartsChRunResponse502 = {
 export type chartsChRunResponseSuccess = (chartsChRunResponse200) & {
   headers: Headers;
 };
-export type chartsChRunResponseError = (chartsChRunResponse400 | chartsChRunResponse401 | chartsChRunResponse403 | chartsChRunResponse404 | chartsChRunResponse500 | chartsChRunResponse502) & {
+export type chartsChRunResponseError = (chartsChRunResponse400 | chartsChRunResponse401 | chartsChRunResponse403 | chartsChRunResponse404 | chartsChRunResponse422 | chartsChRunResponse500 | chartsChRunResponse502) & {
   headers: Headers;
 };
 

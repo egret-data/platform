@@ -20,7 +20,7 @@ export function DeleteDatasetDialog({ ws, dataset, onOpenChange, onDeleted, toas
 }) {
   const usage = useDatasetUsage(ws, dataset?.id ?? null, { includeTrashed: true });
   const del = useDeleteDataset(ws);
-  const charts = usage.data ?? [];
+  const charts = usage.data?.charts ?? [];
   const n = charts.length;
   const name = dataset?.name ?? "";
 

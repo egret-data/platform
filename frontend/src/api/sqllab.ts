@@ -11,6 +11,7 @@
  * still sourcing the wire contract from the spec.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { csrfToken } from "./client";
 import { databasesList } from "./generated/databases/databases";
@@ -173,7 +174,7 @@ export function useDeleteSavedQuery(ws: string) {
 }
 
 // ── schema browse (egret-bi), lazy + cached ──
-const SCHEMA_STALE = 5 * 60 * 1000; // 5 min (schema cache)
+export const SCHEMA_STALE = 5 * 60 * 1000; // 5 min (schema cache)
 export function useCatalogs(ws: string, db: string | null) {
   return useQuery<string[]>({ queryKey: qk.schema(ws, db ?? "", "catalogs"), enabled: !!db, staleTime: SCHEMA_STALE,
     queryFn: async () => (await sqllabCatalogs(ws, db!)).data as unknown as string[] });
@@ -189,6 +190,29 @@ export function useTables(ws: string, db: string | null, catalog: string, schema
 export function useColumns(ws: string, db: string | null, catalog: string, schema: string, table: string, enabled: boolean) {
   return useQuery<SchemaColumn[]>({ queryKey: qk.schema(ws, db ?? "", "columns", catalog, schema, table), enabled: !!db && enabled, staleTime: SCHEMA_STALE,
     queryFn: async () => (await sqllabColumns(ws, db!, { catalog, schema, table })).data as unknown as SchemaColumn[] });
+}
+/** Read a table's columns through the same query key/cache as `useColumns`
+ *  (KI-090 autocomplete for a table not expanded in the Explorer). */
+export async function fetchColumnsCached(
+  qc: QueryClient,
+  ws: string,
+  db: string | null,
+  catalog: string,
+  schema: string,
+  table: string,
+): Promise<SchemaColumn[] | null> {
+  if (!db) return null;
+  try {
+    const data = await qc.fetchQuery<SchemaColumn[]>({
+      queryKey: qk.schema(ws, db, "columns", catalog, schema, table),
+      staleTime: SCHEMA_STALE,
+      retry: false,
+      queryFn: async () => (await sqllabColumns(ws, db, { catalog, schema, table })).data as unknown as SchemaColumn[],
+    });
+    return data ?? null;
+  } catch {
+    return null;
+  }
 }
 // ── global object search (egret-bi) ──
 export interface SearchHit { catalog: string; schema: string; table: string }

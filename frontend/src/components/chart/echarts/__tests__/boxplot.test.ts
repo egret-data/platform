@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { labelOverhangRight, buildBoxplotOption, boxStats, pointsModeFor } from "../options/boxplot";
+import {
+  labelOverhangRight, buildBoxplotOption, boxStats, boxplotOutliersDropped,
+  isAggregatedBoxplotResult, pointsModeFor,
+} from "../options/boxplot";
 import { SERIES_PALETTE } from "../palette";
 
 const cols = [{ name: "g", type: "varchar" }, { name: "v", type: "double" }];
@@ -17,6 +20,91 @@ describe("buildBoxplotOption", () => {
     expect(opt.xAxis.data).toEqual(["A", "B"]);
     expect(opt.series[0].data[0]).toEqual([1, 2, 3, 4, 5]);     // A: 1..5
     expect(opt.series[0].data[1]).toEqual([10, 15, 20, 25, 30]); // B: 10,20,30 (interpolated quartiles)
+  });
+
+  describe("server-aggregated quartiles", () => {
+    const aggCols = [
+      { name: "g", type: "varchar" },
+      { name: "__box_min", type: "double" },
+      { name: "__box_q1", type: "double" },
+      { name: "__box_median", type: "double" },
+      { name: "__box_q3", type: "double" },
+      { name: "__box_max", type: "double" },
+      { name: "__box_mean", type: "double" },
+      { name: "__box_raw_min", type: "double" },
+      { name: "__box_raw_max", type: "double" },
+      { name: "__box_outlier", type: "double" },
+      { name: "__box_outliers_dropped", type: "bigint" },
+    ];
+    // [category, min, q1, median, q3, max, mean, raw_min, raw_max, outlier, dropped]
+    const aggRows = [
+      ["A", 2, 4, 6, 8, 10, 5.5, 1, 190, null, 0],
+      ["A", null, null, null, null, null, null, null, null, 100, 0],
+      ["B", 10, 15, 20, 25, 30, 20, 5, 200, null, 0],
+      [null, 1, 2, 3, 4, 5, 3, 1, 5, null, 0],
+    ];
+
+    it("is recognised by its aggregate column names", () => {
+      expect(isAggregatedBoxplotResult(aggCols)).toBe(true);
+      expect(isAggregatedBoxplotResult(cols)).toBe(false);
+    });
+
+    it("does not mistake a result missing the outlier column for an aggregated one", () => {
+      // Mutation M3: dropping `__box_outlier` from the required set used to leave this `true`.
+      expect(isAggregatedBoxplotResult(aggCols.filter((c) => c.name !== "__box_outlier"))).toBe(false);
+      expect(isAggregatedBoxplotResult(aggCols.filter((c) => c.name !== "__box_outliers_dropped"))).toBe(false);
+    });
+
+    it("draws the five numbers, outliers and mean the query returned", () => {
+      const opt = buildBoxplotOption(aggCols, aggRows.slice(0, 3), { category: "g", value: "v" }) as any;
+      expect(opt.xAxis.data).toEqual(["A", "B"]);
+      expect(opt.series[0].data).toEqual([[2, 4, 6, 8, 10], [10, 15, 20, 25, 30]]);
+      const points = pointSeries(opt);
+      expect(points.find((s: any) => s.symbol !== "diamond").data).toEqual([[0, 100]]);
+      expect(points.find((s: any) => s.symbol === "diamond").data).toEqual([[0, 5.5], [1, 20]]);
+    });
+
+    it("maps a NULL category to the same empty key the raw path used", () => {
+      const opt = buildBoxplotOption(aggCols, aggRows, { category: "g", value: "v" }) as any;
+      expect(opt.xAxis.data).toContain("");
+      const i = opt.xAxis.data.indexOf("");
+      expect(opt.series[0].data[i]).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it("uses the summary row's raw extremes for Min/Max whiskers, even with outliers dropped", () => {
+      // Only summary rows survive: the outliers are gone (dropped=3), but raw_min/raw_max are in
+      // the summary row itself, so Min/Max whiskers still reach 1 and 190.
+      const summaries = [aggRows[0].slice(0, 9).concat([null, 3])];
+      const opt = buildBoxplotOption(aggCols, summaries,
+        { category: "g", value: "v", whiskers: "min-max" }) as any;
+      expect(opt.series[0].data[0]).toEqual([1, 4, 6, 8, 190]);
+      expect(pointSeries(opt).some((s: any) => s.symbol !== "diamond")).toBe(false);
+    });
+
+    it("does not rebuild Min/Max whiskers from outlier rows", () => {
+      // A (bogus) outlier row beyond raw_max must not widen the Min/Max whisker.
+      const rows = [aggRows[0], ["A", null, null, null, null, null, null, null, null, 9999, 0]];
+      const opt = buildBoxplotOption(aggCols, rows,
+        { category: "g", value: "v", whiskers: "min-max" }) as any;
+      expect(opt.series[0].data[0][0]).toBe(1);
+      expect(opt.series[0].data[0][4]).toBe(190);
+    });
+
+    it("draws only the outliers in All points mode on an aggregated result (M1)", () => {
+      // Removing the `!aggregated` gate made this read `groups.get(k)!` (undefined) and crash.
+      const opt = buildBoxplotOption(aggCols, aggRows.slice(0, 3),
+        { category: "g", value: "v", points: "all", showMean: false }) as any;
+      const points = pointSeries(opt);
+      expect(points).toHaveLength(1);
+      expect(points[0].data).toEqual([[0, 100]]);
+    });
+
+    it("reports how many outliers the server dropped", () => {
+      expect(boxplotOutliersDropped(aggCols, aggRows)).toBe(0);
+      expect(boxplotOutliersDropped(aggCols, [aggRows[0].slice(0, 9).concat([null, 7])])).toBe(7);
+      expect(boxplotOutliersDropped(aggCols, [])).toBeNull();
+      expect(boxplotOutliersDropped(cols, withOutlier)).toBeNull();
+    });
   });
 
   it("ignores non-finite values", () => {

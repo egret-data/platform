@@ -22191,7 +22191,7 @@
         "operationId": "render_payload",
         "responses": {
           "200": {
-            "description": "What is being rendered: the object's title, each card's saved spec and param mappings, and the dashboard's parameters. No rows — see POST /render/data",
+            "description": "What is being rendered: the object's title, each card's saved spec, options and param mappings, the dashboard's tabs and parameters. No rows — see POST /render/data",
             "content": {
               "application/json": {
                 "schema": {
@@ -25819,6 +25819,16 @@
               }
             }
           },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -25914,6 +25924,16 @@
           },
           "404": {
             "description": "Referenced dataset not in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26546,6 +26566,16 @@
           },
           "404": {
             "description": "No such chart in this workspace, or its dataset is gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27772,6 +27802,16 @@
           },
           "404": {
             "description": "No such dashboard, or the card is not on this dashboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33266,6 +33306,16 @@
               }
             }
           },
+          "422": {
+            "description": "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -33512,6 +33562,16 @@
               }
             }
           },
+          "422": {
+            "description": "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -33690,7 +33750,7 @@
         },
         "responses": {
           "200": {
-            "description": "A bounded preview of the dataset's OWN source (SELECT * … LIMIT n): columns + rows",
+            "description": "A bounded preview of the dataset's own source (physical + calculated columns, … LIMIT n): columns + rows",
             "content": {
               "application/json": {
                 "schema": {
@@ -33731,6 +33791,16 @@
           },
           "404": {
             "description": "No such dataset in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34109,6 +34179,16 @@
               }
             }
           },
+          "422": {
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -34241,6 +34321,16 @@
           },
           "409": {
             "description": "Name taken, or a rename of a used metric whose old or new name is also a column name (the charts could not be rewritten unambiguously). Body of the latter: `{error, code: \"in_use\", charts}`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
             "content": {
               "application/json": {
                 "schema": {
@@ -34824,7 +34914,7 @@
         "tags": [
           "datasets"
         ],
-        "summary": "List the charts that use a dataset",
+        "summary": "List the charts and dashboards that use a dataset",
         "operationId": "ds_usage",
         "parameters": [
           {
@@ -34866,14 +34956,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Charts that use this dataset, live ones first",
+            "description": "Charts built on this dataset and the live dashboards showing them",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DatasetUsageDto"
-                  }
+                  "$ref": "#/components/schemas/DatasetUsageResponse"
                 }
               }
             }
@@ -78951,6 +79038,21 @@
           }
         }
       },
+      "BoxplotSpec": {
+        "type": "object",
+        "required": [
+          "category",
+          "value"
+        ],
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "Branch": {
         "type": "string",
         "enum": [
@@ -83253,9 +83355,33 @@
           }
         }
       },
+      "DatasetDashboardUsageDto": {
+        "type": "object",
+        "description": "A dashboard holding at least one chart built on a dataset (dataset Usage view).",
+        "required": [
+          "id",
+          "name",
+          "chart_ids"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "chart_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the dataset's charts placed on the dashboard, sorted."
+          }
+        }
+      },
       "DatasetDataBody": {
         "type": "object",
-        "description": "Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.\nThere is deliberately NO client SQL field — the endpoint always runs\n`SELECT * FROM <the dataset's own source>`, so a shared reader can preview\nonly the dataset its grant covers. Unknown fields are ignored.",
+        "description": "Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.\nThere is deliberately NO client SQL field — the endpoint always runs a\nbounded `SELECT <dataset columns> FROM <the dataset's own source>`, so a\nshared reader can preview only the dataset its grant covers. Unknown fields are ignored.",
         "properties": {
           "limit": {
             "type": [
@@ -83487,6 +83613,29 @@
           "trashed": {
             "type": "boolean",
             "description": "The chart is in the trash (listed only with `include_trashed`)."
+          }
+        }
+      },
+      "DatasetUsageResponse": {
+        "type": "object",
+        "description": "The charts that use a dataset, and the dashboards that show them.",
+        "required": [
+          "charts",
+          "dashboards"
+        ],
+        "properties": {
+          "charts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetUsageDto"
+            }
+          },
+          "dashboards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetDashboardUsageDto"
+            },
+            "description": "Empty when `dashboard:read` is missing, so dashboard names never leak."
           }
         }
       },
@@ -105645,6 +105794,17 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "boxplot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BoxplotSpec",
+                "description": "Box plot request: compute min/q1/median/q3/max/mean in the query instead of returning\nraw rows for the browser to reduce. Absent = the historical raw-records path (kept for\nold saved/cached specs)."
+              }
+            ]
           }
         }
       },
@@ -106598,7 +106758,10 @@
         "type": "object",
         "description": "One card's IDENTITY and query shape — no rows.\n\nStep one of the render. The page needs the saved spec to resolve the\ndashboard's parameters against it, which it cannot do if the server has\nalready run the query.",
         "required": [
-          "chart_id",
+          "card_id",
+          "card_type",
+          "ordinal",
+          "options",
           "title",
           "viz_type",
           "params",
@@ -106606,8 +106769,35 @@
           "dataset"
         ],
         "properties": {
+          "card_id": {
+            "type": "string",
+            "description": "`dashboard_cards.id` — stable across layout saves (the reconcile keeps\nids) so the page can key cards and tie data back to their identity."
+          },
+          "card_type": {
+            "type": "string",
+            "description": "`dashboard_cards.card_type`: `chart`, `text`, `heading`, `link`,\n`iframe` (or `placeholder`). Non-chart cards travel with their raw\n`options` so the print page can draw them as the dashboard does."
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`dashboard_cards.ordinal`: the card's saved layout order."
+          },
+          "tab_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tab this card lives on, when the dashboard has tabs."
+          },
+          "options": {
+            "description": "`dashboard_cards.options` passed through verbatim — `title`,\n`description`, `vizOverride`, `paramMappings`, and the text/link/iframe\ncontent. No server-side pre-merge: the page applies the same overrides\nas the interactive dashboard."
+          },
           "chart_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chart this card runs. `None` for every non-chart card: those never\nproduce rows."
           },
           "title": {
             "type": "string"
@@ -106621,7 +106811,7 @@
           },
           "dataset": {
             "$ref": "#/components/schemas/RenderDataset",
-            "description": "The chart's dataset's semantic layer: each column's and metric's\ndisplay name and format. The print page layers it under the chart's own\nsettings with the SAME functions the dashboard and the chart page use\n(`datasetColumnDefaults` / `withDatasetDefaults`), so a report says\n**Revenue** where they do rather than `revenue` (KI-301). Raw rows, not\na server-built format map: building that map here would be a second\nimplementation of those rules. Empty when the dataset is not in the\ngrant's workspace."
+            "description": "The chart's dataset's semantic layer: each column's and metric's\ndisplay name and format. The print page layers it under the chart's own\nsettings with the SAME functions the dashboard and the chart page use\n(`datasetColumnDefaults` / `withDatasetDefaults`), so a report says\n**Revenue** where they do rather than `revenue` (KI-301). Raw rows, not\na server-built format map: building that map here would be a second\nimplementation of those rules. Empty when the dataset is not in the\ngrant's workspace, and for non-chart cards."
           }
         }
       },
@@ -106751,6 +106941,7 @@
           "id",
           "title",
           "cards",
+          "tabs",
           "parameters"
         ],
         "properties": {
@@ -106769,8 +106960,36 @@
               "$ref": "#/components/schemas/RenderCard"
             }
           },
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RenderTab"
+            },
+            "description": "The dashboard's tabs in `position` order. Empty for a chart report or a\ntabless dashboard."
+          },
           "parameters": {
             "description": "The dashboard's parameter definitions, verbatim. The print page resolves\nthem to filters with `applyParamsToChart` — the SAME module the\ninteractive dashboard uses — and sends the result back to\n[`run_cards`].\n\nPorted to Rust instead, this would be a second implementation of six\ntext operators, relative date windows and month/quarter/year arithmetic\nthat must agree with the first one exactly, forever. When they drifted,\nthe emailed image would quietly stop matching the dashboard — which is\nthe bug this whole path exists to fix.\n\n`null` for a chart report: a chart has no parameters."
+          }
+        }
+      },
+      "RenderTab": {
+        "type": "object",
+        "description": "One dashboard tab, in position order — so the print page can draw every\ntab (including empty ones) the way the dashboard does.",
+        "required": [
+          "id",
+          "name",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },

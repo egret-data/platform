@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { format as formatSql } from "sql-formatter";
 // `Separator` is aliased: `@/components/ui/separator` already exports that name for the
@@ -21,8 +21,9 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
+import { useQueryClient } from "@tanstack/react-query";
 import {
-  csvUrl, useCancelQuery, useDatabases, useQueryStatus, useResults,
+  csvUrl, fetchColumnsCached, useCancelQuery, useDatabases, useQueryStatus, useResults,
   useSaveQuery, useSavedQueries, useUpdateSavedQuery, useSubmitQuery,
 } from "@/api/sqllab";
 import { SqlEditor } from "@/components/sqllab/SqlEditor";
@@ -36,6 +37,8 @@ import { SnippetsTab } from "@/components/sqllab/SnippetsTab";
 import { CommandPalette, type PaletteAction } from "@/components/sqllab/CommandPalette";
 import { CreateDatasetDialog } from "@/components/dataset/CreateDatasetDialog";
 import { emptySchemaIndex, type SchemaIndex } from "@/components/sqllab/schemaIndex";
+import { resolveTableQuery } from "@/components/sqllab/tableColumns";
+import type { TableRef } from "@/components/sqllab/sqlAliases";
 import { appendName, rowsLabel } from "@/components/sqllab/rowsLabel";
 import type { SqlTabState } from "@/hooks/useTabs";
 
@@ -70,6 +73,14 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   const [queryId, setQueryId] = useState<string | null>(null);
   const [words, setWords] = useState<string[]>([]);
   const [schema, setSchema] = useState<SchemaIndex>(emptySchemaIndex);
+  const schemaRef = useRef(schema);
+  schemaRef.current = schema;
+  const queryClient = useQueryClient();
+  const fetchColumns = useCallback((ref: TableRef) => {
+    const query = resolveTableQuery(ref, schemaRef.current, engine);
+    if (!query || !tab.dbId) return Promise.resolve(null);
+    return fetchColumnsCached(queryClient, ws, tab.dbId, query.catalog, query.schema, query.table);
+  }, [ws, tab.dbId, queryClient, engine]);
   const [saveOpen, setSaveOpen] = useState(false);
   const [overwriteOpen, setOverwriteOpen] = useState(false);
   const [datasetOpen, setDatasetOpen] = useState(false);
@@ -355,7 +366,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
             </div>
           )}
           <div className="min-h-0 flex-1"><SqlEditor value={tab.sql} onChange={(v) => patch({ sql: v })} schemaWords={words} schema={schema}
-            onRun={(sql) => run(sql)} onSelectionChange={setSelectedSql} /></div>
+            fetchColumns={fetchColumns} onRun={(sql) => run(sql)} onSelectionChange={setSelectedSql} /></div>
         </div>
       </Panel>
       <PanelSeparator className="h-1.5 bg-border transition-colors hover:bg-primary/60 active:bg-primary" />

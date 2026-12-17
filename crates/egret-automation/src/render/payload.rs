@@ -31,7 +31,25 @@ use egret_core::tabular::ColumnMeta;
 /// already run the query.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct RenderCard {
-    pub chart_id: String,
+    /// `dashboard_cards.id` — stable across layout saves (the reconcile keeps
+    /// ids) so the page can key cards and tie data back to their identity.
+    pub card_id: String,
+    /// `dashboard_cards.card_type`: `chart`, `text`, `heading`, `link`,
+    /// `iframe` (or `placeholder`). Non-chart cards travel with their raw
+    /// `options` so the print page can draw them as the dashboard does.
+    pub card_type: String,
+    /// `dashboard_cards.ordinal`: the card's saved layout order.
+    pub ordinal: i32,
+    /// The tab this card lives on, when the dashboard has tabs.
+    pub tab_id: Option<String>,
+    /// `dashboard_cards.options` passed through verbatim — `title`,
+    /// `description`, `vizOverride`, `paramMappings`, and the text/link/iframe
+    /// content. No server-side pre-merge: the page applies the same overrides
+    /// as the interactive dashboard.
+    pub options: serde_json::Value,
+    /// The chart this card runs. `None` for every non-chart card: those never
+    /// produce rows.
+    pub chart_id: Option<String>,
     pub title: String,
     pub viz_type: String,
     pub params: serde_json::Value,
@@ -47,8 +65,17 @@ pub struct RenderCard {
     /// **Revenue** where they do rather than `revenue` (KI-301). Raw rows, not
     /// a server-built format map: building that map here would be a second
     /// implementation of those rules. Empty when the dataset is not in the
-    /// grant's workspace.
+    /// grant's workspace, and for non-chart cards.
     pub dataset: RenderDataset,
+}
+
+/// One dashboard tab, in position order — so the print page can draw every
+/// tab (including empty ones) the way the dashboard does.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct RenderTab {
+    pub id: String,
+    pub name: String,
+    pub position: i32,
 }
 
 /// What the print page needs of a card's dataset to name and format its
@@ -115,6 +142,9 @@ pub struct RenderPayload {
     pub id: String,
     pub title: String,
     pub cards: Vec<RenderCard>,
+    /// The dashboard's tabs in `position` order. Empty for a chart report or a
+    /// tabless dashboard.
+    pub tabs: Vec<RenderTab>,
     /// The dashboard's parameter definitions, verbatim. The print page resolves
     /// them to filters with `applyParamsToChart` — the SAME module the
     /// interactive dashboard uses — and sends the result back to
@@ -160,7 +190,19 @@ async fn build_chart(
         kind: "chart".into(),
         id: chart.id.to_string(),
         title: chart.name.clone(),
-        cards: vec![card_spec(st, grant, &chart, serde_json::Value::Null).await?],
+        cards: vec![
+            chart_card_spec(
+                st,
+                grant,
+                &chart,
+                chart.id.to_string(),
+                0,
+                None,
+                serde_json::json!({}),
+            )
+            .await?,
+        ],
+        tabs: Vec::new(),
         // A chart is not on a dashboard, so nothing parameterises it.
         parameters: serde_json::Value::Null,
     })
@@ -176,27 +218,48 @@ async fn build_dashboard(
         .await
         .map_err(bi_err)?
         .ok_or_else(|| AutomationError::NotFound("dashboard".into()))?;
+    let dash_tabs = st.dashboards.tabs(dash.id).await.map_err(bi_err)?;
+    let tabs = dash_tabs
+        .into_iter()
+        .map(|t| RenderTab {
+            id: t.id.to_string(),
+            name: t.name,
+            position: t.position,
+        })
+        .collect();
     let dash_cards = st.dashboards.cards(dash.id).await.map_err(bi_err)?;
 
-    // Only cards backed by a chart produce rows — a text/markdown card has no
-    // `chart_id` and nothing to execute.
+    // Every card is in the payload, in `ordinal` order. Chart cards carry
+    // their saved spec and dataset for step two; non-chart cards (heading,
+    // text, link, iframe) carry their identity and raw options for the page to
+    // draw — they never produce rows and never enter `allowed_charts`.
     let mut cards = Vec::with_capacity(dash_cards.len());
     for dc in &dash_cards {
-        let Some(chart_id) = dc.chart_id else {
-            continue;
-        };
-        let chart = st
-            .charts
-            .get(chart_id, grant.workspace_id)
-            .await
-            .map_err(bi_err)?
-            .ok_or_else(|| AutomationError::NotFound("chart".into()))?;
-        let mappings = dc
-            .options
-            .get("paramMappings")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        cards.push(card_spec(st, grant, &chart, mappings).await?);
+        if dc.card_type == "chart" {
+            let Some(chart_id) = dc.chart_id else {
+                continue;
+            };
+            let chart = st
+                .charts
+                .get(chart_id, grant.workspace_id)
+                .await
+                .map_err(bi_err)?
+                .ok_or_else(|| AutomationError::NotFound("chart".into()))?;
+            cards.push(
+                chart_card_spec(
+                    st,
+                    grant,
+                    &chart,
+                    dc.id.to_string(),
+                    dc.ordinal,
+                    dc.tab_id.map(|t| t.to_string()),
+                    dc.options.clone(),
+                )
+                .await?,
+            );
+        } else {
+            cards.push(non_chart_card_spec(dc));
+        }
     }
 
     Ok(RenderPayload {
@@ -204,24 +267,66 @@ async fn build_dashboard(
         id: dash.id.to_string(),
         title: dash.name.clone(),
         cards,
+        tabs,
         parameters: dash.parameters.clone(),
     })
 }
 
-async fn card_spec(
+async fn chart_card_spec(
     st: &AutomationState,
     grant: &RenderGrant,
     chart: &egret_bi::Chart,
-    param_mappings: serde_json::Value,
+    card_id: String,
+    ordinal: i32,
+    tab_id: Option<String>,
+    options: serde_json::Value,
 ) -> Result<RenderCard, AutomationError> {
+    let param_mappings = options
+        .get("paramMappings")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     Ok(RenderCard {
-        chart_id: chart.id.to_string(),
+        card_id,
+        card_type: "chart".into(),
+        ordinal,
+        tab_id,
+        options,
+        chart_id: Some(chart.id.to_string()),
         title: chart.name.clone(),
         viz_type: chart.viz_type.clone(),
         params: chart.params.clone(),
         param_mappings,
         dataset: card_dataset(st, grant, chart.dataset_id).await?,
     })
+}
+
+/// A non-chart card: no chart, no saved query, no rows — just its identity and
+/// its raw `options` (text, link/iframe target, title override, param mappings).
+fn non_chart_card_spec(dc: &egret_bi::DashboardCard) -> RenderCard {
+    RenderCard {
+        card_id: dc.id.to_string(),
+        card_type: dc.card_type.clone(),
+        ordinal: dc.ordinal,
+        tab_id: dc.tab_id.map(|t| t.to_string()),
+        options: dc.options.clone(),
+        // Never expose a stray chart_id on a non-chart card: it is not part of
+        // the allowed chart set and the page has nothing to run for it.
+        chart_id: None,
+        title: dc
+            .options
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        viz_type: String::new(),
+        params: serde_json::Value::Null,
+        param_mappings: dc
+            .options
+            .get("paramMappings")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+        dataset: RenderDataset::default(),
+    }
 }
 
 /// The card's dataset's display names and formats. Read as the render's
@@ -332,6 +437,10 @@ async fn allowed_charts(
                 .await
                 .map_err(bi_err)?
                 .iter()
+                // Only chart-type cards may run. A non-chart card's stray
+                // `chart_id` (if any) must never widen the set of charts this
+                // token can execute.
+                .filter(|c| c.card_type == "chart")
                 .filter_map(|c| c.chart_id)
                 .collect())
         }

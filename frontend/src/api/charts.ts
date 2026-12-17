@@ -61,6 +61,8 @@ export interface QuerySpec {
   rollup_groups: string[][];
   /** dimension column name -> temporal unit token (e.g. "month", "day_of_week"). */
   temporal_units?: Record<string, string>;
+  /** Box plot: aggregate min/q1/median/q3/max/mean plus outlying values per category in the query. */
+  boxplot?: { category: string; value: string };
 }
 
 export interface TableState {

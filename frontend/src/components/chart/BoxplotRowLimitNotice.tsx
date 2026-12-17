@@ -20,11 +20,31 @@ export function boxplotRowLimitNotice(rowCount: number, rowLimit: number | undef
 
 export function BoxplotRowLimitNotice({ rowCount, rowLimit }: { rowCount: number; rowLimit: number | undefined | null }) {
   const message = boxplotRowLimitNotice(rowCount, rowLimit);
-  if (!message) return null;
+  return message ? <Notice message={message} attr="data-boxplot-row-limit-notice" /> : null;
+}
+
+/**
+ * Server-aggregated box plots keep every box summary row first and cap outliers to what the Row
+ * limit leaves over; the server returns how many outliers that dropped. An empty summary means
+ * nothing was hidden.
+ */
+export function boxplotOutliersNotShownNotice(dropped: number | null | undefined): string | null {
+  if (dropped == null || !Number.isFinite(dropped) || dropped <= 0) return null;
+  const n = Math.trunc(dropped).toLocaleString("en-US");
+  const noun = Math.trunc(dropped) === 1 ? "outlier" : "outliers";
+  return `${n} ${noun} not shown. The Row limit is filled by the box rows first, so some outliers were left out. Raise the Row limit or filter the data down to see them.`;
+}
+
+export function BoxplotOutliersNotShownNotice({ dropped }: { dropped: number | null | undefined }) {
+  const message = boxplotOutliersNotShownNotice(dropped);
+  return message ? <Notice message={message} attr="data-boxplot-outliers-not-shown-notice" /> : null;
+}
+
+function Notice({ message, attr }: { message: string; attr: string }) {
   return (
     <div
       role="status"
-      data-boxplot-row-limit-notice
+      {...{ [attr]: true }}
       className="flex shrink-0 items-start gap-2 rounded-md border border-highlight/50 bg-highlight/10 px-3 py-2 text-xs text-foreground"
     >
       <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-highlight" aria-hidden />

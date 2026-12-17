@@ -52,7 +52,7 @@ const CHARTS = [
 describe("DeleteDatasetDialog (KI-098)", () => {
   test("lists every chart the delete takes, and needs the dataset's exact name", async () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (String(url).includes("/usage?include_trashed=true")) return json(CHARTS);
+      if (String(url).includes("/usage?include_trashed=true")) return json({ charts: CHARTS, dashboards: [] });
       if (init?.method === "DELETE") return json({ ok: true });
       throw new Error(`unexpected ${init?.method ?? "GET"} ${url}`);
     });
@@ -81,7 +81,7 @@ describe("DeleteDatasetDialog (KI-098)", () => {
 
   test("a dataset no chart uses is deleted with the plain confirmation and no name", async () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (String(url).includes("/usage")) return json([]);
+      if (String(url).includes("/usage")) return json({ charts: [], dashboards: [] });
       if (init?.method === "DELETE") return json({ ok: true });
       throw new Error(`unexpected ${init?.method ?? "GET"} ${url}`);
     });
@@ -98,7 +98,7 @@ describe("DeleteDatasetDialog (KI-098)", () => {
 
 describe("TrashDatasetDialog (KI-111)", () => {
   test("says the charts keep working until the dataset is deleted", async () => {
-    fetchMock.mockResolvedValue(json([CHARTS[0]]));
+    fetchMock.mockResolvedValue(json({ charts: [CHARTS[0]], dashboards: [] }));
     const onConfirm = vi.fn();
     renderUi(<TrashDatasetDialog ws="eng" dataset={{ id: "ds1", name: "Orders" }} onOpenChange={() => {}} onConfirm={onConfirm} />);
     expect(await screen.findByText(/1 chart uses this dataset and will keep working until the dataset is deleted/)).toBeInTheDocument();
@@ -106,6 +106,14 @@ describe("TrashDatasetDialog (KI-111)", () => {
     expect(onConfirm).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Move to Trash" }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  test("a dataset no chart uses says so and lists nothing", async () => {
+    fetchMock.mockResolvedValue(json({ charts: [], dashboards: [] }));
+    renderUi(<TrashDatasetDialog ws="eng" dataset={{ id: "ds1", name: "Orders" }} onOpenChange={() => {}} onConfirm={() => {}} />);
+    expect(await screen.findByText("No charts use this dataset. You can restore it from the Trash.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Affected charts")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -166,7 +174,7 @@ describe("ColumnsTab delete (KI-105)", () => {
 
 describe("UsageTab (KI-166)", () => {
   test("each chart carries its own type's icon", async () => {
-    fetchMock.mockResolvedValue(json([CHARTS[0], { ...CHARTS[1], trashed: false }]));
+    fetchMock.mockResolvedValue(json({ charts: [CHARTS[0], { ...CHARTS[1], trashed: false }], dashboards: [] }));
     renderUi(<UsageTab ws="eng" datasetId="ds1" />);
     expect(await screen.findByRole("img", { name: "Pie" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Table" })).toBeInTheDocument();

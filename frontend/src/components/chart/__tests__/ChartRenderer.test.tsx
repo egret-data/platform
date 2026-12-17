@@ -2310,6 +2310,32 @@ describe("ChartRenderer box plot Row limit notice (KI-048)", () => {
     expect(screen.getByTestId("echarts")).toBeTruthy();
   });
 
+  it("does not warn when the server aggregated the boxes, and shows dropped outliers instead", () => {
+    const aggCols = [
+      { name: "grp", type: "varchar" },
+      { name: "__box_min", type: "double" }, { name: "__box_q1", type: "double" },
+      { name: "__box_median", type: "double" }, { name: "__box_q3", type: "double" },
+      { name: "__box_max", type: "double" }, { name: "__box_mean", type: "double" },
+      { name: "__box_raw_min", type: "double" }, { name: "__box_raw_max", type: "double" },
+      { name: "__box_outlier", type: "double" }, { name: "__box_outliers_dropped", type: "bigint" },
+    ];
+    const aggRows = [
+      ["a", 1, 2, 3, 4, 5, 3, 1, 5, null, 0],
+      ["b", 1, 2, 3, 4, 5, 3, 1, 5, null, 0],
+    ];
+    const { unmount } = render(<ChartRenderer vizType="boxplot" params={withLimit(2)} columns={aggCols} rows={aggRows} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByTestId("echarts")).toBeTruthy();
+    unmount();
+
+    const capped = [aggRows[0].map((v, i) => (i === aggRows[0].length - 1 ? 3 : v))];
+    render(<ChartRenderer vizType="boxplot" params={withLimit(2)} columns={aggCols} rows={capped} />);
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toMatch(/3 outliers not shown/);
+    expect(notice.textContent).toMatch(/Raise the Row limit or filter/);
+    expect(screen.getByTestId("echarts")).toBeTruthy();
+  });
+
   it("does not warn other chart types", () => {
     render(<ChartRenderer vizType="waterfall" params={{ ...withLimit(3), waterfall: { xAxis: "grp", metric: "v" } } as ChartParams} columns={cols} rows={mk(3)} />);
     expect(screen.queryByText(/box plot/i)).toBeNull();

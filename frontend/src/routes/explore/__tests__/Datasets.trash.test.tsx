@@ -18,7 +18,7 @@ const DEFAULT_DATASETS: DatasetFixture[] = [
 let datasets: DatasetFixture[] = DEFAULT_DATASETS;
 let folders: { id: string; name: string }[] = [];
 vi.mock("@/api/datasets", () => ({
-  useDatasetUsage: () => ({ data: [{ id: "c1", name: "Uses it", viz_type: "bar", trashed: false }], isPending: false, isError: false }),
+  useDatasetUsage: () => ({ data: { charts: [{ id: "c1", name: "Uses it", viz_type: "bar", trashed: false }], dashboards: [] }, isPending: false, isError: false }),
   useDatasetsUsage: (_ws: string, ids: string[]) => ({
     byId: Object.fromEntries(ids.map((id) => [id, [{ id: "c1", name: "Uses it", viz_type: "bar", trashed: false }]])),
     isPending: false, isError: false,

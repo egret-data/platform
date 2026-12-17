@@ -15,7 +15,37 @@ import type { RenderDataset } from './renderDataset';
  * already run the query.
  */
 export interface RenderCard {
-  chart_id: string;
+  /**
+     * `dashboard_cards.id` — stable across layout saves (the reconcile keeps
+     * ids) so the page can key cards and tie data back to their identity.
+     */
+  card_id: string;
+  /**
+     * `dashboard_cards.card_type`: `chart`, `text`, `heading`, `link`,
+     * `iframe` (or `placeholder`). Non-chart cards travel with their raw
+     * `options` so the print page can draw them as the dashboard does.
+     */
+  card_type: string;
+  /** `dashboard_cards.ordinal`: the card's saved layout order. */
+  ordinal: number;
+  /**
+     * The tab this card lives on, when the dashboard has tabs.
+     * @nullable
+     */
+  tab_id?: string | null;
+  /**
+     * `dashboard_cards.options` passed through verbatim — `title`,
+     * `description`, `vizOverride`, `paramMappings`, and the text/link/iframe
+     * content. No server-side pre-merge: the page applies the same overrides
+     * as the interactive dashboard.
+     */
+  options: unknown;
+  /**
+     * The chart this card runs. `None` for every non-chart card: those never
+     * produce rows.
+     * @nullable
+     */
+  chart_id?: string | null;
   title: string;
   viz_type: string;
   params: unknown;
@@ -34,7 +64,7 @@ export interface RenderCard {
      * **Revenue** where they do rather than `revenue` (KI-301). Raw rows, not
      * a server-built format map: building that map here would be a second
      * implementation of those rules. Empty when the dataset is not in the
-     * grant's workspace.
+     * grant's workspace, and for non-chart cards.
      */
   dataset: RenderDataset;
 }

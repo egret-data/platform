@@ -4,6 +4,7 @@ import { ScalarDisplaySection } from "@/components/chart/settings/ScalarDisplayS
 import { WaterfallBarsSection, WaterfallFormatSection } from "@/components/chart/settings/WaterfallDisplaySection";
 import { ChartAxesSection } from "@/components/chart/settings/ChartAxesSection";
 import { BoxplotDisplaySection } from "@/components/chart/settings/BoxplotDisplaySection";
+import { isAggregatedBoxplotResult } from "@/components/chart/echarts/options/boxplot";
 import { SankeyDisplaySection } from "@/components/chart/settings/SankeyDisplaySection";
 import { TrendComparisonsSection } from "@/components/chart/settings/TrendComparisonsSection";
 import type { TrendComparison } from "@/components/chart/trend-comparison";
@@ -350,8 +351,9 @@ const sankeyDisplay: VizControl<Cfg>[] = [
 const boxplotDisplay: VizControl<Cfg>[] = [
   {
     id: "display", section: "display",
-    render: ({ config, onChange }: VizControlProps<Cfg>) => (
+    render: ({ config, onChange, resultColumns }: VizControlProps<Cfg>) => (
       <BoxplotDisplaySection config={config as BoxplotConfig}
+        aggregated={isAggregatedBoxplotResult(resultColumns)}
         onChange={onChange as (p: Partial<BoxplotConfig>) => void} />
     ),
   },
@@ -503,8 +505,15 @@ export const SIMPLE_DESCRIPTORS: VizDescriptor<Cfg>[] = [
       { id: "category", label: "Category", kind: "dimension", required: "a category", placeholder: "Pick a column…" },
       { id: "value", label: "Value column", kind: "dimension", required: "a value column", placeholder: "Pick a numeric column…" },
     ],
-    // Raw rows, no aggregation — the quartiles are computed client-side.
-    buildSpec: (c, s, h) => h.rawColumns([c.category, c.value], s),
+    // The query aggregates the box statistics per category. `columns` stays beside `boxplot`:
+    // older servers ignore the unknown field and run the historical raw-records query, and column
+    // consumers (filters, the category's display format) still read it.
+    buildSpec: (c, s, h) => {
+      const base = h.rawColumns([c.category, c.value], s);
+      return typeof c.category === "string" && c.category && typeof c.value === "string" && c.value
+        ? { ...base, boxplot: { category: c.category, value: c.value } }
+        : base;
+    },
     legacyFromSpec: (spec) => ({ category: spec.columns?.[0], value: spec.columns?.[1] }),
   }),
   fieldDescriptor({

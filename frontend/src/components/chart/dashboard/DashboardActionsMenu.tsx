@@ -4,6 +4,7 @@ import { RowActionsMenu } from "@/components/explore/RowActionsMenu";
 import { MoveToFolderItems } from "@/components/explore/MoveToFolderSub";
 import type { DashboardSummary } from "@/api/dashboards";
 import type { Folder } from "@/api/folders";
+import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 export function DashboardActionsMenu({ ws, dash, trashed, folders, canManage = true, onDuplicate, onMove, onNewFolder, onTrash, onRestore, onDeletePermanent, onShare }: {
   ws: string;
@@ -22,6 +23,11 @@ export function DashboardActionsMenu({ ws, dash, trashed, folders, canManage = t
   onShare?: (d: DashboardSummary) => void;
 }) {
   const nav = useNavigate();
+  // The report create page is behind the alerts entitlement and needs alert:manage, the same
+  // gate as the dashboard page's view-mode menu (DashboardActionsMenu.view.tsx).
+  const features = useWorkspaceFeatures();
+  const can = useWorkspacePermission();
+  const canSubscribe = features.includes("alerts") && can("alert:manage");
   if (trashed) {
     // Restore and Delete permanently are BOTH manage actions, so a reader browsing Trash gets an
     // empty menu — render nothing at all rather than a trigger that opens onto nothing.
@@ -56,15 +62,17 @@ export function DashboardActionsMenu({ ws, dash, trashed, folders, canManage = t
       {onShare && <DropdownMenuItem onClick={() => onShare(dash)}>Share…</DropdownMenuItem>}
       {/* Discovery: both reference products create a subscription FROM the
           object, not from a separate page you must already know about. */}
-      <DropdownMenuItem
-        onClick={() =>
-          nav(
-            `/explore/${ws}/alerts/new?type=report&kind=dashboard&object=${dash.id}`,
-          )
-        }
-      >
-        Subscribe…
-      </DropdownMenuItem>
+      {canSubscribe && (
+        <DropdownMenuItem
+          onClick={() =>
+            nav(
+              `/explore/${ws}/alerts/new?type=report&kind=dashboard&object=${dash.id}`,
+            )
+          }
+        >
+          Subscribe…
+        </DropdownMenuItem>
+      )}
 
       <DropdownMenuSeparator />
       <DropdownMenuItem onClick={() => onTrash(dash)}>Move to Trash</DropdownMenuItem>

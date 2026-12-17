@@ -20,10 +20,10 @@ import { PieLegend } from "@/components/chart/PieLegend";
 import { useElementSize } from "@/components/chart/useElementSize";
 import { cn } from "@/lib/utils";
 import { buildGaugeOption, type GaugeBuildConfig } from "@/components/chart/echarts/options/gauge";
-import { BoxplotRowLimitNotice, boxplotRowLimitNotice } from "@/components/chart/BoxplotRowLimitNotice";
+import { BoxplotOutliersNotShownNotice, BoxplotRowLimitNotice, boxplotOutliersNotShownNotice, boxplotRowLimitNotice } from "@/components/chart/BoxplotRowLimitNotice";
 import { FunnelChart } from "@/components/chart/FunnelChart";
 import { buildWaterfallOption, type WaterfallBuildConfig } from "@/components/chart/echarts/options/waterfall";
-import { buildBoxplotOption, type BoxplotBuildConfig } from "@/components/chart/echarts/options/boxplot";
+import { boxplotOutliersDropped, buildBoxplotOption, isAggregatedBoxplotResult, type BoxplotBuildConfig } from "@/components/chart/echarts/options/boxplot";
 import { buildSankeyOption, sankeyProblem, type SankeyBuildConfig } from "@/components/chart/echarts/options/sankey";
 import { ChartTable, type ResultColumn } from "@/components/chart/ChartTable";
 import { PivotTable } from "@/components/chart/pivot/PivotTable";
@@ -989,11 +989,16 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
   if (vizType === "boxplot") {
     // Named for the same reason `gaugeCfg` and `waterfallCfg` are, and annotated for the same one.
     const boxCfg: BoxplotBuildConfig = { ...box, preserveCategoryOrder, columnSettings, metricTypes };
-    const limitNotice = rows.length > 0 && boxplotRowLimitNotice(rows.length, params.spec.row_limit) !== null;
+    const aggregated = isAggregatedBoxplotResult(columns);
+    const limitNotice = !aggregated && rows.length > 0 && boxplotRowLimitNotice(rows.length, params.spec.row_limit) !== null;
+    const dropped = aggregated ? boxplotOutliersDropped(columns, rows) : null;
+    const outlierNotice = aggregated && boxplotOutliersNotShownNotice(dropped) !== null;
+    const notice = limitNotice || outlierNotice;
     return (
-      <div className={cn("h-full w-full", limitNotice && "flex flex-col gap-2")}>
+      <div className={cn("h-full w-full", notice && "flex flex-col gap-2")}>
         {limitNotice && <BoxplotRowLimitNotice rowCount={rows.length} rowLimit={params.spec.row_limit} />}
-        <div className={cn("w-full", limitNotice ? "min-h-0 flex-1" : "h-full")}>
+        {outlierNotice && <BoxplotOutliersNotShownNotice dropped={dropped} />}
+        <div className={cn("w-full", notice ? "min-h-0 flex-1" : "h-full")}>
         {rows.length === 0
           ? <FinishedOnMount onFinished={onFinished}><EmptyState /></FinishedOnMount>
           : <BoxplotChart
