@@ -81,7 +81,7 @@ MUTATIONS=(
   'M19 engine key ignored (always Trino)|lib/stack|  if [[ -n "${CONFORMANCE_ENGINE:-}" ]]; then\n    ENGINE="$CONFORMANCE_ENGINE"\n  else\n    ENGINE="$(scenario_engine "$CONFORMANCE_PROJECT_DIR/scenario.yaml")" ||\n      die 2 "invalid engine in $CONFORMANCE_PROJECT_DIR/scenario.yaml"\n  fi=>  ENGINE=trino'
   'M20 starrocks health gate skipped|lib/stack|    engine_depends="      starrocks: { condition: service_healthy }"=>    engine_depends="      starrocks: { condition: service_started }"'
   'X6 upstream starrocks image used|lib/stack|STARROCKS_IMAGE="${CONFORMANCE_STARROCKS_IMAGE:-ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0}"=>STARROCKS_IMAGE="${CONFORMANCE_STARROCKS_IMAGE:-starrocks/allin1-ubuntu:4.2.0}"'
-  'X7 starrocks collect drops tables|lib/drive|        tables = starrocks_collect_tables(env, schema)=>        tables = {}'
+  'X7 starrocks collect returns no tables|lib/drive|return starrocks_collect_tables(env, schema)=>return {}'
   'X8 unknown engine accepted|lib/common.sh|      return 2\n      ;;=>      return 0\n      ;;'
   'X9 starrocks jwt audience wrong|lib/drive|        "required_audience": "engine",=>        "required_audience": "starrocks",'
   'Y2 empty extracted CA accepted|lib/stack|[[ -s "$GITHOST_CA_FILE" ]] ||\n    die 5 "the git host certificate from $GITHOST_IMAGE is empty"=>true ||\n    die 5 "the git host certificate from $GITHOST_IMAGE is empty"'
