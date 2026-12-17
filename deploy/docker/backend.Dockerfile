@@ -82,7 +82,7 @@ USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
-COPY dbt-image/requirements.txt /opt/egret-dbt/requirements.txt
+COPY dbt-image/requirements-1.10.txt /opt/egret-dbt/requirements.txt
 RUN python -m venv /opt/egret-dbt/venv \
  && /opt/egret-dbt/venv/bin/pip install --no-cache-dir -r /opt/egret-dbt/requirements.txt
 COPY dbt-image/egret_dbt_server /opt/egret-dbt/egret_dbt_server
