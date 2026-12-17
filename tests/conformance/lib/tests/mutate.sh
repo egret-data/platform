@@ -58,6 +58,8 @@ MUTATIONS=(
   'G10 record mode does not arm teardown|run.sh|export CONFORMANCE_GOLDEN_DIR="$golden_dir"\n  provisioned=1=>export CONFORMANCE_GOLDEN_DIR="$golden_dir"'
   'G11 assets skipped even when expect_assets true|lib/compare|if scenario["expect_assets"]:=>if False:'
   'G12 tables diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = True\n    return {'
+  'G13 nodes diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = tables_ok\n    return {'
+  'G14 recorder accepts non-list assets|lib/golden|        if not isinstance(assets, list):=>        if False:'
 )
 
 run_one() {

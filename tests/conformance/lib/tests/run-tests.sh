@@ -119,6 +119,10 @@ elif name == 'expect-assets-false-tables-differ':
     text = scenario.read_text()
     scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
     t = load(a, 'tables.json'); t['orders'][0]['amount'] = 999; save(a, 'tables.json', t)
+elif name == 'expect-assets-false-nodes-differ':
+    text = scenario.read_text()
+    scenario.write_text(text.replace('ignored_columns:', 'expect_assets: false\nignored_columns:'))
+    n = load(a, 'nodes.json'); n['model.jaffle_shop.customers'] = 'fail'; save(a, 'nodes.json', n)
 elif name == 'expect-assets-invalid':
     text = scenario.read_text()
     scenario.write_text(text.replace('ignored_columns:', 'expect_assets: maybe\nignored_columns:'))
@@ -175,6 +179,7 @@ run_case expect-assets-false-actual-nonempty 0 'assets: SKIPPED \(expect_assets:
 run_case expect-assets-false-nonempty-golden 0 'assets: SKIPPED \(expect_assets: false — see GUIDE_GAPS gap 7\)'
 run_case expect-assets-true-missing 1 'assets: FAIL missing events'
 run_case expect-assets-false-tables-differ 1 'table orders: FAIL checksum actual='
+run_case expect-assets-false-nodes-differ 1 'node model.jaffle_shop.customers: FAIL status actual=fail golden=success'
 run_case expect-assets-invalid 2 "expect_assets"
 run_case scenario-unknown-key 2 "unknown top-level key 'compare'"
 
