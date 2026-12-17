@@ -24,7 +24,7 @@ use axum::http::{Request, StatusCode};
 use egret_automation::evaluator::{QueryRunner, RunIdentity};
 use egret_automation::render::token::RenderTokenRepo;
 use egret_automation::{automation_router, AutomationState, ScheduleRepo};
-use egret_bi::{ChartRepo, DashboardRepo, DatasetRepo, NewCard, NewColumn, SourceSpec};
+use egret_bi::{ChartRepo, DashboardRepo, DatasetRepo, NewCard, NewColumn, NewTab, SourceSpec};
 use egret_core::tabular::ColumnMeta;
 use egret_core::TabularResult;
 use egret_metastore::Db;
@@ -795,6 +795,340 @@ async fn a_session_cookie_cannot_substitute_for_a_token(pool: sqlx::PgPool) {
     assert_eq!(
         get_payload_with_cookie(&fx, &fx.admin_tok).await.0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+// ── KI-073: the print payload carries non-chart cards, options and tabs ──────
+
+async fn layout(fx: &Fx, tabs: &[NewTab], cards: &[NewCard]) {
+    DashboardRepo::new(fx.db.clone())
+        .replace_layout(fx.dashboard, tabs, cards)
+        .await
+        .unwrap();
+}
+
+fn tab(name: &str, position: i32) -> NewTab {
+    NewTab {
+        id: None,
+        name: name.into(),
+        position,
+    }
+}
+
+fn card(
+    card_type: &str,
+    chart_id: Option<Uuid>,
+    options: serde_json::Value,
+    tab_index: Option<usize>,
+) -> NewCard {
+    NewCard {
+        id: None,
+        chart_id,
+        card_type: card_type.into(),
+        grid_col: 0,
+        grid_row: 0,
+        size_x: 4,
+        size_y: 4,
+        options,
+        tab_index,
+    }
+}
+
+/// A second chart on the fixture's dataset, for examples that need more than
+/// the one chart `setup` placed on the dashboard.
+async fn extra_chart(fx: &Fx, name: &str) -> egret_bi::Chart {
+    let spec = serde_json::json!({
+        "spec": {
+            "metrics": [],
+            "dimensions": [],
+            "columns": ["orderpriority"],
+            "filters": [],
+            "orderby": [],
+            "row_limit": 5,
+            "rollup_groups": [],
+            "temporal_units": {},
+        }
+    });
+    ChartRepo::new(fx.db.clone())
+        .create(fx.ws, fx.dataset, name, "", "table", &spec, Some(fx.owner))
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn mixed_card_types_and_tabs_are_carried_in_order(pool: sqlx::PgPool) {
+    // KI-073: the print page could only draw chart cards, so headings, text,
+    // links, iframes, card title overrides, viz overrides and tabs were all
+    // lost. The payload must carry every card in ordinal order, its tab and
+    // its raw options, so the page can draw the dashboard it mirrors.
+    let fx = setup(pool).await;
+    let chart_a = extra_chart(&fx, "Chart A").await;
+    let chart_b = extra_chart(&fx, "Chart B").await;
+
+    layout(
+        &fx,
+        &[tab("Overview", 0), tab("Details", 1)],
+        &[
+            card(
+                "heading",
+                None,
+                serde_json::json!({"text": "Executive summary", "title": ""}),
+                Some(0),
+            ),
+            card(
+                "text",
+                None,
+                serde_json::json!({"text": "Notes {{period}}"}),
+                Some(0),
+            ),
+            card(
+                "chart",
+                Some(chart_a.id),
+                serde_json::json!({
+                    "title": "Revenue by priority",
+                    "vizOverride": {"viz_type": "line", "cartesian.stacked": true},
+                    "paramMappings": {"p1": "orderpriority"},
+                }),
+                Some(0),
+            ),
+            card(
+                "link",
+                None,
+                serde_json::json!({"url": "https://example.com/docs", "label": "Docs"}),
+                Some(0),
+            ),
+            card(
+                "iframe",
+                None,
+                serde_json::json!({"iframe": "https://example.com/embed"}),
+                Some(1),
+            ),
+            card("chart", Some(chart_b.id), serde_json::json!({}), Some(1)),
+        ],
+    )
+    .await;
+
+    let repo = DashboardRepo::new(fx.db.clone());
+    let repo_tabs = repo.tabs(fx.dashboard).await.unwrap();
+    let repo_cards = repo.cards(fx.dashboard).await.unwrap();
+    assert_eq!(repo_tabs.len(), 2);
+    assert_eq!(repo_cards.len(), 6);
+
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+    // Tabs carry id, name and position in position order.
+    let tabs = v["tabs"].as_array().expect("tabs array");
+    assert_eq!(tabs.len(), 2, "{body}");
+    assert_eq!(tabs[0]["id"], repo_tabs[0].id.to_string());
+    assert_eq!(tabs[0]["name"], "Overview");
+    assert_eq!(tabs[0]["position"], 0);
+    assert_eq!(tabs[1]["id"], repo_tabs[1].id.to_string());
+    assert_eq!(tabs[1]["name"], "Details");
+    assert_eq!(tabs[1]["position"], 1);
+
+    // Every card is present, in ordinal order, with its stable id and tab.
+    let cards = v["cards"].as_array().expect("cards array");
+    assert_eq!(cards.len(), 6, "{body}");
+    for (i, (got, want)) in cards.iter().zip(repo_cards.iter()).enumerate() {
+        assert_eq!(got["card_id"], want.id.to_string(), "card {i}: card_id");
+        assert_eq!(got["ordinal"], want.ordinal, "card {i}: ordinal");
+        assert_eq!(
+            got["card_type"],
+            want.card_type.as_str(),
+            "card {i}: card_type"
+        );
+        assert_eq!(
+            got["tab_id"],
+            serde_json::json!(want.tab_id.map(|t| t.to_string())),
+            "card {i}: tab_id"
+        );
+    }
+
+    // Non-chart cards: no chart_id, options passed through verbatim.
+    assert!(cards[0]["chart_id"].is_null(), "{body}");
+    assert_eq!(cards[0]["options"]["text"], "Executive summary");
+    assert_eq!(cards[0]["options"]["title"], "");
+    assert!(cards[1]["chart_id"].is_null());
+    assert_eq!(cards[1]["options"]["text"], "Notes {{period}}");
+    assert!(cards[3]["chart_id"].is_null());
+    assert_eq!(cards[3]["options"]["url"], "https://example.com/docs");
+    assert_eq!(cards[3]["options"]["label"], "Docs");
+    assert!(cards[4]["chart_id"].is_null());
+    assert_eq!(cards[4]["options"]["iframe"], "https://example.com/embed");
+    assert_eq!(cards[4]["tab_id"], repo_tabs[1].id.to_string());
+
+    // Chart cards keep their identity fields and carry options.title +
+    // options.vizOverride unmerged (no server-side pre-merge).
+    assert_eq!(cards[2]["chart_id"], chart_a.id.to_string());
+    assert_eq!(cards[2]["title"], "Chart A");
+    assert_eq!(cards[2]["options"]["title"], "Revenue by priority");
+    assert_eq!(
+        cards[2]["options"]["vizOverride"],
+        serde_json::json!({"viz_type": "line", "cartesian.stacked": true})
+    );
+    assert_eq!(
+        cards[2]["param_mappings"],
+        serde_json::json!({"p1": "orderpriority"})
+    );
+    assert_eq!(cards[5]["chart_id"], chart_b.id.to_string());
+    assert_eq!(cards[5]["title"], "Chart B");
+    assert_eq!(cards[5]["tab_id"], repo_tabs[1].id.to_string());
+
+    // Caller-level: the data step still runs only the chart cards asked for.
+    let (s, body) = post_data(
+        &fx,
+        &token,
+        serde_json::json!([
+            {"chart_id": chart_a.id},
+            {"chart_id": chart_b.id},
+        ]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(
+        fx.seen_sql.lock().unwrap().len(),
+        2,
+        "one query per chart card"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_non_chart_card_never_widens_the_charts_that_may_run(pool: sqlx::PgPool) {
+    // A text/heading/link/iframe card has no chart to execute. Even if a row
+    // carries a stray `chart_id`, it must not be allowed into `allowed_charts`
+    // — that is how a print token for a harmless dashboard would read an
+    // arbitrary chart as the schedule's owner.
+    let fx = setup(pool).await;
+    let hidden = extra_chart(&fx, "Hidden chart").await;
+
+    layout(
+        &fx,
+        &[],
+        &[card(
+            "heading",
+            Some(hidden.id),
+            serde_json::json!({"text": "Just a heading"}),
+            None,
+        )],
+    )
+    .await;
+
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let cards = v["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{body}");
+    assert_eq!(cards[0]["card_type"], "heading");
+    assert!(
+        cards[0]["chart_id"].is_null(),
+        "a non-chart card exposed its stray chart_id: {body}"
+    );
+
+    let (s, body) = post_data(&fx, &token, serde_json::json!([{"chart_id": hidden.id}])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("not part of this render"), "{body}");
+    assert!(
+        fx.seen_sql.lock().unwrap().is_empty(),
+        "a non-chart card's stray chart_id reached the engine"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_chart_not_on_the_dashboard_is_refused(pool: sqlx::PgPool) {
+    // Strengthens `a_chart_outside_the_render_is_refused` with a chart that
+    // really exists in the same workspace but is not placed on the dashboard.
+    let fx = setup(pool).await;
+    let other = extra_chart(&fx, "Not on dashboard").await;
+    let token = fx.mint_for_dashboard().await;
+
+    let (s, body) = post_data(&fx, &token, serde_json::json!([{"chart_id": other.id}])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("not part of this render"), "{body}");
+    assert!(fx.seen_sql.lock().unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_empty_tab_is_still_reported_in_order(pool: sqlx::PgPool) {
+    // An empty tab must not vanish from the payload: the page has to draw the
+    // tab strip in order, including tabs with nothing on them.
+    let fx = setup(pool).await;
+    let chart = extra_chart(&fx, "Only chart").await;
+
+    layout(
+        &fx,
+        &[tab("Overview", 0), tab("Empty", 1), tab("Appendix", 2)],
+        &[card(
+            "chart",
+            Some(chart.id),
+            serde_json::json!({}),
+            Some(0),
+        )],
+    )
+    .await;
+
+    let repo_tabs = DashboardRepo::new(fx.db.clone())
+        .tabs(fx.dashboard)
+        .await
+        .unwrap();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+    let tabs = v["tabs"].as_array().unwrap();
+    assert_eq!(tabs.len(), 3, "{body}");
+    for (got, want) in tabs.iter().zip(repo_tabs.iter()) {
+        assert_eq!(got["id"], want.id.to_string());
+        assert_eq!(got["name"], want.name.as_str());
+        assert_eq!(got["position"], want.position);
+    }
+    let cards = v["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{body}");
+    assert_eq!(cards[0]["tab_id"], repo_tabs[0].id.to_string());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_dashboard_with_only_text_cards_renders_without_charts(pool: sqlx::PgPool) {
+    // No chart cards means nothing to execute: the payload still carries the
+    // text cards, and the data step accepts an empty request without touching
+    // the engine.
+    let fx = setup(pool).await;
+    layout(
+        &fx,
+        &[],
+        &[
+            card("heading", None, serde_json::json!({"text": "Title"}), None),
+            card("text", None, serde_json::json!({"text": "Body copy"}), None),
+        ],
+    )
+    .await;
+
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(v["tabs"].as_array().unwrap().is_empty(), "{body}");
+    let cards = v["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2, "{body}");
+    assert_eq!(cards[0]["card_type"], "heading");
+    assert_eq!(cards[0]["options"]["text"], "Title");
+    assert!(cards[0]["chart_id"].is_null());
+    assert_eq!(cards[1]["card_type"], "text");
+    assert_eq!(cards[1]["options"]["text"], "Body copy");
+    assert!(cards[1]["chart_id"].is_null());
+
+    let (s, body) = post_data(&fx, &token, serde_json::json!([])).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body.trim(), "[]");
+    assert!(
+        fx.seen_sql.lock().unwrap().is_empty(),
+        "a dashboard with no charts ran a query"
     );
 }
 

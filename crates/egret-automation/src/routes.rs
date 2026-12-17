@@ -233,6 +233,7 @@ pub fn automation_router() -> Router<AutomationState> {
         crate::render::payload::RenderCardRequest,
         crate::render::payload::RenderCardData,
         crate::render::payload::RenderCard,
+        crate::render::payload::RenderTab,
         crate::render::payload::RenderDataset,
         crate::render::payload::RenderDatasetColumn,
         crate::render::payload::RenderDatasetMetric,
@@ -1499,7 +1500,7 @@ async fn slack_delete(
 #[utoipa::path(
     get, path = "/api/render/payload", summary = "Get the data for a rendered page", tag = "alerts",
     responses(
-        (status = 200, description = "What is being rendered: the object's title, each card's saved spec and param mappings, and the dashboard's parameters. No rows — see POST /render/data", body = crate::render::payload::RenderPayload),
+        (status = 200, description = "What is being rendered: the object's title, each card's saved spec, options and param mappings, the dashboard's tabs and parameters. No rows — see POST /render/data", body = crate::render::payload::RenderPayload),
         (status = 401, description = "No render token"),
         (status = 404, description = "Token unknown, expired, or already used"),
     ),

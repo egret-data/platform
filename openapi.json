@@ -22191,7 +22191,7 @@
         "operationId": "render_payload",
         "responses": {
           "200": {
-            "description": "What is being rendered: the object's title, each card's saved spec and param mappings, and the dashboard's parameters. No rows — see POST /render/data",
+            "description": "What is being rendered: the object's title, each card's saved spec, options and param mappings, the dashboard's tabs and parameters. No rows — see POST /render/data",
             "content": {
               "application/json": {
                 "schema": {
@@ -106758,7 +106758,10 @@
         "type": "object",
         "description": "One card's IDENTITY and query shape — no rows.\n\nStep one of the render. The page needs the saved spec to resolve the\ndashboard's parameters against it, which it cannot do if the server has\nalready run the query.",
         "required": [
-          "chart_id",
+          "card_id",
+          "card_type",
+          "ordinal",
+          "options",
           "title",
           "viz_type",
           "params",
@@ -106766,8 +106769,35 @@
           "dataset"
         ],
         "properties": {
+          "card_id": {
+            "type": "string",
+            "description": "`dashboard_cards.id` — stable across layout saves (the reconcile keeps\nids) so the page can key cards and tie data back to their identity."
+          },
+          "card_type": {
+            "type": "string",
+            "description": "`dashboard_cards.card_type`: `chart`, `text`, `heading`, `link`,\n`iframe` (or `placeholder`). Non-chart cards travel with their raw\n`options` so the print page can draw them as the dashboard does."
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`dashboard_cards.ordinal`: the card's saved layout order."
+          },
+          "tab_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tab this card lives on, when the dashboard has tabs."
+          },
+          "options": {
+            "description": "`dashboard_cards.options` passed through verbatim — `title`,\n`description`, `vizOverride`, `paramMappings`, and the text/link/iframe\ncontent. No server-side pre-merge: the page applies the same overrides\nas the interactive dashboard."
+          },
           "chart_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chart this card runs. `None` for every non-chart card: those never\nproduce rows."
           },
           "title": {
             "type": "string"
@@ -106781,7 +106811,7 @@
           },
           "dataset": {
             "$ref": "#/components/schemas/RenderDataset",
-            "description": "The chart's dataset's semantic layer: each column's and metric's\ndisplay name and format. The print page layers it under the chart's own\nsettings with the SAME functions the dashboard and the chart page use\n(`datasetColumnDefaults` / `withDatasetDefaults`), so a report says\n**Revenue** where they do rather than `revenue` (KI-301). Raw rows, not\na server-built format map: building that map here would be a second\nimplementation of those rules. Empty when the dataset is not in the\ngrant's workspace."
+            "description": "The chart's dataset's semantic layer: each column's and metric's\ndisplay name and format. The print page layers it under the chart's own\nsettings with the SAME functions the dashboard and the chart page use\n(`datasetColumnDefaults` / `withDatasetDefaults`), so a report says\n**Revenue** where they do rather than `revenue` (KI-301). Raw rows, not\na server-built format map: building that map here would be a second\nimplementation of those rules. Empty when the dataset is not in the\ngrant's workspace, and for non-chart cards."
           }
         }
       },
@@ -106911,6 +106941,7 @@
           "id",
           "title",
           "cards",
+          "tabs",
           "parameters"
         ],
         "properties": {
@@ -106929,8 +106960,36 @@
               "$ref": "#/components/schemas/RenderCard"
             }
           },
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RenderTab"
+            },
+            "description": "The dashboard's tabs in `position` order. Empty for a chart report or a\ntabless dashboard."
+          },
           "parameters": {
             "description": "The dashboard's parameter definitions, verbatim. The print page resolves\nthem to filters with `applyParamsToChart` — the SAME module the\ninteractive dashboard uses — and sends the result back to\n[`run_cards`].\n\nPorted to Rust instead, this would be a second implementation of six\ntext operators, relative date windows and month/quarter/year arithmetic\nthat must agree with the first one exactly, forever. When they drifted,\nthe emailed image would quietly stop matching the dashboard — which is\nthe bug this whole path exists to fix.\n\n`null` for a chart report: a chart has no parameters."
+          }
+        }
+      },
+      "RenderTab": {
+        "type": "object",
+        "description": "One dashboard tab, in position order — so the print page can draw every\ntab (including empty ones) the way the dashboard does.",
+        "required": [
+          "id",
+          "name",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },

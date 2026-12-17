@@ -1122,6 +1122,7 @@ export * from './renderDataset';
 export * from './renderDatasetColumn';
 export * from './renderDatasetMetric';
 export * from './renderPayload';
+export * from './renderTab';
 export * from './reportFormat';
 export * from './reservedSchemaKind';
 export * from './reservedSchemaRule';
