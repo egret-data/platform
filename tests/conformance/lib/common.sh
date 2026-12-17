@@ -7,6 +7,7 @@ CONFORMANCE_EXIT_NOT_PROVISIONED=3
 CONFORMANCE_EXIT_NO_AIRFLOW=4
 CONFORMANCE_EXIT_STEP_FAILED=5   # provision or a scenario step failed or timed out
 CONFORMANCE_EXIT_TEARDOWN=6      # the stack could not be torn down (a leaked stack is red)
+CONFORMANCE_EXIT_GOLDEN_PENDING=7  # golden holds only the "not recorded yet" sentinel
 
 die() {
   local code="$1"
@@ -74,6 +75,35 @@ golden_dir_for() {
   else
     printf '%s\n' "$root/tests/conformance/golden/$(conformance_slug "$project")"
   fi
+}
+
+# True when the golden directory holds only the clearly marked "not recorded yet" sentinel
+# (tables.json or nodes.json keyed solely by __sentinel__), so a run must not treat the
+# difference as a real mismatch.
+golden_is_sentinel() {
+  local dir="$1"
+  python3 - "$dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+golden = Path(sys.argv[1])
+
+def load(name: str):
+    try:
+        return json.loads((golden / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+tables = load("tables.json")
+nodes = load("nodes.json")
+is_sentinel = (
+    isinstance(tables, dict) and set(tables) == {"__sentinel__"}
+) or (
+    isinstance(nodes, dict) and set(nodes) == {"__sentinel__"}
+)
+raise SystemExit(0 if is_sentinel else 1)
+PY
 }
 
 # run_with_timeout <seconds> <command...>: exit 124 when the time ran out (also when the process

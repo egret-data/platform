@@ -309,6 +309,48 @@ lock_case missing-source-dir "repository: $source_repo
 commit: $pinned_sha
 dbt_project: nope
 " 3 'missing'
+lock_case escape-dbt-path "repository: $source_repo
+commit: $pinned_sha
+dbt_project: ../evil
+" 3 'may not leave the checkout'
+
+# 6b-own-dbt. a project that ships its own dbt/ tree is used as-is (no source.lock is needed),
+# and a leftover .git directory is not copied into the seed repo.
+ownproj="$WORK/ownproj"
+mkdir -p "$ownproj/dbt/models" "$ownproj/dbt/.git" "$ownproj/egret"
+echo 'name: ownproj' >"$ownproj/dbt/dbt_project.yml"
+echo '-- own model' >"$ownproj/dbt/models/customers.sql"
+echo 'gitdir: leaked' >"$ownproj/dbt/.git/config"
+printf 'name: ownproj\nsteps:\n  - id: a\n    type: dbt.build\n' >"$ownproj/egret/pipeline.yaml"
+setup
+export CONFORMANCE_PROJECT="ownproj" CONFORMANCE_PROJECT_DIR="$ownproj"
+export CONFORMANCE_STACK="egretconf-ownproj-$$" CONFORMANCE_SCHEMA_PREFIX="conf_ownproj_$$"
+CONFORMANCE_STACK_TIMEOUT=30 "$STACK" up >"$WORK/ownup.out" 2>&1
+eq "own-dbt up: exits 0 without source.lock" "$?" 0
+has "$WORK/out/stack/seed/conformance__ownproj/models/customers.sql" 'own model'
+[[ ! -e "$WORK/out/stack/seed/conformance__ownproj/.git" ]]
+eq "own-dbt up: leftover .git not seeded" "$?" 0
+
+# 6b-head. a checkout whose HEAD does not match the pinned SHA is refused (exit 3).
+git_bin="$(command -v git)"
+mkdir -p "$WORK/badhead-bin"
+cat >"$WORK/badhead-bin/git" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == "-C" && "\$3" == "rev-parse" && "\$4" == "HEAD" ]]; then
+  echo "0000000000000000000000000000000000000000"
+  exit 0
+fi
+exec "$git_bin" "\$@"
+SH
+chmod +x "$WORK/badhead-bin/git"
+setup
+export CONFORMANCE_PROJECT="lockproj" CONFORMANCE_PROJECT_DIR="$lockproj"
+export CONFORMANCE_STACK="egretconf-lockproj-$$" CONFORMANCE_SCHEMA_PREFIX="conf_lockproj_$$"
+: >"$FAKE_DOCKER_LOG"
+PATH="$WORK/badhead-bin:$PATH" CONFORMANCE_STACK_TIMEOUT=30 "$STACK" up >"$WORK/head-mismatch.out" 2>&1
+eq "head mismatch after checkout: exit 3" "$?" 3
+has "$WORK/head-mismatch.out" 'instead of pinned commit'
+lacks "$FAKE_DOCKER_LOG" 'up -d --wait'
 
 # 6c. the real project's scenario: the `seeds:` list under the first step is not another step
 eq "steps: nested seeds list is not a step" \

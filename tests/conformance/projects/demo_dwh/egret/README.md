@@ -6,8 +6,9 @@
 runs two dbt jobs (`dbt seed --select seed_market_holidays`, then
 `dbt build --select dim_date`) on a staging environment whose target catalog is `memory`.
 
-The source repository has no licence, so `dbt/` is not tracked here: `lib/stack` clones
-`source.lock` into `out/demo_dwh/source/` at run time. The original Cosmos DAG's profile targets
+The source repository is private (`license: null`; an anonymous clone is refused), so `dbt/` is
+not tracked here: `lib/stack` clones `source.lock` into `out/demo_dwh/source/` at run time
+(cloning needs a deploy key/token; CI fails exit 5 at the `source` step without one). The original Cosmos DAG's profile targets
 Trino with Iceberg (`DWH_CATALOG=lake`); the conformance subset runs on Trino with the stack's
 `memory` catalog, which is environment configuration, not part of `pipeline.yaml`.
 
