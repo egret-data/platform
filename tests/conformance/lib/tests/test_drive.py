@@ -322,7 +322,7 @@ def main(harness: Path) -> int:
         old_tables = drive.starrocks_collect_tables
         old_trino = drive.trino_query
         try:
-            drive.starrocks_collect_tables = lambda env, schema: {
+            drive.starrocks_collect_tables = lambda env: {
                 "customers": [{"customer_id": 1, "first_name": "Michael"}]
             }
             drive.trino_query = lambda *a, **k: (_ for _ in ()).throw(AssertionError("trino used"))
@@ -338,6 +338,75 @@ def main(harness: Path) -> int:
               tables == {"customers": [{"customer_id": 1, "first_name": "Michael"}]})
         check("sr collect: nodes map outcomes",
               nodes == {"model.jaffle_shop.customers": "success"})
+
+    # StarRocks collect lists tables across every non-system schema, like Trino, and never
+    # lists a system schema (information_schema, _statistics_, sys) or reads its rows.
+    sr_queries: list[str] = []
+    old_mysql = drive.starrocks_mysql
+    try:
+        def fake_sr_mysql(env, sql, query=False):
+            sr_queries.append(sql)
+            if "information_schema.tables" in sql:
+                return [
+                    ["information_schema", "tables"],
+                    ["_statistics_", "column_statistics"],
+                    ["sys", "grants"],
+                    ["conf_sr_dev", "customers"],
+                    ["dim", "dim_date"],
+                ]
+            if "information_schema.columns" in sql:
+                return [["id", "bigint"]]
+            if "`conf_sr_dev`.`customers`" in sql:
+                return [["1"]]
+            if "`dim`.`dim_date`" in sql:
+                return [["7"]]
+            if any(f"`{schema}`." in sql for schema in
+                   ("information_schema", "_statistics_", "sys")):
+                return [["9"]]
+            raise AssertionError(f"unexpected StarRocks query: {sql}")
+
+        drive.starrocks_mysql = fake_sr_mysql
+        tables = drive.collect_tables(
+            {"CONFORMANCE_ENGINE": "starrocks", "CONFORMANCE_STACK": "s"},
+            {"target_schema": "conf_sr_dev"},
+        )
+    finally:
+        drive.starrocks_mysql = old_mysql
+    check("sr collect: lists tables across non-system schemas",
+          tables == {"customers": [{"id": 1}], "dim_date": [{"id": 7}]}, repr(tables))
+    check("sr collect: system schemas not listed",
+          not any(name in tables for name in
+                  ("information_schema", "_statistics_", "sys",
+                   "tables", "column_statistics", "grants")), repr(tables))
+    check("sr collect: no rows queried from system schemas",
+          not any(bad in query for query in sr_queries if "information_schema.tables" not in query
+                  for bad in ("`information_schema`.", "`_statistics_`.", "`sys`.",
+                              "'information_schema'", "'_statistics_'", "'sys'")),
+          repr(sr_queries))
+
+    # Two non-system schemas with the same table name are ambiguous: StarRocks collect fails
+    # with the same error as Trino instead of overwriting one table with the other.
+    old_mysql = drive.starrocks_mysql
+    try:
+        def duplicate_sr_mysql(env, sql, query=False):
+            if "information_schema.tables" in sql:
+                return [["conf_sr_dev", "customers"], ["dim", "customers"]]
+            if "information_schema.columns" in sql:
+                return [["id", "bigint"]]
+            return [["1"]]
+
+        drive.starrocks_mysql = duplicate_sr_mysql
+        try:
+            drive.collect_tables({"CONFORMANCE_ENGINE": "starrocks"},
+                                 {"target_schema": "conf_sr_dev"})
+            check("sr collect: duplicate table name across schemas refused", False,
+                  "collect_tables returned")
+        except drive.DriveError as exc:
+            check("sr collect: duplicate table name across schemas refused",
+                  "appears in schemas" in str(exc) and "conf_sr_dev" in str(exc)
+                  and "dim" in str(exc), str(exc))
+    finally:
+        drive.starrocks_mysql = old_mysql
 
     # collect writes the three files compare reads, tables as row objects.
     with tempfile.TemporaryDirectory() as tmp:

@@ -61,16 +61,18 @@ Steps (each lives in `lib/`):
    becomes `--select <selector>` (one selector token). The driver polls the run until it is
    terminal and a failed run fails the step. Then `lib/drive collect` writes
    `actual/{tables,nodes,assets}.json` (`nodes` from the run's `run_results.json`, `tables` from
-   every non-system schema of the engine catalog, `assets` are `[]` for a project without
-   `publish_assets`). A failed or timed-out step stops the scenario, is recorded in `steps.tsv`
-   as `scenario:<id>` and gives exit 5.
+   every non-system schema of the engine catalog — `information_schema`, `_statistics_` and `sys`
+   are excluded on StarRocks too — `assets` are `[]` for a project without `publish_assets`). A
+   failed or timed-out step stops the scenario, is recorded in `steps.tsv` as `scenario:<id>` and
+   gives exit 5.
 
 5. `compare` — `lib/compare` (Python stdlib, no extra dependency): exits 0 on match, 1 on any
    mismatch, 2 on usage/input error.
 6. `report` — `lib/report` writes `out/<project>/report.md` (markdown). `out/` is git-ignored.
 7. `teardown` — `CONFORMANCE_TEARDOWN_CMD` (default `lib/stack down`) from an EXIT trap, once
    provisioning has started, whatever the exit code is. A failed teardown turns a green run into exit 6
-   and never hides a red one.
+   and never hides a red one. The final report is written on every exit path, including
+   `CONFORMANCE_KEEP_STACK=1` (which records the skipped teardown and leaves the stack up).
 
 Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error (including a missing or empty
 golden), `3` not provisioned, `4` Airflow guard failed, `5` provision or a scenario step failed or
@@ -198,8 +200,9 @@ collect commands (no Docker, no Egret): match, a diff, reordered rows (pass), an
 missing and empty golden (no stack started), a step timeout and a failing step (named in
 `steps.tsv`), a consumer step that expects no run but a run appears (diff, exit 1), a consumer wait
 step timeout (exit 5, named step), a provision error and timeout, teardown after each failure, a
-failing teardown, the Airflow guard, `--record-golden`, and two concurrent projects with the same
-schema name.
+failing teardown, the Airflow guard, `--record-golden`, two concurrent projects with the same
+schema name, and `CONFORMANCE_KEEP_STACK=1` writing the final report on success and on a failed
+step while leaving the stack up.
 
 `lib/tests/run-stack-drive-tests.sh` covers the real drivers without Docker or Egret: a fake
 `docker` checks the compose file (one project per run, no fixed host port, conformance label,
@@ -210,7 +213,8 @@ fixture covers lock-only cloning (pinned SHA kept after upstream HEAD moved, run
 missing / malformed / unreachable pin exit 3 before any stack, clone failure exit 5 naming
 `source`); `lib/tests/test_drive.py` checks the driver's decisions (a terminal `error` fails the
 step, unknown actions are refused, scenario selectors become `--select`, nodes come from
-`run_results.json`, `collect` writes tables as rows across schemas, consumer observation mismatch
+`run_results.json`, `collect` writes tables as rows across schemas, StarRocks collect scans every
+non-system schema and refuses a duplicate table name across schemas, consumer observation mismatch
 and timeout, asset-flow collect, the database-create payload carries the non-empty pinned
 `tls_cert`, the JWT integration properties have all four fields with
 `principal_field=preferred_username`, and the FE bootstrap sets the integration,
@@ -226,9 +230,11 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 62 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 65 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
-and the consumer step ignoring a run when none is expected) and requires the test files to go red
+and the consumer step ignoring a run when none is expected, and three L follow-up mutations:
+system schemas listed on StarRocks, the keep-stack path skipping the final report, and StarRocks
+duplicate table names allowed) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
 scope, or `ulimit -v`) and wraps each test script in a 120 s timeout; a test timeout is reported as
 `TIMEOUT`, never counted as a killed mutation. `mutate.sh --batch N/M` runs one slice of the list
@@ -285,8 +291,9 @@ triggers once, polls until success with `CONFORMANCE_DAG_TIMEOUT` (900 s), then 
 
 All three files are staged in `out/` first and moved into `golden/` only after collect succeeds; a
 failed or timed-out DAG run or collect error exits non-zero and leaves existing golden untouched.
-`CONFORMANCE_KEEP_STACK=1` leaves the stack up on exit for debugging. Teardown always runs
-otherwise, including the Airflow overlay (`down -v`). Normal conformance runs never invoke Airflow.
+`CONFORMANCE_KEEP_STACK=1` leaves the stack up on exit for debugging; the final report is still
+written (recording the skipped teardown). Teardown always runs otherwise, including the Airflow
+overlay (`down -v`). Normal conformance runs never invoke Airflow.
 
 ## CI
 

@@ -47,6 +47,7 @@ STARROCKS_CATALOG = "default_catalog"
 STARROCKS_HOST = "starrocks"
 STARROCKS_PORT = 9030
 STARROCKS_RANGER_PLUGIN_VERSION = "2.9.0"
+STARROCKS_SYSTEM_SCHEMAS = frozenset({"information_schema", "_statistics_", "sys"})
 
 INT_TYPES = {"tinyint", "smallint", "int", "bigint", "largeint"}
 FLOAT_TYPES = {
@@ -869,14 +870,21 @@ def starrocks_value(text: str, data_type: str) -> object:
     return text
 
 
-def starrocks_tables(env: dict[str, str], schema: str) -> list[str]:
+def starrocks_tables(env: dict[str, str]) -> list[tuple[str, str]]:
     rows = starrocks_mysql(
         env,
-        "SELECT table_name FROM information_schema.tables "
-        f"WHERE table_schema = {sql_literal(schema)} ORDER BY table_name",
+        "SELECT table_schema, table_name FROM information_schema.tables "
+        "ORDER BY table_schema, table_name",
         query=True,
     )
-    return [row[0] for row in rows if row and row[0]]
+    tables: list[tuple[str, str]] = []
+    for row in rows:
+        if len(row) < 2 or not row[0] or not row[1]:
+            continue
+        if row[0].lower() in STARROCKS_SYSTEM_SCHEMAS:
+            continue
+        tables.append((row[0], row[1]))
+    return tables
 
 
 def starrocks_table_rows(env: dict[str, str], schema: str, table: str) -> list[dict]:
@@ -903,9 +911,15 @@ def starrocks_table_rows(env: dict[str, str], schema: str, table: str) -> list[d
     return rows
 
 
-def starrocks_collect_tables(env: dict[str, str], schema: str) -> dict[str, list]:
+def starrocks_collect_tables(env: dict[str, str]) -> dict[str, list]:
     tables: dict[str, list] = {}
-    for name in starrocks_tables(env, schema):
+    owners: dict[str, str] = {}
+    for schema, name in starrocks_tables(env):
+        if name in owners:
+            raise DriveError(
+                f"collect: table name {name!r} appears in schemas {owners[name]!r} and {schema!r}"
+            )
+        owners[name] = schema
         tables[name] = starrocks_table_rows(env, schema, name)
     return tables
 
@@ -935,9 +949,8 @@ def nodes_for_run(client: Client, state: dict, run: dict) -> dict[str, str]:
 
 
 def collect_tables(env: dict[str, str], state: dict) -> dict[str, list]:
-    schema = state["target_schema"]
     if engine_of(env) == "starrocks":
-        return starrocks_collect_tables(env, schema)
+        return starrocks_collect_tables(env)
     _, table_rows = trino_query(
         env["TRINO_BASE_URL"],
         "SELECT table_schema, table_name FROM memory.information_schema.tables "

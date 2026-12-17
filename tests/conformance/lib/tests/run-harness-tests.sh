@@ -56,7 +56,8 @@ YAML
   export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"'
   export CONFORMANCE_COLLECT_CMD='cp -r "$FIX/actual/." "$CONFORMANCE_ACTUAL_DIR/"'
   export LOG="$C/log" FIX
-  unset CONFORMANCE_GOLDEN_DIR CONFORMANCE_GOLDEN_CMD CONFORMANCE_STEP_TIMEOUT
+  unset CONFORMANCE_GOLDEN_DIR CONFORMANCE_GOLDEN_CMD CONFORMANCE_STEP_TIMEOUT \
+    CONFORMANCE_KEEP_STACK
 }
 run() { # run [args] -> sets RC, OUT
   OUT="$("$C/tests/conformance/run.sh" "$@" 2>&1)"
@@ -133,6 +134,31 @@ run proj
 eq "failing step: exit 5" "$RC" 5
 eq "failing step: later steps did not run" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed "
 eq "failing step (halfway): teardown ran" "$(lines "$LOG/tear.log")" 1
+
+# CONFORMANCE_KEEP_STACK=1 leaves the stack up, but the final report still gets written on
+# every exit path, including a failed step, and records the skipped teardown.
+new_case keep-stack-report-fail
+export CONFORMANCE_KEEP_STACK=1
+export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"; [ "$CONFORMANCE_STEP_ID" = seed ] && exit 7; true'
+run proj
+eq "keep stack failing step: exit 5" "$RC" 5
+eq "keep stack failing step: stack was not torn down" "$(lines "$LOG/tear.log")" 0
+[[ -s "$C/tests/conformance/out/proj/report.md" ]]
+expect "keep stack failing step: report written" $?
+grep -q 'Result: \*\*NOT COMPLETED (step scenario:seed exited 7)\*\*' <<<"$(report)"
+expect "keep stack failing step: report shows the failure" $?
+grep -q '| teardown | 0 | skipped (CONFORMANCE_KEEP_STACK=1) |' <<<"$(report)"
+expect "keep stack failing step: report records skipped teardown" $?
+
+new_case keep-stack-report-pass
+export CONFORMANCE_KEEP_STACK=1
+run proj
+eq "keep stack match: exit 0" "$RC" 0
+eq "keep stack match: stack was not torn down" "$(lines "$LOG/tear.log")" 0
+grep -q 'Result: \*\*PASS\*\*' <<<"$(report)"
+expect "keep stack match: report says PASS" $?
+grep -q '| teardown | 0 | skipped (CONFORMANCE_KEEP_STACK=1) |' <<<"$(report)"
+expect "keep stack match: report records skipped teardown" $?
 
 # The consumer step expects "no run" but a consumer run appears: compare reports it, exit 1.
 new_case consumer-no-run-mismatch
