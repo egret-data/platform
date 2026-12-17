@@ -22,9 +22,9 @@ trap 'rm -rf "$WORK"' EXIT
 
 # id|file|python replace expression: old => new (exact text, must occur once)
 MUTATIONS=(
-  'M1 compare ignores tables|lib/compare|"ok": tables_ok and nodes_ok and assets_ok,=>"ok": nodes_ok and assets_ok,'
+  'M1 compare ignores tables|lib/compare|ok = tables_ok and nodes_ok and assets_ok=>ok = nodes_ok and assets_ok'
   'M2 run.sh exits 0 on a diff|run.sh|finish_report\nexit "$rc"\n=>finish_report\nexit 0\n'
-  'M3 compare ignores nodes|lib/compare|"ok": tables_ok and nodes_ok and assets_ok,=>"ok": tables_ok and assets_ok,'
+  'M3 compare ignores nodes|lib/compare|ok = tables_ok and nodes_ok and assets_ok=>ok = tables_ok and assets_ok'
   'M4 compare ignores extra assets|lib/compare|assets_ok = not missing_events and not unexpected_events=>assets_ok = not missing_events'
   'M5 row order matters|lib/compare|    lines.sort()\n=>    pass\n'
   'M6 teardown never armed|run.sh|provisioned=1\nset +e\nprovision=>provisioned=0\nset +e\nprovision'
@@ -81,7 +81,7 @@ if s.count(old) != 1:
 p.write_text(s.replace(old, new))
 PY
   then
-    printf 'BROKEN %s (mutation does not apply)\n' "$name"; return 2
+    printf 'BROKEN %s (mutation does not apply)\n' "$name" >&2; return 2
   fi
   local out1 out2 out3 out4 rc1=0 rc2=0 rc3=0 rc4=0
   local f1 f2 f3 f4 p1 p2 p3 p4
@@ -113,9 +113,17 @@ PY
 
 want=("$@")
 status=0
+broken=0
 for m in "${MUTATIONS[@]}"; do
   id="${m%% *}"
   if (( ${#want[@]} )) && [[ ! " ${want[*]} " == *" $id "* ]]; then continue; fi
-  run_one "$m" || status=1
+  run_one "$m"
+  rc=$?
+  if (( rc == 2 )); then broken=$((broken + 1)); fi
+  if (( rc != 0 )); then status=1; fi
 done
+if (( broken > 0 )); then
+  printf 'ERROR: %d mutation(s) did not apply (BROKEN) — fix the mutation patterns\n' "$broken" >&2
+  exit 2
+fi
 exit "$status"
