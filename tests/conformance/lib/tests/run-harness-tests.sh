@@ -106,6 +106,18 @@ eq "empty golden: exit 2, never a pass" "$RC" 2
 grep -q 'empty golden' <<<"$OUT"; expect "empty golden: message" $?
 eq "empty golden: teardown ran" "$(lines "$LOG/tear.log")" 1
 
+new_case golden-sentinel
+printf '{"__sentinel__": {"rows": 0, "checksum": "%064d"}}\n' 0 >"$C/tests/conformance/projects/proj/golden/tables.json"
+printf '{"__sentinel__": "pending"}\n' >"$C/tests/conformance/projects/proj/golden/nodes.json"
+printf '[{"asset": "__sentinel__", "event": "pending"}]\n' >"$C/tests/conformance/projects/proj/golden/assets.json"
+run proj
+eq "sentinel golden: exit 7 (not a mismatch)" "$RC" 7
+[[ "$RC" != 1 ]]; expect "sentinel golden: distinct from exit 1" $?
+grep -q 'golden not recorded yet' <<<"$OUT"; expect "sentinel golden: clear message" $?
+eq "sentinel golden: no stack started" "$(lines "$LOG/prov.log")" 0
+eq "sentinel golden: no teardown ran" "$(lines "$LOG/tear.log")" 0
+grep -q $'golden\t7\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "sentinel golden: recorded as golden exit 7" $?
+
 new_case step-timeout
 export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"; [ "$CONFORMANCE_STEP_ID" = run_once ] && sleep 30; true'
 sed -i 's/^    action: run$/    action: run\n    timeout_s: 1/' "$C/tests/conformance/projects/proj/scenario.yaml"

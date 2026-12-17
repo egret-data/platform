@@ -31,6 +31,8 @@ Steps (each lives in `lib/`):
 1. `golden` — `golden/{tables,nodes,assets}.json` must exist and be non-empty before anything is
    started. Otherwise exit 2 with a message that says how to record it. Never a pass on empty;
    an empty `assets.json` is allowed only when `scenario.yaml` declares `expect_assets: false`.
+   A sentinel golden (`__sentinel__` keys meaning "not recorded yet") is refused before any stack
+   starts with exit 7 and `golden not recorded yet` — distinct from exit 1 for a real mismatch.
 2. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
    has `airflow` in its name. Failure exits 4.
 3. `provision` — `lib/stack up` starts a throw-away Docker Compose project (Postgres, Trino and its
@@ -72,7 +74,7 @@ Steps (each lives in `lib/`):
 
 Exit codes for `run.sh`: `0` match, `1` mismatch, `2` usage/input error (including a missing or empty
 golden), `3` not provisioned, `4` Airflow guard failed, `5` provision or a scenario step failed or
-timed out, `6` teardown failed.
+timed out, `6` teardown failed, `7` golden is only the "not recorded yet" sentinel.
 
 ## Project layout
 
@@ -224,7 +226,7 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 57 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 62 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
@@ -292,6 +294,11 @@ otherwise, including the Airflow overlay (`down -v`). Normal conformance runs ne
 `run-conformance`, on the self-hosted runner (`egret-local`), matrixed by project, and uploads
 `out/<project>/report.md` as an artifact. There is **no nightly schedule yet**; it will be added
 in PR 19 when the suite is green (to avoid a red run occupying the runner every night).
+
+`demo_dwh` is **not** in the matrix/nightly: its upstream repository is private (`license: null`,
+anonymous clone refused) and the workflow checks out with `persist-credentials: false`, so adding
+it without a deploy key/token fails at the `source` step with exit 5; and its `golden/` is still
+the "not recorded yet" sentinel, which exits 7 before any stack starts.
 
 ## TODO / known gaps
 

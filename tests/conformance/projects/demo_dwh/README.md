@@ -1,11 +1,17 @@
 # demo_dwh — conformance project
 
 Pinned from [github.com/viethqb/demo-dwh](https://github.com/viethqb/demo-dwh), a securities
-data warehouse orchestrated by Airflow + Cosmos. **The upstream repository has no licence**, so
-nothing from it is copied into this repo: only this project's `source.lock`, `scenario.yaml`,
-`egret/` config and these notes are tracked. `lib/stack` clones the repository at the commit in
-`source.lock` into `out/demo_dwh/source/` at run time, checks out that commit (a moved upstream
-HEAD does not change the run) and seeds the throw-away git host from it.
+data warehouse orchestrated by Airflow + Cosmos. **The upstream repository is private**
+(`license: null`; an anonymous clone is refused), so nothing from it is copied into this repo:
+only this project's `source.lock`, `scenario.yaml`, `egret/` config and these notes are tracked.
+`lib/stack` clones the repository at the commit in `source.lock` into `out/demo_dwh/source/` at
+run time, checks out that commit (a moved upstream HEAD does not change the run) and seeds the
+throw-away git host from it.
+
+**Access:** cloning the private repository needs a deploy key or token. The CI workflow checks
+out with `persist-credentials: false`, so adding `demo_dwh` to the matrix without a credential for
+the clone fails at the `source` step with **exit 5**. The project stays lock-only: it is never
+copied into this repo.
 
 ## Pin and subset
 
@@ -36,9 +42,10 @@ the unvendored `packages.yml` / `package-lock.yml` are removed because the demo 
 ## Golden
 
 Real golden recording (Airflow 3.4.1 + Cosmos 1.16.0) is owned by the `lib/golden` task and is
-**pending**. `golden/` here holds a clearly marked sentinel only so `run.sh` gets past the
-non-empty-golden guard and the real run reaches the compare step. Compare is expected to report
-a mismatch (and exit 1) until a real golden and an asset contract exist — see `golden/README.md`.
+**not recorded yet**. `golden/` here holds a clearly marked sentinel only. The harness detects
+the sentinel before starting a stack and exits **7** with `golden not recorded yet` on stderr —
+distinct from exit 1 for a real mismatch — until a real golden and an asset contract exist (see
+`golden/README.md`). `demo_dwh` is kept **out of the nightly matrix** until then.
 
 ## Run
 
@@ -48,6 +55,8 @@ tests/conformance/run.sh demo_dwh
 
 Edge cases (tested in `lib/tests/`): a missing, malformed or unreachable pinned SHA exits 3
 before any stack starts; a clone network/repository failure exits 5 naming the `source` step;
-upstream HEAD moving does not change the checkout; every run gets its own `CONFORMANCE_STACK`
-and schema prefix and no fixed host port; teardown removes the stack and volumes on every path.
-See `egret/README.md` for the pipeline mapping and `egret/GUIDE_GAPS.md` for the gaps found.
+a still-sentinel golden exits 7 with `golden not recorded yet` before any stack starts (not exit
+1, which is a real mismatch); upstream HEAD moving does not change the checkout; every run gets
+its own `CONFORMANCE_STACK` and schema prefix and no fixed host port; teardown removes the stack
+and volumes on every path. See `egret/README.md` for the pipeline mapping and `egret/GUIDE_GAPS.md`
+for the gaps found.

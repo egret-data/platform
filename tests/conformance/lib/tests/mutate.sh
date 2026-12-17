@@ -97,6 +97,11 @@ MUTATIONS=(
   'D1 drive ignores select|lib/drive|        command = f"{command} --select {select}"=>        command = command'
   'D2 collect only reads the target schema|lib/drive|"WHERE table_schema <> '\''information_schema'\'' ORDER BY table_schema, table_name"=>"WHERE table_schema = '\''conf_dev'\'' ORDER BY table_schema, table_name"'
   'S1 step select dropped|lib/scenario|CONFORMANCE_STEP_SELECT="${select:-}"=>CONFORMANCE_STEP_SELECT=""'
+  'C2-4 HEAD check after checkout dropped|lib/source|if [[ "$head" != "$commit" ]]; then=>if false; then'
+  'C2-5 duplicate table name across schemas allowed|lib/drive|        if name in seen:=>        if False:'
+  'C2-8 leftover .git copied into seed|lib/stack|"$SEED_DIR/dbt_packages" "$SEED_DIR/.git"=>"$SEED_DIR/dbt_packages"'
+  'C2-9 dbt_project path may escape checkout|lib/source|    */../*) die 3 "source: dbt_project path may not leave the checkout: $subdir" ;;=>    */../*) ;;'
+  'C2-10 own dbt dir still cloned|lib/source|  [[ -d "$project_dir/dbt" ]] && return 0=>  true'
 )
 
 run_one() {

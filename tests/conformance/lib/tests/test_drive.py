@@ -447,7 +447,7 @@ def main(harness: Path) -> int:
             },
         }
         drive.trino_query = lambda url, sql: (
-            (["table_name"], [["consumer"]])
+            (["table_schema", "table_name"], [["conf_dev", "consumer"]])
             if "information_schema" in sql
             else (["id", "src"], [[4, "consumer"]])
         )
@@ -467,6 +467,29 @@ def main(harness: Path) -> int:
                   {"asset": "consumer", "event": "run", "partition": "2026-01-01",
                    "occurrence": 1},
               ], repr(assets))
+
+    # A table name in two schemas is ambiguous: collect must fail instead of overwriting.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["CONFORMANCE_ACTUAL_DIR"] = tmp
+        old_trino = drive.trino_query
+        try:
+            def duplicate_trino(url, sql):
+                if "information_schema" in sql:
+                    return (["table_schema", "table_name"],
+                            [["conf_dev", "customers"], ["dim", "customers"]])
+                return (["id"], [[1]])
+            drive.trino_query = duplicate_trino
+            try:
+                drive.collect(client, {"TRINO_BASE_URL": "http://trino.invalid"}, {
+                    "project_id": "p", "last_run": "run-1", "target_schema": "conf_dev",
+                })
+                check("collect: duplicate table name across schemas refused", False, "collect returned")
+            except drive.DriveError as exc:
+                check("collect: duplicate table name across schemas refused",
+                      "appears in schemas" in str(exc) and "conf_dev" in str(exc)
+                      and "dim" in str(exc), str(exc))
+        finally:
+            drive.trino_query = old_trino
 
     print(f"\ndrive tests: {'ok' if failures == 0 else str(failures) + ' failed'}")
     return 0 if failures == 0 else 1
