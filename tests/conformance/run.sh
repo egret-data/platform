@@ -132,8 +132,8 @@ cleanup() {
         note "teardown failed (exit $trc): the stack $CONFORMANCE_STACK may be left behind"
         (( rc == 0 )) && rc="$CONFORMANCE_EXIT_TEARDOWN"
       fi
-      (( record_golden )) || finish_report
     fi
+    (( record_golden )) || finish_report
   fi
   exit "$rc"
 }
