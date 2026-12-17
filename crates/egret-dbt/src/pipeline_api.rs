@@ -2795,6 +2795,10 @@ struct LastRunRow {
 /// A run is scoped to the workspace, project and environment through the project join and the
 /// environment id; `queued_at` is when the run was created, and `id` breaks ties so the same row
 /// is chosen every time.
+///
+/// Each name is looked up with a LATERAL `LIMIT 1` over the index
+/// `dbt_job_runs_pipeline_last_run` (0301), so the query reads one row per pipeline instead of
+/// scanning and sorting every run of the environment.
 async fn last_runs(
     db: &egret_metastore::Db,
     ws: Uuid,
@@ -2806,13 +2810,17 @@ async fn last_runs(
         return Ok(Default::default());
     }
     let rows: Vec<LastRunRow> = sqlx::query_as(
-        "SELECT DISTINCT ON (r.pipeline_name) r.pipeline_name, r.id, r.status, r.finished_at, \
-                r.partition_key \
-         FROM dbt.job_runs r \
-         JOIN dbt.projects p ON p.id = r.project_id \
-         WHERE p.workspace_id = $1 AND r.project_id = $2 AND r.environment_id = $3 \
-           AND r.pipeline_name = ANY($4) \
-         ORDER BY r.pipeline_name, r.queued_at DESC, r.id DESC",
+        "SELECT lr.pipeline_name, lr.id, lr.status, lr.finished_at, lr.partition_key \
+         FROM dbt.projects p \
+         JOIN unnest($4::text[]) AS n(name) ON true \
+         CROSS JOIN LATERAL ( \
+             SELECT r.pipeline_name, r.id, r.status, r.finished_at, r.partition_key \
+             FROM dbt.job_runs r \
+             WHERE r.project_id = p.id AND r.environment_id = $3 AND r.pipeline_name = n.name \
+             ORDER BY r.queued_at DESC, r.id DESC \
+             LIMIT 1 \
+         ) lr \
+         WHERE p.workspace_id = $1 AND p.id = $2",
     )
     .bind(ws)
     .bind(project)
