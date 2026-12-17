@@ -2,7 +2,7 @@
 // unconditionally is the bug this file exists to prevent, so each precondition
 // is withheld in turn.
 import { it, expect, vi, beforeEach } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import PrintObject from "@/routes/print/PrintObject";
 
@@ -20,13 +20,50 @@ vi.mock("@/api/render", () => ({
 let finishHandlers: Array<() => void> = [];
 // The params each chart was drawn with, in card order.
 let drawnParams: unknown[] = [];
+let drawnVizTypes: string[] = [];
 vi.mock("@/components/chart/ChartRenderer", () => ({
-  ChartRenderer: ({ onFinished, params }: { onFinished?: () => void; params: unknown }) => {
+  ChartRenderer: ({ onFinished, params, vizType }: { onFinished?: () => void; params: unknown; vizType: string }) => {
     if (onFinished) finishHandlers.push(onFinished);
     drawnParams.push(params);
+    drawnVizTypes.push(vizType);
     return <div data-testid="chart" />;
   },
 }));
+
+type CardFixture = Record<string, unknown>;
+
+function chartCard(over: CardFixture = {}): CardFixture {
+  return {
+    card_id: "k1",
+    card_type: "chart",
+    ordinal: 0,
+    tab_id: null,
+    options: {},
+    chart_id: "c1",
+    title: "A",
+    viz_type: "bar",
+    params: { spec: { filters: [] } },
+    param_mappings: {},
+    ...over,
+  };
+}
+
+function textCard(text: string, over: CardFixture = {}): CardFixture {
+  return {
+    card_id: "t1",
+    card_type: "text",
+    ordinal: 0,
+    tab_id: null,
+    options: { text },
+    chart_id: null,
+    title: "",
+    viz_type: "",
+    params: null,
+    param_mappings: {},
+    dataset: { columns: [], metrics: [] },
+    ...over,
+  };
+}
 
 function renderPrint() {
   return render(
@@ -44,6 +81,7 @@ beforeEach(() => {
   dataMock.mockClear();
   finishHandlers = [];
   drawnParams = [];
+  drawnVizTypes = [];
   (window as never as Record<string, unknown>).__EGRET_PRINT_READY__ = undefined;
   Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() }, configurable: true });
   // Step one describes the object; the rows arrive from step two. The split is
@@ -51,10 +89,8 @@ beforeEach(() => {
   payloadMock.mockResolvedValue({
     kind: "dashboard", id: "d1", title: "Ops",
     parameters: [],
-    cards: [{
-      chart_id: "c1", title: "A", viz_type: "bar",
-      params: { spec: { filters: [] } }, param_mappings: {},
-    }],
+    tabs: [],
+    cards: [chartCard()],
   });
   // `columns` is `ColumnMeta[]` (name + engine type), not bare names — matches the real
   // `RenderCardData` contract now that the backend carries real column metadata through.
@@ -109,11 +145,8 @@ it("resolves the dashboard's parameter defaults into the data request", async ()
     parameters: [
       { id: "p1", slug: "priority", type: "text", operator: "is", default: "1-URGENT" },
     ],
-    cards: [{
-      chart_id: "c1", title: "A", viz_type: "bar",
-      params: { spec: { filters: [] } },
-      param_mappings: { p1: "orderpriority" },
-    }],
+    tabs: [],
+    cards: [chartCard({ param_mappings: { p1: "orderpriority" } })],
   });
 
   renderPrint();
@@ -137,11 +170,8 @@ it("asks for nothing extra when a parameter is not mapped to the card", async ()
     parameters: [
       { id: "p1", slug: "priority", type: "text", operator: "is", default: "1-URGENT" },
     ],
-    cards: [{
-      chart_id: "c1", title: "A", viz_type: "bar",
-      params: { spec: { filters: [] } },
-      param_mappings: {},
-    }],
+    tabs: [],
+    cards: [chartCard({ param_mappings: {} })],
   });
 
   renderPrint();
@@ -154,10 +184,10 @@ it("asks for nothing extra when a parameter is not mapped to the card", async ()
 // pin the two halves of the rule on the box itself.
 it("contains a chart in its fixed box, and lets a table card grow to its rows", async () => {
   payloadMock.mockResolvedValue({
-    kind: "dashboard", id: "d1", title: "Ops", parameters: [],
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
     cards: [
-      { chart_id: "c1", title: "A", viz_type: "bar", params: { spec: { filters: [] } }, param_mappings: {} },
-      { chart_id: "c2", title: "B", viz_type: "table", params: { spec: { filters: [] } }, param_mappings: {} },
+      chartCard({ card_id: "k1", chart_id: "c1", title: "A", viz_type: "bar" }),
+      chartCard({ card_id: "k2", chart_id: "c2", title: "B", viz_type: "table" }),
     ],
   });
   dataMock.mockResolvedValue([
@@ -177,20 +207,19 @@ it("contains a chart in its fixed box, and lets a table card grow to its rows", 
 // report said `order_count` where the dashboard (KI-251) and the chart page say "Orders".
 it("draws a card with its dataset's display names and formats under the chart's own settings", async () => {
   payloadMock.mockResolvedValue({
-    kind: "dashboard", id: "d1", title: "Ops", parameters: [],
-    cards: [{
-      chart_id: "c1", title: "A", viz_type: "table",
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [chartCard({
+      viz_type: "table",
       params: {
         version: 2,
         spec: { metrics: ["order_count"], dimensions: ["orderpriority"], columns: [], filters: [], orderby: [], row_limit: 10, rollup_groups: [] },
         settings: { column_settings: { orderpriority: { column_title: "Priority" } } },
       },
-      param_mappings: {},
       dataset: {
         columns: [{ column_name: "orderpriority", verbose_name: "Order priority", format: "", semantic_type: "" }],
         metrics: [{ metric_name: "order_count", verbose_name: "Orders", format: "" }],
       },
-    }],
+    })],
   });
   const { findAllByTestId } = renderPrint();
   await findAllByTestId("chart");
@@ -198,4 +227,101 @@ it("draws a card with its dataset's display names and formats under the chart's 
   expect(settings.column_settings.order_count.column_title).toBe("Orders");
   // A Column title set in the chart itself still wins, as on the dashboard.
   expect(settings.column_settings.orderpriority.column_title).toBe("Priority");
+});
+
+it("renders tabs in position order with cards in ordinal order, card titles and non-chart cards", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [],
+    // Not pre-sorted: the page must order tabs by position and cards by ordinal.
+    tabs: [
+      { id: "t2", name: "Second tab", position: 1 },
+      { id: "t1", name: "First tab", position: 0 },
+    ],
+    cards: [
+      chartCard({ card_id: "k2", tab_id: "t1", ordinal: 5, chart_id: "c2", title: "Top clerks", options: { title: "Top 10 clerks" } }),
+      textCard("Alpha text card", { card_id: "k1", tab_id: "t1", ordinal: 1 }),
+      { card_id: "k3", card_type: "heading", ordinal: 3, tab_id: "t1", options: { text: "Alpha heading card" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+      { card_id: "k4", card_type: "link", ordinal: 0, tab_id: "t2", options: { url: "https://example.com/orders", label: "Beta link card" }, chart_id: null, title: "", viz_type: "", params: null, param_mappings: {}, dataset: { columns: [], metrics: [] } },
+      chartCard({ card_id: "k5", tab_id: "t2", ordinal: 2, chart_id: "c5", title: "Revenue trend", options: {} }),
+      textCard("Beta text card", { card_id: "k6", tab_id: "t2", ordinal: 4 }),
+    ],
+  });
+  dataMock.mockResolvedValue([
+    { chart_id: "c2", columns: [{ name: "n", type: "double" }], rows: [[1]] },
+    { chart_id: "c5", columns: [{ name: "n", type: "double" }], rows: [[2]] },
+  ]);
+  const { container } = renderPrint();
+  await waitFor(() => expect(screen.getAllByTestId("chart")).toHaveLength(2));
+
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual([
+    "Ops", "First tab", "Top 10 clerks", "Second tab", "Revenue trend",
+  ]);
+  expect(screen.getByText("Alpha text card")).toBeInTheDocument();
+  expect(screen.getByText("Alpha heading card")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Beta link card" })).toHaveAttribute("href", "https://example.com/orders");
+  expect(screen.getByText("Beta text card")).toBeInTheDocument();
+
+  const text = container.textContent ?? "";
+  const order = [
+    "First tab", "Alpha text card", "Alpha heading card", "Top 10 clerks",
+    "Second tab", "Beta link card", "Revenue trend", "Beta text card",
+  ];
+  const positions = order.map((needle) => text.indexOf(needle));
+  expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+});
+
+it("applies the card's vizOverride the same way as the dashboard", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [chartCard({
+      params: { version: 2, spec: { filters: [] }, settings: {} },
+      options: { vizOverride: { viz_type: "line", columnSettings: { revenue: { column_title: "Revenue (override)" } } } },
+    })],
+  });
+  renderPrint();
+  await waitFor(() => expect(drawnVizTypes).toHaveLength(1));
+  expect(drawnVizTypes[0]).toBe("line");
+  const settings = (drawnParams.at(-1) as { settings?: { column_settings?: Record<string, { column_title?: string }> } }).settings;
+  expect(settings?.column_settings?.revenue.column_title).toBe("Revenue (override)");
+});
+
+it("requests data only for chart cards", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [
+      chartCard({ card_id: "k1", ordinal: 0, chart_id: "c1" }),
+      textCard("A note", { card_id: "k2", ordinal: 1 }),
+    ],
+  });
+  renderPrint();
+  await waitFor(() => expect(dataMock).toHaveBeenCalled());
+  const [, requestCards] = dataMock.mock.calls[0];
+  expect(requestCards.map((c: { chart_id: string }) => c.chart_id)).toEqual(["c1"]);
+});
+
+it("renders a dashboard with text cards only, without requesting data, and signals ready", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [], tabs: [],
+    cards: [textCard("Just words", { card_id: "k1" })],
+  });
+  renderPrint();
+  expect(await screen.findByText("Just words")).toBeInTheDocument();
+  expect(dataMock).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect((window as never as Record<string, unknown>).__EGRET_PRINT_READY__).toBe(true));
+});
+
+it("renders an empty tab with its own heading", async () => {
+  payloadMock.mockResolvedValue({
+    kind: "dashboard", id: "d1", title: "Ops", parameters: [],
+    tabs: [
+      { id: "t1", name: "Empty tab", position: 0 },
+      { id: "t2", name: "Data tab", position: 1 },
+    ],
+    cards: [chartCard({ card_id: "k1", tab_id: "t2", ordinal: 0, chart_id: "c1" })],
+  });
+  renderPrint();
+  expect(await screen.findByRole("heading", { name: "Empty tab" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Data tab" })).toBeInTheDocument();
+  expect(screen.getAllByTestId("chart")).toHaveLength(1);
 });
