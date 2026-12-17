@@ -287,5 +287,21 @@ eq "different engines in parallel: each got its own engine" \
 eq "different engines in parallel: each stack torn down" \
   "$(sort -u "$LOG/tear.log" | wc -l | tr -d ' ')" 2
 
+# mutate.sh keeps --batch and the remaining ids when it re-execs itself into the systemd scope.
+MUT_BIN="$WORK/mutate-bin"
+mkdir -p "$MUT_BIN"
+cat >"$MUT_BIN/systemd-run" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$WORK/reexec.log"
+exit 0
+SH
+chmod +x "$MUT_BIN/systemd-run"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$MUT_BIN/grep"
+chmod +x "$MUT_BIN/grep"
+: >"$WORK/reexec.log"
+PATH="$MUT_BIN:$PATH" CONFORMANCE_MUTATE_CAPPED= bash "$SRC/lib/tests/mutate.sh" --batch 1/4 M1 >/dev/null 2>&1
+grep -q -- '--batch 1/4 M1$' "$WORK/reexec.log" &&
+  ok "mutate re-exec: --batch and ids survive" || bad "mutate re-exec: --batch and ids survive"
+
 printf '\nharness tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
