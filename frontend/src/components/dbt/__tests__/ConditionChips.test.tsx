@@ -139,6 +139,15 @@ describe("Run step condition chips", () => {
     expect(chip.getAttribute("data-status-tone")).toBe("destructive");
   });
 
+  it.each(["cancelled", "skipped", undefined])("keeps missing chips neutral when the step status is %s", async (stepStatus) => {
+    setup(runWith({ status: stepStatus, condition_status: { satisfied: ["marts.orders"], missing: ["ext.sales_backfill"] } }));
+    const status = await screen.findByTestId("condition-status", undefined, LONG);
+    const missingChip = within(within(status).getByTestId("condition-missing")).getByTitle("ext.sales_backfill");
+    expect(missingChip.getAttribute("data-status-tone")).toBe("neutral");
+    const satisfiedChip = within(within(status).getByTestId("condition-satisfied")).getByTitle("marts.orders");
+    expect(satisfiedChip.getAttribute("data-status-tone")).toBe("success");
+  });
+
   it("renders only the missing group when nothing is satisfied", async () => {
     setup(runWith({ condition_status: { satisfied: [], missing: ["ext.only_missing"] } }));
     const status = await screen.findByTestId("condition-status", undefined, LONG);

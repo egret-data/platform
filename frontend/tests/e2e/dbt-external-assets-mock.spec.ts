@@ -107,7 +107,12 @@ test.describe("dbt external assets tab and condition chips on the mock API", () 
         await expect(page.getByTestId("external-assets-table")).toBeVisible();
         await expect(page.getByTestId("asset-history-table")).toBeVisible();
         await expect(page.getByTestId("asset-history-scope")).toHaveText("ext.sales_raw · prod");
-        await expect(page.getByTitle(LONG_NAME)).toBeVisible();
+        const longName = page.getByTitle(LONG_NAME);
+        await expect(longName).toBeVisible();
+        expect(await longName.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return el.scrollWidth > el.clientWidth && box.width <= 288;
+        })).toBe(true);
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/assets-${theme}-${width}.png`, fullPage: true });
       });
@@ -129,12 +134,13 @@ test.describe("dbt external assets tab and condition chips on the mock API", () 
         await expect(status.locator("[data-status-tone]")).toHaveCount(32);
         await expect(page.getByTestId("condition-satisfied")).toContainText("marts.leaf_00");
         await expect(page.getByTestId("condition-missing")).toContainText("ext.leaf_15");
-        // The 131-character leaf is clipped to its chip and the whole name is in its tooltip.
+        // The 131-character leaf is clipped to its chip (max-w-64 = 256px) and the whole name is in its tooltip.
         const longChip = page.getByTitle(LONG_NAME);
         await expect(longChip).toBeVisible();
         expect(await longChip.evaluate((el) => {
           const text = el.querySelector("span");
-          return !!text && text.scrollWidth > text.clientWidth;
+          const box = el.getBoundingClientRect();
+          return !!text && text.scrollWidth > text.clientWidth && box.width <= 256;
         })).toBe(true);
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/chips-${theme}-${width}.png`, fullPage: true });
