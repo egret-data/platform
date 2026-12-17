@@ -74,6 +74,25 @@ pub(crate) async fn allowed_macros(
         .unwrap_or_default())
 }
 
+/// The findings about a spec's `dbt.run_operation` macros against the project's allowlist
+/// (`run_operations` of `egret.yml`), read from the stored policy. Shared by validate and the
+/// release list so both agree. A spec with no `dbt.run_operation` step reads no policy.
+pub(crate) async fn allowlist_issues(
+    db: &egret_metastore::Db,
+    project: Uuid,
+    spec: &DbtPipelineSpec,
+) -> DbtResult<Vec<DbtPipelineIssue>> {
+    if !spec
+        .steps
+        .iter()
+        .any(|s| s.step_type == DbtStepType::DbtRunOperation)
+    {
+        return Ok(Vec::new());
+    }
+    let allowed = allowed_macros(db, project).await?;
+    Ok(crate::pipeline_spec::check_allowlist(spec, &allowed))
+}
+
 /// The policy in force for a project, from the database only.
 pub(crate) async fn policy_state(st: &DbtState, ws: Uuid, project: Uuid) -> DbtResult<PolicyState> {
     let floor = floor_of(st, ws).await?;

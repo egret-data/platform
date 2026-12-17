@@ -3,7 +3,7 @@
 
 mod common;
 use axum::http::StatusCode;
-use common::{engine, Fixture, User};
+use common::{engine, set_pipelines, Fixture, User};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -231,6 +231,73 @@ async fn validate_needs_pipeline_run_operation_to_author_the_step() {
     let mut codes: Vec<String> = issues(&b).into_iter().map(|i| i.0).collect();
     codes.sort();
     assert_eq!(codes, ["macro_not_allowed", "permission_denied"], "{b}");
+}
+
+#[tokio::test]
+async fn the_release_list_refuses_a_macro_the_project_policy_does_not_list() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let pid = project(&fx, &admin, "shop").await;
+    let sha = "b".repeat(40);
+    let doc = yaml(&["iceberg_maintenance"]);
+    set_pipelines(&sha, &[("cleanup.yml", &doc)]);
+    let (s, rel) = fx
+        .send_json(
+            "POST",
+            &format!("/projects/{pid}/releases"),
+            Some(&admin),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rel}");
+
+    let list = || async {
+        let (s, b) = fx
+            .send_json(
+                "GET",
+                &format!("/projects/{pid}/pipelines"),
+                Some(&admin),
+                true,
+                "",
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        b
+    };
+
+    // No stored policy: nothing is allowed, and the release list agrees with validate.
+    let b = list().await;
+    assert_eq!(b["items"][0]["name"], "cleanup", "{b}");
+    assert_eq!(b["items"][0]["status"], "invalid", "{b}");
+    assert_eq!(b["items"][0]["error"]["code"], "macro_not_allowed", "{b}");
+    assert_eq!(
+        b["items"][0]["error"]["message"], "macro is not listed in run_operations of egret.yml",
+        "{b}"
+    );
+    assert!(!b.to_string().contains(SENTINEL), "{b}");
+    let (s, f) = fx
+        .send_json(
+            "GET",
+            &format!("/projects/{pid}/pipelines?status=invalid"),
+            Some(&admin),
+            true,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{f}");
+    assert_eq!(f["items"].as_array().unwrap().len(), 1, "{f}");
+
+    // Allowing it makes the same release ok without a new release; removing it flips back.
+    allow(&fx, &admin, pid, &["iceberg_maintenance"], json!([])).await;
+    let b = list().await;
+    assert_eq!(b["items"][0]["status"], "ok", "{b}");
+    assert!(b["items"][0]["error"].is_null(), "{b}");
+    allow(&fx, &admin, pid, &["other"], json!([])).await;
+    let b = list().await;
+    assert_eq!(b["items"][0]["status"], "invalid", "{b}");
+    assert_eq!(b["items"][0]["error"]["code"], "macro_not_allowed", "{b}");
 }
 
 #[tokio::test]
