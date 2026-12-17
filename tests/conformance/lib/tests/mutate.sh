@@ -105,6 +105,10 @@ MUTATIONS=(
   'C2-8 leftover .git copied into seed|lib/stack|"$SEED_DIR/dbt_packages" "$SEED_DIR/.git"=>"$SEED_DIR/dbt_packages"'
   'C2-9 dbt_project path may escape checkout|lib/source|    */../*) die 3 "source: dbt_project path may not leave the checkout: $subdir" ;;=>    */../*) ;;'
   'C2-10 own dbt dir still cloned|lib/source|  [[ -d "$project_dir/dbt" ]] && return 0=>  true'
+  'B1 base-images subcommand disabled|lib/stack|  status) status ;;\n  base-images) base_images ;;=>  status) status ;;\n  base-images) true ;;'
+  'B2 base-images lists built images|lib/stack|base_images() {\n  resolve_engine=>base_images() {\n  echo "$EGRET_IMAGE"\n  resolve_engine'
+  'B3 ci-build skips compose build|ci-build-images.sh|docker compose --env-file deploy/demo/demo.env=>: docker compose --env-file deploy/demo/demo.env'
+  'B4 ci-build skips image pull|ci-build-images.sh|  docker pull "$image"=>  true'
 )
 
 run_one() {

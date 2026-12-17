@@ -19,6 +19,7 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 # so the image shipped a stale binary (#816). The registry and git caches stay
 # shared: their contents are immutable per lockfile.
 ARG CARGO_TARGET_CACHE=egret-demo
+ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=egret-target-${CARGO_TARGET_CACHE},target=/src/target \

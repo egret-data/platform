@@ -27,7 +27,7 @@ jobs:
           (contains(github.event.pull_request.labels.*.name, 'run-conformance') &&
            github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, egret-local]
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +40,11 @@ jobs:
           persist-credentials: false
       - name: Harness self-tests
         run: make -C tests/conformance test
+      - name: Build conformance stack images
+        # Same Compose build as `just demo-dbt-up` (build only, never up) plus the base images
+        # the stack pulls. The runner keeps the images and BuildKit cargo-target cache between
+        # runs; the egret image is built from this checkout, so the PR commit is what runs.
+        run: tests/conformance/ci-build-images.sh "${{ matrix.project }}"
       - name: Run conformance harness
         # No continue-on-error and no `|| true`: any non-zero exit (1 diff, 2 missing golden,
         # 3 not provisioned, 4 Airflow found, 5 step failed or timed out, 6 teardown failed) is red.

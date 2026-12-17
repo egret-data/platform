@@ -22,11 +22,13 @@ ROOT="$(cd "$LIB/../../.." && pwd)"
 # shellcheck source=source
 . "$LIB/source"
 
-: "${CONFORMANCE_STACK:?CONFORMANCE_STACK is required (a unique compose project name)}"
-: "${CONFORMANCE_PROJECT:?CONFORMANCE_PROJECT is required}"
-: "${CONFORMANCE_PROJECT_DIR:?CONFORMANCE_PROJECT_DIR is required}"
-: "${CONFORMANCE_OUT_DIR:?CONFORMANCE_OUT_DIR is required}"
-: "${CONFORMANCE_SCHEMA_PREFIX:?CONFORMANCE_SCHEMA_PREFIX is required}"
+if [[ "${1:-}" != "base-images" ]]; then
+  : "${CONFORMANCE_STACK:?CONFORMANCE_STACK is required (a unique compose project name)}"
+  : "${CONFORMANCE_PROJECT:?CONFORMANCE_PROJECT is required}"
+  : "${CONFORMANCE_PROJECT_DIR:?CONFORMANCE_PROJECT_DIR is required}"
+  : "${CONFORMANCE_OUT_DIR:?CONFORMANCE_OUT_DIR is required}"
+  : "${CONFORMANCE_SCHEMA_PREFIX:?CONFORMANCE_SCHEMA_PREFIX is required}"
+fi
 
 EGRET_IMAGE="${CONFORMANCE_EGRET_IMAGE:-egret-demo-egret-dbt:dev}"
 TRINO_TLS_IMAGE="${CONFORMANCE_TRINO_TLS_IMAGE:-egret-demo-trino-tls:dev}"
@@ -37,9 +39,7 @@ STARROCKS_IMAGE="${CONFORMANCE_STARROCKS_IMAGE:-ghcr.io/egret-data/egret-starroc
 POSTGRES_IMAGE="${CONFORMANCE_POSTGRES_IMAGE:-postgres:16}"
 GITHOST_IMAGE="${CONFORMANCE_GITHOST_IMAGE:-egret-demo-githost-stub:dev}"
 WAIT_TIMEOUT="${CONFORMANCE_STACK_TIMEOUT:-600}"
-STARROCKS_SSL_DIR="$CONFORMANCE_OUT_DIR/stack/starrocks"
 STARROCKS_SSL_PASSWORD="egretconformance"
-GITHOST_CA_FILE="$CONFORMANCE_OUT_DIR/stack/githost-stub.crt"
 
 # The demo's public development values. They are not secrets: this stack is local and throw-away.
 EGRET_ADMIN_EMAIL="${EGRET_ADMIN_EMAIL:-admin@egret.local}"
@@ -49,13 +49,6 @@ EGRET_SECURITY_SECRET_KEY="${EGRET_SECURITY_SECRET_KEY:-Vi2XPRkbfyTLbSzhWv0VBYeO
 
 # One owner/repo in the git host stub: <owner>__<name> is the seed folder convention.
 GIT_OWNER="conformance"
-GIT_REPO="$(conformance_slug "$CONFORMANCE_PROJECT")"
-GIT_SEED_NAME="${GIT_OWNER}__${GIT_REPO}"
-SEED_ROOT="$CONFORMANCE_OUT_DIR/stack/seed"
-SEED_DIR="$SEED_ROOT/$GIT_SEED_NAME"
-COMPOSE_FILE="$CONFORMANCE_OUT_DIR/stack/docker-compose.yml"
-STACK_ENV="$CONFORMANCE_OUT_DIR/stack/stack.env"
-STACK_LOG="$CONFORMANCE_OUT_DIR/stack/stack.log"
 
 note() { printf 'conformance: stack: %s\n' "$*" >&2; }
 die() { local code="$1"; shift; printf 'conformance: stack: %s\n' "$*" >&2; exit "$code"; }
@@ -73,6 +66,15 @@ require_env() {
     CONFORMANCE_SCHEMA_PREFIX; do
     [[ -n "${!var:-}" ]] || die 5 "$var is not set"
   done
+  STARROCKS_SSL_DIR="$CONFORMANCE_OUT_DIR/stack/starrocks"
+  GITHOST_CA_FILE="$CONFORMANCE_OUT_DIR/stack/githost-stub.crt"
+  GIT_REPO="$(conformance_slug "$CONFORMANCE_PROJECT")"
+  GIT_SEED_NAME="${GIT_OWNER}__${GIT_REPO}"
+  SEED_ROOT="$CONFORMANCE_OUT_DIR/stack/seed"
+  SEED_DIR="$SEED_ROOT/$GIT_SEED_NAME"
+  COMPOSE_FILE="$CONFORMANCE_OUT_DIR/stack/docker-compose.yml"
+  STACK_ENV="$CONFORMANCE_OUT_DIR/stack/stack.env"
+  STACK_LOG="$CONFORMANCE_OUT_DIR/stack/stack.log"
   command -v docker >/dev/null 2>&1 || die 5 "docker is not installed"
 }
 
@@ -437,13 +439,25 @@ status() {
   compose ps
 }
 
+# Images preflight expects already present but does not build: Postgres and the project's engine.
+base_images() {
+  resolve_engine
+  printf '%s\n' "$POSTGRES_IMAGE"
+  if [[ "$ENGINE" == "trino" ]]; then
+    printf '%s\n' "$TRINO_IMAGE"
+  else
+    printf '%s\n' "$STARROCKS_IMAGE"
+  fi
+}
+
 case "${1:-}" in
   up) up ;;
   down) down ;;
   status) status ;;
+  base-images) base_images ;;
   print-compose) require_env; resolve_engine; prepare_source; build_seed; write_compose; cat "$COMPOSE_FILE" ;;
   *)
-    printf 'usage: %s up|down|status|print-compose\n' "$0" >&2
+    printf 'usage: %s up|down|status|base-images|print-compose\n' "$0" >&2
     exit 2
     ;;
 esac
