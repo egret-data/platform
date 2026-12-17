@@ -20,11 +20,14 @@
 //!
 //! [`build_router`]: ../../egret_server/fn.build_router.html
 
-use axum::extract::Request;
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use egret_auth::principal::Auth;
+
+use crate::routes::WorkflowState;
 
 /// The stable error code every refused legacy workflow write carries.
 pub const LEGACY_READ_ONLY_CODE: &str = "legacy_workflows_read_only";
@@ -36,10 +39,15 @@ pub const LEGACY_READ_ONLY_MESSAGE: &str =
      Build new jobs as pipelines.";
 
 /// Refuse mutating legacy workflow routes that are not on the read-only allowlist.
-pub async fn legacy_read_only_guard(request: Request, next: Next) -> Response {
+pub async fn legacy_read_only_guard(
+    State(st): State<WorkflowState>,
+    request: Request,
+    next: Next,
+) -> Response {
     if is_allowed(request.method(), request.uri().path()) {
         return next.run(request).await;
     }
+    emit_refusal_audit(&st, request).await;
     (
         StatusCode::FORBIDDEN,
         Json(egret_core::http::ErrorBody {
@@ -49,6 +57,64 @@ pub async fn legacy_read_only_guard(request: Request, next: Next) -> Response {
         }),
     )
         .into_response()
+}
+
+/// Audit a refused legacy workflow write with the same [`egret_audit::mutation_for`]
+/// shape every other refused action uses (e.g. `dbt_cr:preview_denied`). The
+/// actor is resolved best-effort so an unknown or absent session never changes
+/// the 403 the caller gets.
+async fn emit_refusal_audit(st: &WorkflowState, request: Request) {
+    let method = request.method().as_str().to_owned();
+    let path = request.uri().path().to_owned();
+    let (mut parts, _) = request.into_parts();
+    let principal = Auth::from_request_parts(&mut parts, st)
+        .await
+        .ok()
+        .map(|Auth(principal)| principal);
+    let workspace_id = match workspace_slug(&path) {
+        Some(slug) => st
+            .workspaces
+            .get_by_slug(slug)
+            .await
+            .ok()
+            .flatten()
+            .map(|w| w.id.0),
+        None => None,
+    };
+    let resource_id = Some(format!("{method} {path}"));
+    let detail = serde_json::json!({
+        "method": method,
+        "route": path,
+        "code": LEGACY_READ_ONLY_CODE,
+    });
+    let event = match principal {
+        Some(principal) => egret_audit::mutation_for(
+            &principal,
+            workspace_id,
+            "workflow_route:write_refused",
+            "workflow_route",
+            resource_id,
+            detail,
+        ),
+        None => egret_audit::AuditEvent::Mutation {
+            actor: None,
+            impersonator: None,
+            workspace_id,
+            action: "workflow_route:write_refused".into(),
+            resource_type: "workflow_route".into(),
+            resource_id,
+            detail,
+        },
+    };
+    st.audit.emit(event);
+}
+
+fn workspace_slug(path: &str) -> Option<&str> {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match segments.as_slice() {
+        ["api", "ws", slug, "workflows", ..] | ["ws", slug, "workflows", ..] => Some(*slug),
+        _ => None,
+    }
 }
 
 /// Whether `method` on `path` is allowed while legacy workflows are read-only.

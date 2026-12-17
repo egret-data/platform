@@ -14273,7 +14273,245 @@ export function useWorkflowListInheritedKv<TData = Awaited<ReturnType<typeof wor
 
 
 
-export type workflowGetKvValueResponse200 = {
+export type workflowPutKvInheritanceKeyResponse200 = {
+  data: void
+  status: 200
+}
+
+export type workflowPutKvInheritanceKeyResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowPutKvInheritanceKeyResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowPutKvInheritanceKeyResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowPutKvInheritanceKeyResponse408 = {
+  data: ErrorBody
+  status: 408
+}
+
+export type workflowPutKvInheritanceKeyResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type workflowPutKvInheritanceKeyResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
+export type workflowPutKvInheritanceKeyResponse415 = {
+  data: ErrorBody
+  status: 415
+}
+
+export type workflowPutKvInheritanceKeyResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type workflowPutKvInheritanceKeyResponseSuccess = (workflowPutKvInheritanceKeyResponse200) & {
+  headers: Headers;
+};
+export type workflowPutKvInheritanceKeyResponseError = (workflowPutKvInheritanceKeyResponse400 | workflowPutKvInheritanceKeyResponse401 | workflowPutKvInheritanceKeyResponse403 | workflowPutKvInheritanceKeyResponse408 | workflowPutKvInheritanceKeyResponse409 | workflowPutKvInheritanceKeyResponse413 | workflowPutKvInheritanceKeyResponse415 | workflowPutKvInheritanceKeyResponse503) & {
+  headers: Headers;
+};
+
+export type workflowPutKvInheritanceKeyResponse = (workflowPutKvInheritanceKeyResponseSuccess | workflowPutKvInheritanceKeyResponseError)
+
+export const getWorkflowPutKvInheritanceKeyUrl = (workspace: string,
+    namespace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/inheritance`
+}
+
+/**
+ * @summary Set the inheritance key-value entry
+ */
+export const workflowPutKvInheritanceKey = async (workspace: string,
+    namespace: string,
+    workflowPutKvInheritanceKeyBody: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowPutKvInheritanceKeyResponse> => {
+
+  return customInstance<workflowPutKvInheritanceKeyResponse>(getWorkflowPutKvInheritanceKeyUrl(workspace,namespace),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'text/plain', ...options?.headers },
+    body: workflowPutKvInheritanceKeyBody
+  }
+);}
+
+
+
+
+
+export const getWorkflowPutKvInheritanceKeyMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPutKvInheritanceKey>>, TError,{workspace: string;namespace: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowPutKvInheritanceKey>>, TError,{workspace: string;namespace: string;data: string}, TContext> => {
+
+const mutationKey = ['workflowPutKvInheritanceKey'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowPutKvInheritanceKey>>, {workspace: string;namespace: string;data: string}> = (props) => {
+          const {workspace,namespace,data} = props ?? {};
+
+          return  workflowPutKvInheritanceKey(workspace,namespace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowPutKvInheritanceKeyMutationResult = NonNullable<Awaited<ReturnType<typeof workflowPutKvInheritanceKey>>>
+    export type WorkflowPutKvInheritanceKeyMutationBody = string
+    export type WorkflowPutKvInheritanceKeyMutationError = ErrorBody
+
+    /**
+ * @summary Set the inheritance key-value entry
+ */
+export const useWorkflowPutKvInheritanceKey = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPutKvInheritanceKey>>, TError,{workspace: string;namespace: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowPutKvInheritanceKey>>,
+        TError,
+        {workspace: string;namespace: string;data: string},
+        TContext
+      > => {
+      return useMutation(getWorkflowPutKvInheritanceKeyMutationOptions(options), queryClient);
+    }
+    export type workflowDeleteKvInheritanceKeyResponse200 = {
+  data: boolean
+  status: 200
+}
+
+export type workflowDeleteKvInheritanceKeyResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowDeleteKvInheritanceKeyResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowDeleteKvInheritanceKeyResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowDeleteKvInheritanceKeyResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type workflowDeleteKvInheritanceKeyResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type workflowDeleteKvInheritanceKeyResponseSuccess = (workflowDeleteKvInheritanceKeyResponse200) & {
+  headers: Headers;
+};
+export type workflowDeleteKvInheritanceKeyResponseError = (workflowDeleteKvInheritanceKeyResponse400 | workflowDeleteKvInheritanceKeyResponse401 | workflowDeleteKvInheritanceKeyResponse403 | workflowDeleteKvInheritanceKeyResponse409 | workflowDeleteKvInheritanceKeyResponse503) & {
+  headers: Headers;
+};
+
+export type workflowDeleteKvInheritanceKeyResponse = (workflowDeleteKvInheritanceKeyResponseSuccess | workflowDeleteKvInheritanceKeyResponseError)
+
+export const getWorkflowDeleteKvInheritanceKeyUrl = (workspace: string,
+    namespace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/inheritance`
+}
+
+/**
+ * @summary Delete the inheritance key-value entry
+ */
+export const workflowDeleteKvInheritanceKey = async (workspace: string,
+    namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteKvInheritanceKeyResponse> => {
+
+  return customInstance<workflowDeleteKvInheritanceKeyResponse>(getWorkflowDeleteKvInheritanceKeyUrl(workspace,namespace),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowDeleteKvInheritanceKeyMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteKvInheritanceKey>>, TError,{workspace: string;namespace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteKvInheritanceKey>>, TError,{workspace: string;namespace: string}, TContext> => {
+
+const mutationKey = ['workflowDeleteKvInheritanceKey'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowDeleteKvInheritanceKey>>, {workspace: string;namespace: string}> = (props) => {
+          const {workspace,namespace} = props ?? {};
+
+          return  workflowDeleteKvInheritanceKey(workspace,namespace,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowDeleteKvInheritanceKeyMutationResult = NonNullable<Awaited<ReturnType<typeof workflowDeleteKvInheritanceKey>>>
+
+    export type WorkflowDeleteKvInheritanceKeyMutationError = ErrorBody
+
+    /**
+ * @summary Delete the inheritance key-value entry
+ */
+export const useWorkflowDeleteKvInheritanceKey = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteKvInheritanceKey>>, TError,{workspace: string;namespace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowDeleteKvInheritanceKey>>,
+        TError,
+        {workspace: string;namespace: string},
+        TContext
+      > => {
+      return useMutation(getWorkflowDeleteKvInheritanceKeyMutationOptions(options), queryClient);
+    }
+    export type workflowGetKvValueResponse200 = {
   data: KvDetailDto
   status: 200
 }

@@ -632,7 +632,7 @@ fn body_refusal(e: ApiBodyError) -> Response {
         (status = 200, description = "Stored as the key's next revision (it overwrites unless `If-None-Match: *`). No content and no content type (Kestra's answer)."),
         (status = 400, description = "The key rule, a refused namespace, an `If-None-Match` other than `*`, a malformed or negative `ttl` (`Cannot convert value 'x' to Duration`, `ttl cannot be negative`), an empty or whitespace-only body (`empty body`), a body that is a single Ion value containing a blob, clob or s-expression at any depth (named; even under an annotation; a body of several values is the raw text whatever they hold), a timestamp whose offset carries it outside the years 1-9999 in UTC (named), a raw-text body that is not UTF-8 (`not UTF-8 text`), or one nesting deeper than 100 levels", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
-        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
         (status = 408, description = "No byte of the body arrived for 30 seconds, or the body took longer than 12 hours in all; nothing was stored.", body = egret_core::http::ErrorBody),
         (status = 409, description = "`code` `kv_exists`: `If-None-Match: *` was sent and the key exists (its latest revision is live); nothing was written. Without a `code`: the key is busy, another write holds its lock for longer than the API waits (5 s); nothing was written, try again.", body = egret_core::http::ErrorBody),
         (status = 413, description = "The body, or the value as stored, is over `workflow.storage.max_read_bytes`; or the value holds more values than the dense-value limit (`max_read_bytes`/64), or a number of more than 1,000 digits (each named). Nothing was stored.", body = egret_core::http::ErrorBody),
@@ -649,6 +649,34 @@ pub(crate) async fn put_kv_value(
     put_value(&st, &ctx, &namespace, &raw_key, req).await
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/inheritance",
+    summary = "Set the inheritance key-value entry",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "The namespace; it needs no flow"),
+        ("description" = Option<String>, Header, description = "The key's description, stored with this revision (`\"\"` is kept as given)."),
+        ("ttl" = Option<String>, Header, description = "An ISO-8601 duration (`PT1H`, `P1D`): the key expires that long after the write. `PT0S` is accepted (expired at once); a negative one, a malformed one, or one over 1,000 years is 400."),
+        ("If-None-Match" = Option<String>, Header, description = "`*` makes the write a create: it is refused (409 `kv_exists`) when the key exists, that is when its latest revision is live (neither deleted nor expired, judged under the key's lock). Absent, the write overwrites. Only `*` is accepted; any other value is 400."),
+    ),
+    request_body(
+        description = "`text/plain` (or no `Content-Type`), at most `workflow.storage.max_read_bytes`. The key is `inheritance`; the value rules are those of `PUT …/kv/{key}`.",
+        content((String = "text/plain")),
+    ),
+    responses(
+        (status = 200, description = "Stored as the `inheritance` key's next revision."),
+        (status = 400, description = "A refused namespace, an `If-None-Match` other than `*`, a malformed or negative `ttl`, an empty body, a body that is a single Ion value containing a blob, clob or s-expression at any depth, a timestamp outside years 1-9999 in UTC, a raw-text body that is not UTF-8, or one nesting deeper than 100 levels", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
+        (status = 408, description = "No byte of the body arrived for 30 seconds, or the body took longer than 12 hours in all; nothing was stored.", body = egret_core::http::ErrorBody),
+        (status = 409, description = "`code` `kv_exists`: `If-None-Match: *` was sent and the key exists; nothing was written. Without a `code`: the key is busy for longer than the API waits (5 s); nothing was written, try again.", body = egret_core::http::ErrorBody),
+        (status = 413, description = "The body, or the value as stored, is over `workflow.storage.max_read_bytes`; nothing was stored.", body = egret_core::http::ErrorBody),
+        (status = 415, description = "A `Content-Type` other than `text/plain`", body = egret_core::http::ErrorBody),
+        (status = 503, description = "Internal storage or the database is unavailable or not configured; nothing was stored and the request can be retried.", body = egret_core::http::ErrorBody),
+    ),
+)]
 /// `PUT …/kv/inheritance`: the key `inheritance` (spec §9; its path is the
 /// inheritance listing's, so it is routed here).
 pub(crate) async fn put_kv_inheritance_key(
@@ -742,7 +770,7 @@ async fn put_value(
         (status = 200, description = "`true`: the key was live and is now soft-deleted (its revisions are kept, listed by `…/revisions` and served by `?revision=N`); `false`: there was no live key (never written, already deleted, or expired), nothing done.", body = bool),
         (status = 400, description = "The key rule, or a refused namespace", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
-        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
         (status = 409, description = "The key is busy: another write holds its lock for longer than the API waits (5 s); nothing was deleted, try again.", body = egret_core::http::ErrorBody),
         (status = 503, description = "Internal storage is not configured, or the database is unavailable; the request can be retried.", body = egret_core::http::ErrorBody),
     ),
@@ -755,6 +783,24 @@ pub(crate) async fn delete_kv_value(
     delete_value(&st, &ctx, &namespace, &raw_key).await
 }
 
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/inheritance",
+    summary = "Delete the inheritance key-value entry",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "The namespace"),
+    ),
+    responses(
+        (status = 200, description = "`true`: the `inheritance` key was live and is now soft-deleted; `false`: there was no live key, nothing done.", body = bool),
+        (status = 400, description = "A refused namespace", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The key is busy for longer than the API waits (5 s); nothing was deleted, try again.", body = egret_core::http::ErrorBody),
+        (status = 503, description = "Internal storage is not configured, or the database is unavailable; nothing was deleted and the request can be retried.", body = egret_core::http::ErrorBody),
+    ),
+)]
 /// `DELETE …/kv/inheritance`: the key `inheritance` (see [`put_kv_inheritance_key`]).
 pub(crate) async fn delete_kv_inheritance_key(
     State(st): State<WorkflowState>,
@@ -810,7 +856,7 @@ async fn delete_value(
         (status = 200, description = "`{\"keys\": [...]}`: the keys that were live and are now soft-deleted, ascending; a key that was not live is left out. One transaction: all or nothing.", body = KvKeysBody),
         (status = 400, description = "A malformed or missing body, a key that breaks the key rule (named; nothing is deleted), or a refused namespace", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
-        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
         (status = 409, description = "A key is busy (named), or other bulk deletes are running, for longer than the API waits (5 s); nothing was deleted, try again.", body = egret_core::http::ErrorBody),
         (status = 413, description = "More than 1,000 keys, or a body over 1 MiB (each cap is named); nothing was deleted. Send several requests.", body = egret_core::http::ErrorBody),
         (status = 503, description = "Internal storage is not configured, or the database is unavailable; nothing was deleted and the request can be retried.", body = egret_core::http::ErrorBody),

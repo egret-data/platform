@@ -228,3 +228,78 @@ async fn an_allowed_legacy_write_reaches_its_handler() {
         );
     }
 }
+
+/// A `WorkflowState` against a lazy, unreachable pool: enough to build the
+/// composed router and reach the read-only guard, which refuses before any
+/// route handler touches the database.
+fn lazy_workflow_state() -> egret_workflow::WorkflowState {
+    let db = Db::connect_lazy("postgres://nobody:nobody@localhost:5432/egret_read_only_mount_none")
+        .expect("lazy db");
+    egret_workflow::WorkflowState {
+        db: db.clone(),
+        repo: egret_workflow::FlowRepo::new(db.clone()),
+        executions: egret_workflow::ExecutionRepo::new(db.clone()),
+        logs: egret_workflow::logs::LogRepo::new(db.pool.clone()),
+        refs: Arc::new(UnreachableRefs),
+        sessions: egret_auth::session::SessionService::new(
+            db.clone(),
+            chrono::Duration::hours(24),
+            chrono::Duration::minutes(60),
+        ),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp: Arc::new(AllowPdp),
+        audit: egret_audit::AuditSink::new(16).0,
+        scripts: Default::default(),
+        upload_idle_timeout: egret_workflow::routes::UPLOAD_IDLE_TIMEOUT,
+        upload_total_timeout: egret_workflow::routes::UPLOAD_TOTAL_TIMEOUT,
+        export_total_timeout: egret_workflow::routes::EXPORT_TOTAL_TIMEOUT,
+        trigger_flags: Default::default(),
+        follow_poll_interval: egret_workflow::http::follow::FOLLOW_POLL_INTERVAL,
+        webhook_wait_poll_interval: egret_workflow::webhook_routes::WEBHOOK_WAIT_POLL_INTERVAL,
+        webhook_wait_cap: egret_workflow::webhook_routes::WEBHOOK_WAIT_CAP,
+    }
+}
+
+/// #1240: the shipped `build_router` mount carries the read-only guard on
+/// every refused write family. Runs with no database: if the guard were
+/// unmounted, the request would reach the handler (and not answer the read-only
+/// 403), so the test fails without needing Postgres.
+#[tokio::test]
+async fn the_shipped_mount_refuses_blocked_legacy_writes_without_a_database() {
+    let app = build_router(AppState::without_db().with_workflow(lazy_workflow_state()));
+    for (method, path) in [
+        ("POST", "/api/ws/ws/workflows/flows"),
+        ("PUT", "/api/ws/ws/workflows/flows/f1"),
+        ("DELETE", "/api/ws/ws/workflows/flows/f1"),
+        ("DELETE", "/api/ws/ws/workflows/flows/f1/permanent"),
+        ("POST", "/api/ws/ws/workflows/flows/f1/publish"),
+        ("POST", "/api/ws/ws/workflows/flows/f1/executions"),
+        ("POST", "/api/ws/ws/workflows/flows/f1/triggers/t1/backfill"),
+        ("POST", "/api/ws/ws/workflows/executions/e1/pause"),
+        ("POST", "/api/ws/ws/workflows/executions/e1/force-run"),
+        (
+            "POST",
+            "/api/ws/ws/workflows/executions/change-status/by-ids",
+        ),
+        ("DELETE", "/api/ws/ws/workflows/executions/by-ids"),
+        ("POST", "/api/ws/ws/workflows/namespaces/ns/files"),
+        ("PUT", "/api/ws/ws/workflows/namespaces/ns/files"),
+        ("DELETE", "/api/ws/ws/workflows/namespaces/ns/files"),
+        ("PUT", "/api/ws/ws/workflows/namespaces/ns/kv/inheritance"),
+        ("DELETE", "/api/ws/ws/workflows/namespaces/ns/kv/key"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(write_request(method, path, "no-session"))
+            .await
+            .unwrap();
+        let status = res.status();
+        let body = text(res).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        assert!(
+            body.contains("legacy_workflows_read_only"),
+            "the shipped /api mount did not carry the read-only guard: {method} {path}: {body}"
+        );
+    }
+}

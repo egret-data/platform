@@ -558,3 +558,139 @@ async fn internal_engine_paths_still_write() {
             .unwrap();
     assert_eq!(count, 1, "the HTTP write created a second flow");
 }
+
+/// #1240: every refused write leaves one `Mutation` audit event naming the
+/// caller (actor), their workspace, the route and the read-only code.
+#[tokio::test]
+async fn refused_writes_emit_an_audit_event_with_actor_and_route() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = manager(&db).await;
+    let app = guarded_app(&db).await;
+
+    for (method, path) in [
+        ("POST", "/flows"),
+        ("DELETE", "/flows/f1"),
+        ("POST", "/executions/e1/pause"),
+        ("POST", "/executions/e1/force-run"),
+        ("PUT", "/namespaces/ns/files"),
+        ("DELETE", "/namespaces/ns/kv"),
+        ("PUT", "/namespaces/ns/kv/inheritance"),
+    ] {
+        let events = common::audit_events(&app);
+        assert!(events.is_empty(), "unexpected prior audit: {events:?}");
+        refused(&app, ws, user, method, path, json!({})).await;
+        let events = common::audit_events(&app);
+        assert_eq!(events.len(), 1, "{method} {path}: {events:?}");
+        match &events[0] {
+            egret_audit::AuditEvent::Mutation {
+                actor,
+                impersonator,
+                workspace_id,
+                action,
+                resource_type,
+                resource_id,
+                detail,
+            } => {
+                assert_eq!(*actor, Some(user.0), "{method} {path}");
+                assert_eq!(*impersonator, None, "{method} {path}");
+                assert_eq!(*workspace_id, Some(ws), "{method} {path}");
+                assert_eq!(action, "workflow_route:write_refused", "{method} {path}");
+                assert_eq!(resource_type, "workflow_route", "{method} {path}");
+                let route = format!("/api/ws/{ws}/workflows{path}");
+                assert_eq!(detail["method"], json!(method), "{method} {path}");
+                assert_eq!(detail["route"], json!(route), "{method} {path}");
+                assert_eq!(
+                    detail["code"],
+                    json!("legacy_workflows_read_only"),
+                    "{method} {path}"
+                );
+                assert_eq!(
+                    *resource_id,
+                    Some(format!("{method} {route}")),
+                    "{method} {path}"
+                );
+            }
+            other => panic!("{method} {path}: unexpected audit event {other:?}"),
+        }
+    }
+}
+
+/// #1240 positive control: a read, and an allowed read-only POST, still answer
+/// 200 and never emit the refusal audit event.
+#[tokio::test]
+async fn allowed_reads_emit_no_audit_event() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = manager(&db).await;
+    let app = guarded_app(&db).await;
+
+    let res = common::get(&app, &format!("/api/ws/{ws}/workflows/flows"), user).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = common::post(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/validate"),
+        user,
+        json!({"source": plain("validated")}),
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "{:?}",
+        common::json(res).await
+    );
+    let events = common::audit_events(&app);
+    assert!(events.is_empty(), "{events:?}");
+}
+
+/// #1240: every refused write operation the document publishes declares the
+/// 403 with code `legacy_workflows_read_only`; allowed operations do not.
+/// Iterates the emitted OpenAPI rather than a hand list, so a new refused
+/// write operation without the note fails here.
+#[test]
+fn every_refused_workflow_write_declares_the_read_only_403() {
+    let doc = serde_json::to_value(egret_workflow::openapi()).expect("openapi serializes");
+    let mut refused = 0usize;
+    let mut allowed = 0usize;
+    for (path, item) in doc["paths"].as_object().expect("paths object") {
+        if !path.starts_with("/api/ws/{workspace}/workflows/") {
+            continue;
+        }
+        let concrete = path.replace("{workspace}", "ws");
+        for (method_name, op) in item.as_object().expect("path item") {
+            let method = match method_name.as_str() {
+                "get" => axum::http::Method::GET,
+                "post" => axum::http::Method::POST,
+                "put" => axum::http::Method::PUT,
+                "delete" => axum::http::Method::DELETE,
+                "patch" => axum::http::Method::PATCH,
+                _ => continue,
+            };
+            let desc = op["responses"]["403"]["description"].as_str().unwrap_or("");
+            if egret_workflow::legacy_read_only::is_allowed(&method, &concrete) {
+                allowed += 1;
+                assert!(
+                    !desc.contains("legacy_workflows_read_only"),
+                    "{method_name} {path} is allowed by the guard but declares \
+                     legacy_workflows_read_only: {desc}"
+                );
+            } else {
+                refused += 1;
+                assert!(
+                    desc.contains("legacy_workflows_read_only"),
+                    "{method_name} {path} is refused by the guard but its 403 response \
+                     does not declare legacy_workflows_read_only: {desc}"
+                );
+            }
+        }
+    }
+    assert!(
+        refused >= 50,
+        "only {refused} refused workflow write operations inspected — the walk is \
+         not finding the published routes"
+    );
+    assert!(
+        allowed >= 8,
+        "only {allowed} allowed workflow operations inspected — the walk is not \
+         finding the allowed routes"
+    );
+}

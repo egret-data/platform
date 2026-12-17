@@ -646,7 +646,8 @@ pub fn build_router(state: AppState) -> Router {
         // just above and for the identical reason.
         let group = Router::new()
             .nest("/api", egret_workflow::management_router())
-            .layer(axum::middleware::from_fn(
+            .layer(axum::middleware::from_fn_with_state(
+                workflow.clone(),
                 egret_workflow::legacy_read_only_guard,
             ))
             .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
