@@ -269,6 +269,17 @@ if (( RC != 0 )); then ok "nodes collect fails: non-zero exit ($RC)"; else bad "
 assert_old_golden "nodes collect fails"
 if has_stage_leftovers; then bad "nodes collect fails: no staging leftovers"; else ok "nodes collect fails: no staging leftovers"; fi
 
+# 4b. assets collection returning a non-array is a collect failure, never a written golden.
+setup_case assets-not-list
+write_old_golden
+export FAKE_ASSETS_JSON='{"unexpected":"object"}'
+OUT="$(python3 "$GOLDEN" 2>&1)"; RC=$?
+unset FAKE_ASSETS_JSON
+if (( RC != 0 )); then ok "assets not a list: non-zero exit ($RC)"; else bad "assets not a list: non-zero exit"; fi
+grep -q 'assets: expected a JSON array' <<<"$OUT"; if [[ $? == 0 ]]; then ok "assets not a list: reports the shape"; else bad "assets not a list: reports the shape"; fi
+assert_old_golden "assets not a list"
+if has_stage_leftovers; then bad "assets not a list: no staging leftovers"; else ok "assets not a list: no staging leftovers"; fi
+
 # 5. tables collection failing halfway never writes half a golden.
 setup_case tables-partial
 write_old_golden
