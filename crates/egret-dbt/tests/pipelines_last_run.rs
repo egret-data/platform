@@ -507,3 +507,68 @@ async fn last_run_needs_dbt_run_read_like_the_runs_list() {
     let page = list(&w, Some(w.prod)).await;
     assert!(item(&page, "daily")["last_run"]["id"].is_string(), "{page}");
 }
+
+#[tokio::test]
+async fn many_runs_across_pipelines_keep_only_the_newest_and_none_stays_null() {
+    let w = world().await;
+    let mut ids = Vec::new();
+    for (pipeline, when) in [
+        ("daily", "2026-12-15T09:00:00Z"),
+        ("daily", "2026-12-15T10:00:00Z"),
+        ("daily", "2026-12-15T11:00:00Z"),
+        ("other", "2026-12-15T08:00:00Z"),
+        ("other", "2026-12-15T12:00:00Z"),
+    ] {
+        let id = insert_run(
+            &w.fx,
+            Uuid::new_v4(),
+            w.project,
+            w.prod,
+            w.release,
+            pipeline,
+            "success",
+            at(when),
+            Some(at(when)),
+            Some("2026-12-15"),
+        )
+        .await;
+        ids.push(id);
+    }
+    let page = list(&w, Some(w.prod)).await;
+    assert_eq!(item(&page, "daily")["last_run"]["id"], ids[2].to_string());
+    assert_eq!(item(&page, "other")["last_run"]["id"], ids[4].to_string());
+    assert!(
+        item(&page, "third")["last_run"].is_null(),
+        "a pipeline with no run in this environment must stay null: {page}"
+    );
+}
+
+#[tokio::test]
+async fn an_environment_with_no_pinned_release_reports_no_last_run() {
+    let w = world().await;
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(w.prod)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    insert_run(
+        &w.fx,
+        Uuid::new_v4(),
+        w.project,
+        w.prod,
+        w.release,
+        "daily",
+        "success",
+        at("2026-12-15T10:00:00Z"),
+        Some(at("2026-12-15T10:01:00Z")),
+        None,
+    )
+    .await;
+    let page = list(&w, Some(w.prod)).await;
+    let daily = item(&page, "daily");
+    assert_eq!(daily["status"], "not_deployed", "{page}");
+    assert!(
+        daily["last_run"].is_null(),
+        "a pipeline not deployed in the environment must not show a run from the fallback release: {page}"
+    );
+}
