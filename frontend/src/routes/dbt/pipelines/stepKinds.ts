@@ -56,7 +56,7 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   slack_not_configured: "This workspace has no Slack app yet. The step fails when it runs until an administrator sets one up in Settings, Notifications.",
   secret_not_permitted: "Using a secret needs the workflow:use_secrets permission.",
   location_unknown: "This workspace has no storage connection with that name.",
-  key_invalid: "The object key must be a plain path: no .. or empty segment, no backslash.",
+  key_invalid: "key is a plain object key: no .. or empty segment, no backslash",
   asset_condition_empty: "An all or any condition needs at least one asset.",
   asset_condition_too_deep: "A condition can nest at most four levels deep.",
   asset_condition_too_large: "A condition can have at most 32 assets.",

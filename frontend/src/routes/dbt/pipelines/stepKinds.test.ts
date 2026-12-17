@@ -141,6 +141,13 @@ describe("step kinds", () => {
     expect(issueText(issue("param_invalid", "steps[0].params.key", "`key` is required"))).toBe("key is required");
   });
 
+  it("words key_invalid the same as the server's validation message", () => {
+    const server = "key is a plain object key: no .. or empty segment, no backslash";
+    expect(ENGINE_ISSUE_TEXT.key_invalid).toBe(server);
+    expect(engineIssueText(issue("key_invalid", "steps[0].params.key", server))).toBe(server);
+    expect(runErrorText("key_invalid")).toMatchObject({ text: server, code: "key_invalid", known: true });
+  });
+
   it("picks location_not_permitted by path: location lacks platform storage:read, key uses a reserved prefix", () => {
     const loc = engineIssueText(issue("location_not_permitted", "steps[0].params.location"))!;
     const key = engineIssueText(issue("location_not_permitted", "steps[0].params.key"))!;
