@@ -25819,6 +25819,16 @@
               }
             }
           },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -25914,6 +25924,16 @@
           },
           "404": {
             "description": "Referenced dataset not in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26546,6 +26566,16 @@
           },
           "404": {
             "description": "No such chart in this workspace, or its dataset is gone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27772,6 +27802,16 @@
           },
           "404": {
             "description": "No such dashboard, or the card is not on this dashboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33266,6 +33306,16 @@
               }
             }
           },
+          "422": {
+            "description": "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -33512,6 +33562,16 @@
               }
             }
           },
+          "422": {
+            "description": "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -33690,7 +33750,7 @@
         },
         "responses": {
           "200": {
-            "description": "A bounded preview of the dataset's OWN source (SELECT * … LIMIT n): columns + rows",
+            "description": "A bounded preview of the dataset's own source (physical + calculated columns, … LIMIT n): columns + rows",
             "content": {
               "application/json": {
                 "schema": {
@@ -33731,6 +33791,16 @@
           },
           "404": {
             "description": "No such dataset in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34109,6 +34179,16 @@
               }
             }
           },
+          "422": {
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -34241,6 +34321,16 @@
           },
           "409": {
             "description": "Name taken, or a rename of a used metric whose old or new name is also a column name (the charts could not be rewritten unambiguously). Body of the latter: `{error, code: \"in_use\", charts}`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
             "content": {
               "application/json": {
                 "schema": {
@@ -83276,7 +83366,7 @@
       },
       "DatasetDataBody": {
         "type": "object",
-        "description": "Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.\nThere is deliberately NO client SQL field — the endpoint always runs\n`SELECT * FROM <the dataset's own source>`, so a shared reader can preview\nonly the dataset its grant covers. Unknown fields are ignored.",
+        "description": "Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.\nThere is deliberately NO client SQL field — the endpoint always runs a\nbounded `SELECT <dataset columns> FROM <the dataset's own source>`, so a\nshared reader can preview only the dataset its grant covers. Unknown fields are ignored.",
         "properties": {
           "limit": {
             "type": [

@@ -88,7 +88,7 @@ async fn table_chart_runs_on_trino() {
         eprintln!("skip: EGRET_TEST_TRINO_URL not set");
         return;
     };
-    let cols = vec![dim("orderpriority")];
+    let cols = vec![dim("orderpriority"), num_col("totalprice")];
     let metrics = vec![revenue()];
     let qs = QuerySpec {
         metrics: vec!["revenue".into()],
@@ -123,7 +123,11 @@ async fn pivot_rollup_x_rollup_runs_on_trino() {
         eprintln!("skip: EGRET_TEST_TRINO_URL not set");
         return;
     };
-    let cols = vec![dim("orderpriority"), dim("orderstatus")];
+    let cols = vec![
+        dim("orderpriority"),
+        dim("orderstatus"),
+        num_col("totalprice"),
+    ];
     let metrics = vec![revenue()];
     let qs = QuerySpec {
         metrics: vec!["revenue".into()],
@@ -206,4 +210,119 @@ async fn a_non_aggregate_metric_is_refused_on_save() {
         !matches!(err, egret_bi::BiError::BadRequest(ref m) if m.contains("aggregate")),
         "{err:?}"
     );
+}
+
+fn num_col(name: &str) -> DatasetColumn {
+    let mut c = dim(name);
+    c.data_type = "double".into();
+    c.type_generic = "numeric".into();
+    c
+}
+
+fn calc_col(name: &str, expr: &str) -> DatasetColumn {
+    let mut c = num_col(name);
+    c.expression = Some(expr.into());
+    c
+}
+
+/// KI-104: a calculated column may reference another calculated column; the SQL sent to Trino
+/// is the expanded expression, parenthesised so precedence survives (`(totalprice * 2) + 1`).
+#[tokio::test]
+async fn calculated_column_chain_compiles_and_runs_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![
+        dim("orderpriority"),
+        num_col("totalprice"),
+        calc_col("double_price", "totalprice * 2"),
+        calc_col("plus_one", "double_price + 1"),
+    ];
+    let metrics = vec![Metric {
+        expression: "SUM(plus_one)".into(),
+        ..revenue()
+    }];
+    let qs = QuerySpec {
+        metrics: vec!["revenue".into()],
+        dimensions: vec!["orderpriority".into()],
+        columns: vec![],
+        filters: vec![],
+        orderby: vec![],
+        row_limit: 100,
+        rollup_groups: vec![],
+        temporal_units: std::collections::HashMap::new(),
+    };
+    let sql = build(spec.engine, &orders(), &cols, &metrics, &qs).unwrap();
+    assert!(sql.contains("SUM(((totalprice * 2) + 1))"), "{sql}");
+    let r = run(&spec, &sql).await;
+    assert!(!r.truncated, "unexpected truncation");
+    assert!(r.columns.iter().any(|c| c.name == "revenue"), "sql=\n{sql}");
+    assert!(!r.rows.is_empty(), "sql=\n{sql}");
+}
+
+/// KI-106: the dataset preview SQL projects calculated columns alongside physical ones.
+#[tokio::test]
+async fn dataset_preview_with_calculated_columns_runs_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![
+        dim("orderpriority"),
+        num_col("totalprice"),
+        calc_col("double_price", "totalprice * 2"),
+        calc_col("plus_one", "double_price + 1"),
+    ];
+    let sql = egret_bi::chartquery::build_preview(spec.engine, &orders(), &cols, 5).unwrap();
+    let r = run(&spec, &sql).await;
+    for name in ["orderpriority", "totalprice", "double_price", "plus_one"] {
+        assert!(
+            r.columns.iter().any(|c| c.name == name),
+            "preview missing {name}: {:?}\n{sql}",
+            r.columns.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(r.rows.len(), 5, "sql=\n{sql}");
+}
+
+/// KI-104: formula validation expands calculated columns before probing Trino, and a metric
+/// may reference a calculated column over another calculated column.
+#[tokio::test]
+async fn validating_calc_and_metric_references_runs_on_trino() {
+    let Some(spec) = trino_spec() else {
+        eprintln!("skip: EGRET_TEST_TRINO_URL not set");
+        return;
+    };
+    let cols = vec![
+        dim("orderpriority"),
+        num_col("totalprice"),
+        calc_col("double_price", "totalprice * 2"),
+    ];
+    let d = egret_bi::validate_calculated_column(
+        &spec,
+        &orders(),
+        &cols,
+        "plus_one",
+        "double_price + 1",
+    )
+    .await
+    .expect("calc referencing calc validates");
+    assert_eq!(d.type_generic, "numeric");
+    let m = egret_bi::validate_metric_expression_on_dataset(
+        &spec,
+        &orders(),
+        &cols,
+        "revenue",
+        "SUM(double_price) + 1",
+    )
+    .await
+    .expect("metric over calc validates");
+    assert_eq!(m.type_generic, "numeric");
+    // Unknown column is refused up front with a named sentence, not an engine 502.
+    let err =
+        egret_bi::validate_calculated_column(&spec, &orders(), &cols, "bad", "no_such_col + 1")
+            .await
+            .unwrap_err();
+    assert_eq!(err.code(), Some("calculated_column_invalid"), "{err:?}");
 }

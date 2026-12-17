@@ -221,13 +221,22 @@ pub(crate) fn sql_literal(
     }
 }
 
-/// Resolve a column to its SQL expression: a calculated column uses its stored expression;
-/// a physical column uses its quoted identifier.
-fn column_sql(engine: Engine, c: &DatasetColumn) -> String {
+/// Resolve a column to its SQL expression: a calculated column uses its stored expression with
+/// any calculated-column references expanded; a physical column uses its quoted identifier.
+fn column_sql(
+    engine: Engine,
+    all_columns: &[DatasetColumn],
+    c: &DatasetColumn,
+) -> Result<String, BiError> {
     match &c.expression {
-        Some(expr) => expr.clone(),
-        None => quote_ident(engine, &c.column_name),
+        Some(_) => crate::calc::expand_calc_column(c, all_columns),
+        None => Ok(quote_ident(engine, &c.column_name)),
     }
+}
+
+/// Resolve a metric expression with any calculated-column references expanded.
+fn metric_sql(all_columns: &[DatasetColumn], m: &Metric) -> Result<String, BiError> {
+    crate::calc::expand_metric_expr(m, all_columns)
 }
 
 /// Wrap an already-resolved column expression in its temporal grouping. `inner` is trusted
@@ -292,7 +301,7 @@ fn dim_expr(
 ) -> Result<String, BiError> {
     let c = find_column(columns, name)
         .ok_or_else(|| BiError::BadRequest(format!("unknown dimension: {name}")))?;
-    let base = column_sql(engine, c);
+    let base = column_sql(engine, columns, c)?;
     match spec.temporal_units.get(name) {
         None => Ok(base),
         Some(tok) => {
@@ -350,7 +359,7 @@ fn render_filter(engine: Engine, columns: &[DatasetColumn], f: &Filter) -> Resul
         .ok_or_else(|| BiError::BadRequest(format!("unknown filter column: {}", f.col)))?;
     // Filters compare the raw column, never the temporal bucket — a date range must match the
     // real timestamp, not the truncated group key.
-    let lhs = column_sql(engine, c);
+    let lhs = column_sql(engine, columns, c)?;
     let tg = c.type_generic.as_str();
     let pred = match f.op {
         FilterOp::IsNull => format!("{lhs} IS NULL"),
@@ -451,13 +460,13 @@ fn orderby_sql(
         return Ok(quote_ident(engine, field));
     }
     if let Some(m) = find_metric(metrics, field) {
-        return Ok(m.expression.clone());
+        return metric_sql(columns, m);
     }
     if spec.dimensions.iter().any(|d| d == field) {
         return dim_expr(engine, columns, spec, field);
     }
     if let Some(c) = find_column(columns, field) {
-        return Ok(column_sql(engine, c));
+        return column_sql(engine, columns, c);
     }
     Err(BiError::BadRequest(format!(
         "unknown order-by field: {field}"
@@ -564,7 +573,11 @@ pub fn build(
         for name in &spec.metrics {
             let m = find_metric(metrics, name)
                 .ok_or_else(|| BiError::BadRequest(format!("unknown metric: {name}")))?;
-            select.push(format!("{} AS {}", m.expression, quote_ident(engine, name)));
+            select.push(format!(
+                "{} AS {}",
+                metric_sql(columns, m)?,
+                quote_ident(engine, name)
+            ));
         }
         if has_rollup {
             for (i, e) in dim_exprs.iter().enumerate() {
@@ -641,7 +654,7 @@ pub fn build(
                 .ok_or_else(|| BiError::BadRequest(format!("unknown column: {name}")))?;
             select.push(format!(
                 "{} AS {}",
-                column_sql(engine, c),
+                column_sql(engine, columns, c)?,
                 quote_ident(engine, name)
             ));
         }
@@ -695,6 +708,34 @@ fn push_orderby(
 fn push_limit(sql: &mut String, row_limit: i64) {
     let n = row_limit.clamp(1, MAX_CHART_ROWS);
     sql.push_str(&format!("\nLIMIT {n}"));
+}
+
+/// Build the dataset-preview SQL: every dataset column in order, with calculated columns
+/// resolved to their (expanded) expressions, bounded by `limit`. Falls back to `SELECT *` only
+/// when the dataset has no column snapshot at all.
+pub fn build_preview(
+    engine: Engine,
+    source: &SourceSpec,
+    columns: &[DatasetColumn],
+    limit: i64,
+) -> Result<String, BiError> {
+    let from = source_ref_for(engine, source);
+    let n = limit.clamp(1, MAX_CHART_ROWS);
+    if columns.is_empty() {
+        return Ok(format!("SELECT *\nFROM {from}\nLIMIT {n}"));
+    }
+    let mut select = Vec::with_capacity(columns.len());
+    for c in columns {
+        select.push(format!(
+            "{} AS {}",
+            column_sql(engine, columns, c)?,
+            quote_ident(engine, &c.column_name)
+        ));
+    }
+    Ok(format!(
+        "SELECT {}\nFROM {from}\nLIMIT {n}",
+        select.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -809,6 +850,7 @@ mod tests {
     fn build_aggregate_groups_by_dimension_expression() {
         let cols = vec![
             col("region", "string", None),
+            col("price", "numeric", None),
             col("priced", "numeric", Some("price/100")),
         ];
         let metrics = vec![metric("revenue", "SUM(price)")];
@@ -832,7 +874,11 @@ mod tests {
 
     #[test]
     fn build_rollup_adds_grouping_markers() {
-        let cols = vec![col("region", "string", None), col("seg", "string", None)];
+        let cols = vec![
+            col("region", "string", None),
+            col("seg", "string", None),
+            col("price", "numeric", None),
+        ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -888,7 +934,11 @@ mod tests {
     fn temporal_cols() -> Vec<DatasetColumn> {
         let mut c = col("created", "datetime", None);
         c.is_temporal = true;
-        vec![col("region", "string", None), c]
+        vec![
+            col("region", "string", None),
+            c,
+            col("price", "numeric", None),
+        ]
     }
 
     /// The invariant the whole fix exists to hold: whatever a dimension's expression is, the three
@@ -1021,7 +1071,7 @@ mod tests {
             rollup_groups: vec![],
             temporal_units: std::collections::HashMap::new(),
         };
-        let cols = vec![date_col, ts_col];
+        let cols = vec![date_col, ts_col, col("price", "numeric", None)];
         let metrics = [metric("revenue", "SUM(price)")];
 
         let d = build(Engine::Trino, &phys(), &cols, &metrics, &spec("d")).unwrap();
@@ -1057,7 +1107,7 @@ mod tests {
         let sql = build(
             Engine::Trino,
             &phys(),
-            &[col("region", "string", None)],
+            &[col("region", "string", None), col("price", "numeric", None)],
             &[metric("revenue", "SUM(price)")],
             &spec,
         )
@@ -1111,7 +1161,11 @@ mod tests {
 
     #[test]
     fn build_raw_records_selects_columns_no_group_by() {
-        let cols = vec![col("id", "numeric", None), col("name", "string", None)];
+        let cols = vec![
+            col("id", "numeric", None),
+            col("name", "string", None),
+            col("price", "numeric", None),
+        ];
         let spec = QuerySpec {
             metrics: vec![],
             dimensions: vec![],
@@ -1133,7 +1187,11 @@ mod tests {
 
     #[test]
     fn build_filters_use_where_and_escape() {
-        let cols = vec![col("region", "string", None), col("qty", "numeric", None)];
+        let cols = vec![
+            col("region", "string", None),
+            col("qty", "numeric", None),
+            col("price", "numeric", None),
+        ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1175,7 +1233,7 @@ mod tests {
 
     #[test]
     fn not_like_filter_renders_not_like() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1197,7 +1255,7 @@ mod tests {
 
     #[test]
     fn build_rejects_unknown_names() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let spec = QuerySpec {
             metrics: vec!["nope".into()],
             dimensions: vec![],
@@ -1213,7 +1271,7 @@ mod tests {
 
     #[test]
     fn build_aggregate_starrocks_uses_backticks() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let src = SourceSpec::Physical {
             catalog: None,
@@ -1242,6 +1300,7 @@ mod tests {
             col("region", "string", None),
             col("nation", "string", None),
             col("seg", "string", None),
+            col("price", "numeric", None),
         ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
@@ -1269,7 +1328,11 @@ mod tests {
 
     #[test]
     fn build_rejects_rollup_name_not_in_dimensions() {
-        let cols = vec![col("region", "string", None), col("seg", "string", None)];
+        let cols = vec![
+            col("region", "string", None),
+            col("seg", "string", None),
+            col("price", "numeric", None),
+        ];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1286,7 +1349,7 @@ mod tests {
 
     #[test]
     fn build_rejects_all_empty_rollup_groups() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1367,7 +1430,7 @@ mod tests {
 
     #[test]
     fn empty_temporal_units_leaves_sql_unchanged() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = QuerySpec {
             metrics: vec!["revenue".into()],
@@ -1418,7 +1481,7 @@ mod tests {
 
     #[test]
     fn dimension_truncation_select_and_group_match() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = spec_with_unit("created_at", "month");
         let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
@@ -1434,7 +1497,7 @@ mod tests {
 
     #[test]
     fn dimension_unit_on_non_temporal_is_rejected() {
-        let cols = vec![col("region", "string", None)];
+        let cols = vec![col("region", "string", None), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = spec_with_unit("region", "month");
         let err = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap_err();
@@ -1443,7 +1506,7 @@ mod tests {
 
     #[test]
     fn dimension_unknown_unit_is_rejected() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let spec = spec_with_unit("created_at", "fortnight");
         let err = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap_err();
@@ -1452,7 +1515,7 @@ mod tests {
 
     #[test]
     fn temporal_unit_for_unknown_dimension_is_rejected() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         // unit keyed to a column that is NOT in dimensions (e.g. a typo)
         let mut spec = spec_with_unit("created_at", "month");
@@ -1468,7 +1531,7 @@ mod tests {
     /// this test has always been for — ORDER BY agrees with GROUP BY — is unchanged.
     #[test]
     fn orderby_on_grouped_temporal_dim_matches_the_group_key() {
-        let cols = vec![tcol("created_at")];
+        let cols = vec![tcol("created_at"), col("price", "numeric", None)];
         let metrics = vec![metric("revenue", "SUM(price)")];
         let mut spec = spec_with_unit("created_at", "month");
         spec.orderby = vec![OrderBy {
@@ -1616,7 +1679,7 @@ mod tests {
             let sql = build(
                 engine,
                 &phys(),
-                &[tcol("created_at")],
+                &[tcol("created_at"), col("price", "numeric", None)],
                 &[metric("revenue", "SUM(price)")],
                 &spec,
             )
@@ -1675,6 +1738,7 @@ mod tests {
     fn orderby_in_raw_records_names_the_projection() {
         let cols = vec![
             col("id", "numeric", None),
+            col("price", "numeric", None),
             col("priced", "numeric", Some("price/100")),
         ];
         let spec = QuerySpec {
@@ -1715,7 +1779,7 @@ mod tests {
         let err = build(
             Engine::Trino,
             &phys(),
-            &[tcol("created_at")],
+            &[tcol("created_at"), col("price", "numeric", None)],
             &[metric("revenue", "SUM(price)")],
             &spec,
         )
@@ -1724,5 +1788,106 @@ mod tests {
             format!("{err:?}").contains("unknown order-by field"),
             "{err:?}"
         );
+    }
+
+    fn calc_chain_cols() -> Vec<DatasetColumn> {
+        vec![
+            col("region", "string", None),
+            col("price", "numeric", None),
+            col("double_price", "numeric", Some("price * 2")),
+            col("plus_one", "numeric", Some("double_price + 1")),
+            col("triple", "numeric", Some("plus_one * 3")),
+        ]
+    }
+
+    #[test]
+    fn calculated_column_references_expand_two_and_three_levels_with_parentheses() {
+        let cols = calc_chain_cols();
+        let metrics = vec![metric("rev", "SUM(plus_one)")];
+        let spec = QuerySpec {
+            metrics: vec!["rev".into()],
+            dimensions: vec!["region".into(), "triple".into()],
+            columns: vec![],
+            filters: vec![Filter {
+                col: "triple".into(),
+                op: FilterOp::Gt,
+                value: json!(10),
+            }],
+            orderby: vec![OrderBy {
+                field: "triple".into(),
+                desc: false,
+            }],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &metrics, &spec).unwrap();
+        assert!(sql.contains("((price * 2) + 1) * 3 AS \"triple\""), "{sql}");
+        assert!(
+            sql.contains("GROUP BY \"region\", ((price * 2) + 1) * 3"),
+            "{sql}"
+        );
+        assert!(sql.contains("SUM(((price * 2) + 1)) AS \"rev\""), "{sql}");
+        assert!(sql.contains("WHERE ((price * 2) + 1) * 3 > 10"), "{sql}");
+        assert!(sql.contains("ORDER BY \"triple\" ASC"), "{sql}");
+    }
+
+    #[test]
+    fn calculated_column_references_expand_in_raw_records_and_filters() {
+        let cols = calc_chain_cols();
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["region".into(), "plus_one".into()],
+            filters: vec![Filter {
+                col: "plus_one".into(),
+                op: FilterOp::Ge,
+                value: json!(2),
+            }],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+        };
+        let sql = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap();
+        assert!(sql.contains("(price * 2) + 1 AS \"plus_one\""), "{sql}");
+        assert!(sql.contains("WHERE (price * 2) + 1 >= 2"), "{sql}");
+    }
+
+    #[test]
+    fn build_refuses_a_calculated_column_cycle() {
+        let cols = vec![
+            col("price", "numeric", None),
+            col("a", "numeric", Some("b + 1")),
+            col("b", "numeric", Some("a + 1")),
+        ];
+        let spec = QuerySpec {
+            metrics: vec![],
+            dimensions: vec![],
+            columns: vec!["a".into()],
+            filters: vec![],
+            orderby: vec![],
+            row_limit: 10,
+            rollup_groups: vec![],
+            temporal_units: std::collections::HashMap::new(),
+        };
+        let err = build(Engine::Trino, &phys(), &cols, &[], &spec).unwrap_err();
+        assert_eq!(err.code(), Some("calculated_column_cycle"), "{err}");
+        assert!(err.to_string().contains("a → b → a"), "{err}");
+    }
+
+    #[test]
+    fn build_preview_includes_all_calculated_columns() {
+        let cols = calc_chain_cols();
+        let sql = build_preview(Engine::Trino, &phys(), &cols, 200).unwrap();
+        assert!(sql.starts_with("SELECT "), "{sql}");
+        assert!(sql.contains("\"region\" AS \"region\""), "{sql}");
+        assert!(sql.contains("\"price\" AS \"price\""), "{sql}");
+        assert!(sql.contains("price * 2 AS \"double_price\""), "{sql}");
+        assert!(sql.contains("(price * 2) + 1 AS \"plus_one\""), "{sql}");
+        // The last calculated column must not be dropped.
+        assert!(sql.contains("((price * 2) + 1) * 3 AS \"triple\""), "{sql}");
+        assert!(sql.contains("FROM \"c\".\"s\".\"t\""), "{sql}");
+        assert!(sql.ends_with("\nLIMIT 200"), "{sql}");
     }
 }

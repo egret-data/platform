@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::chartquery;
 use crate::dataset::{NewColumn, SourceSpec};
 use crate::error::BiApiError;
-use crate::expr::{validate_expression, validate_metric_expression};
+use crate::expr::{validate_calculated_column, validate_metric_expression_on_dataset};
 use crate::model::{
     AddColumnBody, CardInput, ChartDataBody, ChartDataResponse, ChartDto, ChartRunResponse,
     ConfirmQuery, CreateChart, CreateDashboard, CreateDataset, CreateFolder, CreateSource,
@@ -1308,9 +1308,9 @@ const PREVIEW_MIN_LIMIT: i64 = 100;
 const PREVIEW_MAX_LIMIT: i64 = 1000;
 
 /// Body of the object-scoped dataset data-preview: an OPTIONAL row cap only.
-/// There is deliberately NO client SQL field — the endpoint always runs
-/// `SELECT * FROM <the dataset's own source>`, so a shared reader can preview
-/// only the dataset its grant covers. Unknown fields are ignored.
+/// There is deliberately NO client SQL field — the endpoint always runs a
+/// bounded `SELECT <dataset columns> FROM <the dataset's own source>`, so a
+/// shared reader can preview only the dataset its grant covers. Unknown fields are ignored.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct DatasetDataBody {
     /// Rows to preview. Clamped to [100, 1000]; defaults to 200 when absent.
@@ -1328,18 +1328,19 @@ pub struct DatasetDataBody {
     ),
     request_body = DatasetDataBody,
     responses(
-        (status = 200, description = "A bounded preview of the dataset's OWN source (SELECT * … LIMIT n): columns + rows", body = ChartRunResponse),
+        (status = 200, description = "A bounded preview of the dataset's own source (physical + calculated columns, … LIMIT n): columns + rows", body = ChartRunResponse),
         (status = 400, description = "Malformed request body", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dataset:read grant on this dataset", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
 /// Object-scoped dataset data-preview: runs ONLY a bounded
-/// `SELECT * FROM <the dataset's own source> LIMIT n` (n from the optional body,
-/// clamped to [100, 1000]). Accepts NO client SQL, so an object guest with a
+/// `SELECT <dataset columns> FROM <the dataset's own source> LIMIT n` (n from the optional body,
+/// clamped to [100, 1000]) including calculated columns. Accepts NO client SQL, so an object guest with a
 /// `dataset:read` grant can preview only the shared dataset — no `query:run`
 /// workspace permission required.
 async fn ds_data(
@@ -1381,10 +1382,13 @@ async fn ds_data(
         .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
 
     // Build the FROM with the SAME helper the chart-data path uses
-    // (`chartquery::build` → `source_ref_for`): physical sources are engine-quoted;
-    // a virtual dataset's saved SQL is wrapped as a subquery. NEVER hand-built.
-    let from = crate::expr::source_ref_for(database.engine, &source_of(&ds));
-    let sql = format!("SELECT *\nFROM {from}\nLIMIT {limit}");
+    // (`chartquery::build_preview` → `source_ref_for`): physical sources are engine-quoted;
+    // a virtual dataset's saved SQL is wrapped as a subquery. NEVER hand-built. The SELECT list
+    // is every dataset column in order, with calculated columns expanded, so the preview shows
+    // the same columns (physical + calculated) as the dataset detail.
+    let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+    let sql = chartquery::build_preview(database.engine, &source_of(&ds), &columns, limit)
+        .map_err(BiApiError::from)?;
 
     let (session_user, bearer) = resolve_delegation(&st, &ctx, ds.database_id).await?;
     let result = egret_query::execution::run_query(
@@ -1438,6 +1442,7 @@ async fn require_metric_in_dataset(
     responses(
         (status = 200, description = "Metric added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
+        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
@@ -1461,9 +1466,16 @@ async fn ds_add_metric(
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
     let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
-    let d = validate_metric_expression(&spec, &source_of(&ds), &b.expression)
-        .await
-        .map_err(BiApiError::from)?;
+    let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+    let d = validate_metric_expression_on_dataset(
+        &spec,
+        &source_of(&ds),
+        &columns,
+        &b.metric_name,
+        &b.expression,
+    )
+    .await
+    .map_err(BiApiError::from)?;
     st.datasets
         .add_metric(
             id,
@@ -1494,6 +1506,7 @@ async fn ds_add_metric(
     responses(
         (status = 200, description = "Metric updated (expression validated). A rename rewrites the charts that use the metric in the same transaction.", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
+        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset, or metric not in this dataset", body = ErrorBody),
@@ -1559,9 +1572,16 @@ async fn ds_update_metric(
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
     let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
-    let d = validate_metric_expression(&spec, &source_of(&ds), &b.expression)
-        .await
-        .map_err(BiApiError::from)?;
+    let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+    let d = validate_metric_expression_on_dataset(
+        &spec,
+        &source_of(&ds),
+        &columns,
+        &b.metric_name,
+        &b.expression,
+    )
+    .await
+    .map_err(BiApiError::from)?;
     if rewrite_charts {
         st.datasets
             .rename_metric(
@@ -1762,6 +1782,7 @@ async fn ds_delete_metric(
     responses(
         (status = 200, description = "Calculated column added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Empty column name, or invalid column expression", body = ErrorBody),
+        (status = 422, description = "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
@@ -1790,9 +1811,19 @@ async fn ds_add_column(
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
     let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
-    let d = validate_expression(&spec, &source_of(&ds), &b.expression)
-        .await
-        .map_err(BiApiError::from)?;
+    let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+    if columns.iter().any(|c| c.column_name == b.column_name) {
+        return Err(crate::BiError::Conflict("column name already exists".into()).into());
+    }
+    let d = validate_calculated_column(
+        &spec,
+        &source_of(&ds),
+        &columns,
+        &b.column_name,
+        &b.expression,
+    )
+    .await
+    .map_err(BiApiError::from)?;
     st.datasets
         .add_calc_column(
             id,
@@ -1823,6 +1854,7 @@ async fn ds_add_column(
     responses(
         (status = 200, description = "Column updated", body = DatasetDetailDto),
         (status = 400, description = "Cannot set an expression on a physical column, or invalid expression", body = ErrorBody),
+        (status = 422, description = "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset or column in this workspace", body = ErrorBody),
@@ -1872,9 +1904,16 @@ async fn ds_update_column(
                     .map_err(BiApiError::from)?
                     .ok_or(Error::NotFound("dataset".into()))?;
                 let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
-                let d = validate_expression(&spec, &source_of(&ds), expr)
-                    .await
-                    .map_err(BiApiError::from)?;
+                let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+                let d = validate_calculated_column(
+                    &spec,
+                    &source_of(&ds),
+                    &columns,
+                    &column_name,
+                    expr,
+                )
+                .await
+                .map_err(BiApiError::from)?;
                 Some((expr.to_string(), d.data_type, d.type_generic, d.is_temporal))
             }
             Some(false) => {
@@ -2381,6 +2420,7 @@ async fn ch_remove(
     responses(
         (status = 200, description = "Compiled SQL + target database id (the client submits it to the query seam)", body = ChartDataResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
@@ -2510,6 +2550,7 @@ pub async fn resolve_delegation(
     responses(
         (status = 200, description = "The chart's SAVED query, executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Chart has no runnable query, or its saved spec is invalid", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No chart:read grant on this chart", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace, or its dataset is gone", body = ErrorBody),
@@ -2589,6 +2630,7 @@ async fn ch_run(
     responses(
         (status = 200, description = "The client-supplied spec, compiled + executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, or the charts module is disabled", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
@@ -2855,6 +2897,7 @@ pub struct CardRunBody {
     responses(
         (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard", body = ErrorBody),
         (status = 404, description = "No such dashboard, or the card is not on this dashboard", body = ErrorBody),

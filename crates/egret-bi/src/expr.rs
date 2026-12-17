@@ -5,7 +5,10 @@ use std::time::Duration;
 use egret_query::execution::connector::{build_connector, ConnSpec};
 use egret_query_api::Engine;
 
-use crate::dataset::SourceSpec;
+use crate::calc::{
+    formula_invalid, validate_calc_formula, validate_metric_formula, with_target_calc,
+};
+use crate::dataset::{DatasetColumn, SourceSpec};
 use crate::error::BiError;
 use crate::schema::{quote_mysql, quote_trino};
 use crate::typegen::generic_type;
@@ -92,8 +95,16 @@ pub async fn validate_expression(
     expr: &str,
 ) -> Result<DescribedExpr, BiError> {
     guard_single_statement(expr)?;
+    probe_expression(spec, source, expr).await
+}
+
+async fn probe_expression(
+    spec: &ConnSpec,
+    source: &SourceSpec,
+    expanded: &str,
+) -> Result<DescribedExpr, BiError> {
     let probe = format!(
-        "SELECT {expr} AS _egret_expr FROM {}",
+        "SELECT {expanded} AS _egret_expr FROM {}",
         source_ref_for(spec.engine, source)
     );
     let cols = build_connector(spec)
@@ -111,6 +122,74 @@ pub async fn validate_expression(
         type_generic: g.as_str().to_string(),
         is_temporal: g.is_temporal(),
     })
+}
+
+/// Turn a user-SQL engine rejection while validating a formula into a coded 422 sentence
+/// naming the formula's column/metric, never the raw 502 engine fault. Transport and other
+/// non-SQL engine failures stay 502 so a real outage is not mislabelled.
+fn formula_probe_error(kind: &str, name: &str, e: BiError) -> BiError {
+    match e {
+        BiError::Engine(msg) => match BiError::classify_engine(msg) {
+            BiError::BadRequest(reason) => {
+                formula_invalid(kind, name, format!("check the formula: {reason}"))
+            }
+            other => other,
+        },
+        other => other,
+    }
+}
+
+/// Validate a calculated column formula:
+/// expand calculated-column references (cycle/depth/unknown-ref aware) and probe the engine.
+pub async fn validate_calculated_column(
+    spec: &ConnSpec,
+    source: &SourceSpec,
+    columns: &[DatasetColumn],
+    column_name: &str,
+    formula: &str,
+) -> Result<DescribedExpr, BiError> {
+    guard_single_statement(formula)?;
+    let effective = with_target_calc(columns, column_name, formula);
+    let expanded = validate_calc_formula(column_name, formula, &effective)?;
+    probe_expression(spec, source, &expanded)
+        .await
+        .map_err(|e| formula_probe_error("calculated column", column_name, e))
+}
+
+/// Validate a metric expression against a dataset, expanding calculated-column references
+/// strictly before probing the engine (plain + aggregate probe).
+pub async fn validate_metric_expression_on_dataset(
+    spec: &ConnSpec,
+    source: &SourceSpec,
+    columns: &[DatasetColumn],
+    metric_name: &str,
+    expr: &str,
+) -> Result<DescribedExpr, BiError> {
+    guard_single_statement(expr)?;
+    let expanded = validate_metric_formula(metric_name, expr, columns)?;
+    let described = probe_expression(spec, source, &expanded)
+        .await
+        .map_err(|e| formula_probe_error("metric", metric_name, e))?;
+    build_connector(spec)
+        .describe(
+            &aggregate_probe(spec.engine, source, &expanded),
+            Duration::from_secs(15),
+        )
+        .await
+        .map_err(|e| {
+            let mapped = BiError::from(e);
+            match mapped {
+                BiError::Engine(msg) => match BiError::classify_engine(msg) {
+                    BiError::BadRequest(reason) => BiError::BadRequest(format!(
+                        "metric expression must be an aggregate, such as SUM(column) or COUNT(*): {reason}"
+                    )),
+                    other => other,
+                },
+                BiError::NotFound(s) => BiError::NotFound(s),
+                other => other,
+            }
+        })?;
+    Ok(described)
 }
 
 /// The probe that tells an aggregate from a row-level expression: beside `count(*)` and with no
