@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
 # Mutation check of the harness tests: every mutation breaks a copy of the harness in one place,
-# and run-tests.sh + run-harness-tests.sh must go red. A mutation that stays green is a gap in the
-# tests, and this script exits non-zero. Usage: mutate.sh [id ...]   (default: all)
+# and run-tests.sh + run-harness-tests.sh + run-stack-drive-tests.sh must go red. A mutation that
+# stays green is a gap in the tests, and this script exits non-zero.
+#   mutate.sh [--batch N/M] [id ...]   (default: every mutation; --batch 1/4 picks one quarter,
+#   so each invocation fits a 300 s cap)
+# A test timeout is printed as TIMEOUT and never counted as a killed mutation.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
+
+orig_args=("$@")
+batch_idx=0
+batch_count=1
+if [[ "${1:-}" == "--batch" ]]; then
+  [[ $# -ge 2 ]] || { echo "usage: mutate.sh [--batch N/M] [id ...]" >&2; exit 2; }
+  spec="$2"
+  shift 2
+  [[ "$spec" =~ ^([0-9]+)/([0-9]+)$ ]] ||
+    { echo "mutate: --batch wants N/M (for example 1/4), got '$spec'" >&2; exit 2; }
+  batch_idx="${BASH_REMATCH[1]}"; batch_count="${BASH_REMATCH[2]}"
+  if (( batch_count < 1 || batch_idx < 1 || batch_idx > batch_count )); then
+    echo "mutate: --batch N/M needs 1 <= N <= M" >&2; exit 2
+  fi
+fi
 
 # Cap the whole mutation run: a broken copy that loops must not take the machine down. Re-exec
 # under a 4G systemd scope when not already in one; fall back to ulimit -v.
@@ -12,7 +30,7 @@ in_scope() { grep -qs 'run-.*\.scope' /proc/self/cgroup 2>/dev/null; }
 if [[ -z "${CONFORMANCE_MUTATE_CAPPED:-}" ]] && ! in_scope; then
   if command -v systemd-run >/dev/null 2>&1; then
     exec systemd-run --user --scope -p MemoryMax=4G -- \
-      env CONFORMANCE_MUTATE_CAPPED=1 bash "$0" "$@"
+      env CONFORMANCE_MUTATE_CAPPED=1 bash "$0" "${orig_args[@]}"
   fi
   ulimit -v 4194304 2>/dev/null || true
 fi
@@ -22,9 +40,9 @@ trap 'rm -rf "$WORK"' EXIT
 
 # id|file|python replace expression: old => new (exact text, must occur once)
 MUTATIONS=(
-  'M1 compare ignores tables|lib/compare|"ok": tables_ok and nodes_ok and assets_ok,=>"ok": nodes_ok and assets_ok,'
+  'M1 compare ignores tables|lib/compare|ok = tables_ok and nodes_ok and assets_ok=>ok = nodes_ok and assets_ok'
   'M2 run.sh exits 0 on a diff|run.sh|finish_report\nexit "$rc"\n=>finish_report\nexit 0\n'
-  'M3 compare ignores nodes|lib/compare|"ok": tables_ok and nodes_ok and assets_ok,=>"ok": tables_ok and assets_ok,'
+  'M3 compare ignores nodes|lib/compare|ok = tables_ok and nodes_ok and assets_ok=>ok = tables_ok and assets_ok'
   'M4 compare ignores extra assets|lib/compare|assets_ok = not missing_events and not unexpected_events=>assets_ok = not missing_events'
   'M5 row order matters|lib/compare|    lines.sort()\n=>    pass\n'
   'M6 teardown never armed|run.sh|provisioned=1\nset +e\nprovision=>provisioned=0\nset +e\nprovision'
@@ -49,6 +67,41 @@ MUTATIONS=(
   'G1 collect drops the no-run observation|lib/drive|    for sid, check in sorted(state.get("consumer_checks", {}).items()):\n        nodes[f"consumer_step.{sid}"] = "success" if check.get("ok") else "fail"\n=>    pass\n'
   'G2 any replaced by all in the consumer condition|projects/g2_dataset_conditions/egret/pipelines/consumer.yml|      any:\n=>      all:\n'
   'G3 consumer step ignores a run when none is expected|lib/drive|    ok = observed == expect=>    ok = True'
+  'G4 checksum includes ignored columns|lib/compare|filtered = {k: v for k, v in row.items() if k not in ignored}=>filtered = {k: v for k, v in row.items()}'
+  'G5 recorder writes golden on a failed DAG run|lib/golden|if state in TERMINAL_FAILED:\n                if stderr.strip():\n                    note(stderr.strip()[-4000:])\n                note(f"DAG run {run_id} ended {state}")\n                return EXIT_FAILED=>if state in TERMINAL_FAILED:\n                break'
+  'G6 Airflow guard skipped in nightly|run.sh|set +e\nassert_no_airflow\nrc=$?\nset -e=>set +e\nrc=0\nset -e'
+  'G7 poll deadline ignored|lib/golden|if remaining <= 0:=>if remaining < -999:'
+  'G8 empty assets accepted without expect_assets|lib/compare|if not golden_assets and scenario["expect_assets"]:=>if False:'
+  'G9 partial tables written before publish|lib/golden|        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n\n        rc, stdout, stderr = airflow("nodes")=>        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n        (golden_dir / "tables.json").write_text(json.dumps(tables))\n        rc, stdout, stderr = airflow("nodes")'
+  'G10 record mode does not arm teardown|run.sh|export CONFORMANCE_GOLDEN_DIR="$golden_dir"\n  provisioned=1=>export CONFORMANCE_GOLDEN_DIR="$golden_dir"'
+  'G11 assets skipped even when expect_assets true|lib/compare|if scenario["expect_assets"]:=>if False:'
+  'G12 tables diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = True\n    return {'
+  'G13 nodes diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = tables_ok\n    return {'
+  'G14 recorder accepts non-list assets|lib/golden|        if not isinstance(assets, list):=>        if False:'
+  'M19 engine key ignored (always Trino)|lib/stack|  if [[ -n "${CONFORMANCE_ENGINE:-}" ]]; then\n    ENGINE="$CONFORMANCE_ENGINE"\n  else\n    ENGINE="$(scenario_engine "$CONFORMANCE_PROJECT_DIR/scenario.yaml")" ||\n      die 2 "invalid engine in $CONFORMANCE_PROJECT_DIR/scenario.yaml"\n  fi=>  ENGINE=trino'
+  'M20 starrocks health gate skipped|lib/stack|    engine_depends="      starrocks: { condition: service_healthy }"=>    engine_depends="      starrocks: { condition: service_started }"'
+  'X6 upstream starrocks image used|lib/stack|STARROCKS_IMAGE="${CONFORMANCE_STARROCKS_IMAGE:-ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0}"=>STARROCKS_IMAGE="${CONFORMANCE_STARROCKS_IMAGE:-starrocks/allin1-ubuntu:4.2.0}"'
+  'X7 starrocks collect returns no tables|lib/drive|return starrocks_collect_tables(env, schema)=>return {}'
+  'X8 unknown engine accepted|lib/common.sh|      return 2\n      ;;=>      return 0\n      ;;'
+  'X9 starrocks jwt audience wrong|lib/drive|        "required_audience": "engine",=>        "required_audience": "starrocks",'
+  'Y2 empty extracted CA accepted|lib/stack|[[ -s "$GITHOST_CA_FILE" ]] ||\n    die 5 "the git host certificate from $GITHOST_IMAGE is empty"=>true ||\n    die 5 "the git host certificate from $GITHOST_IMAGE is empty"'
+  'Y3 starrocks jwt principal is sub|lib/drive|        "principal_field": "preferred_username",=>        "principal_field": "sub",'
+  'Y7 starrocks database drops tls_cert pin|lib/drive|                options["tls_cert"] = Path(cert_file).read_text(encoding="utf-8")=>                pass'
+  'Z1 starrocks authentication_chain not set|lib/drive|        '"'"'ADMIN SET FRONTEND CONFIG ("authentication_chain"="native,egret_oidc")'"'"',=>        '"'"'SELECT 1'"'"','
+  'Z2 starrocks database uses Trino engine|lib/drive|                "engine": "starrocks",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),=>                "engine": "trino",\n                "host": env.get("STARROCKS_ENGINE_HOST", STARROCKS_HOST),'
+  'N1 database grant drops TO USER|lib/drive|f"GRANT ALL ON DATABASE {db} TO USER {user}"=>f"GRANT ALL ON DATABASE {db} TO {user}"'
+  'P1 clone failure is exit 3|lib/source|die 5 "source: clone=>die 3 "source: clone'
+  'P2 unreachable SHA is exit 5|lib/source|die 3 "source: commit $commit is not reachable=>die 5 "source: commit $commit is not reachable'
+  'P3 overlay skipped|lib/stack|    source_overlay "$SEED_DIR"=>    true'
+  'P4 upstream HEAD used instead of pin|lib/source|git -C "$tmp" checkout --quiet --detach "$commit"=>git -C "$tmp" checkout --quiet --detach origin/HEAD'
+  'D1 drive ignores select|lib/drive|        command = f"{command} --select {select}"=>        command = command'
+  'D2 collect only reads the target schema|lib/drive|"WHERE table_schema <> '\''information_schema'\'' ORDER BY table_schema, table_name"=>"WHERE table_schema = '\''conf_dev'\'' ORDER BY table_schema, table_name"'
+  'S1 step select dropped|lib/scenario|CONFORMANCE_STEP_SELECT="${select:-}"=>CONFORMANCE_STEP_SELECT=""'
+  'C2-4 HEAD check after checkout dropped|lib/source|if [[ "$head" != "$commit" ]]; then=>if false; then'
+  'C2-5 duplicate table name across schemas allowed|lib/drive|        if name in seen:=>        if False:'
+  'C2-8 leftover .git copied into seed|lib/stack|"$SEED_DIR/dbt_packages" "$SEED_DIR/.git"=>"$SEED_DIR/dbt_packages"'
+  'C2-9 dbt_project path may escape checkout|lib/source|    */../*) die 3 "source: dbt_project path may not leave the checkout: $subdir" ;;=>    */../*) ;;'
+  'C2-10 own dbt dir still cloned|lib/source|  [[ -d "$project_dir/dbt" ]] && return 0=>  true'
 )
 
 run_one() {
@@ -70,28 +123,30 @@ if s.count(old) != 1:
 p.write_text(s.replace(old, new))
 PY
   then
-    printf 'BROKEN %s (mutation does not apply)\n' "$name"; return 2
+    printf 'BROKEN %s (mutation does not apply)\n' "$name" >&2; return 2
   fi
-  local out1 out2 out3 rc1=0 rc2=0 rc3=0
-  local f1 f2 f3 p1 p2 p3
-  f1="$WORK/out1.$$"; f2="$WORK/out2.$$"; f3="$WORK/out3.$$"
+  local out1 out2 out3 out4 rc1=0 rc2=0 rc3=0 rc4=0
+  local f1 f2 f3 f4 p1 p2 p3 p4
+  f1="$WORK/out1.$$"; f2="$WORK/out2.$$"; f3="$WORK/out3.$$"; f4="$WORK/out4.$$"
   (timeout 120 bash "$dir/lib/tests/run-tests.sh" >"$f1" 2>&1) & p1=$!
   (timeout 120 bash "$dir/lib/tests/run-harness-tests.sh" "$dir" >"$f2" 2>&1) & p2=$!
   (timeout 120 bash "$dir/lib/tests/run-stack-drive-tests.sh" "$dir" >"$f3" 2>&1) & p3=$!
+  (timeout 120 bash "$dir/lib/tests/run-golden-tests.sh" "$dir" >"$f4" 2>&1) & p4=$!
   wait "$p1" || rc1=$?
   wait "$p2" || rc2=$?
   wait "$p3" || rc3=$?
-  out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"
-  rm -f "$f1" "$f2" "$f3"
-  if (( rc1 != 0 || rc2 != 0 || rc3 != 0 )); then
-    local first kind="test failure"
-    first="$(printf '%s\n%s\n%s\n' "$out1" "$out2" "$out3" | grep -m1 '^FAIL' | cut -c1-90)"
-    if (( rc1 == 124 || rc2 == 124 || rc3 == 124 )); then
-      kind="timeout"
-    elif [[ -z "$first" ]]; then
-      first="a test failed"
-    fi
-    printf 'KILLED  %-45s by %s: %s\n' "$name" "$kind" "$first"
+  wait "$p4" || rc4=$?
+  out1="$(cat "$f1" 2>/dev/null)"; out2="$(cat "$f2" 2>/dev/null)"; out3="$(cat "$f3" 2>/dev/null)"; out4="$(cat "$f4" 2>/dev/null)"
+  rm -f "$f1" "$f2" "$f3" "$f4"
+  if (( rc1 == 124 || rc2 == 124 || rc3 == 124 || rc4 == 124 )); then
+    printf 'TIMEOUT %-45s test script hit the 120s timeout (not a kill)\n' "$name"
+    return 1
+  fi
+  if (( rc1 != 0 || rc2 != 0 || rc3 != 0 || rc4 != 0 )); then
+    local first
+    first="$(printf '%s\n%s\n%s\n%s\n' "$out1" "$out2" "$out3" "$out4" | grep -m1 '^FAIL' | cut -c1-90)"
+    [[ -z "$first" ]] && first="a test failed"
+    printf 'KILLED  %-45s by test failure: %s\n' "$name" "$first"
     return 0
   fi
   printf 'SURVIVED %s\n' "$name"
@@ -100,9 +155,27 @@ PY
 
 want=("$@")
 status=0
+broken=0
+total=${#MUTATIONS[@]}
+start=$(( total * (batch_idx - 1) / batch_count ))
+end=$(( total * batch_idx / batch_count ))
+if (( batch_count > 1 )); then
+  printf 'batch %d/%d: mutations %d-%d of %d\n' "$batch_idx" "$batch_count" \
+    "$(( start + 1 ))" "$end" "$total"
+fi
+index=0
 for m in "${MUTATIONS[@]}"; do
+  index=$(( index + 1 ))
+  if (( batch_count > 1 && ( index <= start || index > end ) )); then continue; fi
   id="${m%% *}"
   if (( ${#want[@]} )) && [[ ! " ${want[*]} " == *" $id "* ]]; then continue; fi
-  run_one "$m" || status=1
+  run_one "$m"
+  rc=$?
+  if (( rc == 2 )); then broken=$((broken + 1)); fi
+  if (( rc != 0 )); then status=1; fi
 done
+if (( broken > 0 )); then
+  printf 'ERROR: %d mutation(s) did not apply (BROKEN) — fix the mutation patterns\n' "$broken" >&2
+  exit 2
+fi
 exit "$status"

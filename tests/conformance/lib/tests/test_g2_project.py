@@ -207,7 +207,7 @@ def main(harness: Path) -> int:
         "raw_c": [{"id": 3, "src": "c"}],
     }
     drive.trino_query = lambda url, sql: (
-        (["table_name"], [[name] for name in table_rows])
+        (["table_schema", "table_name"], [["conf_dev", name] for name in table_rows])
         if "information_schema" in sql
         else (["id", "src"], [[r["id"], r["src"]] for r in table_rows[_table_of(sql)]])
     )

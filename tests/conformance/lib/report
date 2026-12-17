@@ -83,16 +83,28 @@ def render(project: str, out_dir: Path, golden_dir: Path, scenario: Path) -> str
             f"{escape_cell(item.get('reason', ''))} |"
         )
     assets = compare["assets"]
-    lines += [
-        "",
-        "## Assets",
-        "",
-        f"- Result: **{'PASS' if assets['ok'] else 'FAIL'}**",
-        f"- Events actual/golden: {assets['actual_count']}/{assets['golden_count']}",
-        f"- Missing: `{json.dumps(assets['missing'])}`",
-        f"- Unexpected: `{json.dumps(assets['unexpected'])}`",
-        "",
-    ]
+    if assets.get("skipped"):
+        lines += [
+            "",
+            "## Assets",
+            "",
+            f"assets: SKIPPED ({assets['reason']})",
+            "",
+            "- Result: **SKIPPED**",
+            f"- Events actual/golden: {assets['actual_count']}/{assets['golden_count']}",
+            "",
+        ]
+    else:
+        lines += [
+            "",
+            "## Assets",
+            "",
+            f"- Result: **{'PASS' if assets['ok'] else 'FAIL'}**",
+            f"- Events actual/golden: {assets['actual_count']}/{assets['golden_count']}",
+            f"- Missing: `{json.dumps(assets['missing'])}`",
+            f"- Unexpected: `{json.dumps(assets['unexpected'])}`",
+            "",
+        ]
     return "\n".join(lines)
 
 

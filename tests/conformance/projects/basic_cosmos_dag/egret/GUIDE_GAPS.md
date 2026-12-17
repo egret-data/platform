@@ -26,3 +26,15 @@ only syntax the guide shows; the open questions are recorded here for a docs fol
    `dbt.build` or a separate `dbt.test` step with `after`, but does not state that Cosmos's default
    is `AFTER_EACH` (one seed/run/test task per dbt node). The equivalent here is one `dbt.build`
    step, which runs seeds, models and tests in dbt dependency order.
+7. **Cosmos `emit_datasets` emits model-level Airflow 3 Asset events without dbt outlets.**
+   `basic_cosmos_dag.py` sets `operator_args.emit_datasets` to
+   `"{{ dag_run.run_type != 'backfill' }}"`. On Airflow 3, Cosmos 1.16.0 then records one Airflow
+   Asset event per dbt model (URI `trino://trino-demo:8080/memory/<schema>/<model>`) even though
+   `jaffle_shop` declares no dbt outlets. The recorded golden therefore has 5 asset events, while
+   the Egret pipeline (no `publish_assets`, gap 4) emits `[]`. Lead decision: these events are an
+   Airflow/Cosmos artifact with no Egret equivalent in a plain dbt job, so the scenario sets
+   `expect_assets: false`: the recorder keeps the 5 golden events, compare skips the assets section
+   on both sides and prints `assets: SKIPPED (expect_assets: false — see GUIDE_GAPS gap 7)`, and
+   tables + nodes decide the exit code (`run.sh basic_cosmos_dag` exits 0). The guide must still
+   say whether Cosmos's automatic model-level dataset events map to `publish_assets` or are out of
+   scope, and how a migration suppresses `emit_datasets`.

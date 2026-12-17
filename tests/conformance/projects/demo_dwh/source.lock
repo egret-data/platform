@@ -1,0 +1,9 @@
+# Pinned source for the demo_dwh conformance project. Upstream demo-dwh is PRIVATE
+# (license: null; anonymous clone refused): only this pin is stored in the platform repo and
+# nothing from upstream is copied. Cloning needs a deploy key/token; the CI workflow checks out
+# with persist-credentials: false, so adding demo_dwh to the matrix without a credential fails
+# at the source step with exit 5. tests/conformance/lib/stack clones the commit below into
+# out/demo_dwh/source at run time.
+repository: https://github.com/viethqb/demo-dwh.git
+commit: fe9bcd7274f67f9e7d98c134c9f3d6f03367b2f1
+dbt_project: dbt

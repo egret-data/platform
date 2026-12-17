@@ -1,0 +1,21 @@
+NOTICE
+
+This conformance project includes a verbatim copy of the jaffle_shop dbt project
+from astronomer/astronomer-cosmos (under dbt/):
+
+  Repository: https://github.com/astronomer/astronomer-cosmos
+  Tag: astronomer-cosmos-v1.16.0 (1.16.0)
+  Commit: af5c1b52a36455c2e886a99c8ff41557014942aa
+  Source dbt project: dev/dags/dbt/jaffle_shop
+  License: Apache License, Version 2.0
+  License text:
+  https://github.com/astronomer/astronomer-cosmos/blob/af5c1b52a36455c2e886a99c8ff41557014942aa/LICENSE
+
+The copied dbt project is distributed under the Apache License, Version 2.0.
+`dbt/packages.yml` is not copied: no model or test uses dbt_utils, and the demo image does
+not run `dbt deps` (see tests/conformance/GUIDE_GAPS.md).
+
+airflow/starrocks_jaffle_shop.py and egret/pipeline.yaml were written by the Egret team for
+this conformance project. The DAG is adapted from the same repository's
+dev/dags/basic_cosmos_dag.py, with a Cosmos StarrocksUserPasswordProfileMapping profile
+instead of the Postgres profile; it is not a verbatim copy of that file.

@@ -1,0 +1,10 @@
+# Pinned source for the starrocks_jaffle_shop conformance project.
+# dbt/ is a verbatim copy of dev/dags/dbt/jaffle_shop at this pin (Apache-2.0).
+# airflow/starrocks_jaffle_shop.py is written for this project, adapted from the same
+# repository's dev/dags/basic_cosmos_dag.py; it is not a verbatim copy (see NOTICE).
+repository: https://github.com/astronomer/astronomer-cosmos.git
+tag: astronomer-cosmos-v1.16.0
+version: 1.16.0
+commit: af5c1b52a36455c2e886a99c8ff41557014942aa
+license: Apache-2.0
+dbt_project: dev/dags/dbt/jaffle_shop

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Step 3: scenario. For every step of scenario.yaml run the step command under its own timeout,
 # then run the collect command that writes out/<project>/actual/{tables,nodes,assets}.json.
-#   CONFORMANCE_STEP_CMD     (default: lib/drive step)     sees CONFORMANCE_STEP_ID / _ACTION
+#   CONFORMANCE_STEP_CMD     (default: lib/drive step)     sees CONFORMANCE_STEP_ID / _ACTION / _SELECT
 #   CONFORMANCE_COLLECT_CMD  (default: lib/drive collect)  sees CONFORMANCE_ACTUAL_DIR
 # A step that fails or times out stops the scenario and is recorded under its own name.
 
@@ -10,7 +10,7 @@ scenario() {
   local scenario_file="$project_dir/scenario.yaml"
   local step_cmd="${CONFORMANCE_STEP_CMD:-$LIB/drive step}"
   local collect_cmd="${CONFORMANCE_COLLECT_CMD:-$LIB/drive collect}"
-  local listing sid action tmo rc
+  local listing sid action tmo select rc
 
   if [[ ! -f "$scenario_file" ]]; then
     note "scenario: $project has no scenario.yaml ($scenario_file)"
@@ -19,11 +19,11 @@ scenario() {
   listing="$(python3 "$LIB/steps" "$scenario_file" --default-timeout "${CONFORMANCE_STEP_TIMEOUT:-600}")" ||
     return "$CONFORMANCE_EXIT_USAGE"
 
-  while IFS=$'\t' read -r sid action tmo; do
+  while IFS=$'\t' read -r sid action tmo select; do
     note "step $sid ($action, timeout ${tmo}s)"
     set +e
     # </dev/null: a step command must not be able to read the remaining steps off our stdin.
-    CONFORMANCE_STEP_ID="$sid" CONFORMANCE_STEP_ACTION="$action" \
+    CONFORMANCE_STEP_ID="$sid" CONFORMANCE_STEP_ACTION="$action" CONFORMANCE_STEP_SELECT="${select:-}" \
       run_with_timeout "$tmo" bash -c "$step_cmd" </dev/null
     rc=$?
     set -e

@@ -1,0 +1,15 @@
+name: starrocks_jaffle_shop
+description: jaffle_shop dbt build on StarRocks migrated from the Cosmos DAG starrocks_jaffle_shop
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2023-01-01
+triggers:
+  - kind: schedule
+    cron: "0 0 * * *"
+    timezone: UTC
+on_overlap: skip
+steps:
+  - id: dbt_build
+    type: dbt.build
+    params: {}

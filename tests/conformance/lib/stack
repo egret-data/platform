@@ -19,6 +19,8 @@ ROOT="$(cd "$LIB/../../.." && pwd)"
 
 # shellcheck source=common.sh
 . "$LIB/common.sh"
+# shellcheck source=source
+. "$LIB/source"
 
 : "${CONFORMANCE_STACK:?CONFORMANCE_STACK is required (a unique compose project name)}"
 : "${CONFORMANCE_PROJECT:?CONFORMANCE_PROJECT is required}"
@@ -29,9 +31,15 @@ ROOT="$(cd "$LIB/../../.." && pwd)"
 EGRET_IMAGE="${CONFORMANCE_EGRET_IMAGE:-egret-demo-egret-dbt:dev}"
 TRINO_TLS_IMAGE="${CONFORMANCE_TRINO_TLS_IMAGE:-egret-demo-trino-tls:dev}"
 TRINO_IMAGE="${CONFORMANCE_TRINO_IMAGE:-trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534}"
+# egret's patched StarRocks 4.2.0 all-in-one image (never an upstream image); see
+# deploy/docker-compose.dev.yml on main for the pin.
+STARROCKS_IMAGE="${CONFORMANCE_STARROCKS_IMAGE:-ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0}"
 POSTGRES_IMAGE="${CONFORMANCE_POSTGRES_IMAGE:-postgres:16}"
 GITHOST_IMAGE="${CONFORMANCE_GITHOST_IMAGE:-egret-demo-githost-stub:dev}"
 WAIT_TIMEOUT="${CONFORMANCE_STACK_TIMEOUT:-600}"
+STARROCKS_SSL_DIR="$CONFORMANCE_OUT_DIR/stack/starrocks"
+STARROCKS_SSL_PASSWORD="egretconformance"
+GITHOST_CA_FILE="$CONFORMANCE_OUT_DIR/stack/githost-stub.crt"
 
 # The demo's public development values. They are not secrets: this stack is local and throw-away.
 EGRET_ADMIN_EMAIL="${EGRET_ADMIN_EMAIL:-admin@egret.local}"
@@ -53,7 +61,10 @@ note() { printf 'conformance: stack: %s\n' "$*" >&2; }
 die() { local code="$1"; shift; printf 'conformance: stack: %s\n' "$*" >&2; exit "$code"; }
 
 compose() {
-  docker compose -p "$CONFORMANCE_STACK" -f "$COMPOSE_FILE" "$@"
+  local files=(-f "$COMPOSE_FILE")
+  local airflow_overlay="$CONFORMANCE_OUT_DIR/stack/airflow-compose.yml"
+  [[ -f "$airflow_overlay" ]] && files+=(-f "$airflow_overlay")
+  docker compose -p "$CONFORMANCE_STACK" "${files[@]}" "$@"
 }
 
 require_env() {
@@ -63,6 +74,58 @@ require_env() {
     [[ -n "${!var:-}" ]] || die 5 "$var is not set"
   done
   command -v docker >/dev/null 2>&1 || die 5 "docker is not installed"
+}
+
+# The project's engine: `CONFORMANCE_ENGINE` when the harness exported it, else scenario.yaml.
+resolve_engine() {
+  if [[ -n "${CONFORMANCE_ENGINE:-}" ]]; then
+    ENGINE="$CONFORMANCE_ENGINE"
+  else
+    ENGINE="$(scenario_engine "$CONFORMANCE_PROJECT_DIR/scenario.yaml")" ||
+      die 2 "invalid engine in $CONFORMANCE_PROJECT_DIR/scenario.yaml"
+  fi
+  case "$ENGINE" in
+    trino|starrocks) ;;
+    *) die 2 "unknown engine '$ENGINE' for $CONFORMANCE_PROJECT (expected trino or starrocks)" ;;
+  esac
+}
+
+# The git host stub serves HTTPS with a certificate baked into its image. An Egret image built
+# from a different build may carry a different CA, so extract the stub's own certificate and
+# point git at it (GIT_SSL_CAINFO); TLS verification stays on.
+write_githost_ca() {
+  [[ -s "$GITHOST_CA_FILE" ]] && return 0
+  docker run --rm --entrypoint cat "$GITHOST_IMAGE" /certs/stub.crt >"$GITHOST_CA_FILE" ||
+    die 5 "could not extract the git host certificate from $GITHOST_IMAGE"
+  [[ -s "$GITHOST_CA_FILE" ]] ||
+    die 5 "the git host certificate from $GITHOST_IMAGE is empty"
+  chmod 644 "$GITHOST_CA_FILE"
+}
+
+# Self-signed certificate for the StarRocks FE query port + the PKCS12 keystore StarRocks reads
+# from fe.conf. The connection pins cert.pem as tls_cert so dbt verifies the FE.
+write_starrocks_ssl() {
+  local dir="$STARROCKS_SSL_DIR"
+  mkdir -p "$dir"
+  if [[ -f "$dir/cert.pem" && -f "$dir/keystore.p12" && -f "$dir/ssl.conf" ]]; then
+    return 0
+  fi
+  command -v openssl >/dev/null 2>&1 ||
+    die 5 "openssl is required to generate the StarRocks TLS certificate"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=starrocks" \
+    -addext "subjectAltName=DNS:starrocks,DNS:localhost" \
+    -keyout "$dir/key.pem" -out "$dir/cert.pem" >/dev/null 2>&1 ||
+    die 5 "could not generate the StarRocks TLS certificate"
+  chmod 644 "$dir/cert.pem" "$dir/key.pem"
+  openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/cert.pem" -name starrocks \
+    -out "$dir/keystore.p12" -passout "pass:$STARROCKS_SSL_PASSWORD" >/dev/null 2>&1 ||
+    die 5 "could not build the StarRocks TLS keystore"
+  chmod 644 "$dir/keystore.p12"
+  cat >"$dir/ssl.conf" <<CONF
+ssl_keystore_location = /data/deploy/starrocks/fe/conf/keystore.p12
+ssl_keystore_password = $STARROCKS_SSL_PASSWORD
+ssl_key_password = $STARROCKS_SSL_PASSWORD
+CONF
 }
 
 # kill -0 returns EPERM for another user's process, which looks dead; ps confirms existence then.
@@ -92,21 +155,36 @@ sweep_stale() {
 
 preflight() {
   local image
-  for image in "$POSTGRES_IMAGE" "$TRINO_IMAGE" "$TRINO_TLS_IMAGE" "$GITHOST_IMAGE" "$EGRET_IMAGE"; do
+  local images=("$POSTGRES_IMAGE" "$GITHOST_IMAGE" "$EGRET_IMAGE")
+  if [[ "$ENGINE" == "trino" ]]; then
+    images+=("$TRINO_IMAGE" "$TRINO_TLS_IMAGE")
+  else
+    images+=("$STARROCKS_IMAGE")
+  fi
+  for image in "${images[@]}"; do
     docker image inspect "$image" >/dev/null 2>&1 ||
       die 5 "image $image is missing; build the demo stack first: just demo-dbt-up"
   done
 }
 
 build_seed() {
-  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml" pipelines_src="$CONFORMANCE_PROJECT_DIR/egret/pipelines"
+  local pipeline_src="$CONFORMANCE_PROJECT_DIR/egret/pipeline.yaml" pipelines_src="$CONFORMANCE_PROJECT_DIR/egret/pipelines"
+  local dbt_src="$CONFORMANCE_PROJECT_DIR/dbt" cloned=0
+  if [[ ! -d "$dbt_src" ]]; then
+    # Lock-only project: the pinned checkout was cloned into out/<project>/source by prepare_source.
+    dbt_src="$CONFORMANCE_OUT_DIR/source/$(source_dbt_subdir)"
+    cloned=1
+  fi
   [[ -d "$dbt_src" ]] || die 5 "$CONFORMANCE_PROJECT has no dbt project ($dbt_src)"
   rm -rf "$SEED_DIR"
   mkdir -p "$SEED_DIR/pipelines"
   cp -R "$dbt_src/." "$SEED_DIR/"
   # The stub seeds a bare repo from this folder; a checkout left over from a recording must not
   # reach the run. dbt creates these itself.
-  rm -rf "$SEED_DIR/target" "$SEED_DIR/logs" "$SEED_DIR/dbt_packages"
+  rm -rf "$SEED_DIR/target" "$SEED_DIR/logs" "$SEED_DIR/dbt_packages" "$SEED_DIR/.git"
+  if (( cloned )); then
+    source_overlay "$SEED_DIR"
+  fi
   if [[ -d "$pipelines_src" ]]; then
     # A project with several pipelines (e.g. asset producers + consumer) lists them by their
     # own file names under egret/pipelines/*.yml.
@@ -120,6 +198,15 @@ build_seed() {
 
 write_compose() {
   mkdir -p "$(dirname "$COMPOSE_FILE")"
+  local engine_depends="" egret_extra_env=""
+  if [[ "$ENGINE" == "trino" ]]; then
+    engine_depends="      trino-tls: { condition: service_started }"
+  else
+    write_starrocks_ssl
+    engine_depends="      starrocks: { condition: service_healthy }"
+    egret_extra_env="      EGRET_CATALOG__PUBLIC_URL: http://egret:8080"
+  fi
+  write_githost_ca
   cat >"$COMPOSE_FILE" <<YAML
 # Generated by tests/conformance/lib/stack for one conformance run. Do not edit.
 name: $CONFORMANCE_STACK
@@ -143,6 +230,9 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+YAML
+  if [[ "$ENGINE" == "trino" ]]; then
+    cat >>"$COMPOSE_FILE" <<YAML
 
   trino-demo:
     image: $TRINO_IMAGE
@@ -166,6 +256,29 @@ services:
     labels: *conformance-labels
     depends_on:
       trino-demo: { condition: service_healthy }
+YAML
+  else
+    cat >>"$COMPOSE_FILE" <<YAML
+
+  # StarRocks engine for a starrocks-scenario project: egret's patched 4.2.0 all-in-one image
+  # (never upstream), TLS on the query port for dbt's OpenID Connect login, health-gated.
+  # Nothing is published on a fixed host port; the harness reads tables through docker compose exec.
+  starrocks:
+    image: $STARROCKS_IMAGE
+    labels: *conformance-labels
+    command: ["/bin/sh", "-c", "cat /data/deploy/starrocks/fe/conf/conformance-ssl.conf >> /data/deploy/starrocks/fe/conf/fe.conf && exec ./entrypoint.sh"]
+    volumes:
+      - $STARROCKS_SSL_DIR/keystore.p12:/data/deploy/starrocks/fe/conf/keystore.p12:ro
+      - $STARROCKS_SSL_DIR/ssl.conf:/data/deploy/starrocks/fe/conf/conformance-ssl.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h127.0.0.1 -P9030 -uroot -e 'select 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+YAML
+  fi
+  cat >>"$COMPOSE_FILE" <<YAML
 
   githost-stub:
     image: $GITHOST_IMAGE
@@ -187,13 +300,14 @@ services:
     init: true
     depends_on:
       postgres: { condition: service_healthy }
-      trino-tls: { condition: service_started }
+$engine_depends
       githost-stub: { condition: service_healthy }
     entrypoint: ["/bin/sh", "-c"]
     command: ["egret migrate && egret init && exec egret serve"]
     volumes:
       - dbt-data:/var/lib/egret-dbt
       - dbt-jobs:/var/lib/egret-dbt-jobs
+      - $GITHOST_CA_FILE:/tmp/githost-stub.crt:ro
     ports:
       - "127.0.0.1::8080"
     environment:
@@ -208,6 +322,8 @@ services:
       EGRET_SECRETS__MASTER_KEY: "$EGRET_SECRETS_MASTER_KEY"
       EGRET_SECURITY__SECRET_KEY: "$EGRET_SECURITY_SECRET_KEY"
       EGRET_LOG__FILTER: info,egret=debug
+$egret_extra_env
+      GIT_SSL_CAINFO: /tmp/githost-stub.crt
       EGRET_ADMIN_EMAIL: "$EGRET_ADMIN_EMAIL"
       EGRET_ADMIN_PASSWORD: "$EGRET_ADMIN_PASSWORD"
       EGRET_DBT__LAUNCHER: subprocess
@@ -243,23 +359,35 @@ host_port() { # host_port <service> <container-port>: the published host port, e
 }
 
 write_env() {
-  local egret_port trino_port
+  local egret_port trino_port engine_env
   egret_port="$(host_port egret 8080)"
-  trino_port="$(host_port trino-demo 8080)"
-  [[ -n "$egret_port" && -n "$trino_port" ]] ||
-    die 5 "the stack did not publish egret/trino ports (egret=${egret_port:-none} trino=${trino_port:-none})"
+  if [[ "$ENGINE" == "trino" ]]; then
+    trino_port="$(host_port trino-demo 8080)"
+    [[ -n "$egret_port" && -n "$trino_port" ]] ||
+      die 5 "the stack did not publish egret/trino ports (egret=${egret_port:-none} trino=${trino_port:-none})"
+    engine_env="TRINO_BASE_URL=http://127.0.0.1:$trino_port"
+  else
+    [[ -n "$egret_port" ]] ||
+      die 5 "the stack did not publish the egret port (egret=${egret_port:-none})"
+    engine_env="STARROCKS_ENGINE_HOST=starrocks
+STARROCKS_ENGINE_PORT=9030
+STARROCKS_TLS_CERT_FILE=$STARROCKS_SSL_DIR/cert.pem
+EGRET_ISSUER=http://egret:8080
+EGRET_JWKS_URL=http://egret:8080/.well-known/jwks.json"
+  fi
   cat >"$STACK_ENV" <<ENV
 # Generated by tests/conformance/lib/stack for one conformance run. Do not edit.
 CONFORMANCE_STACK=$CONFORMANCE_STACK
 CONFORMANCE_COMPOSE_FILE=$COMPOSE_FILE
+CONFORMANCE_ENGINE=$ENGINE
 CONFORMANCE_SCHEMA_PREFIX=$CONFORMANCE_SCHEMA_PREFIX
 CONFORMANCE_GIT_URL=https://githost-stub:8443/$GIT_OWNER/$GIT_REPO.git
 CONFORMANCE_GIT_OWNER=$GIT_OWNER
 CONFORMANCE_GIT_REPO=$GIT_REPO
 EGRET_BASE_URL=http://127.0.0.1:$egret_port
-TRINO_BASE_URL=http://127.0.0.1:$trino_port
 EGRET_ADMIN_EMAIL=$EGRET_ADMIN_EMAIL
 EGRET_ADMIN_PASSWORD=$EGRET_ADMIN_PASSWORD
+$engine_env
 ENV
 }
 
@@ -275,17 +403,23 @@ dump_logs() {
 
 up() {
   require_env
+  resolve_engine
+  prepare_source
   preflight
   sweep_stale
   build_seed
   write_compose
-  note "starting stack $CONFORMANCE_STACK (timeout ${WAIT_TIMEOUT}s)"
+  note "starting stack $CONFORMANCE_STACK (engine $ENGINE, timeout ${WAIT_TIMEOUT}s)"
   if ! compose up -d --wait --wait-timeout "$WAIT_TIMEOUT"; then
     dump_logs
     die 5 "the stack could not be started (compose exited; see $STACK_LOG)"
   fi
   write_env
-  note "stack $CONFORMANCE_STACK is up: egret $(host_port egret 8080), trino $(host_port trino-demo 8080)"
+  if [[ "$ENGINE" == "trino" ]]; then
+    note "stack $CONFORMANCE_STACK is up: egret $(host_port egret 8080), trino $(host_port trino-demo 8080)"
+  else
+    note "stack $CONFORMANCE_STACK is up: egret $(host_port egret 8080), starrocks allin1 (healthy)"
+  fi
 }
 
 down() {
@@ -307,7 +441,7 @@ case "${1:-}" in
   up) up ;;
   down) down ;;
   status) status ;;
-  print-compose) build_seed; write_compose; cat "$COMPOSE_FILE" ;;
+  print-compose) require_env; resolve_engine; prepare_source; build_seed; write_compose; cat "$COMPOSE_FILE" ;;
   *)
     printf 'usage: %s up|down|status|print-compose\n' "$0" >&2
     exit 2

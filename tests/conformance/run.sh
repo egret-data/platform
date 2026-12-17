@@ -2,7 +2,8 @@
 # Conformance harness: guard -> provision -> scenario -> collect -> compare -> report -> teardown.
 # Exits 0 on match, 1 on mismatch, 2 on usage/input error (also: golden missing or empty),
 # 3 not provisioned, 4 Airflow found, 5 provision/scenario step failed or timed out,
-# 6 teardown failed. Teardown always runs once provisioning has started, also after a failure.
+# 6 teardown failed, 7 golden is only the "not recorded yet" sentinel. Teardown always runs
+# once provisioning has started, also after a failure.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -24,7 +25,8 @@ Usage: tests/conformance/run.sh <project>
        tests/conformance/run.sh --record-golden <project>
 
 Runs the migration conformance harness for one project:
-  1. golden     refuse to start when golden/{tables,nodes,assets}.json is missing or empty
+  1. golden     refuse to start when golden/{tables,nodes,assets}.json is missing or empty;
+                exit 7 when golden holds only the pending sentinel (not recorded yet)
   2. guard      assert no Airflow container, process or pod exists
   3. provision  fresh stack (Postgres, engine, Egret) under a unique name
   4. scenario   apply egret/pipeline.yaml, run every scenario step under its own timeout,
@@ -46,7 +48,7 @@ _SCHEMA_PREFIX):
   CONFORMANCE_GOLDEN_DIR                      override the golden directory for this run
 
 Exit codes: 0 match, 1 mismatch, 2 usage/input (incl. missing golden), 3 not provisioned,
-4 Airflow found, 5 step failed or timed out, 6 teardown failed.
+4 Airflow found, 5 step failed or timed out, 6 teardown failed, 7 golden not recorded yet.
 USAGE
 }
 
@@ -117,16 +119,21 @@ cleanup() {
   local rc=$? trc=0
   trap - EXIT
   if (( provisioned )); then
-    set +e
-    teardown
-    trc=$?
-    set -e
-    record_step "$steps_file" "teardown" "$trc" "tear down the stack"
-    if (( trc != 0 )); then
-      note "teardown failed (exit $trc): the stack $CONFORMANCE_STACK may be left behind"
-      (( rc == 0 )) && rc="$CONFORMANCE_EXIT_TEARDOWN"
+    if [[ "${CONFORMANCE_KEEP_STACK:-}" == "1" ]]; then
+      note "CONFORMANCE_KEEP_STACK=1: leaving stack $CONFORMANCE_STACK up for debugging"
+      record_step "$steps_file" "teardown" 0 "skipped (CONFORMANCE_KEEP_STACK=1)"
+    else
+      set +e
+      teardown
+      trc=$?
+      set -e
+      record_step "$steps_file" "teardown" "$trc" "tear down the stack"
+      if (( trc != 0 )); then
+        note "teardown failed (exit $trc): the stack $CONFORMANCE_STACK may be left behind"
+        (( rc == 0 )) && rc="$CONFORMANCE_EXIT_TEARDOWN"
+      fi
+      (( record_golden )) || finish_report
     fi
-    finish_report
   fi
   exit "$rc"
 }
@@ -136,13 +143,28 @@ trap 'exit 143' TERM
 
 if (( record_golden )); then
   golden_cmd="${CONFORMANCE_GOLDEN_CMD:-$LIB/golden}"
+  export CONFORMANCE_GOLDEN_DIR="$golden_dir"
+  provisioned=1
   set +e
-  bash -c "$golden_cmd"
+  run_with_timeout "${CONFORMANCE_GOLDEN_TIMEOUT:-1800}" bash -c "$golden_cmd"
   rc=$?
   set -e
   record_step "$steps_file" "record-golden" "$rc" "Airflow + Cosmos in containers"
   exit "$rc"
 fi
+
+# The engine in scenario.yaml selects the stack (trino or starrocks). An unknown value is a usage
+# error before any golden check or stack start.
+set +e
+engine="$(scenario_engine "$scenario_file")"
+engine_rc=$?
+set -e
+if (( engine_rc != 0 )); then
+  record_step "$steps_file" "engine" "$CONFORMANCE_EXIT_USAGE" "unknown engine in scenario.yaml"
+  finish_report
+  exit "$CONFORMANCE_EXIT_USAGE"
+fi
+export CONFORMANCE_ENGINE="$engine"
 
 # 1. golden must exist and have content before any stack is started: never pass on empty.
 missing=()
@@ -155,6 +177,17 @@ if (( ${#missing[@]} )); then
   note "record it with: tests/conformance/run.sh --record-golden $project"
   finish_report
   exit "$CONFORMANCE_EXIT_USAGE"
+fi
+
+# A sentinel golden means real golden results have not been recorded yet: that is distinct from
+# a real mismatch (exit 1), so refuse before any stack starts with its own code and message.
+if golden_is_sentinel "$golden_dir"; then
+  record_step "$steps_file" "golden" "$CONFORMANCE_EXIT_GOLDEN_PENDING" \
+    "golden not recorded yet (sentinel only)"
+  note "golden not recorded yet for $project: $golden_dir holds only the pending sentinel"
+  note "record it with: tests/conformance/run.sh --record-golden $project"
+  finish_report
+  exit "$CONFORMANCE_EXIT_GOLDEN_PENDING"
 fi
 
 # 2. no Airflow allowed

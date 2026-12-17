@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Runtime source pinning for conformance projects whose upstream repository is not copied into
+# this repo (for example a project with no licence). The project's `source.lock` names the
+# repository, the pinned commit and the dbt project subdirectory; `lib/stack` clones it into
+# out/<project>/source at run time. Nothing from the upstream checkout is committed.
+#
+# Sourced by lib/stack (which defines die/note). Functions:
+#   source_lock_field <lock> <key>   value of one top-level `key: value` line
+#   prepare_source                   clone + check out the pinned commit into out/<project>/source
+#   source_dbt_subdir                the dbt project subdirectory from source.lock (default: dbt)
+#   source_overlay <seed_dir>        runtime-only dbt 1.10 compatibility overlay on the clone copy
+
+source_lock_field() {
+  local file="$1" key="$2"
+  awk -v k="$key" '
+    { sub(/\r$/, "") }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      i = index($0, ":")
+      if (!i) next
+      name = substr($0, 1, i - 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+      if (name != k) next
+      val = substr($0, i + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      gsub(/^["'"'"']|["'"'"']$/, "", val)
+      print val
+      exit
+    }' "$file"
+}
+
+source_dbt_subdir() {
+  local lock="$CONFORMANCE_PROJECT_DIR/source.lock" sub
+  sub="$(source_lock_field "$lock" dbt_project)"
+  printf '%s\n' "${sub:-dbt}"
+}
+
+# Clone the pinned source before any stack is started. A missing or malformed lock field and a
+# commit that is not in the repository exit 3 (not provisioned); a clone/checkout failure exits 5
+# (step failed) and names the `source` step. Checking out the commit SHA, not a branch, means a
+# moved upstream HEAD does not change the run.
+prepare_source() {
+  local project_dir="$CONFORMANCE_PROJECT_DIR" out_dir="$CONFORMANCE_OUT_DIR"
+  # A project with its own dbt/ directory (a permissively licensed source copied verbatim)
+  # keeps using it; only lock-only projects are cloned at run time.
+  [[ -d "$project_dir/dbt" ]] && return 0
+
+  local lock="$project_dir/source.lock"
+  [[ -f "$lock" ]] || { die 3 "source: $CONFORMANCE_PROJECT has no source.lock ($lock)"; }
+  local repo commit subdir
+  repo="$(source_lock_field "$lock" repository)"
+  commit="$(source_lock_field "$lock" commit)"
+  subdir="$(source_dbt_subdir)"
+  [[ -n "$repo" ]] || die 3 "source: source.lock for $CONFORMANCE_PROJECT has no repository"
+  [[ -n "$commit" ]] || die 3 "source: source.lock for $CONFORMANCE_PROJECT has no commit (a pinned SHA is required)"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] ||
+    die 3 "source: source.lock commit for $CONFORMANCE_PROJECT is not a full 40-character lowercase SHA: $commit"
+  case "/$subdir/" in
+    */../*) die 3 "source: dbt_project path may not leave the checkout: $subdir" ;;
+  esac
+
+  local src="$out_dir/source" tmp="$out_dir/source.tmp.$$" out rc
+  rm -rf "$tmp" "$src"
+  set +e
+  out="$(timeout "${CONFORMANCE_SOURCE_TIMEOUT:-300}" git clone --quiet --no-checkout --no-recurse-submodules -- "$repo" "$tmp" 2>&1)"
+  rc=$?
+  set -e
+  if (( rc != 0 )); then
+    rm -rf "$tmp"
+    out="${out%%$'\n'*}"
+    die 5 "source: clone $repo failed${out:+: $out}"
+  fi
+  if ! git -C "$tmp" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    rm -rf "$tmp"
+    die 3 "source: commit $commit is not reachable in $repo"
+  fi
+  if ! git -C "$tmp" checkout --quiet --detach "$commit" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    die 5 "source: checkout of pinned commit $commit failed"
+  fi
+  local head
+  head="$(git -C "$tmp" rev-parse HEAD 2>/dev/null || true)"
+  if [[ "$head" != "$commit" ]]; then
+    rm -rf "$tmp"
+    die 3 "source: checked out $head instead of pinned commit $commit"
+  fi
+  if [[ "$subdir" != "." && ! -d "$tmp/$subdir" ]]; then
+    rm -rf "$tmp"
+    die 3 "source: dbt_project path $subdir is missing at commit $commit"
+  fi
+  mv "$tmp" "$src"
+  note "source: pinned $repo at $commit (dbt_project: $subdir)"
+}
+
+# Runtime-only overlay on the copy seeded into the throw-away git host (under out/, never in this
+# repo): the demo stack ships dbt-core 1.10 and does not run `dbt deps`, so the pinned project's
+# `require-dbt-version` bound is lowered for the subset run and an unvendored packages.yml is
+# dropped. Recorded as a gap in the project README.
+source_overlay() {
+  local seed_dir="$1"
+  [[ -f "$seed_dir/dbt_project.yml" ]] || return 0
+  python3 - "$seed_dir" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+proj = root / "dbt_project.yml"
+text = proj.read_text(encoding="utf-8")
+new = re.sub(
+    r"^require-dbt-version:.*$",
+    'require-dbt-version: [">=1.10.0", "<1.11.0"]',
+    text,
+    count=1,
+    flags=re.M,
+)
+if new != text:
+    proj.write_text(new, encoding="utf-8")
+packages = root / "packages.yml"
+if packages.is_file() and not (root / "dbt_packages").is_dir():
+    packages.unlink()
+lock = root / "package-lock.yml"
+if lock.is_file():
+    lock.unlink()
+PY
+}

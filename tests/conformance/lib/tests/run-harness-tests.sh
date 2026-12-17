@@ -27,6 +27,14 @@ new_case() {
   cp -r "$SRC/lib" "$C/tests/conformance/lib"
   rm -rf "$C/tests/conformance/lib/tests"
   local p="$C/tests/conformance/projects/proj"
+  # Hermetic guard stubs: a real Airflow container on the host must not turn these cases into
+  # exit 4. Every case gets clean docker/ps/kubectl stubs; the airflow-guard case overrides docker.
+  mkdir -p "$C/bin"
+  printf '#!/bin/sh\nexit 0\n' >"$C/bin/docker"
+  printf '#!/bin/sh\nprintf "1 init\\n"\n' >"$C/bin/ps"
+  printf '#!/bin/sh\nexit 1\n' >"$C/bin/kubectl"
+  chmod +x "$C/bin/docker" "$C/bin/ps" "$C/bin/kubectl"
+  export PATH="$C/bin:$PATH"
   echo "repository: https://example.invalid/x.git" >"$p/source.lock"
   cp "$FIX/golden/"*.json "$p/golden/"
   cat >"$p/scenario.yaml" <<'YAML'
@@ -98,6 +106,18 @@ eq "empty golden: exit 2, never a pass" "$RC" 2
 grep -q 'empty golden' <<<"$OUT"; expect "empty golden: message" $?
 eq "empty golden: teardown ran" "$(lines "$LOG/tear.log")" 1
 
+new_case golden-sentinel
+printf '{"__sentinel__": {"rows": 0, "checksum": "%064d"}}\n' 0 >"$C/tests/conformance/projects/proj/golden/tables.json"
+printf '{"__sentinel__": "pending"}\n' >"$C/tests/conformance/projects/proj/golden/nodes.json"
+printf '[{"asset": "__sentinel__", "event": "pending"}]\n' >"$C/tests/conformance/projects/proj/golden/assets.json"
+run proj
+eq "sentinel golden: exit 7 (not a mismatch)" "$RC" 7
+[[ "$RC" != 1 ]]; expect "sentinel golden: distinct from exit 1" $?
+grep -q 'golden not recorded yet' <<<"$OUT"; expect "sentinel golden: clear message" $?
+eq "sentinel golden: no stack started" "$(lines "$LOG/prov.log")" 0
+eq "sentinel golden: no teardown ran" "$(lines "$LOG/tear.log")" 0
+grep -q $'golden\t7\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "sentinel golden: recorded as golden exit 7" $?
+
 new_case step-timeout
 export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID" >>"$LOG/steps.log"; [ "$CONFORMANCE_STEP_ID" = run_once ] && sleep 30; true'
 sed -i 's/^    action: run$/    action: run\n    timeout_s: 1/' "$C/tests/conformance/projects/proj/scenario.yaml"
@@ -146,6 +166,31 @@ export CONFORMANCE_COLLECT_CMD='exit 9'
 run proj
 eq "collect fails: exit 5" "$RC" 5
 eq "collect fails: teardown ran" "$(lines "$LOG/tear.log")" 1
+
+new_case select-passes
+sed -i 's/^    action: run$/    action: run\n    select: dim_date/' "$C/tests/conformance/projects/proj/scenario.yaml"
+export CONFORMANCE_STEP_CMD='echo "$CONFORMANCE_STEP_ID:$CONFORMANCE_STEP_SELECT" >>"$LOG/steps.log"'
+run proj
+eq "select: passed to the step command" "$(tr '\n' ' ' <"$LOG/steps.log")" "seed: run_once:dim_date "
+
+# Default drivers (lib/stack) reject a lock-only project with no pinned SHA before any stack runs.
+new_case default-missing-sha
+printf 'repository: https://example.invalid/x.git\n' >"$C/tests/conformance/projects/proj/source.lock"
+unset CONFORMANCE_PROVISION_CMD CONFORMANCE_TEARDOWN_CMD CONFORMANCE_STEP_CMD CONFORMANCE_COLLECT_CMD
+run proj
+eq "default driver missing SHA: exit 3" "$RC" 3
+grep -q 'source:' <<<"$OUT"; expect "default driver missing SHA: names the source step" $?
+grep -q 'provision.3' "$C/tests/conformance/out/proj/steps.tsv"; expect "default driver missing SHA: provision step is exit 3" $?
+
+# Default drivers: a clone failure is exit 5 and names the source step.
+new_case default-clone-fails
+printf 'repository: %s\ncommit: %s\ndbt_project: dbt\n' "$C/does-not-exist.git" \
+  "0000000000000000000000000000000000000000" >"$C/tests/conformance/projects/proj/source.lock"
+unset CONFORMANCE_PROVISION_CMD CONFORMANCE_TEARDOWN_CMD CONFORMANCE_STEP_CMD CONFORMANCE_COLLECT_CMD
+run proj
+eq "default driver clone failure: exit 5" "$RC" 5
+grep -q 'source: clone' <<<"$OUT"; expect "default driver clone failure: names the source step" $?
+grep -q 'provision.5' "$C/tests/conformance/out/proj/steps.tsv"; expect "default driver clone failure: provision step is exit 5" $?
 
 # A step that reads stdin must not swallow the steps after it.
 new_case step-eats-stdin
@@ -200,6 +245,26 @@ printf 'name: x\nengine: trino\nignored_columns: {}\n' >"$C/tests/conformance/pr
 run proj
 eq "scenario without steps: exit 2" "$RC" 2
 
+new_case unknown-engine
+sed -i 's/^engine: trino$/engine: duckdb/' "$C/tests/conformance/projects/proj/scenario.yaml"
+run proj
+eq "unknown engine: exit 2" "$RC" 2
+grep -q "unknown engine 'duckdb'" <<<"$OUT"; expect "unknown engine: names the value" $?
+grep -q $'engine\t2\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "unknown engine: recorded as the engine step" $?
+eq "unknown engine: no stack was started" "$(lines "$LOG/prov.log")" 0
+eq "unknown engine: no teardown ran" "$(lines "$LOG/tear.log")" 0
+
+new_case starrocks-never-healthy
+sed -i 's/^engine: trino$/engine: starrocks/' "$C/tests/conformance/projects/proj/scenario.yaml"
+export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK $CONFORMANCE_ENGINE" >>"$LOG/prov.log"; exit 5'
+run proj
+eq "starrocks never healthy: provision fails (exit 5)" "$RC" 5
+grep -q $'provision\t5\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "starrocks never healthy: named provision step failed" $?
+grep -q 'Result: \*\*NOT COMPLETED (step provision exited 5)\*\*' <<<"$(report)"; expect "starrocks never healthy: report names the step" $?
+grep -q 'starrocks' "$LOG/prov.log"; expect "starrocks never healthy: the provision command saw the engine" $?
+eq "starrocks never healthy: teardown still ran" "$(lines "$LOG/tear.log")" 1
+eq "starrocks never healthy: no scenario step ran" "$(lines "$LOG/steps.log")" 0
+
 new_case unknown-project
 run nope
 eq "unknown project: exit 2" "$RC" 2
@@ -211,10 +276,17 @@ printf '#!/bin/sh\necho "airflow-scheduler apache/airflow:3.4.1"\n' >"$C/bin/doc
 PATH="$C/bin:$PATH" run --record-golden proj
 eq "record-golden: runs even with Airflow present (exit 0)" "$RC" 0
 eq "record-golden: the golden command ran" "$(lines "$LOG/golden.log")" 1
+eq "record-golden: teardown ran once" "$(lines "$LOG/tear.log")" 1
 eq "record-golden: no Egret stack started" "$(lines "$LOG/prov.log")" 0
 export CONFORMANCE_GOLDEN_CMD='exit 3'
 run --record-golden proj
 eq "record-golden: a failing recorder is red" "$RC" 3
+
+new_case record-golden-teardown
+export CONFORMANCE_GOLDEN_CMD='exit 7'
+run --record-golden proj
+eq "record-golden mid-way failure: recorder exit code stays" "$RC" 7
+eq "record-golden mid-way failure: teardown ran once" "$(lines "$LOG/tear.log")" 1
 
 # Two projects that use the same schema name get different stacks and schema prefixes.
 new_case collide
@@ -229,6 +301,44 @@ eq "two concurrent projects: both exit 0" "$r1$r2" 00
 eq "two concurrent projects: two distinct stacks" "$(awk '{print $1}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
 eq "two concurrent projects: two distinct schema prefixes" "$(awk '{print $2}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
 eq "two concurrent projects: each stack torn down" "$(sort -u "$LOG/tear.log" | wc -l | tr -d ' ')" 2
+
+# Two projects on different engines in parallel keep their own stack name, schema prefix and
+# engine (a StarRocks project never shares a Trino project's stack namespace).
+new_case engines-parallel
+cp -r "$C/tests/conformance/projects/proj" "$C/tests/conformance/projects/proj-sr"
+sed -i 's/^engine: trino$/engine: starrocks/' "$C/tests/conformance/projects/proj-sr/scenario.yaml"
+export CONFORMANCE_PROVISION_CMD='echo "$CONFORMANCE_STACK $CONFORMANCE_SCHEMA_PREFIX $CONFORMANCE_ENGINE" >>"$LOG/prov.log"'
+export CONFORMANCE_STEP_CMD='sleep 1'
+"$C/tests/conformance/run.sh" proj >"$C/o1" 2>&1 &
+p1=$!
+"$C/tests/conformance/run.sh" proj-sr >"$C/o2" 2>&1 &
+p2=$!
+wait $p1; r1=$?; wait $p2; r2=$?
+eq "different engines in parallel: both exit 0" "$r1$r2" 00
+eq "different engines in parallel: two distinct stacks" \
+  "$(awk '{print $1}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
+eq "different engines in parallel: two distinct schema prefixes" \
+  "$(awk '{print $2}' "$LOG/prov.log" | sort -u | wc -l | tr -d ' ')" 2
+eq "different engines in parallel: each got its own engine" \
+  "$(awk '{print $3}' "$LOG/prov.log" | sort | tr '\n' ' ')" "starrocks trino "
+eq "different engines in parallel: each stack torn down" \
+  "$(sort -u "$LOG/tear.log" | wc -l | tr -d ' ')" 2
+
+# mutate.sh keeps --batch and the remaining ids when it re-execs itself into the systemd scope.
+MUT_BIN="$WORK/mutate-bin"
+mkdir -p "$MUT_BIN"
+cat >"$MUT_BIN/systemd-run" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$WORK/reexec.log"
+exit 0
+SH
+chmod +x "$MUT_BIN/systemd-run"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$MUT_BIN/grep"
+chmod +x "$MUT_BIN/grep"
+: >"$WORK/reexec.log"
+PATH="$MUT_BIN:$PATH" CONFORMANCE_MUTATE_CAPPED= bash "$SRC/lib/tests/mutate.sh" --batch 1/4 M1 >/dev/null 2>&1
+grep -q -- '--batch 1/4 M1$' "$WORK/reexec.log" &&
+  ok "mutate re-exec: --batch and ids survive" || bad "mutate re-exec: --batch and ids survive"
 
 printf '\nharness tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
