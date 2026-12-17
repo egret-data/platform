@@ -128,6 +128,70 @@ describe("sql alias resolver — negatives first", () => {
   });
 });
 
+describe("sql alias resolver — same alias reused across nested scopes", () => {
+  it("keeps the outer alias when a nested FROM subquery reuses the same name", () => {
+    const sql = "SELECT t. FROM (SELECT * FROM (SELECT a FROM x) t) t";
+    expect(aliasMap(sql, "SELECT t.".length)).toEqual({ t: null });
+
+    const orders = "SELECT t. FROM (SELECT * FROM orders t) t";
+    expect(aliasMap(orders, "SELECT t.".length)).toEqual({ t: null });
+  });
+
+  it("resolves the same alias in the cursor's own scope rather than an outer or deeper scope", () => {
+    const inner = "SELECT * FROM (SELECT t. FROM orders t) t";
+    expect(aliasMap(inner, inner.indexOf("t. FROM") + 2)).toEqual({ t: "orders" });
+
+    const derivedShadowsTable = "SELECT * FROM orders t WHERE EXISTS (SELECT 1 FROM (SELECT * FROM x) t WHERE t.)";
+    expect(aliasMap(derivedShadowsTable, derivedShadowsTable.lastIndexOf("t.") + 2)).toEqual({ t: null });
+  });
+
+  it("resolves same-name aliases level by level across three nested levels", () => {
+    const exists = "SELECT t. FROM orders t WHERE EXISTS (SELECT t. FROM customers t WHERE EXISTS (SELECT t. FROM products t))";
+    expect(aliasMap(exists, exists.indexOf("t. FROM orders") + 2)).toEqual({ t: "orders" });
+    expect(aliasMap(exists, exists.indexOf("t. FROM customers") + 2)).toEqual({ t: "customers" });
+    expect(aliasMap(exists, exists.indexOf("t. FROM products") + 2)).toEqual({ t: "products" });
+
+    const fromList = "SELECT * FROM (SELECT * FROM (SELECT t. FROM orders t) t) t";
+    expect(aliasMap(fromList, fromList.indexOf("t. FROM orders") + 2)).toEqual({ t: "orders" });
+
+    const middle = "SELECT * FROM (SELECT t. FROM (SELECT * FROM orders t) t) t";
+    expect(aliasMap(middle, middle.indexOf("t. FROM") + 2)).toEqual({ t: null });
+  });
+
+  it("applies the cursor scope inside a nested JOIN subquery", () => {
+    const outer = "SELECT t. FROM orders x JOIN (SELECT * FROM customers t) t ON 1 = 1";
+    expect(aliasMap(outer, "SELECT t.".length)).toEqual({ x: "orders", t: null });
+
+    const inner = "SELECT * FROM orders x JOIN (SELECT t. FROM customers t) t ON 1 = 1";
+    expect(aliasMap(inner, inner.indexOf("t. FROM") + 2)).toEqual({ x: "orders", t: "customers" });
+
+    const nested = "SELECT * FROM orders x JOIN (SELECT * FROM (SELECT t. FROM customers t) t) t ON 1 = 1";
+    expect(aliasMap(nested, nested.indexOf("t. FROM") + 2)).toEqual({ x: "orders", t: "customers" });
+  });
+
+  it("does not leak a same-name alias out of sibling or nested subqueries", () => {
+    const siblings = "SELECT x. FROM (SELECT * FROM orders t) x, (SELECT * FROM customers t) y";
+    const siblingMap = aliasMap(siblings, "SELECT x.".length);
+    expect(siblingMap).not.toHaveProperty("t");
+    expect(siblingMap).toEqual({ x: null, y: null });
+
+    const siblingCursor = "SELECT * FROM (SELECT * FROM orders t) x, (SELECT t. FROM customers t) y";
+    expect(aliasMap(siblingCursor, siblingCursor.indexOf("t. FROM") + 2))
+      .toEqual({ x: null, y: null, t: "customers" });
+
+    const nestedOnly = "SELECT t. FROM (SELECT * FROM orders t) x";
+    expect(aliasMap(nestedOnly, "SELECT t.".length)).toEqual({ x: null });
+
+    const cte = "WITH t AS (SELECT * FROM orders t) SELECT t. FROM customers t";
+    expect(aliasMap(cte, cte.indexOf("SELECT t.") + "SELECT t.".length)).toEqual({ t: "customers" });
+
+    const cteInside = "WITH t AS (SELECT t. FROM orders t) SELECT t. FROM customers t";
+    expect(aliasMap(cteInside, cteInside.indexOf("SELECT t.") + "SELECT t.".length)).toEqual({ t: "orders" });
+    expect(aliasMap(cteInside, cteInside.indexOf("SELECT t. FROM customers") + "SELECT t.".length))
+      .toEqual({ t: "customers" });
+  });
+});
+
 describe("sql qualifier at cursor", () => {
   it("reads plain, quoted and backtick qualifiers", () => {
     expect(qualifierAt("SELECT o.", "SELECT o.".length)).toEqual(["o"]);
