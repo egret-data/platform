@@ -78,6 +78,35 @@ describe("UsageTab dashboards (KI-108)", () => {
     ]);
   });
 
+  test("a 5xx on the usage request shows an error and hides both empty states", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url) === "/api/ws/eng/datasets/ds1/usage") return json({ error: "usage unavailable" }, 503);
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderUi(<UsageTab ws="eng" datasetId="ds1" />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("usage unavailable");
+    expect(screen.queryByText("No charts use this dataset yet.")).toBeNull();
+    expect(screen.queryByText("No dashboards use this dataset yet.")).toBeNull();
+    expect(fetchMock.mock.calls.map(([url]) => `GET ${String(url)}`)).toEqual([
+      "GET /api/ws/eng/datasets/ds1/usage",
+    ]);
+  });
+
+  test("a 403 on the usage request shows an error, never the empty states", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url) === "/api/ws/eng/datasets/ds1/usage") return json({ error: "forbidden" }, 403);
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderUi(<UsageTab ws="eng" datasetId="ds1" />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("forbidden");
+    expect(screen.queryByText("No charts use this dataset yet.")).toBeNull();
+    expect(screen.queryByText("No dashboards use this dataset yet.")).toBeNull();
+  });
+
   test("a chart in no dashboard still shows the dashboards empty state", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       const u = String(url);
