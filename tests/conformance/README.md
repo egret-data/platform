@@ -309,7 +309,9 @@ labelled `run-conformance`, on the self-hosted runner (`egret-local`), matrixed 
 uploads `out/<project>/report.md` as an artifact. Before the harness runs it executes
 `ci-build-images.sh` for the matrix project: the runner's Docker daemon keeps the built
 `egret-demo-*` images and BuildKit caches between runs, and the egret image is rebuilt from the
-checked-out commit (cargo jobs capped for the runner's memory limit).
+checked-out commit (cargo jobs capped for the runner's memory limit). After the harness, also on
+failure, the workflow removes dangling images and prunes the BuildKit cache down to 20 GB; tagged
+base images and volumes are left alone.
 
 `demo_dwh` is **not** in the matrix/nightly: its upstream repository is private (`license: null`,
 anonymous clone refused) and the workflow checks out with `persist-credentials: false`, so adding

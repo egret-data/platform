@@ -8,7 +8,9 @@
 # stay in the Docker daemon between runs; CARGO_BUILD_JOBS caps the builder's memory.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# EGRET_REPO_ROOT lets a copy of tests/conformance (the mutation test) point at the real repo's
+# projects/ and deploy/ instead of resolving ROOT from the copied script's location.
+ROOT="${EGRET_REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 project="${1:-}"
 if [[ -z "$project" ]]; then
   echo "usage: $(basename "$0") <project>" >&2

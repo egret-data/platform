@@ -38,6 +38,10 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/conformance-mutate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+# Each mutation runs in a copy of tests/conformance only; ci-build-images.sh needs the real
+# repo root to find projects/ and deploy/ inside that copy.
+export EGRET_REPO_ROOT="${EGRET_REPO_ROOT:-$(cd "$SRC/../.." && pwd)}"
+
 # id|file|python replace expression: old => new (exact text, must occur once)
 MUTATIONS=(
   'M1 compare ignores tables|lib/compare|ok = tables_ok and nodes_ok and assets_ok=>ok = nodes_ok and assets_ok'

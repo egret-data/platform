@@ -54,6 +54,16 @@ jobs:
         run: |
           ids="$(docker ps -aq --filter "label=com.docker.compose.project" --filter "name=egretconf-" || true)"
           if [ -n "$ids" ]; then docker rm -f $ids; fi
+      - name: Prune dangling images and bound the BuildKit cache
+        # Each commit leaves the previous egret-demo-* image dangling and grows the runner's
+        # build cache. Dangling images only (pinned base images stay referenced) and keep the
+        # most recent 20 GB of build cache; no volumes are removed.
+        if: always()
+        run: |
+          docker image prune -f
+          # --keep-storage is deprecated on the runner's Docker 29 (it maps to reserved-space);
+          # --max-used-space is the cache size cap.
+          docker builder prune -f --max-used-space 20gb
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
