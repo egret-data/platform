@@ -210,7 +210,7 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 49 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 50 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
