@@ -59,6 +59,26 @@ export function skippedRunDto(): Record<string, unknown> {
   });
 }
 
+/** A cancelled pipeline run that ended with an error reason. */
+export function cancelledRunDto(): Record<string, unknown> {
+  return base("r-cancelled", "cancelled", {
+    pipeline: "daily_sales", finished_at: ago(22), error: "The run was cancelled while Build marts was running.",
+    steps: steps(["success", "cancelled", "queued"]),
+  });
+}
+
+/** A job run (not a pipeline run) that ended with an error. */
+export function jobErrorRunDto(): Record<string, unknown> {
+  return base("r-job-error", "error", {
+    kind: "job", job_id: "j1", pipeline: null, partition: null, trigger: null,
+    triggered_by: { kind: "user", user: "u1" }, finished_at: ago(18),
+    error: "The job pod failed to start",
+    steps: [
+      { index: 0, command: "build --select tag:daily", status: "error", step_id: "stage", step_type: "dbt.build", label: "Build staging", kind: "dbt", attempts: 1 },
+    ],
+  });
+}
+
 /** A failed run whose wait.object step ended with a raw error code, as the engine reports it. */
 export function waitObjectErrorRunDto(code: string | null): Record<string, unknown> {
   return base("r-wait-error", "error", {
