@@ -60,6 +60,8 @@ struct FakeEngine {
     /// whether or not the resolved dashboard filters were merged onto the
     /// saved spec — the exact defect this path exists to fix would pass.
     seen_sql: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// When set, every query fails with this message (an engine SQL rejection).
+    fail_with: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -72,6 +74,9 @@ impl QueryRunner for FakeEngine {
         _limit: Option<usize>,
     ) -> Result<TabularResult, String> {
         self.seen_sql.lock().unwrap().push(_sql.to_string());
+        if let Some(msg) = self.fail_with.lock().unwrap().clone() {
+            return Err(msg);
+        }
         Ok(TabularResult {
             columns: self
                 .columns
@@ -89,8 +94,12 @@ impl QueryRunner for FakeEngine {
     }
 }
 
-fn fake_engine(seen_sql: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> FakeEngine {
+fn fake_engine(
+    seen_sql: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    fail_with: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+) -> FakeEngine {
     FakeEngine {
+        fail_with,
         columns: vec!["orderpriority"],
         rows: vec![
             vec![serde_json::json!("1-URGENT")],
@@ -110,6 +119,7 @@ struct Fx {
     owner: Uuid,
     admin_tok: String,
     seen_sql: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    fail_with: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Fx {
@@ -137,6 +147,7 @@ async fn mk_user(db: &Db, tag: &str) -> Uuid {
 
 async fn setup(pool: sqlx::PgPool) -> Fx {
     let seen_sql: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let fail_with: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
     let db = Db { pool };
     let owner = mk_user(&db, "rp_owner").await;
     let slug = format!("rp-{}", Uuid::new_v4().simple());
@@ -280,7 +291,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         databases: databases.clone(),
         users: egret_auth::users::UserRepo::new(db.clone()),
         minter: Arc::new(NoMinter),
-        query: Arc::new(fake_engine(seen_sql.clone())),
+        query: Arc::new(fake_engine(seen_sql.clone(), fail_with.clone())),
         pdp: pdp.clone(),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
         dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
@@ -337,7 +348,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         engine_minter: Arc::new(NoMinter),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
         dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
-        query: Arc::new(fake_engine(seen_sql.clone())),
+        query: Arc::new(fake_engine(seen_sql.clone(), fail_with.clone())),
         runner,
     };
 
@@ -356,6 +367,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         owner,
         admin_tok,
         seen_sql,
+        fail_with,
     }
 }
 
@@ -712,6 +724,43 @@ async fn a_filter_on_a_column_the_dataset_does_not_have_is_refused(pool: sqlx::P
         fx.seen_sql.lock().unwrap().is_empty(),
         "a rejected filter still reached the engine"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_runtime_formula_rejection_is_the_same_coded_422_sentence(pool: sqlx::PgPool) {
+    // The render page is automation's runtime path: a valid request whose
+    // saved formula the engine rejects must answer the same coded 422 sentence
+    // an interactive chart/card run answers, not a redacted 500.
+    let fx = setup(pool).await;
+    let token = fx.mint_for_dashboard().await;
+    let (_, body) = get_payload(&fx, &token).await;
+    let chart_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["cards"][0]
+        ["chart_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    *fx.fail_with.lock().unwrap() =
+        Some("line 1:15: Column 'newcol' cannot be resolved".to_string());
+
+    let (s, body) = post_data(
+        &fx,
+        &token,
+        serde_json::json!([{"chart_id": chart_id, "filters": [], "temporal_units": {}}]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "calculated_column_invalid", "{body}");
+    assert_eq!(v["column"], "newcol", "{body}");
+    let err = v["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("calculated column \"newcol\" is invalid"),
+        "{err}"
+    );
+    assert!(err.contains("the engine rejected the formula"), "{err}");
+    assert!(err.contains("Column 'newcol' cannot be resolved"), "{err}");
+    assert!(!err.contains("check the formula"), "{err}");
+    assert!(!err.contains("engine:"), "never raw engine text: {err}");
 }
 
 /// Why the render routes are mounted on a router of their own.

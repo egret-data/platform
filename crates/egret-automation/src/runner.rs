@@ -861,7 +861,7 @@ impl AutomationRunner {
                 Some(spec.row_limit.max(0) as usize),
             )
             .await
-            .map_err(EvalError::Query)?;
+            .map_err(|e| EvalError::Query(crate::evaluator::runtime_formula_error_message(e)))?;
 
         let columns: Vec<String> = result.columns.iter().map(|c| c.name.clone()).collect();
         let subject = report_subject(s);

@@ -30,8 +30,8 @@ pub use dataset::{
 };
 pub use error::{BiApiError, BiError};
 pub use expr::{
-    validate_calculated_column, validate_expression, validate_metric_expression,
-    validate_metric_expression_on_dataset, DescribedExpr,
+    runtime_formula_error, validate_calculated_column, validate_expression,
+    validate_metric_expression, validate_metric_expression_on_dataset, DescribedExpr,
 };
 pub use routes::{
     chart_router, compile_chart_sql, conn_spec_granted, dashboard_router, dataset_router,

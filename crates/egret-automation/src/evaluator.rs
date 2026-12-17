@@ -101,6 +101,30 @@ pub struct EngineRunner {
     pub limits: egret_query::execution::model::Limits,
 }
 
+/// The text a `QueryRunner` failure carries. `EngineError::Engine` is the engine's own
+/// SQL rejection: keep its inner message so [`runtime_formula_error_message`] can classify
+/// it the same way `egret_bi` does (the `"engine: "` Display prefix would hide it).
+fn engine_error_text(e: egret_query::execution::EngineError) -> String {
+    match e {
+        egret_query::execution::EngineError::Engine(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
+/// Route a `QueryRunner` failure through `egret_bi`'s shared runtime formula-error mapping
+/// so a saved formula the engine rejects reads the same in automation as on a chart,
+/// dashboard card or Preview run. Other engine failures keep their own message.
+pub fn runtime_formula_error_message(message: String) -> String {
+    match egret_bi::runtime_formula_error(egret_bi::BiError::Engine(message)) {
+        egret_bi::BiError::Coded { body, .. } => body["error"]
+            .as_str()
+            .unwrap_or("formula rejected by the engine")
+            .to_string(),
+        egret_bi::BiError::Engine(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
 #[async_trait::async_trait]
 impl QueryRunner for EngineRunner {
     async fn run(
@@ -122,7 +146,7 @@ impl QueryRunner for EngineRunner {
             tokio_util::sync::CancellationToken::new(),
         )
         .await
-        .map_err(|e| e.to_string())
+        .map_err(engine_error_text)
     }
 }
 
@@ -211,7 +235,7 @@ pub async fn evaluate(
     let result = runner
         .run(database_id, sql, identity, Some(1))
         .await
-        .map_err(EvalError::Query)?;
+        .map_err(|e| EvalError::Query(runtime_formula_error_message(e)))?;
 
     let value = first_cell(&result)?;
     let fired = should_fire(validator, validator_config, value)?;
@@ -702,5 +726,46 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, EvalError::Validator(_)), "{err:?}");
+    }
+
+    #[test]
+    fn runtime_formula_error_message_matches_the_bi_runtime_sentence_and_keeps_other_faults() {
+        let mapped =
+            runtime_formula_error_message("line 1:15: Column 'newcol' cannot be resolved".into());
+        assert!(mapped.contains("newcol"), "{mapped}");
+        assert!(
+            mapped.contains("calculated column \"newcol\" is invalid"),
+            "{mapped}"
+        );
+        assert!(
+            mapped.contains("the engine rejected the formula"),
+            "{mapped}"
+        );
+        assert!(!mapped.contains("engine:"), "{mapped}");
+        // A non-SQL engine fault is not mislabelled as a formula error.
+        assert_eq!(runtime_formula_error_message("http 503".into()), "http 503");
+    }
+
+    #[test]
+    fn engine_error_text_keeps_the_engine_reason_without_the_display_prefix() {
+        use egret_query::execution::EngineError;
+        // The bare reason is what `runtime_formula_error_message` classifies;
+        // the "engine: " Display prefix would hide it.
+        assert_eq!(
+            engine_error_text(EngineError::Engine(
+                "line 1:15: Column 'newcol' cannot be resolved".into()
+            )),
+            "line 1:15: Column 'newcol' cannot be resolved"
+        );
+        // Every other variant keeps the existing Display wording.
+        assert_eq!(
+            engine_error_text(EngineError::NotFound("orders".into())),
+            "not found: orders"
+        );
+        assert_eq!(
+            engine_error_text(EngineError::BadRequest("bad sql".into())),
+            "bad request: bad sql"
+        );
+        assert_eq!(engine_error_text(EngineError::Timeout), "timeout");
     }
 }
