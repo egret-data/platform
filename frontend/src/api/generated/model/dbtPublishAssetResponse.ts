@@ -16,7 +16,8 @@ export interface DbtPublishAssetResponse {
   published_at: string;
   /**
      * Runs this publication started, from asset triggers. Empty when none was ready, or when
-     * another publication of the same partition got there first.
+     * another publication of the same partition got there first. A listener that fails does not
+     * clear the runs other listeners started.
      */
   started_runs: string[];
 }

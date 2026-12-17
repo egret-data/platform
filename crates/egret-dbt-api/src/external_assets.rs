@@ -50,7 +50,8 @@ pub struct DbtPublishAssetResponse {
     pub partition_key: String,
     pub published_at: DateTime<Utc>,
     /// Runs this publication started, from asset triggers. Empty when none was ready, or when
-    /// another publication of the same partition got there first.
+    /// another publication of the same partition got there first. A listener that fails does not
+    /// clear the runs other listeners started.
     pub started_runs: Vec<Uuid>,
 }
 

@@ -251,7 +251,7 @@ export function validateSpec(spec: Spec, engineKinds = false, runOperations: str
     const hasAsset = t.asset !== undefined && t.asset !== null && t.asset !== "";
     const hasCondition = t.condition !== undefined && t.condition !== null;
     if (hasAsset && hasCondition) errors.push(issue(`triggers[${i}].condition`, "asset_condition_ambiguous", "use `asset` or `condition`, not both"));
-    else if (!hasAsset && !hasCondition) errors.push(issue(`triggers[${i}].condition`, "asset_condition_empty", "give `asset` or `condition`"));
+    else if (!hasAsset && !hasCondition) errors.push(issue(`triggers[${i}].condition`, "asset_trigger_empty", "give `asset` or `condition`"));
     else if (hasCondition) errors.push(...conditionProblems(t.condition, `triggers[${i}].condition`, declaredExternal));
     else {
       const name = String(t.asset).trim();

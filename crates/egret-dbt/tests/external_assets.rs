@@ -263,7 +263,7 @@ async fn the_permission_is_in_the_catalog_and_held_by_admin_and_editor_only() {
 // ── The API (Task 3) ────────────────────────────────────────────────────────────────────────
 
 use egret_audit::AuditEvent;
-use egret_dbt::{AssetPublishHook, AssetPublished};
+use egret_dbt::{AssetPublishHook, AssetPublishOutcome, AssetPublished};
 use std::sync::{Arc, Mutex};
 
 /// Stands in for the trigger evaluator Task 4 writes: records every event, notes whether the
@@ -279,8 +279,8 @@ struct Recorder {
 
 #[async_trait::async_trait]
 impl AssetPublishHook for Recorder {
-    async fn published(&self, e: &AssetPublished) -> Result<Vec<Uuid>, String> {
-        let stored: bool = sqlx::query_scalar(
+    async fn published(&self, e: &AssetPublished) -> AssetPublishOutcome {
+        let stored: bool = match sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM dbt.asset_partitions WHERE environment_id = $1 \
                AND asset = $2 AND partition_key = $3 AND published_by = $4)",
         )
@@ -290,12 +290,20 @@ impl AssetPublishHook for Recorder {
         .bind(e.published_by)
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| e.to_string())?;
+        {
+            Ok(stored) => stored,
+            Err(why) => {
+                return AssetPublishOutcome {
+                    started_runs: Vec::new(),
+                    error: Some(why.to_string()),
+                };
+            }
+        };
         self.events.lock().unwrap().push((e.clone(), stored));
         if !self.start_runs {
-            return Ok(Vec::new());
+            return AssetPublishOutcome::default();
         }
-        let id: Option<Uuid> = sqlx::query_scalar(
+        let id: Option<Uuid> = match sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
                  release_id, status, triggered_kind, triggered_asset, triggered_condition) \
              VALUES ($1, $2, 'etl', $3, $4, 'success', 'asset', $5, '{}'::jsonb) \
@@ -308,8 +316,19 @@ impl AssetPublishHook for Recorder {
         .bind(&e.asset)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| e.to_string())?;
-        Ok(id.into_iter().collect())
+        {
+            Ok(id) => id,
+            Err(why) => {
+                return AssetPublishOutcome {
+                    started_runs: Vec::new(),
+                    error: Some(why.to_string()),
+                };
+            }
+        };
+        AssetPublishOutcome {
+            started_runs: id.into_iter().collect(),
+            error: None,
+        }
     }
 }
 
@@ -578,8 +597,11 @@ async fn the_evaluators_runs_are_reported_and_a_failing_evaluator_does_not_undo_
     struct Failing;
     #[async_trait::async_trait]
     impl AssetPublishHook for Failing {
-        async fn published(&self, _: &AssetPublished) -> Result<Vec<Uuid>, String> {
-            Err("boom".into())
+        async fn published(&self, _: &AssetPublished) -> AssetPublishOutcome {
+            AssetPublishOutcome {
+                started_runs: Vec::new(),
+                error: Some("boom".into()),
+            }
         }
     }
     let w = world().await;
@@ -590,6 +612,32 @@ async fn the_evaluators_runs_are_reported_and_a_failing_evaluator_does_not_undo_
         .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{b}");
     assert_eq!(b["started_runs"], json!([]));
+    assert_eq!(w.rows("ext.a").await, 1, "the publication stands");
+}
+
+#[tokio::test]
+async fn a_failing_listener_keeps_the_runs_healthy_listeners_started() {
+    struct Partial {
+        run: Uuid,
+    }
+    #[async_trait::async_trait]
+    impl AssetPublishHook for Partial {
+        async fn published(&self, _: &AssetPublished) -> AssetPublishOutcome {
+            AssetPublishOutcome {
+                started_runs: vec![self.run],
+                error: Some("broken_listener: boom".into()),
+            }
+        }
+    }
+    let w = world().await;
+    w.declare_api("ext.a").await;
+    let run = w.asset_run("k", None).await.unwrap();
+    assert!(w.fx.state.asset_hook.set(Arc::new(Partial { run })).is_ok());
+    let (s, b) = w
+        .publish(&w.admin, "ext.a", json!({"partition_key": "k"}))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["started_runs"], json!([run.to_string()]));
     assert_eq!(w.rows("ext.a").await, 1, "the publication stands");
 }
 
@@ -1086,6 +1134,43 @@ steps:
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn validate_splits_an_empty_trigger_from_an_empty_condition_node() {
+    let w = world().await;
+    let path = format!("/projects/{}/pipelines/validate", w.project);
+    let trigger_empty = "\
+name: etl
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+steps:
+  - id: a
+    type: dbt.build
+";
+    let (s, b) = w
+        .api("POST", &path, &w.admin, json!({"yaml": trigger_empty}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["valid"], false, "{b}");
+    assert_eq!(b["errors"][0]["code"], "asset_trigger_empty", "{b}");
+    assert_eq!(b["errors"][0]["path"], "triggers[0].condition");
+
+    let condition_empty = trigger_empty.replace(
+        "  - kind: asset",
+        "  - kind: asset\n    condition:\n      all: []",
+    );
+    let (s, b) = w
+        .api("POST", &path, &w.admin, json!({"yaml": condition_empty}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["valid"], false, "{b}");
+    assert_eq!(b["errors"][0]["code"], "asset_condition_empty", "{b}");
+    assert_eq!(b["errors"][0]["path"], "triggers[0].condition");
 }
 
 #[tokio::test]

@@ -46046,7 +46046,7 @@
           "dbt"
         ],
         "summary": "Publish a partition of an external asset",
-        "description": "Records that the environment has this partition of the asset, then triggers the pipelines whose asset trigger it completes. A partition triggers each pipeline at most once, even if that run failed; a `condition:` trigger and a single `asset:` trigger follow the same once-per-partition dedupe. To run it again, use Rerun or Backfill for that partition. Republishing the same partition does not start downstream again; rerun or backfill the downstream pipeline to run it again. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts no pipeline again, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). The grant is workspace-wide: it covers every environment of every project, including production. Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.",
+        "description": "Records that the environment has this partition of the asset, then triggers the pipelines whose asset trigger it completes. A partition triggers each pipeline at most once, even if that run failed; a `condition:` trigger and a single `asset:` trigger follow the same once-per-partition dedupe. To run it again, use Rerun or Backfill for that partition. Republishing the same partition does not start downstream again; rerun or backfill the downstream pipeline to run it again. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts no pipeline again, and answers 202 as well. Send `{}` for an asset without partitions. If a listener fails after others started runs, the response still lists the runs that did start; the failure is logged. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). The grant is workspace-wide: it covers every environment of every project, including production. Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.",
         "operationId": "publish_external_asset",
         "parameters": [
           {
@@ -93830,7 +93830,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Runs this publication started, from asset triggers. Empty when none was ready, or when\nanother publication of the same partition got there first."
+            "description": "Runs this publication started, from asset triggers. Empty when none was ready, or when\nanother publication of the same partition got there first. A listener that fails does not\nclear the runs other listeners started."
           }
         }
       },

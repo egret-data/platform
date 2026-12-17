@@ -66,6 +66,7 @@ Rules:
 - A node is exactly one of `asset: <name>`, `all: [nodes]`, `any: [nodes]`.
 - `all`/`any` must have ≥1 node; max depth 4; max 32 leaves (validate error codes
   `asset_condition_empty`, `asset_condition_too_deep`, `asset_condition_too_large`).
+- An asset trigger with neither `asset` nor `condition` is `asset_trigger_empty`.
 - `params.asset` and `params.condition` are mutually exclusive (`asset_condition_ambiguous`).
 - Names starting `ext.` refer to external assets and must be declared in the project
   (`asset_unknown` otherwise). Other names are dbt-published assets, as today.

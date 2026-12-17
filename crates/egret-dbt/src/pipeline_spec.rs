@@ -1197,7 +1197,7 @@ pub fn check_with_external(
                     )),
                     (None, None) => errors.push(issue(
                         format!("triggers[{i}].condition"),
-                        code::ASSET_CONDITION_EMPTY,
+                        code::ASSET_TRIGGER_EMPTY,
                         "give `asset` or `condition`",
                     )),
                     (Some(a), None) => {
@@ -4340,7 +4340,8 @@ steps:
             condition: None,
         }];
         let c = check(&s, None);
-        assert_eq!(codes_of(&c), [code::ASSET_CONDITION_EMPTY]);
+        assert_eq!(codes_of(&c), [code::ASSET_TRIGGER_EMPTY]);
+        assert_eq!(c.errors[0].path, "triggers[0].condition");
 
         s.triggers = vec![DbtPipelineTrigger::Asset {
             asset: None,

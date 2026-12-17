@@ -26,6 +26,8 @@ pub mod issue_codes {
     pub const ASSET_UNKNOWN: &str = "asset_unknown";
     /// G2: a condition node's `all` or `any` has no children.
     pub const ASSET_CONDITION_EMPTY: &str = "asset_condition_empty";
+    /// G2: an asset trigger has neither `asset` nor `condition`.
+    pub const ASSET_TRIGGER_EMPTY: &str = "asset_trigger_empty";
     /// G2: a condition is nested deeper than the limit.
     pub const ASSET_CONDITION_TOO_DEEP: &str = "asset_condition_too_deep";
     /// G2: a condition has more leaves than the limit.
