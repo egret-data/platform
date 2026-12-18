@@ -88,20 +88,26 @@ pub struct AssetPublished {
     pub published_by: uuid::Uuid,
 }
 
+/// What evaluating the asset triggers after a publication did: the runs that started and, when
+/// a listener failed, the failure message. A failed listener does not undo runs another started.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetPublishOutcome {
+    pub started_runs: Vec<uuid::Uuid>,
+    pub error: Option<String>,
+}
+
 /// The trigger evaluator, called by the publish route **after** the partition is stored (G2).
 ///
 /// Task 4 implements it: for every pipeline of the environment with an `asset` trigger whose
 /// condition names `asset`, evaluate the condition for `partition_key` and start the pipeline once
 /// per (pipeline, partition); the unique index `dbt_job_runs_one_asset_trigger_per_partition`
 /// makes a second start fail, which the evaluator reads as "someone else started it". It answers
-/// the ids of the runs it started. The route ignores an `Err` (the publication stands; it is
-/// logged), so the evaluator must be safe to run again for the same publication.
+/// the ids of the runs it started, including when a listener fails, with the failure in `error`.
+/// The route ignores `error` (the publication stands; it is logged), so the evaluator must be
+/// safe to run again for the same publication.
 #[async_trait::async_trait]
 pub trait AssetPublishHook: Send + Sync {
-    async fn published(
-        &self,
-        event: &AssetPublished,
-    ) -> std::result::Result<Vec<uuid::Uuid>, String>;
+    async fn published(&self, event: &AssetPublished) -> AssetPublishOutcome;
 }
 mod error;
 mod git;

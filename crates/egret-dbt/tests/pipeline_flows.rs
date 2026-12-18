@@ -7921,7 +7921,7 @@ steps:
         condition_runs(&w, w.staging, "condsingle", "2026-06-03").await,
         1
     );
-    // The evaluator itself is safe to call again for the same publication (returns Ok, empty).
+    // The evaluator itself is safe to call again for the same publication (no error, empty).
     let event = egret_dbt::AssetPublished {
         project_id: w.project,
         environment_id: w.staging,
@@ -7929,11 +7929,9 @@ steps:
         partition_key: "2026-06-03".into(),
         published_by: w.admin.id,
     };
-    let again = hook
-        .published(&event)
-        .await
-        .expect("a repeat evaluation is Ok, not an error");
-    assert!(again.is_empty(), "{again:?}");
+    let again = hook.published(&event).await;
+    assert!(again.error.is_none(), "{again:?}");
+    assert!(again.started_runs.is_empty(), "{again:?}");
     assert_eq!(
         condition_runs(&w, w.staging, "condsingle", "2026-06-03").await,
         1
@@ -8682,16 +8680,24 @@ steps:
     pin_staging_release(&w, release).await;
     // A future start makes this listener's plan fail while its condition is true.
     set_partition_start(&w, release, "aaafail", "2099-01-01").await;
-    for name in ["ext.a", "ext.b"] {
-        let (s, b) = publish_ext(&w, w.staging, name, Some("2026-06-21")).await;
-        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
-    }
+    let (s, first) = publish_ext(&w, w.staging, "ext.a", Some("2026-06-21")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{first}");
+    let (s, b) = publish_ext(&w, w.staging, "ext.b", Some("2026-06-21")).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let started = b["started_runs"].as_array().unwrap();
+    assert_eq!(
+        started.len(),
+        1,
+        "the healthy listener's run is reported even when another listener fails: {b}"
+    );
+    let started_run: Uuid = started[0].as_str().unwrap().parse().unwrap();
     assert_eq!(
         condition_runs(&w, w.staging, "aaafail", "2026-06-21").await,
         0
     );
     let healthy_runs = asset_runs(&w, w.staging, "zzok").await;
     assert_eq!(healthy_runs.len(), 1, "{healthy_runs:?}");
+    assert_eq!(started_run, healthy_runs[0].0);
     assert_eq!(finished(&w, healthy_runs[0].0).await, "success");
     let event = egret_dbt::AssetPublished {
         project_id: w.project,
@@ -8700,11 +8706,16 @@ steps:
         partition_key: "2026-06-21".into(),
         published_by: w.admin.id,
     };
-    let why = hook
-        .published(&event)
-        .await
-        .expect_err("the failing listener is reported");
+    let outcome = hook.published(&event).await;
+    let why = outcome
+        .error
+        .as_ref()
+        .expect("the failing listener is reported");
     assert!(why.contains("aaafail"), "{why}");
+    assert!(
+        outcome.started_runs.is_empty(),
+        "a repeat evaluation starts nothing new: {outcome:?}"
+    );
     assert_eq!(condition_runs(&w, w.staging, "zzok", "2026-06-21").await, 1);
 }
 

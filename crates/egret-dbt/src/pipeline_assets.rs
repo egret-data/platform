@@ -19,7 +19,7 @@ use crate::pipeline_run::{plan, PipelineRunRepo, Refused};
 use crate::pipeline_spec::{evaluate, leaves, params_condition, trigger_condition};
 use crate::pipeline_state::PipelineStateRepo;
 use crate::run_store::{RunPlanRow, RunRepo};
-use crate::{AssetPublishHook, AssetPublished};
+use crate::{AssetPublishHook, AssetPublishOutcome, AssetPublished};
 
 fn db_err(e: sqlx::Error) -> egret_core::Error {
     egret_core::Error::Internal(e.into())
@@ -273,12 +273,12 @@ async fn evaluate_triggers(
     asset: &str,
     key: &str,
     source_pipeline: Option<&str>,
-) -> Result<Vec<Uuid>> {
+) -> AssetPublishOutcome {
     if key.is_empty() {
-        return Ok(Vec::new());
+        return AssetPublishOutcome::default();
     }
     let db = runner.repo.db();
-    let listeners: Vec<(String, Value, String)> = sqlx::query_as(
+    let listeners: Vec<(String, Value, String)> = match sqlx::query_as(
         "SELECT rp.name, rp.spec, e.deployment_type FROM dbt.environments e \
            JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id AND rp.project_id = e.project_id \
           WHERE e.id = $1 AND e.project_id = $2 AND rp.spec IS NOT NULL AND rp.errors = '[]'::jsonb \
@@ -288,7 +288,15 @@ async fn evaluate_triggers(
     .bind(project)
     .fetch_all(&db.pool)
     .await
-    .map_err(db_err)?;
+    {
+        Ok(listeners) => listeners,
+        Err(e) => {
+            return AssetPublishOutcome {
+                started_runs: Vec::new(),
+                error: Some(db_err(e).to_string()),
+            };
+        }
+    };
     let mut started = Vec::new();
     let mut errors = Vec::new();
     let mut tick_me = false;
@@ -315,13 +323,11 @@ async fn evaluate_triggers(
     if tick_me {
         let _ = runner.tick().await;
     }
-    if !errors.is_empty() {
-        return Err(egret_core::Error::Internal(anyhow::anyhow!(
-            "dbt asset trigger evaluation failed: {}",
-            errors.join("; ")
-        )));
+    AssetPublishOutcome {
+        started_runs: started,
+        error: (!errors.is_empty())
+            .then(|| format!("dbt asset trigger evaluation failed: {}", errors.join("; "))),
     }
-    Ok(started)
 }
 
 /// A run succeeded: record the assets its steps publish, then start every pipeline of the
@@ -351,9 +357,9 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
         if key.is_empty() {
             continue; // no partition to hand on
         }
-        if let Err(e) =
-            evaluate_triggers(runner, project, env, &asset, &key, source.as_deref()).await
-        {
+        let outcome =
+            evaluate_triggers(runner, project, env, &asset, &key, source.as_deref()).await;
+        if let Some(e) = outcome.error {
             tracing::warn!(%env, %asset, error = %e, "dbt asset trigger: evaluation failed");
         }
     }
@@ -375,7 +381,7 @@ impl AssetTriggerEvaluator {
 
 #[async_trait::async_trait]
 impl AssetPublishHook for AssetTriggerEvaluator {
-    async fn published(&self, event: &AssetPublished) -> std::result::Result<Vec<Uuid>, String> {
+    async fn published(&self, event: &AssetPublished) -> AssetPublishOutcome {
         evaluate_triggers(
             &self.runner,
             event.project_id,
@@ -385,6 +391,5 @@ impl AssetPublishHook for AssetTriggerEvaluator {
             None,
         )
         .await
-        .map_err(|e| e.to_string())
     }
 }

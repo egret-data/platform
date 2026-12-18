@@ -214,13 +214,13 @@ describe("step kinds", () => {
   it("gives the asset condition issue codes their sentences and the YAML path", () => {
     expect(engineIssueText(issue("asset_condition_empty", "steps[0].params.condition"))).toBe("An all or any condition needs at least one asset.");
     expect(engineIssueText(issue("asset_condition_empty", "steps[0].params.condition.all", "`all` needs at least one condition"))).toBe("An all or any condition needs at least one asset.");
-    expect(engineIssueText(issue("asset_condition_empty", "triggers[0].condition", "give `asset` or `condition`"))).toBe("Give an asset or a condition.");
+    expect(engineIssueText(issue("asset_trigger_empty", "triggers[0].condition"))).toBe("Give an asset or a condition.");
     expect(engineIssueText(issue("asset_condition_too_deep", "steps[0].params.condition"))).toBe("A condition can nest at most four levels deep.");
     expect(engineIssueText(issue("asset_condition_too_large", "triggers[0].condition"))).toBe("A condition can have at most 32 assets.");
     expect(engineIssueText(issue("asset_condition_ambiguous", "steps[1].params.condition"))).toBe("Use either asset or condition, not both; a condition node is one of asset, all or any.");
     expect(engineIssueText(issue("asset_unknown", "steps[0].params.condition.all[0]", "`ext.foo` is not a declared external asset"))).toBe("ext.foo is not a declared external asset");
     expect(engineIssueText(issue("asset_unknown", "triggers[0].condition", "some_internal_code"))).toBe("Name an asset, or declare the external asset in this project first.");
-    for (const code of ["asset_condition_empty", "asset_condition_too_deep", "asset_condition_too_large", "asset_condition_ambiguous"]) {
+    for (const code of ["asset_condition_empty", "asset_trigger_empty", "asset_condition_too_deep", "asset_condition_too_large", "asset_condition_ambiguous"]) {
       const text = engineIssueText(issue(code, "steps[0].params.condition"))!;
       expect(text).toBeTruthy();
       expect(text).not.toMatch(/[`_]/);

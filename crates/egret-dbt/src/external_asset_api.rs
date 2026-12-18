@@ -19,7 +19,9 @@ use crate::external_asset_store::{
     name_is_valid, partition_key_is_valid, ExternalAssetRepo, DESCRIPTION_MAX, PARTITION_KEY_MAX,
 };
 use crate::routes::DbtState;
-use crate::{AssetPublished, DBT_ASSET_PUBLISH, DBT_MANAGE, DBT_READ, DBT_RUN_READ};
+use crate::{
+    AssetPublishOutcome, AssetPublished, DBT_ASSET_PUBLISH, DBT_MANAGE, DBT_READ, DBT_RUN_READ,
+};
 
 #[utoipa::path(
     get,
@@ -165,7 +167,7 @@ async fn delete_external_asset(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/assets/{name}/publish",
     summary = "Publish a partition of an external asset",
-    description = "Records that the environment has this partition of the asset, then triggers the pipelines whose asset trigger it completes. A partition triggers each pipeline at most once, even if that run failed; a `condition:` trigger and a single `asset:` trigger follow the same once-per-partition dedupe. To run it again, use Rerun or Backfill for that partition. Republishing the same partition does not start downstream again; rerun or backfill the downstream pipeline to run it again. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts no pipeline again, and answers 202 as well. Send `{}` for an asset without partitions. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). The grant is workspace-wide: it covers every environment of every project, including production. Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.",
+    description = "Records that the environment has this partition of the asset, then triggers the pipelines whose asset trigger it completes. A partition triggers each pipeline at most once, even if that run failed; a `condition:` trigger and a single `asset:` trigger follow the same once-per-partition dedupe. To run it again, use Rerun or Backfill for that partition. Republishing the same partition does not start downstream again; rerun or backfill the downstream pipeline to run it again. Idempotent per (environment, asset, partition): publishing again updates `published_at` and `published_by`, starts no pipeline again, and answers 202 as well. Send `{}` for an asset without partitions. If a listener fails after others started runs, the response still lists the runs that did start; the failure is logged. Needs `dbt:read` and `dbt:asset:publish` (`ws_admin` and `ws_editor` by default; a service account only by grant). The grant is workspace-wide: it covers every environment of every project, including production. Audited as `dbt.asset.publish`; the publication and its publisher are also in `GET .../partitions`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -241,20 +243,20 @@ async fn publish_external_asset(
         partition_key: key.clone(),
         published_by: by,
     };
-    let started_runs = match st.asset_hook.get() {
-        Some(hook) => hook.published(&event).await.unwrap_or_else(|why| {
-            tracing::warn!(%env, asset = %name, partition = %key, %why, "dbt external asset: trigger evaluation failed after publish");
-            Vec::new()
-        }),
-        None => Vec::new(),
+    let outcome = match st.asset_hook.get() {
+        Some(hook) => hook.published(&event).await,
+        None => AssetPublishOutcome::default(),
     };
+    if let Some(why) = outcome.error {
+        tracing::warn!(%env, asset = %name, partition = %key, error = %why, "dbt external asset: trigger evaluation failed after publish");
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(DbtPublishAssetResponse {
             asset: name,
             partition_key: key,
             published_at,
-            started_runs,
+            started_runs: outcome.started_runs,
         }),
     ))
 }

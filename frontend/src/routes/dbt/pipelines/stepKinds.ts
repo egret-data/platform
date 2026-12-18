@@ -58,6 +58,7 @@ export const ENGINE_ISSUE_TEXT: Record<string, string> = {
   location_unknown: "This workspace has no storage connection with that name.",
   key_invalid: "The object key must be a plain path: no .. or empty segment, no backslash.",
   asset_condition_empty: "An all or any condition needs at least one asset.",
+  asset_trigger_empty: "Give an asset or a condition.",
   asset_condition_too_deep: "A condition can nest at most four levels deep.",
   asset_condition_too_large: "A condition can have at most 32 assets.",
   asset_condition_ambiguous: "Use either asset or condition, not both; a condition node is one of asset, all or any.",
@@ -105,11 +106,6 @@ export function engineIssueText(issue: DbtPipelineIssue): string | null {
     return issue.path.includes(".condition") || issue.path.startsWith("triggers[")
       ? "Name an asset, or declare the external asset in this project first."
       : "Choose an asset to wait for.";
-  }
-  // The same code covers an `all`/`any` left empty and a trigger with neither `asset` nor `condition`.
-  if (issue.code === "asset_condition_empty") {
-    if (/give\s+`?asset`?\s+or\s+`?condition`?/i.test(issue.message)) return "Give an asset or a condition.";
-    return ENGINE_ISSUE_TEXT.asset_condition_empty;
   }
   // A param the server refuses (a template that does not render, a missing or unknown param): its message names the param.
   if (issue.code === "param_invalid" && issue.message) return issue.message.replace(/`/g, "");
