@@ -70,6 +70,9 @@ spec:
         {{- end }}
       ports:
         - { protocol: TCP, port: 8443 }
+        {{- if .Values.dbt.pod.networkPolicy.starrocks.enabled }}
+        - { protocol: TCP, port: {{ .Values.dbt.pod.networkPolicy.starrocks.port }} }
+        {{- end }}
     {{- end }}
     {{- if $np.operatorNamespaces }}
     # 3. the StarRocks operator: FE HTTP and query ports

@@ -72,6 +72,17 @@ two cannot drift. Call with the root context.
   ports:
     - { protocol: TCP, port: 8443 }
 {{- end }}
+{{- if $np.starrocks.enabled }}
+# 2c. StarRocks FE query port (MySQL protocol, JWT over TLS): in-cluster engines and listed CIDRs only
+- to:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: {{ .Values.engineNamespace }} }
+    {{- range $np.starrocks.cidrs }}
+    - ipBlock: { cidr: {{ . }} }
+    {{- end }}
+  ports:
+    - { protocol: TCP, port: {{ $np.starrocks.port }} }
+{{- end }}
 # 3. git remotes, the dbt hub, GitHub, engines outside the cluster: public addresses only
 - to:
     - ipBlock:
