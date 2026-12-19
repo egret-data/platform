@@ -1549,6 +1549,20 @@ impl RunRepo {
             .map_err(internal)
     }
 
+    /// The workspace and workflow execution of a run the engine drives, when it has one.
+    pub async fn engine_execution_and_workspace(&self, run: Uuid) -> Result<Option<(Uuid, Uuid)>> {
+        sqlx::query_as(
+            "SELECT p.workspace_id, r.workflow_execution_id FROM dbt.job_runs r \
+               JOIN dbt.projects p ON p.id = r.project_id \
+              WHERE r.id = $1 AND r.executor = 'engine' \
+                AND r.workflow_execution_id IS NOT NULL",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// The state of the execution that drives `run`, when there is one.
     pub async fn engine_execution_state(&self, run: Uuid) -> Result<Option<String>> {
         sqlx::query_scalar(

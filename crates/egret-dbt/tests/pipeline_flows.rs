@@ -155,6 +155,8 @@ struct Rec {
     stale: Mutex<Vec<(Uuid, Uuid, String)>>,
     /// R1.5 PR 5b: every `start` (environment, pipeline, run) the engine was asked for.
     started: Mutex<Vec<(Uuid, String, Uuid)>>,
+    /// Every `kill_execution` (workspace, execution) the runner asked the engine for.
+    killed: Mutex<Vec<(Uuid, Uuid)>>,
     /// With a `Sim` set, `start` plays the workflow engine: StartRun, RunStep per step, FinishRun.
     sim: Mutex<Option<Sim>>,
     fail_start: std::sync::atomic::AtomicBool,
@@ -215,6 +217,19 @@ impl Sim {
             .execute(&self.db.pool)
             .await
             .unwrap();
+    }
+
+    /// The kill a manual cancel asks for: a live execution becomes `KILLED`, never `FAILED`,
+    /// and an execution that already ended keeps its state.
+    async fn killed(&self, ex: Uuid) {
+        sqlx::query(
+            "UPDATE workflow.executions SET state='KILLED', ended_at=now() \
+              WHERE id=$1 AND state IN ('RUNNING','KILLING')",
+        )
+        .bind(ex)
+        .execute(&self.db.pool)
+        .await
+        .unwrap();
     }
 
     /// StartRun (binding `run`), a RunStep per step of the synced flow, FinishRun.
@@ -302,6 +317,14 @@ impl PipelineFlowPort for Rec {
         let ex = sim.execution(env, p).await;
         tokio::spawn(sim.drive(env, p.to_string(), run, ex));
         Ok(ex)
+    }
+    async fn kill_execution(&self, ws: Uuid, execution: Uuid) -> egret_core::Result<()> {
+        self.killed.lock().unwrap().push((ws, execution));
+        let sim = self.sim.lock().unwrap().clone();
+        if let Some(sim) = sim {
+            sim.killed(execution).await;
+        }
+        Ok(())
     }
 }
 
@@ -851,6 +874,14 @@ async fn finished(w: &W, run: Uuid) -> String {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("run {run} did not finish")
+}
+
+async fn execution_state(w: &W, ex: Uuid) -> String {
+    sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+        .bind(ex)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
 }
 
 /// `finished` returns as soon as the run row says so, but the engine writes that row first and
@@ -4402,19 +4433,22 @@ async fn cancelling_a_run_the_engine_drives_stops_its_step_and_ends_it_cancelled
     .await;
     assert_eq!(s, StatusCode::OK, "{c}");
     assert_eq!(finished(&w, run).await, "cancelled");
-    // The execution ends killed (the engine reports it) and the run stays cancelled.
+    // The manual cancel killed the execution that drives the run; it ends KILLED (never FAILED)
+    // and the run stays cancelled.
     let ex = driver(&w, run).await.1.unwrap();
-    for _ in 0..100 {
-        let st: String = sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
-            .bind(ex)
-            .fetch_one(&w.fx.db.pool)
-            .await
-            .unwrap();
-        if st == "KILLED" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    assert_eq!(
+        rec.killed.lock().unwrap().clone(),
+        vec![(w.fx.ws.0, ex)],
+        "the cancel asked the engine to kill the run's execution"
+    );
+    wait_until("the execution to end killed", || async {
+        matches!(
+            execution_state(&w, ex).await.as_str(),
+            "KILLED" | "CANCELLED"
+        )
+    })
+    .await;
+    assert_ne!(execution_state(&w, ex).await, "FAILED");
     assert_eq!(status(&w, run).await, "cancelled");
     assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
     assert_eq!(started_of(&rec), vec![run]);
@@ -4425,6 +4459,59 @@ async fn cancelling_a_run_the_engine_drives_stops_its_step_and_ends_it_cancelled
         .await
         .unwrap();
     assert_eq!(status(&w, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn cancelling_a_run_already_finished_does_not_kill_the_execution() {
+    let (w, rec) = engine_world().await;
+    switch(&w, w.staging, true).await;
+    let run = run_now(&w, w.staging, "manual", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    let ex = driver(&w, run)
+        .await
+        .1
+        .expect("an engine run has its execution");
+    assert_eq!(execution_state(&w, ex).await, "SUCCESS");
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{c}");
+    assert!(
+        rec.killed.lock().unwrap().is_empty(),
+        "a run that has already finished kills nothing"
+    );
+    assert_eq!(execution_state(&w, ex).await, "SUCCESS");
+    assert_eq!(status(&w, run).await, "success");
+}
+
+#[tokio::test]
+async fn cancelling_a_job_runner_run_kills_no_execution() {
+    let (w, rec) = engine_world().await;
+    // `engine_runtime` stays off: the JobRunner drives this run.
+    let run = run_now(&w, w.staging, "slowrun", "").await;
+    ran(&w, "slow").await;
+    assert_eq!(driver(&w, run).await, ("jobrunner".into(), None));
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, run).await, "cancelled");
+    assert_eq!(step_row(&w, run, "a").await.0, "cancelled");
+    assert!(
+        rec.killed.lock().unwrap().is_empty(),
+        "a run the JobRunner drives has no execution to kill"
+    );
+    assert!(started_of(&rec).is_empty());
 }
 
 #[tokio::test]

@@ -148,6 +148,9 @@ pub trait PipelineFlowPort: Send + Sync {
         pipeline: &str,
         run: Uuid,
     ) -> Result<Uuid>;
+    /// Kill the workflow execution that drives an engine run (a manual cancel). An execution
+    /// that already ended is left as it is: ending it is not an error.
+    async fn kill_execution(&self, workspace: Uuid, execution: Uuid) -> Result<()>;
 }
 
 /// workflow -> dbt, for pipelines: what the `io.egret.dbt.RunPipeline` task calls.
