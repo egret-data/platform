@@ -245,11 +245,71 @@ async fn the_migration_moves_existing_bad_rows_to_pdf_and_leaves_good_ones(pool:
             .unwrap()
         }
     };
+    let active = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>("SELECT active FROM automation.schedules WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
     assert_eq!(fmt(bad_col).await, "pdf");
     assert_eq!(fmt(bad_text).await, "pdf");
     assert_eq!(fmt(bad_target).await, "pdf");
     assert_eq!(fmt(good_png).await, "png");
     assert_eq!(fmt(good_chart).await, "csv");
+    // Moved rows that used to fail every run are paused, so they do not
+    // suddenly start mailing PDFs; good rows keep their active flag.
+    assert!(
+        !active(bad_col).await,
+        "a moved dashboard csv report is paused"
+    );
+    assert!(
+        !active(bad_text).await,
+        "a moved dashboard text report is paused"
+    );
+    assert!(
+        !active(bad_target).await,
+        "a moved report with a dashboard target is paused"
+    );
+    assert!(
+        active(good_png).await,
+        "a good dashboard png report keeps active"
+    );
+    assert!(active(good_chart).await, "a chart csv report keeps active");
     // and the guard is back on
     assert!(report(&pool, &f, "csv").await.is_err());
+}
+
+/// One bad row (dashboard + csv): the migration must both move it to pdf and
+/// pause it, so a previously failing schedule does not begin mailing PDFs.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_migration_pauses_a_single_bad_row_it_moves_to_pdf(pool: PgPool) {
+    let f = fx(&pool).await;
+    sqlx::raw_sql(
+        "DROP TRIGGER schedule_report_format_matches_target ON automation.schedules; \
+         DROP TRIGGER schedule_target_format_matches_target ON automation.schedule_targets;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let bad = report(&pool, &f, "csv").await.unwrap();
+
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0302_report_dashboard_format_guard.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (format, active): (String, bool) =
+        sqlx::query_as("SELECT report_format, active FROM automation.schedules WHERE id=$1")
+            .bind(bad)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(format, "pdf");
+    assert!(!active, "the moved schedule must be paused");
 }

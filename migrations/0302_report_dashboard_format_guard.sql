@@ -12,9 +12,12 @@
 -- so such rows can exist and would make the guard unusable (every later UPDATE
 -- of them would fail). They already fail on every run, so they are moved to
 -- `pdf`, the format that renders a dashboard; nothing is deleted and the
--- schedule keeps its cron, recipients and targets.
+-- schedule keeps its cron, recipients and targets. They are also paused
+-- (`active = false`): switching a schedule that failed every run to a working
+-- format would otherwise make it start mailing PDFs to its recipients without
+-- anyone asking for that. Re-enable each one by hand after checking the format.
 UPDATE automation.schedules s
-   SET report_format = 'pdf', updated_at = now()
+   SET report_format = 'pdf', active = false, updated_at = now()
  WHERE s.type = 'report'
    AND s.report_format IN ('csv', 'text')
    AND (s.dashboard_id IS NOT NULL
