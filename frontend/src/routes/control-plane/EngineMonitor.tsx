@@ -34,6 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
@@ -154,6 +155,8 @@ export default function EngineMonitor({ engineId }: { engineId: string }) {
   const [stateFilter, setStateFilter] = useState<string>("ALL");
   const [search, setSearch] = useState("");
   const [killTarget, setKillTarget] = useState<MonitorQuery | null>(null);
+  // `POST …/queries/{id}/kill` is engine:kill.
+  const canKill = useCan("engine:kill");
 
   const killMutation = useMutation<void, ApiError, string>({
     mutationFn: (qid) => killQuery(engineId, qid),
@@ -304,7 +307,7 @@ export default function EngineMonitor({ engineId }: { engineId: string }) {
                       {q.cpu}
                     </TableCell>
                     <TableCell className="text-right">
-                      {isKillable(q.state) && (
+                      {canKill && isKillable(q.state) && (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -411,7 +414,7 @@ export default function EngineMonitor({ engineId }: { engineId: string }) {
                 </div>
               )}
 
-              {isKillable(detail.data.state) && (
+              {canKill && isKillable(detail.data.state) && (
                 <div className="flex justify-end">
                   <Button
                     variant="ghost"

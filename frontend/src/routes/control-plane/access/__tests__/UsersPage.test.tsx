@@ -472,7 +472,7 @@ describe("UsersPage", () => {
   });
 
   test("the row delete dialog offers no Disable instead to a viewer who cannot disable", async () => {
-    const NON_ADMIN_ME: Me = { user_id: "2", email: "ops@example.com", platform_roles: [], permissions: [] };
+    const NON_ADMIN_ME: Me = { user_id: "2", email: "ops@example.com", platform_roles: [], permissions: ["user:delete"] };
     const user = userEvent.setup();
     renderPage(NON_ADMIN_ME);
     await screen.findByText("alice@example.com");

@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { SecretConsumers, SecretInUseDialog, isInUseConflict } from "@/routes/control-plane/SecretConsumers";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import {
@@ -53,6 +54,8 @@ const TABS = ["overview", "usage"] as const;
  * GET, so the secret is read out of the cached list.
  */
 export default function SecretDetail() {
+  const canUpdate = useCan("secret:update");
+  const canDelete = useCan("secret:delete");
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -159,15 +162,18 @@ export default function SecretDetail() {
         }
         actions={
           <>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={system}
-              title={system ? SYSTEM_SECRET_REASON : undefined}
-              onClick={() => setRotateOpen(true)}
-            >
-              <RotateCw className="mr-1 h-4 w-4" /> Rotate value
-            </Button>
+            {canUpdate && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={system}
+                title={system ? SYSTEM_SECRET_REASON : undefined}
+                onClick={() => setRotateOpen(true)}
+              >
+                <RotateCw className="mr-1 h-4 w-4" /> Rotate value
+              </Button>
+            )}
+            {canDelete && (
             <Button
               size="sm"
               variant="outline"
@@ -184,6 +190,7 @@ export default function SecretDetail() {
             >
               <Trash2 className="mr-1 h-4 w-4" /> Delete
             </Button>
+            )}
           </>
         }
       />
@@ -223,6 +230,7 @@ export default function SecretDetail() {
 }
 
 function OverviewTab({ secret }: { secret: Secret }) {
+  const canUpdate = useCan("secret:update");
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(secret.name);
@@ -267,7 +275,7 @@ function OverviewTab({ secret }: { secret: Secret }) {
               Save
             </Button>
           </div>
-        ) : (
+        ) : canUpdate ? (
           <Button
             size="sm"
             variant="outline"
@@ -278,7 +286,7 @@ function OverviewTab({ secret }: { secret: Secret }) {
           >
             Edit
           </Button>
-        )}
+        ) : null}
       </div>
 
       {error && (

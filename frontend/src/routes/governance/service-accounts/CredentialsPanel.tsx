@@ -16,6 +16,7 @@ import {
 } from "@/api/serviceAccounts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DATE_TIME_FORMAT, DateTimePicker } from "@/components/ui/date-time-picker";
@@ -78,6 +79,12 @@ function ExpiryDialog({
 
 /** One service account's credentials (SA3): list, create, rotate, revoke, set expiry. */
 export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto }) {
+  // Minting needs the audience's own key (`service_account:manage` for data-api,
+  // `catalog_registry:create` for catalog); rotate, revoke and expiry also need `user:update`.
+  const canManageSa = useCan("service_account:manage");
+  const canCreateCatalog = useCan("catalog_registry:create");
+  const canMint = canManageSa || canCreateCatalog;
+  const canUpdate = useCan("user:update");
   const id = account.user_id;
   const qc = useQueryClient();
   const credentials = useQuery({ queryKey: credentialsQueryKey(id), queryFn: async () => asList<Credential>(await listCredentials(id)) });
@@ -150,12 +157,14 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
           engine masks.
         </AlertDescription>
       </Alert>
-      <div>
-        <Button type="button" size="sm" onClick={() => setCreating(true)}>
-          <Plus aria-hidden className="mr-2 h-4 w-4" />
-          Create credential
-        </Button>
-      </div>
+      {canMint && (
+        <div>
+          <Button type="button" size="sm" onClick={() => setCreating(true)}>
+            <Plus aria-hidden className="mr-2 h-4 w-4" />
+            Create credential
+          </Button>
+        </div>
+      )}
       {actionError ? (
         <Alert variant="destructive">
           <AlertDescription>{actionError}</AlertDescription>
@@ -205,19 +214,21 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
                 <TableCell className="text-sm tabular-nums">{when(c.last_used_at) ?? "Never"}</TableCell>
                 <TableCell className="text-sm tabular-nums">{when(c.expires_at) ?? "Never"}</TableCell>
                 <TableCell>
-                  {c.status === "revoked" ? null : (
+                  {c.status === "revoked" || !canUpdate ? null : (
                     <div className="flex justify-end gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Rotate ${c.name}`}
-                        disabled={rotate.isPending}
-                        onClick={() => rotate.mutate(c)}
-                      >
-                        <RefreshCw aria-hidden className="mr-1 h-3.5 w-3.5" />
-                        Rotate
-                      </Button>
+                      {canMint && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Rotate ${c.name}`}
+                          disabled={rotate.isPending}
+                          onClick={() => rotate.mutate(c)}
+                        >
+                          <RefreshCw aria-hidden className="mr-1 h-3.5 w-3.5" />
+                          Rotate
+                        </Button>
+                      )}
                       <Button type="button" variant="ghost" size="sm" aria-label={`Set expiry for ${c.name}`} onClick={() => setExpiring(c)}>
                         <CalendarClock aria-hidden className="mr-1 h-3.5 w-3.5" />
                         Expiry

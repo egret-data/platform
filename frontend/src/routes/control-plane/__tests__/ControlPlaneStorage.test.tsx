@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import ControlPlaneStorage from "@/routes/control-plane/ControlPlaneStorage";
 import * as api from "@/api/controlPlane";
+import { AsUser } from "@/test/asUser";
 
 vi.mock("@/api/controlPlane");
 
@@ -28,9 +29,11 @@ function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <ControlPlaneStorage />
-      </MemoryRouter>
+      <AsUser>
+        <MemoryRouter>
+          <ControlPlaneStorage />
+        </MemoryRouter>
+      </AsUser>
     </QueryClientProvider>,
   );
 }

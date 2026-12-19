@@ -18,6 +18,7 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import {
@@ -57,6 +58,8 @@ export const secretsQueryKey = ["control-plane", "secrets"] as const;
  * typed secrets. Plaintext values are never displayed — write-only on create.
  */
 export default function ControlPlaneSecrets() {
+  const canCreate = useCan("secret:create");
+  const canDelete = useCan("secret:delete");
   const secrets = useQuery<Secret[], ApiError>({
     queryKey: secretsQueryKey,
     queryFn: listSecrets,
@@ -158,6 +161,7 @@ export default function ControlPlaneSecrets() {
           : inUse
             ? `In use by ${s.used_by} reference${s.used_by === 1 ? "" : "s"}: see what`
             : undefined;
+        if (!canDelete) return null;
         return (
           <div className="flex justify-end">
             <Button
@@ -190,10 +194,12 @@ export default function ControlPlaneSecrets() {
             engines and catalogs and are managed with them.
           </p>
         </div>
-        <Button className="shrink-0" onClick={() => setAddOpen(true)}>
-          <Plus className="h-4 w-4" />
-          Add secret
-        </Button>
+        {canCreate && (
+          <Button className="shrink-0" onClick={() => setAddOpen(true)}>
+            <Plus className="h-4 w-4" />
+            Add secret
+          </Button>
+        )}
       </div>
 
       <SummaryStrip items={[{ label: "secrets", value: rows.length }]} />
@@ -219,10 +225,12 @@ export default function ControlPlaneSecrets() {
               title="No secrets yet"
               description="Add a global named secret that storage and database connections can reference."
               action={
-                <Button size="sm" onClick={() => setAddOpen(true)}>
-                  <Plus className="mr-1 h-4 w-4" />
-                  Add secret
-                </Button>
+                canCreate ? (
+                  <Button size="sm" onClick={() => setAddOpen(true)}>
+                    <Plus className="mr-1 h-4 w-4" />
+                    Add secret
+                  </Button>
+                ) : undefined
               }
             />
           }

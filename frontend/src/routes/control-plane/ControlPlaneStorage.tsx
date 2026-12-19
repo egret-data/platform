@@ -20,6 +20,7 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
@@ -54,6 +55,8 @@ export const secretsQueryKey = ["control-plane", "secrets"] as const;
  * adds one (referencing or minting a global secret), and deletes them.
  */
 export default function ControlPlaneStorage() {
+  const canCreate = useCan("storage:create");
+  const canDelete = useCan("storage:delete");
   const conns = useQuery<Storage[], ApiError>({
     queryKey: storageQueryKey,
     queryFn: listStorage,
@@ -128,20 +131,21 @@ export default function ControlPlaneStorage() {
       key: "actions",
       label: "",
       className: "w-10 text-right",
-      cell: (c) => (
-        <div className="flex justify-end">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground hover:text-destructive"
-            onClick={() => setDeleteTarget(c)}
-            aria-label={`Delete ${c.name}`}
-          >
-            <Trash2 className="h-4 w-4" />
-            Delete
-          </Button>
-        </div>
-      ),
+      cell: (c) =>
+        canDelete ? (
+          <div className="flex justify-end">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive"
+              onClick={() => setDeleteTarget(c)}
+              aria-label={`Delete ${c.name}`}
+            >
+              <Trash2 className="h-4 w-4" />
+              Delete
+            </Button>
+          </div>
+        ) : null,
     },
   ];
 
@@ -156,10 +160,12 @@ export default function ControlPlaneStorage() {
             workspaces across the platform.
           </p>
         </div>
-        <Button className="shrink-0" onClick={() => setAddOpen(true)}>
-          <Plus className="h-4 w-4" />
-          Add connection
-        </Button>
+        {canCreate && (
+          <Button className="shrink-0" onClick={() => setAddOpen(true)}>
+            <Plus className="h-4 w-4" />
+            Add connection
+          </Button>
+        )}
       </div>
 
       <SummaryStrip items={[{ label: "connections", value: rows.length }]} />
@@ -185,10 +191,12 @@ export default function ControlPlaneStorage() {
               title="No storage connections yet"
               description="Register an S3-compatible object store so catalogs and workspaces can use it."
               action={
-                <Button size="sm" onClick={() => setAddOpen(true)}>
-                  <Plus className="mr-1 h-4 w-4" />
-                  Add connection
-                </Button>
+                canCreate ? (
+                  <Button size="sm" onClick={() => setAddOpen(true)}>
+                    <Plus className="mr-1 h-4 w-4" />
+                    Add connection
+                  </Button>
+                ) : undefined
               }
             />
           }

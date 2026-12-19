@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import type { ServiceAccountDto } from "@/api/serviceAccounts";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ServiceAccountsRoutes from "@/routes/governance/service-accounts/ServiceAccountsRoutes";
+import { AsUser } from "@/test/asUser";
 
 const api = vi.hoisted(() => ({
   listServiceAccounts: vi.fn(),
@@ -63,12 +64,14 @@ function open(url = "/governance/service-accounts") {
   render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[url]}>
-          <Routes>
-            <Route path="/governance/service-accounts/*" element={<ServiceAccountsRoutes />} />
-          </Routes>
-          <Where />
-        </MemoryRouter>
+        <AsUser>
+          <MemoryRouter initialEntries={[url]}>
+            <Routes>
+              <Route path="/governance/service-accounts/*" element={<ServiceAccountsRoutes />} />
+            </Routes>
+            <Where />
+          </MemoryRouter>
+        </AsUser>
       </TooltipProvider>
     </QueryClientProvider>,
   );

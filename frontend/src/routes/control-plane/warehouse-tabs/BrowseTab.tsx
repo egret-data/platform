@@ -37,6 +37,7 @@ import { ApiError } from "@/api/client";
 import { CatalogTagDialog } from "@/components/access/CatalogTagEditor";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -240,6 +241,8 @@ function ProtectToggle({
   className?: string;
   onError?: (m: string | null) => void;
 }) {
+  // `PUT /warehouses/{id}/protection` is catalog_registry:update.
+  const canUpdate = useCan("catalog_registry:update");
   const queryClient = useQueryClient();
   const mut = useMutation<{ protected: boolean }, ApiError, boolean>({
     mutationFn: (next) => setProtection(warehouseId, target, id!, next),
@@ -250,6 +253,14 @@ function ProtectToggle({
     onError: (e) => onError?.(e.message ?? "Failed to change protection."),
   });
   if (!id) return null;
+  if (!canUpdate) {
+    // Read-only: still say a protected object is protected, but offer no toggle.
+    return isProtected ? (
+      <span className={`shrink-0 p-1 text-highlight ${className ?? ""}`} title="Protected from drops" role="img" aria-label="Protected">
+        <ShieldCheck className="h-4 w-4" />
+      </span>
+    ) : null;
+  }
   return (
     <button
       type="button"
@@ -659,6 +670,7 @@ function DeletedTablesDialog({
     enabled: open,
     retry: false,
   });
+  const canUndrop = useCan("catalog_registry:update");
   const undrop = useMutation<void, ApiError, DeletedTabular>({
     mutationFn: (d) => undropTabular(warehouseId, d.kind, d.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["cp", "browse", warehouseId] }),
@@ -713,15 +725,17 @@ function DeletedTablesDialog({
                       {new Date(d.expiration).toLocaleDateString()}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={undrop.isPending}
-                        onClick={() => undrop.mutate(d)}
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                        Undrop
-                      </Button>
+                      {canUndrop && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={undrop.isPending}
+                          onClick={() => undrop.mutate(d)}
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                          Undrop
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

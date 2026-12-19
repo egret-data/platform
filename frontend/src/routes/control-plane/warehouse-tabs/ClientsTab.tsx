@@ -16,6 +16,7 @@ import { useMyWorkspaces } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -49,6 +50,9 @@ import { clientsKey, rolesKey } from "./shared";
 // ── Catalog Clients ────────────────────────────────────────────────────────────
 
 export function ClientsTab({ warehouseId }: { warehouseId: string }) {
+  // `POST …/clients` is catalog_registry:create, `DELETE /clients/{id}` is catalog_registry:delete.
+  const canCreate = useCan("catalog_registry:create");
+  const canDelete = useCan("catalog_registry:delete");
   const queryClient = useQueryClient();
   const clients = useQuery<CatalogClient[], ApiError>({
     queryKey: clientsKey(warehouseId),
@@ -86,10 +90,12 @@ export function ClientsTab({ warehouseId }: { warehouseId: string }) {
             Machine credentials (client id + secret) an engine or notebook uses to authenticate.
           </p>
         </div>
-        <Button className="shrink-0" onClick={() => setAddOpen(true)} disabled={(roles.data ?? []).length === 0}>
-          <Plus className="h-4 w-4" />
-          Add client
-        </Button>
+        {canCreate && (
+          <Button className="shrink-0" onClick={() => setAddOpen(true)} disabled={(roles.data ?? []).length === 0}>
+            <Plus className="h-4 w-4" />
+            Add client
+          </Button>
+        )}
       </div>
       {error && (
         <Alert variant="destructive">
@@ -141,16 +147,18 @@ export function ClientsTab({ warehouseId }: { warehouseId: string }) {
                   <TableCell className="text-muted-foreground">{roleName(c.catalogRoleId)}</TableCell>
                   <TableCell className="font-mono text-muted-foreground">{c.clientId}</TableCell>
                   <TableCell className="text-right">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-muted-foreground hover:text-destructive"
-                      onClick={() => setRevokeTarget(c)}
-                      aria-label={`Revoke ${c.name}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                      Revoke
-                    </Button>
+                    {canDelete && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => setRevokeTarget(c)}
+                        aria-label={`Revoke ${c.name}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        Revoke
+                      </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               ))
