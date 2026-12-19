@@ -1,0 +1,14 @@
+{{- if .Values.workflow.webhooksEnabled }}
+# KI-188: the nginx snippet that makes the frontend proxy `/workflows/v1/` to
+# the backend when the webhook routes are on. Rendered only when the value is
+# true; off, the frontend's `include /etc/nginx/workflows-webhooks/*.conf;`
+# matches no file and its configuration is unchanged.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: egret-frontend-workflows-webhooks
+  namespace: {{ .Release.Namespace }}
+data:
+  workflows-v1.conf: |
+{{ .Files.Get "files/workflows-v1-location.conf" | indent 4 }}
+{{- end }}
