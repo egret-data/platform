@@ -66,7 +66,23 @@ async fn list_pipelines(
     };
     let stored = repo.list(at.release_id).await?;
     let live = list_state(&st, &at, &stored).await?;
-    let mut page = page_of(&at, &stored, &q, &live);
+    let mut allowlist = std::collections::HashMap::new();
+    for s in &stored {
+        if s.invalid() {
+            continue;
+        }
+        let Some(spec) = s.spec.as_ref() else {
+            continue;
+        };
+        if let Some(issue) = crate::gate_ops::allowlist_issues(&st.projects.db(), id, spec)
+            .await?
+            .into_iter()
+            .next()
+        {
+            allowlist.insert(s.name.clone(), issue);
+        }
+    }
+    let mut page = page_of(&at, &stored, &q, &live, &allowlist);
     // `last_run` names a run (id, status, partition), so like `GET /dbt/runs` it needs
     // `dbt:run:read`; a caller with `dbt:read` alone gets the list with `last_run: null`.
     let with_runs = match egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ).await {
@@ -241,15 +257,7 @@ async fn validate_pipeline(
         }
         more.extend(crate::step_script::script_issues(&st, &ctx, &spec).await);
         more.extend(crate::step_run_operation::permission_issues(&st, &ctx, &spec).await);
-        if spec
-            .steps
-            .iter()
-            .any(|s| s.step_type == egret_dbt_api::DbtStepType::DbtRunOperation)
-        {
-            // The list of the project, from its stored policy (the base commit's `egret.yml`).
-            let allowed = crate::gate_ops::allowed_macros(&st.projects.db(), id).await?;
-            more.extend(pipeline_spec::check_allowlist(&spec, &allowed));
-        }
+        more.extend(crate::gate_ops::allowlist_issues(&st.projects.db(), id, &spec).await?);
         if !more.is_empty() {
             out.valid = false;
             out.errors.extend(more);
@@ -2745,8 +2753,14 @@ fn deployed_in_env(at: &Resolved) -> bool {
         .is_some_and(|e| e.release_id == Some(at.release_id))
 }
 
-fn item_of(at: &Resolved, s: &Stored, live: &Live) -> DbtPipelineListItem {
-    let status = if s.invalid() {
+fn item_of(
+    at: &Resolved,
+    s: &Stored,
+    live: &Live,
+    allowlist: &std::collections::HashMap<String, DbtPipelineIssue>,
+) -> DbtPipelineListItem {
+    let allow_issue = allowlist.get(&s.name);
+    let status = if s.invalid() || allow_issue.is_some() {
         DbtPipelineStatus::Invalid
     } else if at.env.is_some() && !deployed_in_env(at) {
         DbtPipelineStatus::NotDeployed
@@ -2775,7 +2789,7 @@ fn item_of(at: &Resolved, s: &Stored, live: &Live) -> DbtPipelineListItem {
         design: None,
         stage: None,
         partition_summary: live.strips.get(&s.name).cloned().unwrap_or_default(),
-        error: s.errors.first().map(|e| DbtPipelineError {
+        error: s.errors.first().or(allow_issue).map(|e| DbtPipelineError {
             code: e.code.clone(),
             message: e.message.clone(),
         }),
@@ -2845,8 +2859,17 @@ async fn last_runs(
         .collect())
 }
 
-fn page_of(at: &Resolved, stored: &[Stored], q: &ListQuery, live: &Live) -> DbtPipelinePage {
-    let all: Vec<DbtPipelineListItem> = stored.iter().map(|s| item_of(at, s, live)).collect();
+fn page_of(
+    at: &Resolved,
+    stored: &[Stored],
+    q: &ListQuery,
+    live: &Live,
+    allowlist: &std::collections::HashMap<String, DbtPipelineIssue>,
+) -> DbtPipelinePage {
+    let all: Vec<DbtPipelineListItem> = stored
+        .iter()
+        .map(|s| item_of(at, s, live, allowlist))
+        .collect();
     let summary = summary_of(&all, live);
     let mut rows: Vec<DbtPipelineListItem> = all
         .into_iter()

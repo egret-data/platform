@@ -13,7 +13,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { engineRunDto, skippedRunDto, waitObjectErrorRunDto } from "./fakePipelineRuns";
+import { cancelledRunDto, engineRunDto, jobErrorRunDto, skippedRunDto, waitObjectErrorRunDto } from "./fakePipelineRuns";
 import { FIXED_NOW } from "./fakeWorkspaceRuns";
 
 const LONG = { timeout: 6000 };
@@ -287,6 +287,20 @@ describe("Run detail", () => {
     expect(badges).toHaveLength(2);
     for (const badge of badges) expect(badge.getAttribute("data-status-tone")).toBe("neutral");
     expect(screen.getByTestId("steps-skipped").textContent).toBe("2 steps skipped");
+    expect(screen.queryByTestId("run-failed")).toBeNull();
+  });
+
+  it("shows the run-error alert on a cancelled pipeline run", async () => {
+    setup(`${PROJECT}/runs/r-cancelled`, ["dbt:read", "dbt:run:read"], (s) => s.runs.unshift(cancelledRunDto() as never));
+    const text = await screen.findByText("The run was cancelled while Build marts was running.", undefined, LONG);
+    expect(text.closest('[role="alert"]')).toBeTruthy();
+    expect(screen.queryByTestId("run-failed")).toBeNull();
+  });
+
+  it("shows the run-error alert on a job run with an error", async () => {
+    setup(`${PROJECT}/runs/r-job-error`, ["dbt:read", "dbt:run:read"], (s) => s.runs.unshift(jobErrorRunDto() as never));
+    const text = await screen.findByText("The job pod failed to start", undefined, LONG);
+    expect(text.closest('[role="alert"]')).toBeTruthy();
     expect(screen.queryByTestId("run-failed")).toBeNull();
   });
 

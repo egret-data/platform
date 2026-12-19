@@ -2851,6 +2851,46 @@ steps:
     }
 
     #[test]
+    fn a_script_step_refuses_an_unclosed_brace_in_a_command_and_a_template_in_an_env_key() {
+        let mut s = parse_yaml("name: n\nsteps:\n  - id: a\n    type: dbt.build\n")
+            .ok()
+            .unwrap()
+            .spec;
+        let run = |s: &mut DbtPipelineSpec, p: serde_json::Value| {
+            s.steps = vec![engine_step(DbtStepType::ScriptContainer, p)];
+            check(s, None).errors
+        };
+        let base = json!({"timeout_s": 60, "image": "x", "commands": ["echo hi"]});
+        // An env key is never a template: it stays literal and is refused as a name.
+        let mut p = base.clone();
+        p["env"] = json!({"{{ ds }}": "v"});
+        let e = run(&mut s, p);
+        assert_eq!(
+            e.iter()
+                .map(|e| (e.code.as_str(), e.path.as_str()))
+                .collect::<Vec<_>>(),
+            [(code::PARAM_INVALID, "steps[0].params.env")]
+        );
+        // An unclosed `{{` in a command line is refused at validate.
+        for cmd in ["echo {{ ds", "echo {{"] {
+            let mut p = base.clone();
+            p["commands"] = json!([cmd]);
+            let e = run(&mut s, p);
+            assert_eq!(
+                e.iter()
+                    .map(|e| (e.code.as_str(), e.path.as_str(), e.message.as_str()))
+                    .collect::<Vec<_>>(),
+                [(
+                    code::PARAM_INVALID,
+                    "steps[0].params.commands[0]",
+                    "`{{` is never closed"
+                )],
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
     fn a_secret_call_in_a_script_command_is_refused_but_not_in_env() {
         let mut s = parse_yaml("name: n\nsteps:\n  - id: a\n    type: dbt.build\n")
             .ok()
