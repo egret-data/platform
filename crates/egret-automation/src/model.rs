@@ -218,6 +218,19 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
                 }
                 _ => {}
             }
+            // A dashboard has no single table, so csv/text cannot render it
+            // (the runner's `build_chart_report` needs a chart). Mirrors
+            // migration 0302's trigger, which also covers `schedule_targets`.
+            if matches!(
+                body.report_format,
+                Some(ReportFormat::Csv | ReportFormat::Text)
+            ) && (body.dashboard_id.is_some()
+                || body.targets.iter().any(|t| t.kind == "dashboard"))
+            {
+                return Err(AutomationError::report_format_invalid(
+                    "a report with a dashboard target can only be png or pdf",
+                ));
+            }
         }
         // Mirrors migration 0128's `schedule_dataapi_needs_source`: a
         // `dataapi_alert` measures `dataapi.access_log` instead of running a
@@ -863,6 +876,87 @@ mod tests {
 
         b.dashboard_id = None;
         assert!(to_new(&WriteBody::from(&b), Some(Uuid::new_v4())).is_ok());
+    }
+
+    fn report_body(fmt: ReportFormat) -> CreateSchedule {
+        let mut b = alert_body();
+        b.ty = ScheduleType::Report;
+        b.report_format = Some(fmt);
+        b
+    }
+
+    fn coded_of(b: &CreateSchedule) -> (u16, &'static str) {
+        match to_new(&WriteBody::from(b), Some(Uuid::new_v4())) {
+            Err(AutomationError::Coded { status, code, .. }) => (status, code),
+            other => panic!("expected a coded refusal, got {other:?}"),
+        }
+    }
+
+    fn target(kind: &str) -> egret_automation_api::TargetInput {
+        egret_automation_api::TargetInput {
+            kind: kind.into(),
+            object_id: Uuid::new_v4(),
+        }
+    }
+
+    fn ok(b: &CreateSchedule) -> bool {
+        to_new(&WriteBody::from(b), Some(Uuid::new_v4())).is_ok()
+    }
+
+    #[test]
+    fn a_dashboard_report_refuses_csv_and_text_with_a_coded_422() {
+        for fmt in [ReportFormat::Csv, ReportFormat::Text] {
+            let mut b = report_body(fmt);
+            b.dashboard_id = Some(Uuid::new_v4());
+            assert_eq!(coded_of(&b), (422, "report_format_invalid"));
+        }
+    }
+
+    #[test]
+    fn a_dashboard_report_still_accepts_png_and_pdf() {
+        for fmt in [ReportFormat::Png, ReportFormat::Pdf] {
+            let mut b = report_body(fmt);
+            b.dashboard_id = Some(Uuid::new_v4());
+            assert!(ok(&b));
+        }
+    }
+
+    #[test]
+    fn a_chart_report_still_accepts_csv_and_text() {
+        for fmt in [ReportFormat::Csv, ReportFormat::Text] {
+            let mut b = report_body(fmt);
+            b.chart_id = Some(Uuid::new_v4());
+            assert!(ok(&b));
+        }
+    }
+
+    #[test]
+    fn any_dashboard_among_the_targets_refuses_csv_and_text() {
+        for fmt in [ReportFormat::Csv, ReportFormat::Text] {
+            let mut b = report_body(fmt);
+            b.chart_id = Some(Uuid::new_v4());
+            b.targets = vec![target("chart"), target("dashboard")];
+            assert_eq!(coded_of(&b), (422, "report_format_invalid"));
+        }
+        // a mix is fine as pdf
+        let mut b = report_body(ReportFormat::Pdf);
+        b.chart_id = Some(Uuid::new_v4());
+        b.targets = vec![target("chart"), target("dashboard")];
+        assert!(ok(&b));
+        // charts only + csv is fine
+        let mut b = report_body(ReportFormat::Csv);
+        b.chart_id = Some(Uuid::new_v4());
+        b.targets = vec![target("chart")];
+        assert!(ok(&b));
+    }
+
+    #[test]
+    fn an_alert_with_a_dashboard_and_csv_is_not_refused() {
+        // an alert's attachment silently skips non-image formats; only reports are guarded
+        let mut b = alert_body();
+        b.dashboard_id = Some(Uuid::new_v4());
+        b.report_format = Some(ReportFormat::Csv);
+        assert!(ok(&b));
     }
 
     #[test]

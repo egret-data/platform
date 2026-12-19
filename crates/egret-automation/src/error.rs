@@ -19,7 +19,7 @@ pub enum AutomationError {
     #[error("not implemented: {0}")]
     NotImplemented(String),
     /// A refusal with a machine-readable `code` (P4.5): `dbt_condition_required` and
-    /// `dbt_condition_invalid` are 422, `project_not_found` is 404.
+    /// `dbt_condition_invalid` and `report_format_invalid` are 422, `project_not_found` is 404.
     #[error("{message}")]
     Coded {
         status: u16,
@@ -94,6 +94,13 @@ impl AutomationError {
         Self::Coded {
             status: 422,
             code: "dbt_condition_invalid",
+            message: why.into(),
+        }
+    }
+    pub fn report_format_invalid(why: impl Into<String>) -> Self {
+        Self::Coded {
+            status: 422,
+            code: "report_format_invalid",
             message: why.into(),
         }
     }

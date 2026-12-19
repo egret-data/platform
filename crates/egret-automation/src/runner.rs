@@ -798,9 +798,10 @@ impl AutomationRunner {
     /// `compile_chart_sql` seam `render::payload` uses for the print page's
     /// data, so a report can never diverge from what the interactive chart
     /// shows — and format the result without ever calling the renderer.
-    /// A dashboard report is never `csv`/`text` (migration 0112's
-    /// `schedule_report_format_matches_target` CHECK), so `s.chart_id` is
-    /// always the target here.
+    /// A dashboard report is never `csv`/`text` — refused on save by
+    /// `model::to_new` and guarded in the database by migration 0302's
+    /// `schedule_report_format_matches_target` trigger — so `s.chart_id` is
+    /// always the target here (rows older than 0302 were moved to pdf).
     async fn build_chart_report(
         &self,
         s: &Schedule,

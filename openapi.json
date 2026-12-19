@@ -22704,6 +22704,16 @@
           },
           "409": {
             "description": "Name already used by a schedule of this type"
+          },
+          "422": {
+            "description": "`report_format_invalid`: a dashboard report can only be png or pdf, or `dbt_condition_invalid`: the dbt alert condition does not make sense",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -22839,6 +22849,16 @@
           },
           "404": {
             "description": "No such schedule in this workspace"
+          },
+          "422": {
+            "description": "`report_format_invalid`: a dashboard report can only be png or pdf, or `dbt_condition_invalid`: the dbt alert condition does not make sense",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [

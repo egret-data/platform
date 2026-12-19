@@ -563,6 +563,7 @@ async fn require_dataapi_endpoint_read(
         (status = 200, description = "Created", body = ScheduleDetailDto),
         (status = 400, description = "Invalid body"),
         (status = 409, description = "Name already used by a schedule of this type"),
+        (status = 422, description = "`report_format_invalid`: a dashboard report can only be png or pdf, or `dbt_condition_invalid`: the dbt alert condition does not make sense", body = egret_core::http::ErrorBody),
     ),
 )]
 async fn create(
@@ -654,6 +655,7 @@ async fn detail(
         (status = 200, description = "Updated", body = ScheduleDetailDto),
         (status = 400, description = "Invalid body"),
         (status = 404, description = "No such schedule in this workspace"),
+        (status = 422, description = "`report_format_invalid`: a dashboard report can only be png or pdf, or `dbt_condition_invalid`: the dbt alert condition does not make sense", body = egret_core::http::ErrorBody),
     ),
 )]
 async fn update(
