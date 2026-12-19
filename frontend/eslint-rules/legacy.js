@@ -79,7 +79,6 @@ export const legacy = {
     "src/routes/control-plane/config/ImageSection.tsx",
     "src/routes/control-plane/config/PlacementSection.tsx",
     "src/routes/control-plane/config/PodSection.tsx",
-    "src/routes/explore/ChartExplore.tsx",
     "src/routes/explore/DatasetDetail.tsx",
     "src/routes/explore/dataapi/ClientCreate.tsx",
     "src/routes/explore/dataapi/detail/TryIt.tsx",
