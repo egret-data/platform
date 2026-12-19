@@ -9,6 +9,7 @@ import {
 } from "@/api/charts";
 import { useSpecData } from "@/api/useSpecData";
 import { FilterChips } from "@/components/chart/FilterChips";
+import { FilterEditor } from "@/components/chart/FilterEditor";
 import { DrillMenu } from "@/components/chart/DrillMenu";
 import { DrillRecordsDialog } from "@/components/chart/DrillRecordsDialog";
 import type { DrillContext } from "@/components/chart/drill";
@@ -399,6 +400,24 @@ export default function ChartExplore() {
     setFilters((prev) => [...prev.filter((x) => !cols.has(x.col)), ...fs]);
   }
 
+  function removeFilters(indices: number[]) {
+    const drop = new Set(indices);
+    setFilters((prev) => prev.filter((_, i) => !drop.has(i)));
+  }
+
+  function replaceFilters(indices: number[], next: ChartFilter[]) {
+    const drop = new Set(indices);
+    const at = Math.min(...indices);
+    setFilters((prev) => {
+      const kept = prev.filter((_, i) => !drop.has(i));
+      return [...kept.slice(0, at), ...next, ...kept.slice(at)];
+    });
+  }
+
+  function appendFilters(next: ChartFilter[]) {
+    setFilters((prev) => [...prev, ...next]);
+  }
+
   const mutations = useChartMutations(ws);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
@@ -704,9 +723,9 @@ export default function ChartExplore() {
           {/* ── DATA TAB ── */}
           <TabsContent value="data" className="space-y-4">
             <div className="space-y-1">
-              <Label className={FIELD_LABEL}>Dataset</Label>
+              <Label htmlFor="chart-dataset" className={FIELD_LABEL}>Dataset</Label>
               <Select value={datasetId ?? ""} onValueChange={(v) => { setDatasetId(v || null); resetControls(); }}>
-                <SelectTrigger className="w-full text-sm"><SelectValue placeholder="Pick a dataset…" /></SelectTrigger>
+                <SelectTrigger id="chart-dataset" className="w-full text-sm"><SelectValue placeholder="Pick a dataset…" /></SelectTrigger>
                 <SelectContent>
                   {(datasets.data ?? []).map((d) => (
                     <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
@@ -728,6 +747,21 @@ export default function ChartExplore() {
               <StudioPanel descriptor={descriptor} config={descConfig} onConfigChange={patchDescConfig}
                 columns={pickerColumns} metrics={metrics} resultColumns={resultColumns} rows={data.rows}
                 temporalUnits={shownUnits()} columnSettings={columnSettings} unitRow={unitRow} tab="data" />
+            )}
+
+            {detail.data && (
+              <div className="space-y-1.5" role="group" aria-labelledby="chart-filters-heading">
+                <div id="chart-filters-heading" className={FIELD_LABEL}>Filters</div>
+                <FilterChips
+                  filters={filters}
+                  columns={columns}
+                  onRemove={removeFilters}
+                  onReplace={replaceFilters}
+                />
+                <FilterEditor columns={columns} onApply={appendFilters}>
+                  <Button type="button" variant="outline" size="sm">+ Add filter</Button>
+                </FilterEditor>
+              </div>
             )}
 
 
@@ -1023,8 +1057,8 @@ export default function ChartExplore() {
                 temporalUnits: previewParams().spec.temporal_units ?? {},
               } : undefined}
             >
-              {filters.length > 0 && (
-                <FilterChips filters={filters} onRemove={(i) => setFilters((prev) => prev.filter((_, j) => j !== i))} />
+              {filters.length > 0 && detail.data && (
+                <FilterChips filters={filters} columns={columns} onRemove={removeFilters} />
               )}
             </PreviewPane>
           );
