@@ -206,7 +206,7 @@ impl ActivityStore {
                 WHERE ep.workspace_id = $1 \
              ) \
              SELECT al.endpoint_id AS endpoint_id, \
-                    max(e.name) AS endpoint_name, \
+                    CASE WHEN grouping(al.endpoint_id) = 1 THEN NULL ELSE max(e.name) END AS endpoint_name, \
                     count(*) AS calls, \
                     count(*) FILTER (WHERE al.status_code >= 400) AS errors, \
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY al.duration_ms) \

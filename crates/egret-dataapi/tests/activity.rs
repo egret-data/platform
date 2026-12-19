@@ -394,3 +394,66 @@ async fn a_trial_row_names_its_actor() {
         .expect("the consumer row is present");
     assert!(consumer["actor_name"].is_null(), "{with}");
 }
+
+/// KI-029: the grand-total row spans every endpoint, so it names none; each
+/// per-endpoint row keeps its own name.
+///
+/// Two endpoints on purpose: the bug selected `max(e.name)` over the whole
+/// grouping set, which picked the alphabetically greatest endpoint for `total`.
+/// With one endpoint only, a "pick the first" regression would still be caught
+/// by the null assertion; the second row also pins that two per-endpoint names
+/// do not overwrite each other.
+#[tokio::test]
+async fn the_grand_total_has_no_endpoint_name_while_endpoint_rows_keep_theirs() {
+    let Some(f) = fixture().await else { return };
+    let second_ep = f
+        .publish(
+            "/second",
+            f.database_id,
+            serde_json::json!({ "enabled": false }),
+            serde_json::json!({}),
+        )
+        .await;
+    f.log_row(200, 10, false, None).await;
+    f.log_row_for(Some(second_ep), Some(1), 200, 12, false, None)
+        .await;
+
+    let (status, body) = f
+        .mgmt_get(&format!(
+            "/api/ws/{}/data-api/activity/summary?range=24h",
+            f.ws_slug
+        ))
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    assert!(
+        body["total"]["endpoint_name"].is_null(),
+        "the total covers every endpoint and must not carry one endpoint's name: {body}"
+    );
+
+    let ep_names: Vec<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM dataapi.endpoints WHERE id = ANY($1)")
+            .bind(vec![f.endpoint_id, second_ep])
+            .fetch_all(&f.db.pool)
+            .await
+            .unwrap();
+    let name_of = |id: uuid::Uuid| {
+        ep_names
+            .iter()
+            .find(|(ep, _)| *ep == id)
+            .map(|(_, name)| name.clone())
+            .expect("published endpoint has a name")
+    };
+    let endpoints = body["endpoints"].as_array().expect("endpoints array");
+    for ep in [f.endpoint_id, second_ep] {
+        let row = endpoints
+            .iter()
+            .find(|r| r["endpoint_id"] == serde_json::json!(ep))
+            .unwrap_or_else(|| panic!("no row for endpoint {ep}: {body}"));
+        assert_eq!(
+            row["endpoint_name"],
+            serde_json::json!(name_of(ep)),
+            "each per-endpoint row keeps its own name: {body}"
+        );
+    }
+}
