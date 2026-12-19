@@ -1020,6 +1020,109 @@ describe("Data API alert condition (Task 6)", () => {
   });
 });
 
+describe("between operators on a condition (KI-037)", () => {
+  it("creates an alert with between, sending low and high instead of a threshold", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await fill(user, screen.getByLabelText(/^name$/i), "Orders in range");
+    await goTo(user, /^condition$/i);
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
+    await user.click(await screen.findByRole("combobox", { name: /^condition$/i }));
+    await user.click(await screen.findByRole("option", { name: "Value meets a comparison" }));
+    await pick(user, /^operator$/i, "between");
+
+    expect(screen.queryByLabelText(/^threshold$/i)).not.toBeInTheDocument();
+    await fill(user, screen.getByLabelText(/^low$/i), "5");
+    await fill(user, screen.getByLabelText(/^high$/i), "10");
+    await user.click(screen.getByRole("button", { name: /^create$/i }));
+
+    await waitFor(() => expect(createMutate).toHaveBeenCalled());
+    const body = createMutate.mock.calls[0][0];
+    expect(body.validator_type).toBe("operator");
+    expect(body.validator_config).toEqual({ op: "between", low: 5, high: 10 });
+  });
+
+  it("loads an existing between alert back into the editor and preserves it on save", async () => {
+    scheduleMock.mockReturnValue({
+      data: {
+        ...row(),
+        sql: "SELECT 1",
+        database_id: "db1",
+        validator_type: "operator",
+        validator_config: { op: "between", low: 2.5, high: 7.5 },
+        recipients: [],
+        targets: [],
+      },
+      isLoading: false,
+    });
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1");
+    await screen.findByDisplayValue("Orders dropped");
+    await goTo(user, /^condition$/i);
+
+    expect(await screen.findByLabelText(/^operator$/i)).toHaveTextContent("between");
+    expect(screen.getByLabelText(/^low$/i)).toHaveValue("2.5");
+    expect(screen.getByLabelText(/^high$/i)).toHaveValue("7.5");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    expect(updateMutate.mock.calls[0][0].body.validator_config).toEqual({
+      op: "between",
+      low: 2.5,
+      high: 7.5,
+    });
+  });
+
+  it("offers not between on a Data API alert and sends low and high", async () => {
+    const user = userEvent.setup();
+    renderDataapiEditor();
+    await fill(user, screen.getByLabelText(/^name$/i), "Latency band");
+    await user.click(screen.getByRole("button", { name: "what" }));
+    await pick(user, /^condition$/i, "not between");
+    await fill(user, screen.getByLabelText(/^low$/i), "100");
+    await fill(user, screen.getByLabelText(/^high$/i), "500");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => expect(createMutate).toHaveBeenCalled());
+    const body = createMutate.mock.calls[0][0];
+    expect(body.validator_config).toEqual({ op: "not between", low: 100, high: 500 });
+  });
+
+  it("accepts equal bounds", async () => {
+    const user = userEvent.setup();
+    renderDataapiEditor();
+    await fill(user, screen.getByLabelText(/^name$/i), "Exact value");
+    await user.click(screen.getByRole("button", { name: "what" }));
+    await pick(user, /^condition$/i, "between");
+    await fill(user, screen.getByLabelText(/^low$/i), "5");
+    await fill(user, screen.getByLabelText(/^high$/i), "5");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => expect(createMutate).toHaveBeenCalled());
+    expect(createMutate.mock.calls[0][0].validator_config).toEqual({
+      op: "between",
+      low: 5,
+      high: 5,
+    });
+  });
+
+  it("refuses reversed bounds before saving", async () => {
+    const user = userEvent.setup();
+    renderDataapiEditor();
+    await fill(user, screen.getByLabelText(/^name$/i), "Reversed");
+    await user.click(screen.getByRole("button", { name: "what" }));
+    await pick(user, /^condition$/i, "between");
+    await fill(user, screen.getByLabelText(/^low$/i), "10");
+    await fill(user, screen.getByLabelText(/^high$/i), "5");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(
+      await screen.findByText(/low must be less than or equal to high/i),
+    ).toBeInTheDocument();
+    expect(createMutate).not.toHaveBeenCalled();
+  });
+});
+
 /**
  * The page-chrome half of reachability (Task 6, fix round 1): `ScheduleDetail`
  * itself, not the direct-mount `ScheduleEditor` harness above. Before this

@@ -85,7 +85,40 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { SUBJECT_TOKENS, renderSubject } from "@/lib/subjectTemplate";
 
 /** The comparison operators a condition offers, in the order the picker lists them. */
-const OPERATORS = ["<", "<=", ">", ">=", "==", "!="];
+const OPERATORS = ["<", "<=", ">", ">=", "==", "!=", "between", "not between"];
+
+/** Whether `op` compares against a Low/High range rather than a single threshold. */
+function isBetweenOperator(op: string): boolean {
+  return op === "between" || op === "not between";
+}
+
+/**
+ * Build an operator validator's `validator_config`. `between`/`not between`
+ * take numeric `low`/`high` (low ≤ high) instead of `threshold`; the server
+ * applies the same rule, and checking it here names the field before a save
+ * round-trip.
+ */
+function buildOperatorConfig(
+  op: string,
+  threshold: string,
+  low: string,
+  high: string,
+): { config: Record<string, unknown>; problem: string | null } {
+  if (isBetweenOperator(op)) {
+    const lo = low.trim();
+    const hi = high.trim();
+    const loN = Number(lo);
+    const hiN = Number(hi);
+    if (lo === "" || hi === "" || !Number.isFinite(loN) || !Number.isFinite(hiN)) {
+      return { config: { op }, problem: "Enter a Low and a High number for this operator." };
+    }
+    if (loN > hiN) {
+      return { config: { op }, problem: "Low must be less than or equal to High." };
+    }
+    return { config: { op, low: loN, high: hiN }, problem: null };
+  }
+  return { config: { op, threshold: Number(threshold) }, problem: null };
+}
 
 /** The Endpoint picker's item for "no endpoint": a select item cannot carry `""`,
  *  which is what an unscoped watch saves, so this stands in for it on screen only. */
@@ -212,6 +245,8 @@ export function ScheduleEditor({
   const [validatorType, setValidatorType] = useState<"not_null" | "operator">("not_null");
   const [op, setOp] = useState(">");
   const [threshold, setThreshold] = useState("0");
+  const [low, setLow] = useState("0");
+  const [high, setHigh] = useState("0");
   /** Data API alerts only. `""` means "whole workspace" — see `buildBody`. */
   const [dataapiEndpointId, setDataapiEndpointId] = useState("");
   /** dbt alerts only: the condition as edited. The project and environment are kept as saved. */
@@ -307,6 +342,8 @@ export function ScheduleEditor({
     const cfg = (existing.validator_config ?? {}) as Record<string, unknown>;
     if (typeof cfg.op === "string") setOp(cfg.op);
     if (typeof cfg.threshold === "number") setThreshold(String(cfg.threshold));
+    if (typeof cfg.low === "number") setLow(String(cfg.low));
+    if (typeof cfg.high === "number") setHigh(String(cfg.high));
     setDataapiEndpointId(existing.dataapi_endpoint_id ?? "");
     if (existing.dbt_condition) {
       const c = existing.dbt_condition;
@@ -442,6 +479,7 @@ export function ScheduleEditor({
       const n = Number(v.trim());
       return v.trim() === "" || !Number.isFinite(n) ? fallback : n;
     };
+    const operator = buildOperatorConfig(op, threshold, low, high);
 
     const shared = {
       name,
@@ -472,7 +510,7 @@ export function ScheduleEditor({
         // PUT replaces: the condition always travels back, edited or not, or it would be deleted.
         dbt_condition: dbtCondition,
         validator_type: "operator" as const,
-        validator_config: { op, threshold: Number(threshold) },
+        validator_config: operator.config,
       };
     }
 
@@ -503,7 +541,7 @@ export function ScheduleEditor({
         // not_null choice for a dataapi_alert, so the picker itself is not
         // shown; only its operator/threshold half is reused.
         validator_type: "operator" as const,
-        validator_config: { op, threshold: Number(threshold) },
+        validator_config: operator.config,
       };
     }
 
@@ -523,9 +561,7 @@ export function ScheduleEditor({
         sql,
         validator_type: validatorType,
         validator_config:
-          validatorType === "operator"
-            ? { op, threshold: Number(threshold) }
-            : {},
+          validatorType === "operator" ? operator.config : {},
         // Optional on an alert: when set, the fired mail attaches a rendering
         // of this object beside the triggering rows.
         ...(attachTarget
@@ -577,6 +613,12 @@ export function ScheduleEditor({
         setConditionError(problem);
         return;
       }
+    }
+    const operator = buildOperatorConfig(op, threshold, low, high);
+    if (operator.problem && ((isAlert && validatorType === "operator") || isDataapiAlert)) {
+      onSectionChange?.("what");
+      setError(operator.problem);
+      return;
     }
     const body = buildBody();
     let saved: unknown;
@@ -823,18 +865,36 @@ export function ScheduleEditor({
                 {validatorType === "operator" && (
                   <div className="flex gap-2">
                     <Select value={op} onValueChange={setOp}>
-                      <SelectTrigger aria-label="Operator" className="w-20 shrink-0">
+                      <SelectTrigger
+                        aria-label="Operator"
+                        className={isBetweenOperator(op) ? "w-32 shrink-0" : "w-20 shrink-0"}
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         {OPERATOR_ITEMS}
                       </SelectContent>
                     </Select>
-                    <Input
-                      aria-label="Threshold"
-                      value={threshold}
-                      onChange={(e) => setThreshold(e.target.value)}
-                    />
+                    {isBetweenOperator(op) ? (
+                      <>
+                        <Input
+                          aria-label="Low"
+                          value={low}
+                          onChange={(e) => setLow(e.target.value)}
+                        />
+                        <Input
+                          aria-label="High"
+                          value={high}
+                          onChange={(e) => setHigh(e.target.value)}
+                        />
+                      </>
+                    ) : (
+                      <Input
+                        aria-label="Threshold"
+                        value={threshold}
+                        onChange={(e) => setThreshold(e.target.value)}
+                      />
+                    )}
                   </div>
                 )}
               </div>
@@ -1040,18 +1100,36 @@ export function ScheduleEditor({
             >
               <div className="flex gap-2">
                 <Select value={op} onValueChange={setOp}>
-                  <SelectTrigger id="sched-dataapi-op" className="w-20 shrink-0">
+                  <SelectTrigger
+                    id="sched-dataapi-op"
+                    className={isBetweenOperator(op) ? "w-32 shrink-0" : "w-20 shrink-0"}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {OPERATOR_ITEMS}
                   </SelectContent>
                 </Select>
-                <Input
-                  aria-label="Threshold"
-                  value={threshold}
-                  onChange={(e) => setThreshold(e.target.value)}
-                />
+                {isBetweenOperator(op) ? (
+                  <>
+                    <Input
+                      aria-label="Low"
+                      value={low}
+                      onChange={(e) => setLow(e.target.value)}
+                    />
+                    <Input
+                      aria-label="High"
+                      value={high}
+                      onChange={(e) => setHigh(e.target.value)}
+                    />
+                  </>
+                ) : (
+                  <Input
+                    aria-label="Threshold"
+                    value={threshold}
+                    onChange={(e) => setThreshold(e.target.value)}
+                  />
+                )}
               </div>
             </ConfigTableRow>
           </ConfigTable>
