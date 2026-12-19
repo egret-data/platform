@@ -15958,6 +15958,199 @@ async fn sla_deadline_none_behavior_clears_the_deadline_and_keeps_the_state(pool
     assert!(sla_deadline_is_null(&pool, ex).await, "must not rescan");
 }
 
+/// Like [`max_duration_flow`], with a `behavior:` per SLA: `(id, duration, behavior)`.
+fn max_duration_flow_b(id: &str, slas: &[(&str, &str, &str)]) -> String {
+    let mut s = format!("id: {id}\nnamespace: t\nsla:\n");
+    for (sid, d, b) in slas {
+        s.push_str(&format!(
+            "  - id: {sid}\n    type: MAX_DURATION\n    behavior: {b}\n    duration: {d}\n"
+        ));
+    }
+    s.push_str("tasks:\n");
+    s.push_str(SLA_LOG_TASK);
+    s
+}
+
+async fn started_multi(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    id: &str,
+    slas: &[(&str, &str, &str)],
+) -> Uuid {
+    start_execution(
+        pool,
+        ws,
+        None,
+        &max_duration_flow_b(id, slas),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("start execution")
+}
+
+/// Move the execution `age_secs` into its life and make its deadline due now.
+async fn age_execution_to(pool: &sqlx::PgPool, ex: Uuid, age_secs: i64) {
+    sqlx::query(
+        "UPDATE workflow.executions \
+            SET created_at = now() - make_interval(secs => $2), \
+                sla_deadline = now() - interval '1 second' \
+          WHERE id = $1",
+    )
+    .bind(ex)
+    .bind(age_secs as f64)
+    .execute(pool)
+    .await
+    .expect("age the execution");
+}
+
+/// KI-367: the shortest SLA is `NONE`, a longer one is `FAIL`.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_none_breach_rearms_the_deadline_for_the_longer_fail_sla(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-none-fail",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "FAIL")],
+    )
+    .await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(1800.0));
+
+    // The shortest (NONE) is reached: state untouched, deadline moves on to PT1H.
+    age_execution_to(&pool, ex, 1801).await;
+    wake(&pool, 8).await.expect("wake");
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+    // Not due yet: another wake does nothing.
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+
+    // The longer one is reached: it fires, exactly once.
+    age_execution_to(&pool, ex, 3601).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "FAILED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+    let history = kill_history(&pool, ex).await;
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+    assert_eq!(kill_history(&pool, ex).await, history);
+}
+
+/// Both reached at the same wake (a worker that was down): the acting one fires.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_none_and_a_fail_sla_reached_together_fire_the_fail_one(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-both",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "CANCEL")],
+    )
+    .await;
+    age_execution_to(&pool, ex, 7200).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "CANCELLED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+/// A chain of `NONE` breaches walks every SLA in duration order, then stops.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_chain_of_none_breaches_walks_each_sla_then_stops(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    // Declared out of order on purpose.
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-chain",
+        &[
+            ("c", "PT3H", "NONE"),
+            ("a", "PT30M", "NONE"),
+            ("b", "PT1H", "NONE"),
+        ],
+    )
+    .await;
+    for (age, next) in [(1801, Some(3600.0)), (3601, Some(10800.0)), (10801, None)] {
+        age_execution_to(&pool, ex, age).await;
+        wake(&pool, 8).await.expect("wake");
+        assert_eq!(last_state(&pool, ex).await, "RUNNING");
+        assert_eq!(sla_deadline_offset_secs(&pool, ex).await, next, "age {age}");
+    }
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+}
+
+/// Two acting SLAs: the shorter fires and the execution ends; the longer never does.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_shorter_acting_sla_wins_and_the_longer_never_fires(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-two-acting",
+        &[("long", "PT2H", "FAIL"), ("short", "PT1H", "CANCEL")],
+    )
+    .await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+    age_execution_to(&pool, ex, 3601).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "CANCELLED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+/// Negative: a `NONE` breach on an execution that already ended re-arms nothing.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_terminal_execution_is_not_rearmed_after_a_none_breach(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-terminal",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "FAIL")],
+    )
+    .await;
+    let reg = core_handlers();
+    drain(&pool, &reg).await;
+    assert_eq!(last_state(&pool, ex).await, "SUCCESS");
+    // A stale deadline on the terminal row is only cleared, never re-armed.
+    age_execution_to(&pool, ex, 1801).await;
+    wake(&pool, 8).await.expect("wake");
+    assert_eq!(last_state(&pool, ex).await, "SUCCESS");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+/// Restart: the re-armed deadline lives in the row, so a fresh poller (a new
+/// process) still fires the longer SLA, and the claim stays exactly-once
+/// across two concurrent pollers.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_rearmed_deadline_survives_a_restart_and_fires_once(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-restart",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "FAIL")],
+    )
+    .await;
+    age_execution_to(&pool, ex, 1801).await;
+    wake(&pool, 8).await.expect("wake");
+    // "Restart": a brand new pool over the same database sees the armed deadline.
+    let reborn = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("reconnect");
+    assert_eq!(sla_deadline_offset_secs(&reborn, ex).await, Some(3600.0));
+    age_execution_to(&reborn, ex, 3601).await;
+    let (a, b) = tokio::join!(wake(&reborn, 8), wake(&reborn, 8));
+    let fired = a.expect("wake a").len() + b.expect("wake b").len();
+    assert_eq!(fired, 1, "exactly one poller settles it");
+    assert_eq!(last_state(&reborn, ex).await, "FAILED");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_future_sla_deadline_is_untouched(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();
