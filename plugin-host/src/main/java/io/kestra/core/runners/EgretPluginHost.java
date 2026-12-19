@@ -459,6 +459,10 @@ public final class EgretPluginHost {
             op.put("key", m.key());
             if ("put".equals(m.op())) {
                 op.put("value", m.value());
+                // Only the conditional put says so: egret reads an absent flag as an overwrite.
+                if (!m.overwrite()) {
+                    op.put("overwrite", false);
+                }
                 if (m.description() != null) {
                     op.put("description", m.description());
                 }

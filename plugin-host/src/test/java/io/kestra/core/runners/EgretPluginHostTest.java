@@ -205,6 +205,22 @@ class EgretPluginHostTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void a_put_without_overwrite_carries_the_flag_in_the_marker() throws Exception {
+        var spec = new ShimRunContext.StorageSpec(Map.of(), null, 0,
+            Map.of("namespace", "a.b", "flowId", "f", "executionId", "e", "taskId", "t", "taskRunId", "r"));
+        var shim = new ShimRunContext(tmp, tmp, spec);
+        var kv = shim.namespaceKv("a.b");
+        kv.put("k", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "v"), false);
+        kv.put("j", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "w"), true);
+        var line = EgretPluginHost.kvLine(shim.kvMutations());
+        Map<String, Object> m = MAPPER.readValue(line.substring(2, line.length() - 2), Map.class);
+        assertEquals(List.of(
+            Map.of("op", "put", "namespace", "a.b", "key", "k", "value", "v", "overwrite", false),
+            Map.of("op", "put", "namespace", "a.b", "key", "j", "value", "w")), m.get("kv"));
+    }
+
+    @Test
     void a_malformed_kv_section_is_refused() {
         assertThrows(EgretPluginHost.Refused.class, () -> EgretPluginHost.stagedKv(Map.of("kv", "x")));
         assertThrows(EgretPluginHost.Refused.class,
