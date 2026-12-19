@@ -562,6 +562,21 @@ describe("Sidebar – Governance app", () => {
     expect(screen.getByRole("link", { name: "Data" })).toHaveAttribute("href", "/governance/data");
   });
 
+  test.each([["policy:read"], ["tag:read"]])("Data Lineage shows for a user holding only %s", (perm) => {
+    renderSidebar("/governance/data", { user_id: "6", email: "one@example.com", platform_roles: [], permissions: [perm] });
+    expect(screen.getByRole("link", { name: "Data Lineage" })).toHaveAttribute("href", "/governance/data-lineage");
+  });
+
+  test("Data Lineage is hidden from a user holding neither governance read permission", () => {
+    renderSidebar("/governance/data", { user_id: "7", email: "none@example.com", platform_roles: [], permissions: ["user:read"] });
+    expect(screen.queryByRole("link", { name: "Data Lineage" })).not.toBeInTheDocument();
+  });
+
+  test("Data Lineage shows for a platform admin", () => {
+    renderSidebar("/governance/data", { user_id: "8", email: "admin@example.com", platform_roles: ["platform_admin"], permissions: [] });
+    expect(screen.getByRole("link", { name: "Data Lineage" })).toBeInTheDocument();
+  });
+
   test("renders neither Control Plane nor Explore items", () => {
     renderSidebar("/governance/classifications");
     expect(screen.getByRole("link", { name: "Classifications" })).toBeInTheDocument();
@@ -583,7 +598,8 @@ describe("Sidebar – Governance app", () => {
     );
     expect(screen.getByRole("link", { name: "Data" })).toHaveAttribute("href", "/governance/data");
     expect(screen.queryByRole("link", { name: "Engine & policy" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Data Lineage" })).not.toBeInTheDocument();
+    // Data Lineage shares Data's gate (`policy:read` or `tag:read`).
+    expect(screen.getByRole("link", { name: "Data Lineage" })).toHaveAttribute("href", "/governance/data-lineage");
     // Groups left with no visible items are dropped, heading included.
     expect(screen.queryByRole("button", { name: /^Engine & policy$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Lineage$/i })).not.toBeInTheDocument();

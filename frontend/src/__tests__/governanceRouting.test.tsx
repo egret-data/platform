@@ -123,10 +123,26 @@ describe("Governance routing in App", () => {
     expect(screen.queryByText("403 — Forbidden")).not.toBeInTheDocument();
   }, 15_000);
 
-  it("moves the Data Lineage placeholder for an admin", async () => {
+  it("moves the old Data Lineage URL to the real page for an admin", async () => {
     openApp("/control-plane/data-lineage", ADMIN);
     await waitFor(() => expect(currentUrl()).toBe("/governance/data-lineage"), TIMEOUT);
-    expect(await screen.findByRole("heading", { name: "Data Lineage" }, TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Data Lineage" }, TIMEOUT)).toBeInTheDocument();
+    expect(screen.queryByText("This feature is not available yet.")).not.toBeInTheDocument();
+  }, 15_000);
+
+  it.each([
+    ["a policy-only user", me(["policy:read"])],
+    ["a tag-only user", TAG_ONLY],
+  ])("opens Data Lineage for %s, which the placeholder refused", async (_who, as) => {
+    openApp("/governance/data-lineage", as);
+    expect(await screen.findByRole("heading", { level: 1, name: "Data Lineage" }, TIMEOUT)).toBeInTheDocument();
+    expect(screen.queryByText("403 — Forbidden")).not.toBeInTheDocument();
+  }, 15_000);
+
+  it("refuses Data Lineage to a user holding neither governance read permission", async () => {
+    openApp("/governance/data-lineage", me(["user:read"]));
+    expect(await screen.findByText("403 — Forbidden", {}, TIMEOUT)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1, name: "Data Lineage" })).not.toBeInTheDocument();
   }, 15_000);
 
   it.each([

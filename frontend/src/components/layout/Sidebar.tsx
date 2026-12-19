@@ -208,9 +208,9 @@ const GOVERNANCE_GROUPS: NavGroup[] = [
       // SA3: service accounts, the non-human principals; gated `user:read`, as its route is.
       { label: "Service accounts", icon: Bot, perm: "user:read", to: "service-accounts" },
       { label: "Classifications", icon: Tags, perm: "tag:read", to: "classifications" },
-      // Platform-wide (cross-workspace), so it lives here rather than inside a
-      // single workspace. Admin-only until the real feature + its permission land.
-      { label: "Data Lineage", icon: Share2, to: "data-lineage" },
+      // Data Lineage reads the same catalogs as Data, so it has the same gate
+      // (`policy:read` or `tag:read`), as its route does (`App.tsx`).
+      { label: "Data Lineage", icon: Share2, perm: ["policy:read", "tag:read"], to: "data-lineage" },
       // DG redesign #4a (spec §2, EP3): Engine & policy, last; it replaces
       // "Policies", whose old URLs redirect (`App.tsx`). Gated `policy:read`,
       // as its route is.
