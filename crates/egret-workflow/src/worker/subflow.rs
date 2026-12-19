@@ -545,6 +545,30 @@ pub(super) async fn spawn_one(
             ));
         }
     };
+    // KI-363: a child input whose `defaults:` calls `secret()` resolves here,
+    // in the PARENT execution's workspace (which is the child's: the target is
+    // resolved inside it), through the settle's prefetch, and is sealed by the
+    // `split` below like a top-level start's.
+    let gate = ctx.gate.as_ref().ok_or_else(|| {
+        Error::Internal(anyhow::anyhow!(
+            "execution {}: a reader's context reached a Subflow spawn, which resolves \
+             secret() defaults only under an attempt's gate",
+            ctx.id
+        ))
+    })?;
+    let inputs = match claim::resolve_secret_defaults_for(
+        &child,
+        &child.inputs,
+        inputs,
+        gate.prefetch(),
+        ctx.workspace_id,
+    ) {
+        Ok(v) => v,
+        Err(Error::InvalidInput(e)) => {
+            return Ok(fail_run(ctx, r.run, &format!("subflow inputs: {e}")));
+        }
+        Err(e) => return Err(e),
+    };
     // KI-112: the CHILD's declaration decides which of them are SECRET.
     let (inputs, secret_inputs) = match crate::secret_inputs::split(&child, inputs) {
         Ok(split) => split,

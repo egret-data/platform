@@ -4727,12 +4727,27 @@ fn resolve_secret_defaults(
     prefetch: &Prefetch,
     workspace: Uuid,
 ) -> Result<serde_json::Value> {
+    resolve_secret_defaults_for(flow, &flow.inputs, checked, prefetch, workspace)
+}
+
+/// [`resolve_secret_defaults`] against another declared list: a `Pause`'s
+/// `onResume`, and every start that is not a top-level one -- a `Subflow`
+/// child, a Flow-trigger fire, a Replay with replaced inputs (KI-363). Same
+/// prefetch protocol and same sealing by the caller's `split`; `workspace` is
+/// the execution's own, never a value taken from the input.
+pub(crate) fn resolve_secret_defaults_for(
+    flow: &crate::models::Flow,
+    declared: &[crate::models::Input],
+    checked: serde_json::Value,
+    prefetch: &Prefetch,
+    workspace: Uuid,
+) -> Result<serde_json::Value> {
     use crate::models::InputType;
     use crate::runners::env::RenderContext;
     let serde_json::Value::Object(mut inputs) = checked else {
         return Ok(checked);
     };
-    for input in &flow.inputs {
+    for input in declared {
         let Some(default) = &input.defaults else {
             continue;
         };
@@ -5196,6 +5211,11 @@ async fn insert_execution_gated(
     let inputs = if check {
         let checked = checked_inputs(&flow, &inputs).map_err(|e| Error::InvalidInput(e.message))?;
         resolve_secret_defaults(&flow, checked, gate.prefetch(), workspace_id)?
+    } else if flow_trigger_event_id.is_some() && !born_failed {
+        // KI-363: a Flow-trigger fire is not re-checked (see above), but a
+        // declared input it did not set still gets its `secret()` default,
+        // sealed by the `split` below. The fire's own rendered inputs win.
+        resolve_secret_defaults(&flow, inputs, gate.prefetch(), workspace_id)?
     } else {
         inputs
     };

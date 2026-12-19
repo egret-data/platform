@@ -888,7 +888,7 @@ async fn listen(
     };
     let fired = match filter(&listener, l, &flow, source, ctx, at.gate().prefetch()) {
         Ok(f) => f,
-        Err(why) => return Ok(Fate::Refused(why)),
+        Err(unfired) => return Ok(unfired.fate()),
     };
 
     // The listener's savepoint: whatever `start_execution_in` does -- its
@@ -927,8 +927,9 @@ fn filter(
     source: &Source,
     ctx: &RenderContext,
     prefetch: &Prefetch,
-) -> std::result::Result<FiredExecution, String> {
-    let when = render_trigger_when(listener.when_source(), ctx, l.workspace_id, prefetch);
+) -> std::result::Result<FiredExecution, Unfired> {
+    let when = render_trigger_when(listener.when_source(), ctx, l.workspace_id, prefetch)
+        .map_err(|SecretOutage| Unfired::Outage)?;
     let listening = ListeningFlow {
         workspace_id: l.workspace_id,
         namespace: l.namespace.clone(),
@@ -946,7 +947,7 @@ fn filter(
         &when,
         DEFAULT_MAX_EXECUTION_DEPTH,
     ) {
-        Outcome::Refused(r) => Err(format!("{r:?}")),
+        Outcome::Refused(r) => Err(Unfired::Refused(format!("{r:?}"))),
         Outcome::Fired(f) => Ok(*f),
     }
 }
@@ -971,31 +972,61 @@ fn render_when(source: Option<&str>, ctx: &RenderContext) -> WhenVerdict {
 /// refusal or log that echoes a `when` can carry the rendered text. The
 /// `dependsOn` dependencies' `when`s are not lifted: they render by
 /// [`render_when`], where `secret()` is refused.
+///
+/// **A secret-store outage is not an unrenderable `when`** (KI-364): it is
+/// `Err(SecretOutage)`, which the caller keeps the event for and retries
+/// ([`Fate::Retry`]), as a bounded transient failure. A missing secret, or any
+/// other render error, stays `Unrenderable` (the trigger does not fire).
 fn render_trigger_when(
     source: Option<&str>,
     ctx: &RenderContext,
     workspace: Uuid,
     prefetch: &Prefetch,
-) -> WhenVerdict {
+) -> std::result::Result<WhenVerdict, SecretOutage> {
     let Some(w) = source.filter(|w| crate::runners::secrets::text_uses_secret(w)) else {
-        return render_when(source, ctx);
+        return Ok(render_when(source, ctx));
     };
     let reads_forbidden = crate::runners::referenced_roots(w)
         .map(|roots| FORBIDDEN_ROOTS.iter().any(|f| roots.contains(*f)))
         .unwrap_or(false);
     if reads_forbidden {
-        return WhenVerdict::Unrenderable;
+        return Ok(WhenVerdict::Unrenderable);
     }
-    match prefetch.render_secret_once(workspace, w, ctx) {
-        Ok(done) => WhenVerdict::Rendered(
+    match prefetch.render_secret_once_noting_outage(workspace, w, ctx) {
+        (Ok(done), _) => Ok(WhenVerdict::Rendered(
             if crate::executor::is_truthy(&done.text) {
                 "true"
             } else {
                 "false"
             }
             .to_string(),
-        ),
-        Err(_) => WhenVerdict::Unrenderable,
+        )),
+        (Err(_), true) => Err(SecretOutage),
+        (Err(_), false) => Ok(WhenVerdict::Unrenderable),
+    }
+}
+
+/// The secret store was down while a `when` read it (KI-364). Carries nothing:
+/// a message could echo a secret's name or value.
+#[derive(Debug, PartialEq, Eq)]
+struct SecretOutage;
+
+/// Why [`filter`] did not produce a fire.
+enum Unfired {
+    /// The listener heard the event and deliberately does not fire. Done with.
+    Refused(String),
+    /// The secret store was down: keep the event for this listener.
+    Outage,
+}
+
+impl Unfired {
+    fn fate(self) -> Fate {
+        match self {
+            Unfired::Refused(why) => Fate::Refused(why),
+            Unfired::Outage => Fate::Retry(
+                "the secret store was unavailable while the trigger's `when` read it".to_string(),
+            ),
+        }
     }
 }
 
@@ -1168,7 +1199,7 @@ async fn listen_depends_on(
     };
     let fired = match filter(&listener, l, flow, source, ctx, at.gate().prefetch()) {
         Ok(f) => f,
-        Err(why) => return Ok(Fate::Refused(why)),
+        Err(unfired) => return Ok(unfired.fate()),
     };
 
     // `Flow.DependencyCondition.test` per dependency. **Its `when` renders on
@@ -1859,7 +1890,7 @@ mod tests {
         // The miss renders "" (falsy) and leaves the read pending.
         assert_eq!(
             render_trigger_when(Some(when), &cx, ws, &pf),
-            WhenVerdict::Rendered("false".into())
+            Ok(WhenVerdict::Rendered("false".into()))
         );
         assert!(pf.has_pending());
         pf.fetch_pending_from(Some(std::sync::Arc::new(Sentinel)))
@@ -1868,7 +1899,67 @@ mod tests {
         // The hit renders the secret's value, which is truthy: the verdict.
         assert_eq!(
             render_trigger_when(Some(when), &cx, ws, &pf),
-            WhenVerdict::Rendered("true".into())
+            Ok(WhenVerdict::Rendered("true".into()))
         );
+    }
+
+    /// A source that answers every `secret()` with one fixed error.
+    struct Down(crate::runners::secrets::SecretError);
+
+    #[async_trait::async_trait]
+    impl crate::runners::secrets::SecretSource for Down {
+        async fn get(
+            &self,
+            _workspace: Uuid,
+            _name: &str,
+        ) -> std::result::Result<
+            std::collections::BTreeMap<String, String>,
+            crate::runners::secrets::SecretError,
+        > {
+            Err(self.0.clone())
+        }
+    }
+
+    /// KI-364: a store outage is a retry, a missing secret is a refusal.
+    #[tokio::test]
+    async fn a_when_met_by_a_store_outage_is_retryable_but_a_missing_secret_is_not() {
+        use crate::runners::secrets::SecretError;
+        let ws = Uuid::from_u128(0x64);
+        let cx = RenderContext::new();
+        let when = "{{ secret('S') == 'x' }}";
+
+        let pf = Prefetch::new();
+        assert!(render_trigger_when(Some(when), &cx, ws, &pf).is_ok());
+        pf.fetch_pending_from(Some(std::sync::Arc::new(Down(SecretError::Unavailable {
+            name: "S".into(),
+            reason: "store down".into(),
+        }))))
+        .await
+        .unwrap();
+        assert_eq!(
+            render_trigger_when(Some(when), &cx, ws, &pf),
+            Err(SecretOutage)
+        );
+
+        let pf = Prefetch::new();
+        let _ = render_trigger_when(Some(when), &cx, ws, &pf);
+        pf.fetch_pending_from(Some(std::sync::Arc::new(Down(SecretError::NotFound {
+            name: "S".into(),
+        }))))
+        .await
+        .unwrap();
+        assert_eq!(
+            render_trigger_when(Some(when), &cx, ws, &pf),
+            Ok(WhenVerdict::Unrenderable)
+        );
+    }
+
+    #[test]
+    fn an_outage_is_a_retry_fate_and_a_refusal_is_not() {
+        assert!(matches!(Unfired::Outage.fate(), Fate::Retry(_)));
+        assert!(matches!(
+            Unfired::Refused("x".into()).fate(),
+            Fate::Refused(_)
+        ));
     }
 }

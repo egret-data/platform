@@ -490,12 +490,38 @@ impl Prefetch {
         text: &str,
         cx: &crate::runners::RenderContext,
     ) -> std::result::Result<crate::runners::secrets::RenderedText, String> {
+        self.render_secret_once_noting_outage(workspace, text, cx).0
+    }
+
+    /// [`render_secret_once`](Self::render_secret_once), and whether any
+    /// `secret()` it asked for met a store **outage** ([`SecretError::Unavailable`])
+    /// rather than a missing secret. A caller that can retry (a Flow trigger's
+    /// `when:`, KI-364) tells the two apart: a missing secret is the author's
+    /// to fix, an outage is not.
+    pub(crate) fn render_secret_once_noting_outage(
+        &self,
+        workspace: Uuid,
+        text: &str,
+        cx: &crate::runners::RenderContext,
+    ) -> (
+        std::result::Result<crate::runners::secrets::RenderedText, String>,
+        bool,
+    ) {
         let pf = self.clone();
-        crate::runners::secrets::render_once_cached(
+        let outage = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noted = outage.clone();
+        let rendered = crate::runners::secrets::render_once_cached(
             text,
             cx,
-            Arc::new(move |name: &str| pf.secret(workspace, name)),
-        )
+            Arc::new(move |name: &str| {
+                let held = pf.secret(workspace, name);
+                if matches!(&held, Held::Answer(Err(SecretError::Unavailable { .. }))) {
+                    noted.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                held
+            }),
+        );
+        (rendered, outage.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// How many fetch rounds this call has made.

@@ -165,8 +165,10 @@ pub async fn resume_with(pool: &PgPool, req: &ResumeRequest<'_>) -> Result<Resum
         if moved {
             return Ok(Resumed::Refused(ResumeRefused::Moved));
         }
-        let checked =
-            checked_on_resume(conn, &ctx, &flow, &task_id, &declared, &posted, req.files).await?;
+        let checked = checked_on_resume(
+            conn, gate, &ctx, &flow, &task_id, &declared, &posted, req.files,
+        )
+        .await?;
         let (values, sealed) = match checked {
             Ok(v) => v,
             Err(r) => return Ok(Resumed::Refused(r)),
@@ -256,8 +258,10 @@ pub fn resume_values(
 /// caller's refusal; `Err` is the database's. Answers the values to store
 /// (SECRET ones masked) and, when a SECRET was given, their seal.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 async fn checked_on_resume(
     conn: &mut sqlx::PgConnection,
+    gate: &super::txn::Gate,
     ctx: &claim::ExecutionCtx,
     flow: &crate::models::Flow,
     task_id: &str,
@@ -268,6 +272,25 @@ async fn checked_on_resume(
     let values = match resume_values(flow, task_id, declared, posted) {
         Ok(values) => values,
         Err(refused) => return Ok(Err(refused)),
+    };
+    // KI-363: an `onResume` input whose `defaults:` calls `secret()` resolves
+    // here, through the resume transaction's prefetch, and is sealed below
+    // with the posted SECRET ones. A refusal reads as any bad input does.
+    let values = match claim::resolve_secret_defaults_for(
+        flow,
+        declared,
+        Value::Object(values),
+        gate.prefetch(),
+        ctx.workspace_id,
+    ) {
+        Ok(Value::Object(m)) => m,
+        Ok(_) => {
+            return Ok(Err(ResumeRefused::Invalid(
+                "the input check failed".to_string(),
+            )))
+        }
+        Err(Error::InvalidInput(why)) => return Ok(Err(ResumeRefused::Invalid(why))),
+        Err(e) => return Err(e),
     };
     if let Err(why) = crate::storage::inputs::check_file_values(
         conn,
@@ -281,9 +304,16 @@ async fn checked_on_resume(
     {
         return Ok(Err(ResumeRefused::Invalid(why)));
     }
+    // A SECRET input, and (KI-363, as `secret_inputs::split` does for a start)
+    // an input whose default calls `secret()`: the set is the declaration's.
     let secret_ids: Vec<String> = declared
         .iter()
-        .filter(|i| i.r#type == crate::models::InputType::Secret)
+        .filter(|i| {
+            i.r#type == crate::models::InputType::Secret
+                || i.defaults
+                    .as_ref()
+                    .is_some_and(|d| crate::runners::secrets::text_uses_secret(d.source()))
+        })
         .filter(|i| values.get(&i.id).is_some_and(|v| !v.is_null()))
         .map(|i| i.id.clone())
         .collect();
