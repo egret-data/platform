@@ -10,7 +10,7 @@ describe("RunErrorDescription", () => {
     location_not_permitted:
       "The run-as service account of this environment lacks the platform storage:read permission. A platform admin must grant it (for example the data_steward role).",
     location_unknown: "This workspace has no storage connection with that name.",
-    key_invalid: "The object key must be a plain path: no .. or empty segment, no backslash.",
+    key_invalid: "key is a plain object key: no .. or empty segment, no backslash",
     storage_unavailable: "The storage could not be reached after three tries. Check the storage connection, then rerun.",
   };
 
