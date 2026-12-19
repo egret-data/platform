@@ -385,3 +385,140 @@ async fn a_hung_mail_server_does_not_block_the_request() {
         StatusCode::CREATED
     );
 }
+
+// ── Reason cap and mail cooldown (KI-210 rework) ─────────────────────────────
+
+fn is_created(m: &AccessRequestMail) -> bool {
+    m.subject.contains("Access request for")
+}
+
+#[tokio::test]
+async fn a_reason_of_1001_characters_is_refused_and_1000_is_accepted() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let f = fixture(&db).await;
+    let (status, body) = file_request(&f, &"x".repeat(1001)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "reason_too_long");
+    assert_eq!(body["details"]["max"], 1000);
+    assert!(
+        f.rec.settle().await.is_empty(),
+        "a refused request sends no mail"
+    );
+    // Nothing was stored, so the same user can file again right away.
+    // 1000 multi-byte characters: the cap counts characters, not bytes.
+    let ok = "é".repeat(1000);
+    let (status, _) = file_request(&f, &ok).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mails = f.rec.wait_for(1).await;
+    assert!(
+        mails[0].body.contains(&ok),
+        "the full 1000 characters go out"
+    );
+}
+
+/// File, deny, and return the request id of the denial's request.
+async fn file_and_deny(f: &Fixture, reason: &str) -> String {
+    let (status, created) = file_request(f, reason).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap().to_string();
+    let (status, _) = post(
+        &f.app,
+        &format!("/api/ws/{}/access-requests/{id}/deny", f.ws.slug),
+        &f.admin_cookie,
+        serde_json::json!({"note": "no"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    id
+}
+
+/// Move a stored request back in time: the test clock for the cooldown (the
+/// route stamps `created_at` itself, so tests age the rows instead of sleeping).
+async fn age(db: &Db, id: &str, minutes: i64) {
+    sqlx::query("UPDATE access_requests SET created_at = now() - make_interval(mins => $2::int) WHERE id = $1")
+        .bind(Uuid::parse_str(id).unwrap())
+        .bind(minutes as i32)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_second_request_inside_the_cooldown_stores_but_does_not_mail_admins() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let f = fixture(&db).await;
+    let first = file_and_deny(&f, "one").await;
+    age(&db, &first, 59).await; // still inside the 60-minute window
+    let (status, _) = file_request(&f, "two").await;
+    assert_eq!(status, StatusCode::CREATED, "the request is still created");
+    let mails = f.rec.settle().await;
+    let created = mails.iter().filter(|m| is_created(m)).count();
+    assert_eq!(created, 1, "only the first request mailed the admins");
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM access_requests WHERE requester_id = (SELECT requester_id FROM access_requests WHERE id = $1)",
+    )
+    .bind(Uuid::parse_str(&first).unwrap())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 2);
+}
+
+#[tokio::test]
+async fn a_request_after_the_cooldown_mails_the_admins_again() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let f = fixture(&db).await;
+    let first = file_and_deny(&f, "one").await;
+    age(&db, &first, 61).await; // outside the window
+    let (status, _) = file_request(&f, "two").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mails = f.rec.wait_for(3).await; // created, denied, created
+    assert_eq!(mails.iter().filter(|m| is_created(m)).count(), 2);
+}
+
+#[tokio::test]
+async fn the_cooldown_is_per_workspace() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let f = fixture(&db).await;
+    let first = file_and_deny(&f, "one").await;
+    age(&db, &first, 5).await;
+    // A different workspace: a recent request elsewhere must not mute it.
+    let admin = UserId(
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1")
+            .bind(&f.admin_email)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+    );
+    let other =
+        f.st.workspaces
+            .create(&uniq("ws"), "Other WS", admin)
+            .await
+            .unwrap();
+    f.st.members
+        .add(other.id, "user", admin.0, "ws_admin", admin)
+        .await
+        .unwrap();
+    let (status, _) = post(
+        &f.app,
+        "/api/access-requests",
+        &f.req_cookie,
+        serde_json::json!({"workspace_id": other.id.0, "role": "ws_viewer"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mails = f.rec.wait_for(3).await;
+    assert_eq!(mails.iter().filter(|m| is_created(m)).count(), 2);
+}

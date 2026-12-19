@@ -865,7 +865,44 @@ impl From<AccessRequestEnriched> for AccessRequestDto {
 pub struct CreateAccessRequest {
     pub workspace_id: Uuid,
     pub role: Option<String>,
+    /// Why access is needed. At most 1000 characters (422 `reason_too_long`).
+    #[schema(max_length = 1000)]
     pub reason: Option<String>,
+}
+
+/// Errors of `POST /access-requests`: the shared mapping plus the reason cap.
+pub enum CreateRequestError {
+    Auth(AuthError),
+    ReasonTooLong,
+}
+
+impl From<AuthError> for CreateRequestError {
+    fn from(e: AuthError) -> Self {
+        Self::Auth(e)
+    }
+}
+
+impl axum::response::IntoResponse for CreateRequestError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Auth(e) => e.into_response(),
+            Self::ReasonTooLong => (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ErrorBody {
+                    error: format!(
+                        "reason is longer than {} characters",
+                        crate::access_requests::MAX_REASON_CHARS
+                    ),
+                    code: Some("reason_too_long".into()),
+                    details: Some(serde_json::json!({
+                        "field": "reason",
+                        "max": crate::access_requests::MAX_REASON_CHARS,
+                    })),
+                }),
+            )
+                .into_response(),
+        }
+    }
 }
 
 pub fn access_request_router() -> Router<WorkspaceState> {
@@ -921,6 +958,7 @@ async fn list_joinable(
         (status = 400, description = "The requested role is `data_api_invoker` (granted on one Data API endpoint, never workspace-wide)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 409, description = "A pending request for this workspace already exists", body = ErrorBody),
+        (status = 422, description = "`reason` is longer than 1000 characters (code `reason_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -928,7 +966,11 @@ async fn create_access_request(
     State(st): State<WorkspaceState>,
     Auth(p): Auth,
     Json(body): Json<CreateAccessRequest>,
-) -> Result<(axum::http::StatusCode, Json<AccessRequestDto>), AuthError> {
+) -> Result<(axum::http::StatusCode, Json<AccessRequestDto>), CreateRequestError> {
+    let reason = body.reason.as_deref().unwrap_or("");
+    if reason.chars().count() > crate::access_requests::MAX_REASON_CHARS {
+        return Err(CreateRequestError::ReasonTooLong);
+    }
     // Only workspaces the caller is NOT already a member of (and that are active)
     // are valid targets. `joinable` is the authoritative membership check: if the
     // target isn't in it, the caller is already a member or the ws is inactive.
@@ -940,11 +982,11 @@ async fn create_access_request(
     if !joinable.iter().any(|(id, _, _)| *id == body.workspace_id) {
         return Err(AuthError(Error::Conflict(
             "already a member or workspace not joinable".into(),
-        )));
+        ))
+        .into());
     }
 
     let role = body.role.as_deref().unwrap_or("ws_viewer");
-    let reason = body.reason.as_deref().unwrap_or("");
     let req = st
         .access_requests
         .create(p.user_id, WorkspaceId(body.workspace_id), role, reason)
@@ -2098,6 +2140,20 @@ async fn notify_request_created(st: &WorkspaceState, req: &crate::access_request
         return;
     }
     let ws = WorkspaceId(req.workspace_id);
+    // Cooldown: one "created" mail per requester and workspace per hour. A
+    // lookup error counts as "no earlier request" (a mail is better than none).
+    if let Ok(true) = st
+        .access_requests
+        .filed_since(
+            UserId(req.requester_id),
+            ws,
+            req.id,
+            req.created_at - crate::notify::CREATED_MAIL_COOLDOWN,
+        )
+        .await
+    {
+        return;
+    }
     let (Ok(Some(workspace)), Ok(Some(requester))) = (
         st.workspaces.get_by_id(ws).await,
         st.users.find_by_id(UserId(req.requester_id)).await,

@@ -25,6 +25,11 @@ pub trait AccessRequestNotifier: Send + Sync {
     async fn notify(&self, mail: AccessRequestMail);
 }
 
+/// A requester who filed another request for the same workspace within this
+/// window does not trigger another "created" mail to the admins (the request
+/// itself is still stored). A constant, not configuration.
+pub const CREATED_MAIL_COOLDOWN: chrono::Duration = chrono::Duration::minutes(60);
+
 /// Strip control characters so a user-chosen name can never add a header line.
 fn one_line(s: &str) -> String {
     s.chars()
@@ -46,7 +51,13 @@ pub fn created_mail(
 ) -> AccessRequestMail {
     let ws = one_line(workspace_name);
     let who = one_line(requester_name);
-    let reason = reason.trim();
+    // Defence in depth: the route already refuses a longer reason.
+    let reason: String = reason
+        .trim()
+        .chars()
+        .take(crate::access_requests::MAX_REASON_CHARS)
+        .collect();
+    let reason = reason.as_str();
     let mut body = format!(
         "{who} ({}) asked to join the workspace \"{ws}\" as {role}.\n",
         one_line(requester_email)
@@ -115,6 +126,22 @@ mod tests {
             "",
         );
         assert!(!m.subject.contains('\n') && !m.subject.contains('\r'));
+    }
+
+    #[test]
+    fn the_mail_truncates_a_long_reason() {
+        let long = "x".repeat(5000);
+        let m = created_mail(
+            Uuid::nil(),
+            vec!["a@x.io".into()],
+            "W",
+            "N",
+            "e@x.io",
+            "r",
+            &long,
+        );
+        assert!(m.body.contains(&"x".repeat(1000)));
+        assert!(!m.body.contains(&"x".repeat(1001)));
     }
 
     #[test]
