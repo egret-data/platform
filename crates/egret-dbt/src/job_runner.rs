@@ -797,7 +797,16 @@ impl JobRunner {
         // stopped, so the worker sees the kill and the execution ends `KILLED`, never `FAILED`
         // from the cancelled step. An execution that already ended is left as it is.
         if let Some(flows) = self.engine_flows.get() {
-            if let Some((ws, execution)) = self.repo.engine_execution_and_workspace(run).await? {
+            // A lookup error must not skip the pod cancel below: the run is already
+            // `cancelled`, so log it and fall through.
+            let found = match self.repo.engine_execution_and_workspace(run).await {
+                Ok(found) => found,
+                Err(e) => {
+                    tracing::warn!(%run, error = %e, "dbt pipeline: looking up the run's workflow execution failed");
+                    None
+                }
+            };
+            if let Some((ws, execution)) = found {
                 if let Err(e) = flows.kill_execution(ws, execution).await {
                     tracing::warn!(
                         %run,
