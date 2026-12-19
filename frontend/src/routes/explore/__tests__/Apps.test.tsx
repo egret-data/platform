@@ -18,6 +18,12 @@ const m = {
 const setFolderMock = vi.fn();
 const folderRemoveMock = vi.fn();
 const capsMock = vi.fn();
+const useDatabasesMock = vi.fn();
+const databasesRefetch = vi.fn();
+const DATABASES = [
+  { id: "db-1", name: "warehouse", engine: "trino", delegated: true },
+  { id: "db-2", name: "events", engine: "postgres", delegated: false },
+];
 let folders: { id: string; name: string }[] = [];
 
 vi.mock("@/api/apps", () => ({
@@ -33,6 +39,9 @@ vi.mock("@/api/apps", () => ({
     addBookmark: { mutateAsync: m.addBookmark },
     removeBookmark: { mutateAsync: m.removeBookmark },
   }),
+}));
+vi.mock("@/api/databases", () => ({
+  useDatabases: (...a: unknown[]) => useDatabasesMock(...a),
 }));
 vi.mock("@/api/folders", () => ({
   useFolders: () => ({ data: folders }),
@@ -115,6 +124,13 @@ beforeEach(() => {
   folderRemoveMock.mockReset().mockResolvedValue(undefined);
   // An author by default; the workspace-level tests override it.
   capsMock.mockReset().mockReturnValue({ data: { can_create: true } });
+  useDatabasesMock.mockReset().mockReturnValue({
+    data: DATABASES,
+    isLoading: false,
+    isError: false,
+    refetch: databasesRefetch,
+  });
+  databasesRefetch.mockReset();
   folders = [];
   // `useCollapsed` persists collapse state in localStorage; without this a test that collapses
   // a folder leaks that collapse into every later test in the file.
@@ -143,25 +159,29 @@ describe("Apps list", () => {
     expect(screen.getByText(/No apps yet/)).toBeTruthy();
   });
 
-  it("creates an app and goes straight to its editor", async () => {
+  it("creates an app with a name only and goes straight to its editor", async () => {
     serve([]);
     createMutateAsync.mockResolvedValue({ id: "new-id", name: "Fresh" });
+    const user = userEvent.setup();
     renderApps();
-    fireEvent.click(screen.getByRole("button", { name: "+ App" }));
-    const input = await screen.findByLabelText("Name");
-    fireEvent.change(input, { target: { value: "  Fresh  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "+ App" }));
+    expect(useDatabasesMock).toHaveBeenCalledWith("acme", { enabled: true });
+    await user.type(await screen.findByLabelText("Name"), "  Fresh  ");
+    await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(createMutateAsync).toHaveBeenCalledWith({ name: "Fresh" }));
+    expect(createMutateAsync.mock.calls[0][0]).not.toHaveProperty("description");
+    expect(createMutateAsync.mock.calls[0][0]).not.toHaveProperty("database");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/explore/acme/apps/new-id/edit"));
   });
 
   it("says a refused create (403) in plain words", async () => {
     serve([]);
     createMutateAsync.mockRejectedValue(new ApiError(403, "Forbidden"));
+    const user = userEvent.setup();
     renderApps();
-    fireEvent.click(screen.getByRole("button", { name: "+ App" }));
-    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Fresh" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "+ App" }));
+    await user.type(await screen.findByLabelText("Name"), "Fresh");
+    await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/permission/)));
   });
 
@@ -192,6 +212,71 @@ describe("Apps list", () => {
     await userEvent.type(screen.getByPlaceholderText("Search apps…"), "chu");
     expect(screen.queryByText("Revenue")).toBeNull();
     expect(screen.getByText("Churn")).toBeTruthy();
+  });
+});
+
+describe("Apps create dialog — description and connection (KI-041)", () => {
+  it("sends the description and the chosen connection's database name", async () => {
+    serve([]);
+    createMutateAsync.mockResolvedValue({ id: "new-id", name: "Fresh" });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderApps();
+    await user.click(screen.getByRole("button", { name: "+ App" }));
+    await user.type(await screen.findByLabelText("Name"), "Fresh");
+    await user.type(screen.getByLabelText(/Description/), "  Weekly revenue  ");
+    await user.click(screen.getByRole("combobox", { name: /Connection/ }));
+    await user.click(await screen.findByRole("option", { name: "warehouse" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(createMutateAsync).toHaveBeenCalledWith({
+        name: "Fresh",
+        description: "Weekly revenue",
+        database: "warehouse",
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/explore/acme/apps/new-id/edit"));
+  });
+
+  it("can clear the connection back to none before creating", async () => {
+    serve([]);
+    createMutateAsync.mockResolvedValue({ id: "new-id", name: "Fresh" });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderApps();
+    await user.click(screen.getByRole("button", { name: "+ App" }));
+    await user.type(await screen.findByLabelText("Name"), "Fresh");
+    await user.click(screen.getByRole("combobox", { name: /Connection/ }));
+    await user.click(await screen.findByRole("option", { name: "warehouse" }));
+    await user.click(screen.getByRole("combobox", { name: /Connection/ }));
+    await user.click(await screen.findByRole("option", { name: "No connection" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledWith({ name: "Fresh" }));
+  });
+
+  it("shows a load error with Retry, not the empty state, when connections fail", async () => {
+    useDatabasesMock.mockReturnValue({ data: undefined, isLoading: false, isError: true, refetch: databasesRefetch });
+    serve([]);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderApps();
+    await user.click(screen.getByRole("button", { name: "+ App" }));
+    // Read the Retry line before opening the list: Radix marks the rest of
+    // the document aria-hidden while its listbox is open.
+    expect(await screen.findByText(/Couldn't load connections\./)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(databasesRefetch).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("combobox", { name: /Connection/ }));
+    expect(await screen.findByRole("option", { name: "Couldn't load connections" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "No connections" })).toBeNull();
+  });
+
+  it("says there are no connections when the list loads empty", async () => {
+    useDatabasesMock.mockReturnValue({ data: [], isLoading: false, isError: false, refetch: databasesRefetch });
+    serve([]);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    renderApps();
+    await user.click(screen.getByRole("button", { name: "+ App" }));
+    expect(screen.queryByText(/Couldn't load connections/)).toBeNull();
+    await user.click(screen.getByRole("combobox", { name: /Connection/ }));
+    expect(await screen.findByRole("option", { name: "No connections" })).toBeTruthy();
   });
 });
 

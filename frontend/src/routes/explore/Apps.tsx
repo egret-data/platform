@@ -3,8 +3,9 @@ import { FolderPlus, ListChecks, Loader2, Search, Star, Trash2 } from "lucide-re
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
-import { type AppSummary, useAppCapabilities, useAppMutations, useApps, useCreateApp } from "@/api/apps";
+import { type AppCreate, type AppSummary, useAppCapabilities, useAppMutations, useApps, useCreateApp } from "@/api/apps";
 import { ApiError } from "@/api/client";
+import { useDatabases } from "@/api/databases";
 import { useFolders, useFolderMutations, useSetFolder } from "@/api/folders";
 import { AppActionsMenu } from "@/components/apps/AppActionsMenu";
 import { RenameAppDialog } from "@/components/apps/RenameAppDialog";
@@ -35,6 +36,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
@@ -48,6 +51,8 @@ const APP_NOUN = { singular: "app", plural: "apps" };
  *  `can_write` is true — see `onDuplicate` below — and the reason is the only explanation. */
 const errText = (e: unknown) => String((e as Error)?.message ?? e);
 
+const NO_CONNECTION = "__none__";
+
 function NewAppDialog({
   ws,
   open,
@@ -59,17 +64,28 @@ function NewAppDialog({
 }) {
   const navigate = useNavigate();
   const create = useCreateApp(ws);
+  const databases = useDatabases(ws, { enabled: open });
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [connection, setConnection] = useState(NO_CONNECTION);
+  const connections = databases.data ?? [];
 
   function close(next: boolean) {
-    if (!next) setName("");
+    if (!next) {
+      setName("");
+      setDescription("");
+      setConnection(NO_CONNECTION);
+    }
     onOpenChange(next);
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const body: AppCreate = { name: name.trim() };
+    if (description.trim() !== "") body.description = description.trim();
+    if (connection !== NO_CONNECTION) body.database = connection;
     try {
-      const created = await create.mutateAsync({ name: name.trim() });
+      const created = await create.mutateAsync(body);
       close(false);
       navigate(`/explore/${ws}/apps/${created.id}/edit`);
     } catch (err) {
@@ -88,15 +104,77 @@ function NewAppDialog({
               publishing it makes it the version people open.
             </DialogDescription>
           </DialogHeader>
-          <div className="my-4 space-y-1.5">
-            <Label htmlFor="app-name">Name</Label>
-            <Input
-              id="app-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Revenue explorer"
-              autoFocus
-            />
+          <div className="my-4 space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="app-name">Name</Label>
+              <Input
+                id="app-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Revenue explorer"
+                autoFocus
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="app-description">
+                Description <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Textarea
+                id="app-description"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Sales by region and month"
+                rows={2}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="app-connection">
+                Connection <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Select value={connection} onValueChange={setConnection}>
+                <SelectTrigger id="app-connection" className="w-full">
+                  <SelectValue placeholder="No connection" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_CONNECTION}>No connection</SelectItem>
+                  {databases.isError ? (
+                    <SelectItem value="__error__" disabled>
+                      Couldn&apos;t load connections
+                    </SelectItem>
+                  ) : databases.isLoading ? (
+                    <SelectItem value="__loading__" disabled>
+                      Loading connections…
+                    </SelectItem>
+                  ) : connections.length === 0 ? (
+                    <SelectItem value="__empty__" disabled>
+                      No connections
+                    </SelectItem>
+                  ) : (
+                    connections.map((d) => (
+                      <SelectItem key={d.id} value={d.name}>
+                        {d.name}
+                      </SelectItem>
+                    ))
+                  )}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                The starter notebook gets a connection cell for this database.
+              </p>
+              {databases.isError && (
+                <p className="text-xs text-destructive">
+                  Couldn&apos;t load connections.{" "}
+                  <Button
+                    type="button"
+                    variant="link"
+                    className="h-auto p-0"
+                    onClick={() => void databases.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </p>
+              )}
+            </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => close(false)}>

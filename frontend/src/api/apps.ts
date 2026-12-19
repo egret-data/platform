@@ -26,9 +26,9 @@ import {
   useAppsList,
   useAppsVersions,
 } from "./generated/apps/apps";
-import type { AppCapabilities, AppDetail, AppSummary, AppTicketMode, AppVersionSummary } from "./generated/model";
+import type { AppCapabilities, AppCreate, AppDetail, AppSummary, AppTicketMode, AppVersionSummary } from "./generated/model";
 
-export type { AppCapabilities, AppDetail, AppSummary, AppVersionSummary };
+export type { AppCapabilities, AppCreate, AppDetail, AppSummary, AppVersionSummary };
 
 /** The live list, or the trash bin with `{ trashed: true }` — two server queries, not a filter. */
 export function useApps(ws: string, opts?: { trashed?: boolean }) {
@@ -109,7 +109,7 @@ export function useApp(ws: string, id: string, opts?: { refetchMs?: number }) {
 
 export function useCreateApp(ws: string) {
   const qc = useQueryClient();
-  return useMutation<AppDetail, ApiError, { name: string; description?: string }>({
+  return useMutation<AppDetail, ApiError, AppCreate>({
     mutationFn: async (b) => (await appsCreate(ws, b)).data as AppDetail,
     onSuccess: () => qc.invalidateQueries({ queryKey: getAppsListQueryKey(ws) }),
   });
