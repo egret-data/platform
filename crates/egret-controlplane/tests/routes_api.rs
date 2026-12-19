@@ -906,6 +906,10 @@ async fn role_assign_emits_audit_mutation() {
     assert_eq!(status, StatusCode::CREATED, "create role; body={j}");
     let role_id = j["id"].as_str().expect("role id in body").to_string();
 
+    // Setup (user create, role create) is audited too since KI-134; clear it so
+    // the next event is the assign under test.
+    while f.audit_rx.try_recv().is_ok() {}
+
     // Assign the role — this is the mutation that must emit an audit event.
     let resp = f
         .app

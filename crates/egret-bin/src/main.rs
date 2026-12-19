@@ -2794,6 +2794,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             },
         }),
         runner: automation_runner.clone(),
+        audit: audit_sink.clone(),
     });
 
     // `reaper_cancel` is the background loops' shared cancellation token: the

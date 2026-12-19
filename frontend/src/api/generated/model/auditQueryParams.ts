@@ -9,7 +9,10 @@
 export interface AuditQueryParams {
   /** @nullable */
   actor?: string | null;
-  /** @nullable */
+  /**
+     * Exact action, or a prefix when it ends in `*` (`secret:*`).
+     * @nullable
+     */
   action?: string | null;
   /** @nullable */
   kind?: string | null;

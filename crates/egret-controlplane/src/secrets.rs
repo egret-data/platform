@@ -189,6 +189,15 @@ async fn create(
         )
         .await?;
     let meta = st.secrets.get_meta(None, id).await?;
+    // KI-134. Name and type only: never `data` or `value`.
+    st.audit.emit(egret_audit::mutation_for(
+        &principal,
+        None,
+        egret_audit::platform::action::SECRET_CREATE,
+        egret_audit::platform::resource::SECRET,
+        Some(id.to_string()),
+        serde_json::json!({ "name": meta.name, "type": meta.r#type }),
+    ));
     Ok((StatusCode::CREATED, Json(meta.into())))
 }
 
@@ -217,6 +226,8 @@ async fn update(
 ) -> Result<Json<SecretDto>, CpError> {
     egret_core::authz::require(&*st.pdp, &principal, "secret:update").await?;
     refuse_system_managed(&st, id).await?;
+    let before = st.secrets.get_meta(None, id).await?;
+    let renamed = body.name.as_deref().is_some_and(|n| n != before.name);
     if let Some(name) = &body.name {
         st.secrets
             .rename(None, id, name, body.description.as_deref())
@@ -227,6 +238,19 @@ async fn update(
         st.secrets.update_typed(None, id, &r#type, &data).await?;
     }
     let meta = st.secrets.get_meta(None, id).await?;
+    let rotated = body.data.is_some() || body.value.is_some();
+    st.audit.emit(egret_audit::mutation_for(
+        &principal,
+        None,
+        egret_audit::platform::action::SECRET_UPDATE,
+        egret_audit::platform::resource::SECRET,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": meta.name,
+            "renamed_from": renamed.then_some(before.name),
+            "rotated": rotated,
+        }),
+    ));
     Ok(Json(meta.into()))
 }
 
@@ -252,7 +276,16 @@ async fn remove(
 ) -> Result<Json<serde_json::Value>, CpError> {
     egret_core::authz::require(&*st.pdp, &principal, "secret:delete").await?;
     refuse_system_managed(&st, id).await?;
+    let before = st.secrets.get_meta(None, id).await?;
     st.secrets.delete(None, id).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &principal,
+        None,
+        egret_audit::platform::action::SECRET_DELETE,
+        egret_audit::platform::resource::SECRET,
+        Some(id.to_string()),
+        serde_json::json!({ "name": before.name }),
+    ));
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

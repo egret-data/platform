@@ -1,5 +1,6 @@
 //! Append-only audit trail: an async best-effort sink + a batch writer + a store.
 pub mod governance;
+pub mod platform;
 
 use egret_metastore::Db;
 use tokio::sync::mpsc;
@@ -76,6 +77,38 @@ pub fn mutation_for(
         resource_id,
         detail,
     }
+}
+
+/// `prefix%` as a LIKE pattern with `\`, `%` and `_` in the prefix escaped.
+fn like_prefix(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + 1);
+    for c in prefix.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}
+
+/// Actions written as literals by the role-assignment and tag handlers.
+const LEGACY_ACTIONS: &[&str] = &["role:assign", "role:unassign", "tag:assign", "tag:unassign"];
+
+/// Every mutation action the platform names in code (governance and control
+/// plane), sorted and unique: the Action filter's suggestions. Actions emitted
+/// by other modules (dbt, apps, Data API) are still matched by typing them or
+/// a `prefix*`.
+pub fn known_actions() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = governance::GOVERNANCE_ACTIONS
+        .iter()
+        .chain(platform::PLATFORM_ACTIONS.iter())
+        .chain(LEGACY_ACTIONS.iter())
+        .copied()
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// Non-blocking best-effort sink. `emit` never awaits or fails the caller.
@@ -216,7 +249,19 @@ impl AuditStore {
             qb.push(" AND a.actor_user_id = ").push_bind(a);
         }
         if let Some(a) = &q.action {
-            qb.push(" AND a.action = ").push_bind(a.clone());
+            match a.strip_suffix('*') {
+                // `secret:*` matches every action that starts with `secret:`.
+                // LIKE metacharacters in the prefix are escaped, so a typed
+                // `_` or `%` means itself.
+                Some(prefix) => {
+                    qb.push(" AND a.action LIKE ")
+                        .push_bind(like_prefix(prefix))
+                        .push(" ESCAPE '\\'");
+                }
+                None => {
+                    qb.push(" AND a.action = ").push_bind(a.clone());
+                }
+            }
         }
         if let Some(k) = &q.kind {
             qb.push(" AND a.kind = ").push_bind(k.clone());
@@ -298,5 +343,27 @@ impl AuditWriter {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod like_tests {
+    use super::*;
+
+    #[test]
+    fn like_prefix_escapes_metacharacters() {
+        assert_eq!(like_prefix("secret:"), "secret:%");
+        assert_eq!(like_prefix("a_b%c\\d"), "a\\_b\\%c\\\\d%");
+    }
+
+    #[test]
+    fn known_actions_cover_both_vocabularies_sorted() {
+        let v = known_actions();
+        assert!(
+            v.contains(&"secret:create")
+                && v.contains(&"perm_grant:create")
+                && v.contains(&"role:assign")
+        );
+        assert!(v.windows(2).all(|w| w[0] < w[1]));
     }
 }

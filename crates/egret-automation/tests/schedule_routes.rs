@@ -280,6 +280,7 @@ async fn setup() -> Option<Fx> {
             },
         }),
         runner,
+        audit: egret_audit::AuditSink::new(8).0,
     };
 
     let mut tok = Vec::new();

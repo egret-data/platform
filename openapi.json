@@ -2851,6 +2851,7 @@
           {
             "name": "action",
             "in": "query",
+            "description": "Exact action, or a prefix when it ends in `*` (`secret:*`).",
             "required": false,
             "schema": {
               "type": [
@@ -2961,6 +2962,58 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform_admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/audit/actions": {
+      "get": {
+        "tags": [
+          "control-plane-audit"
+        ],
+        "summary": "List known audit actions",
+        "operationId": "list_audit_actions",
+        "responses": {
+          "200": {
+            "description": "Known mutation actions, sorted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -78750,7 +78803,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Exact action, or a prefix when it ends in `*` (`secret:*`)."
           },
           "kind": {
             "type": [

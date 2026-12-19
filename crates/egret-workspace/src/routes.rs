@@ -266,6 +266,14 @@ async fn create_ws(
         .create(&body.slug, &body.name, p.user_id)
         .await
         .map_err(AuthError)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        Some(ws.id.0),
+        egret_audit::platform::action::WORKSPACE_CREATE,
+        egret_audit::platform::resource::WORKSPACE,
+        Some(ws.id.0.to_string()),
+        serde_json::json!({ "slug": ws.slug, "name": ws.name }),
+    ));
 
     Ok(Json(ws.into()))
 }
@@ -376,10 +384,26 @@ async fn update_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:update")
         .await
         .map_err(AuthError)?;
+    let existed = st
+        .workspaces
+        .get_by_id(WorkspaceId(id))
+        .await
+        .map_err(AuthError)?
+        .is_some();
     st.workspaces
         .update_name(WorkspaceId(id), &body.name)
         .await
         .map_err(AuthError)?;
+    if existed {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(id),
+            egret_audit::platform::action::WORKSPACE_UPDATE,
+            egret_audit::platform::resource::WORKSPACE,
+            Some(id.to_string()),
+            serde_json::json!({ "name": body.name }),
+        ));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -404,10 +428,28 @@ async fn archive_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
+    // Only a real change is an event: an unknown id, or a workspace already
+    // archived, changes nothing and so is not audited.
+    let changes = st
+        .workspaces
+        .get_by_id(WorkspaceId(id))
+        .await
+        .map_err(AuthError)?
+        .is_some_and(|w| w.status != "archived");
     st.workspaces
         .archive(WorkspaceId(id))
         .await
         .map_err(AuthError)?;
+    if changes {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(id),
+            egret_audit::platform::action::WORKSPACE_ARCHIVE,
+            egret_audit::platform::resource::WORKSPACE,
+            Some(id.to_string()),
+            serde_json::json!({}),
+        ));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -462,10 +504,28 @@ async fn restore_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
+    // Only a real change is an event: an unknown id, or a workspace already
+    // active, changes nothing and so is not audited.
+    let changes = st
+        .workspaces
+        .get_by_id(WorkspaceId(id))
+        .await
+        .map_err(AuthError)?
+        .is_some_and(|w| w.status != "active");
     st.workspaces
         .set_status(WorkspaceId(id), "active")
         .await
         .map_err(AuthError)?;
+    if changes {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(id),
+            egret_audit::platform::action::WORKSPACE_RESTORE,
+            egret_audit::platform::resource::WORKSPACE,
+            Some(id.to_string()),
+            serde_json::json!({}),
+        ));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
