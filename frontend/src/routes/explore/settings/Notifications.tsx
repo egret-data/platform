@@ -34,7 +34,7 @@ import { SettingsNote } from "@/routes/explore/settings/SettingsNote";
  */
 export default function Notifications() {
   const ws = useParams().workspace!;
-  const { data, isLoading } = useSmtpConfig(ws);
+  const { data, isLoading, isError, refetch } = useSmtpConfig(ws);
   const { save, sendTest, remove } = useSmtpMutations(ws);
 
   const [host, setHost] = useState("");
@@ -107,6 +107,25 @@ export default function Notifications() {
         </SettingsNote>
       </header>
 
+      {/* N-4: a failed read is not an unconfigured workspace. Without this,
+          the page rendered an empty form over a working relay and enabled
+          Save, so submitting it wrote blanks into a live configuration. */}
+      {isError && (
+        <Alert variant="destructive" data-testid="smtp-load-error">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>
+            Couldn&apos;t load the notification settings, so nothing here can be changed yet.{" "}
+            <Button
+              type="button"
+              variant="link"
+              className="h-auto p-0"
+              onClick={() => void refetch()}
+            >
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {error && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
@@ -213,7 +232,9 @@ export default function Notifications() {
         </div>
 
         <div className="flex items-center gap-2">
-          <Button type="submit" disabled={save.isPending || isLoading}>
+          {/* Save waits for a successful read: with the settings still loading
+              or the read failed, this form holds placeholders, not values. */}
+          <Button type="submit" disabled={save.isPending || isLoading || isError}>
             Save
           </Button>
           {/* Disabled until something is stored: the endpoint sends through the
@@ -260,7 +281,7 @@ export default function Notifications() {
  * argument that put the SMTP password here rather than on each schedule.
  */
 function SlackSection({ ws }: { ws: string }) {
-  const { data, isLoading } = useSlackConfig(ws);
+  const { data, isLoading, isError, refetch } = useSlackConfig(ws);
   const { save, remove } = useSlackMutations(ws);
   const [token, setToken] = useState("");
   const [channel, setChannel] = useState("");
@@ -297,6 +318,25 @@ function SlackSection({ ws }: { ws: string }) {
           the credential lives here.
         </p>
       </div>
+
+      {/* N-4, Slack half: a failed read must not look like "no app configured",
+          and its Save must not overwrite the stored token with a blank. */}
+      {isError && (
+        <Alert variant="destructive" data-testid="slack-load-error">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>
+            Couldn&apos;t load the Slack settings, so nothing here can be changed yet.{" "}
+            <Button
+              type="button"
+              variant="link"
+              className="h-auto p-0"
+              onClick={() => void refetch()}
+            >
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {msg && (
         <Alert variant={msg.kind === "err" ? "destructive" : undefined}>
@@ -342,7 +382,7 @@ function SlackSection({ ws }: { ws: string }) {
         {/* Named, not just "Save": there are two forms on this page, and two
             buttons reading "Save" are ambiguous to anyone navigating by
             control name rather than by eye. */}
-        <Button type="submit" disabled={save.isPending || isLoading}>
+        <Button type="submit" disabled={save.isPending || isLoading || isError}>
           {save.isPending ? "Saving…" : "Save Slack settings"}
         </Button>
         {data?.has_token && (

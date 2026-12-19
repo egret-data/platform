@@ -156,13 +156,13 @@ function checkLine(r: CatalogTestResultDto, catalogName: string): { tone: Tone; 
 }
 
 const TONE_CLASS: Record<Tone, string> = {
-  ok: "border-green-600/40 bg-green-600/5",
+  ok: "border-success/40 bg-success/5",
   bad: "border-destructive/40 bg-destructive/5",
   neutral: "border-border bg-muted/40",
 };
 
 function ToneIcon({ tone }: { tone: Tone }) {
-  if (tone === "ok") return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-green-600" />;
+  if (tone === "ok") return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />;
   if (tone === "bad") return <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />;
   return <CircleSlash className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />;
 }

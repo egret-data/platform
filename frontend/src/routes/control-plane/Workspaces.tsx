@@ -215,7 +215,11 @@ export default function Workspaces() {
 
       <SummaryStrip
         items={[
-          { label: "total", value: total },
+          // KI-133: archive-only is by design, and an archived workspace still
+          // counts here. The label says so, and the archived count is its own
+          // item, so the range is legible instead of looking like a total that
+          // silently leaves archived workspaces out.
+          { label: "all workspaces", value: total },
           { label: "active", value: active },
           { label: "archived", value: total - active },
         ]}
