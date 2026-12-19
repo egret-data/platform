@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { WorkspaceAccess } from './workspaceAccess';
 
 export interface WorkspaceDto {
   id: string;
@@ -33,4 +34,12 @@ export interface WorkspaceDto {
      * @nullable
      */
   permissions?: string[] | null;
+  /**
+     * How the caller reaches this workspace, on `/api/me/workspaces`:
+     * `member` (a role grant, or platform admin) or `shared` (no membership, only
+     * a share of at least one data app in it, KI-181). A `shared` entry holds no
+     * page permissions and the UI opens only Apps in it. Only app shares add such an
+     * entry; a share of any other object does not.
+     */
+  access?: WorkspaceAccess;
 }

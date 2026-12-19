@@ -13,7 +13,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/auth/useAuth";
-import { appForPath } from "@/auth/appAccess";
+import { appForPath, isSharedWorkspace, SHARED_WORKSPACE_FEATURE } from "@/auth/appAccess";
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useMyWorkspaces } from "@/api/hooks";
 import { useDesignsAvailable } from "@/api/designs";
@@ -301,6 +301,10 @@ export function useNavGroups() {
   const outsideWorkspace =
     (app === "explore" || app === "pipelines") && myWorkspaces !== undefined && !myWorkspaces.some((w) => w.slug === workspace);
 
+  // A share-only workspace (KI-181) shows Apps alone: the other entries (Workspace settings has no
+  // feature key to turn off) would each be refused.
+  const sharedOnly = isSharedWorkspace(myWorkspaces?.find((w) => w.slug === workspace));
+
   // Governance and Control Plane items are permission-gated: platform_admin sees
   // everything, everyone else sees only items whose `perm` they hold. Items with
   // no `perm` are platform_admin-only. Explore items are entitlement-gated: an item
@@ -321,7 +325,12 @@ export function useNavGroups() {
       : (app === "pipelines" ? PIPELINES_GROUPS : EXPLORE_GROUPS).map((group) => ({
           ...group,
           items: group.items
-            .filter((item) => (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm))
+            .filter(
+              (item) =>
+                (!sharedOnly || item.feature === SHARED_WORKSPACE_FEATURE) &&
+                (!item.feature || enabledFeatures.includes(item.feature)) &&
+                holdsInWorkspace(item.wsPerm),
+            )
             .map((item) => (item.liveWhen === "designs" && designsLive ? { ...item, disabledReason: undefined } : item)),
         })).filter((group) => group.items.length > 0);
   return { groups, app, workspace };

@@ -23561,7 +23561,7 @@
             }
           },
           "403": {
-            "description": "Missing app:read, or the apps feature is disabled",
+            "description": "Neither app:read nor a share of an app, or the apps feature is disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -115617,6 +115617,14 @@
           }
         }
       },
+      "WorkspaceAccess": {
+        "type": "string",
+        "description": "See [`WorkspaceDto::access`].",
+        "enum": [
+          "member",
+          "shared"
+        ]
+      },
       "WorkspaceDto": {
         "type": "object",
         "required": [
@@ -115671,6 +115679,10 @@
               "type": "string"
             },
             "description": "The caller's own permissions in this workspace among\n[`PAGE_PERMISSIONS`]: the ones that decide whether a whole Explore page\nopens. Only `/api/me/workspaces` fills it, from the same PDP decision\nthe page's routes ask, so the UI can leave out the entries the caller\ncannot open (KI-231). The routes stay the gate. Absent everywhere else."
+          },
+          "access": {
+            "$ref": "#/components/schemas/WorkspaceAccess",
+            "description": "How the caller reaches this workspace, on `/api/me/workspaces`:\n`member` (a role grant, or platform admin) or `shared` (no membership, only\na share of at least one data app in it, KI-181). A `shared` entry holds no\npage permissions and the UI opens only Apps in it. Only app shares add such an\nentry; a share of any other object does not."
           }
         }
       },
