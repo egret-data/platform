@@ -12,6 +12,8 @@ regexes = [
   '''AbCdEf0123456789AbCdEf0123456789''',
   # Fake StarRocks JWT used by the dbt process_exec tests
   '''SR-JWT-SECRET-0123456789''',
+  # Fake password canary in the control-plane audit tests (crates/egret-controlplane/tests/audit_mutations.rs).
+  '''PW-LEAK-CANARY-123''',
 ]
 paths = [
   '''third_party/mysql_async/''',
