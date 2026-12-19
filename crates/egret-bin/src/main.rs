@@ -2476,6 +2476,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         oidc: oidc_service.clone(),
         cookie_key: oidc_cookie_key.clone(),
         session_secure: config.session.secure,
+        // KI-210: mail on access-request create/approve/deny via each target
+        // workspace's own SMTP settings; silently skipped where none exist.
+        notifier: Some(std::sync::Arc::new(
+            egret_automation::deliver::access_request_mail::SmtpAccessRequestNotifier::new(
+                egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                    db.clone(),
+                    secrets.clone(),
+                ),
+            ),
+        )),
     };
     // `Secure` cookies are named `__Host-egret_*` and ONLY those names are read, so a
     // cookie tossed from a sibling host cannot stand in for them (spec §6.1).
@@ -2794,6 +2804,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             },
         }),
         runner: automation_runner.clone(),
+        audit: audit_sink.clone(),
     });
 
     // `reaper_cancel` is the background loops' shared cancellation token: the

@@ -62,6 +62,18 @@ function mockHook(page: Page | undefined, overrides: Record<string, unknown> = {
   );
 }
 
+function mockActions(actions: string[] | undefined, overrides: Record<string, unknown> = {}) {
+  const result = {
+    data: actions ? { data: actions, status: 200, headers: new Headers() } : undefined,
+    isLoading: false,
+    isError: false,
+    ...overrides,
+  };
+  vi.mocked(auditApi.useControlPlaneAuditListAuditActions).mockReturnValue(
+    result as unknown as ReturnType<typeof auditApi.useControlPlaneAuditListAuditActions>,
+  );
+}
+
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -84,6 +96,44 @@ describe("AuditLog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockHook({ entries: ENTRIES, nextCursor: null });
+    mockActions(["secret:create", "secret:delete", "storage:create"]);
+  });
+
+  // KI-134: the Action filter suggests the known actions instead of leaving the
+  // admin to guess the exact string, and says that `*` makes a prefix.
+  test("the Action filter suggests the known actions", async () => {
+    const { container } = renderPage();
+    await screen.findByText("secret:read");
+    const input = screen.getByLabelText("Action");
+    const listId = input.getAttribute("list");
+    expect(listId).toBeTruthy();
+    const list = container.ownerDocument.getElementById(listId!);
+    expect(list).not.toBeNull();
+    const values = Array.from(list!.querySelectorAll("option")).map((o) => o.getAttribute("value"));
+    expect(values).toEqual(["secret:create", "secret:delete", "storage:create"]);
+    expect(screen.getByText(/ends with \*/i)).toBeInTheDocument();
+  });
+
+  test("a failed suggestions load still leaves a working free-text filter", async () => {
+    mockActions(undefined, { isError: true });
+    const { container } = renderPage();
+    await screen.findByText("secret:read");
+    const input = screen.getByLabelText("Action");
+    await userEvent.type(input, "secret:*");
+    expect(input).toHaveValue("secret:*");
+    const listId = input.getAttribute("list");
+    const options = listId ? container.ownerDocument.getElementById(listId)?.querySelectorAll("option") : [];
+    expect(options?.length ?? 0).toBe(0);
+  });
+
+  test("a typed prefix is sent to the API as typed", async () => {
+    renderPage();
+    await screen.findByText("secret:read");
+    await userEvent.type(screen.getByLabelText("Action"), "secret:*");
+    await waitFor(() => {
+      const calls = vi.mocked(auditApi.useControlPlaneAuditListAudit).mock.calls;
+      expect(calls[calls.length - 1]![0]).toMatchObject({ action: "secret:*" });
+    });
   });
 
   test("renders decision and mutation rows with a destructive deny badge", async () => {

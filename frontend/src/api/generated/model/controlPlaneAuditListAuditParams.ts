@@ -12,6 +12,7 @@ export type ControlPlaneAuditListAuditParams = {
  */
 actor?: string | null;
 /**
+ * Exact action, or a prefix when it ends in `*` (`secret:*`).
  * @nullable
  */
 action?: string | null;

@@ -105,6 +105,8 @@ pub struct AutomationState {
     /// state's own fields — so a manual run and a scheduled run share
     /// `evaluate_and_deliver` byte for byte and cannot diverge.
     pub runner: std::sync::Arc<crate::runner::AutomationRunner>,
+    /// Append-only audit sink: workspace SMTP saves and removals (KI-134).
+    pub audit: egret_audit::AuditSink,
 }
 
 impl FromRef<AutomationState> for SessionService {
@@ -1339,6 +1341,22 @@ async fn smtp_put(
         .upsert(ctx.workspace_id.0, &body, Some(ctx.principal.user_id.0))
         .await
         .map_err(AutomationApiError::from)?;
+    // KI-134. Relay and sender only: never the password, nor the id of its vault row.
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::SMTP_SAVE,
+        egret_audit::platform::resource::NOTIFICATION_SETTINGS,
+        Some(ctx.workspace_id.0.to_string()),
+        serde_json::json!({
+            "channel": "smtp",
+            "host": body.host,
+            "port": body.port,
+            "username": body.username,
+            "from_address": body.from_address,
+            "password_changed": body.password.is_some(),
+        }),
+    ));
     Ok(Json(smtp_config::dto(&saved)))
 }
 
@@ -1358,6 +1376,14 @@ async fn smtp_delete(
         .delete(ctx.workspace_id.0)
         .await
         .map_err(AutomationApiError::from)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::SMTP_DELETE,
+        egret_audit::platform::resource::NOTIFICATION_SETTINGS,
+        Some(ctx.workspace_id.0.to_string()),
+        serde_json::json!({ "channel": "smtp" }),
+    ));
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

@@ -73,6 +73,7 @@ async fn ws_state_with_audit(db: &Db, audit: egret_audit::AuditSink) -> Workspac
         oidc: None,
         cookie_key: None,
         session_secure: false,
+        notifier: None,
     }
 }
 

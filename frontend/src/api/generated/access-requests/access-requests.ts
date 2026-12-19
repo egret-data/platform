@@ -74,6 +74,11 @@ export type accessRequestsCreateAccessRequestResponse409 = {
   status: 409
 }
 
+export type accessRequestsCreateAccessRequestResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type accessRequestsCreateAccessRequestResponse500 = {
   data: ErrorBody
   status: 500
@@ -82,7 +87,7 @@ export type accessRequestsCreateAccessRequestResponse500 = {
 export type accessRequestsCreateAccessRequestResponseSuccess = (accessRequestsCreateAccessRequestResponse201) & {
   headers: Headers;
 };
-export type accessRequestsCreateAccessRequestResponseError = (accessRequestsCreateAccessRequestResponse400 | accessRequestsCreateAccessRequestResponse401 | accessRequestsCreateAccessRequestResponse409 | accessRequestsCreateAccessRequestResponse500) & {
+export type accessRequestsCreateAccessRequestResponseError = (accessRequestsCreateAccessRequestResponse400 | accessRequestsCreateAccessRequestResponse401 | accessRequestsCreateAccessRequestResponse409 | accessRequestsCreateAccessRequestResponse422 | accessRequestsCreateAccessRequestResponse500) & {
   headers: Headers;
 };
 

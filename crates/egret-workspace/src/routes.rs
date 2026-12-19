@@ -48,6 +48,9 @@ pub struct WorkspaceState {
     /// Whether session/state cookies are marked `Secure` (mirrors
     /// `config.session.secure`). Threaded into the OIDC step-up cookie builder.
     pub session_secure: bool,
+    /// Mail on access-request create/approve/deny (KI-210). `None` = no mail
+    /// (unit tests, deployments without SMTP wiring).
+    pub notifier: Option<std::sync::Arc<dyn crate::notify::AccessRequestNotifier>>,
 }
 
 impl FromRef<WorkspaceState> for WorkspaceRepo {
@@ -266,6 +269,14 @@ async fn create_ws(
         .create(&body.slug, &body.name, p.user_id)
         .await
         .map_err(AuthError)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        Some(ws.id.0),
+        egret_audit::platform::action::WORKSPACE_CREATE,
+        egret_audit::platform::resource::WORKSPACE,
+        Some(ws.id.0.to_string()),
+        serde_json::json!({ "slug": ws.slug, "name": ws.name }),
+    ));
 
     Ok(Json(ws.into()))
 }
@@ -376,10 +387,26 @@ async fn update_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:update")
         .await
         .map_err(AuthError)?;
+    let existed = st
+        .workspaces
+        .get_by_id(WorkspaceId(id))
+        .await
+        .map_err(AuthError)?
+        .is_some();
     st.workspaces
         .update_name(WorkspaceId(id), &body.name)
         .await
         .map_err(AuthError)?;
+    if existed {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(id),
+            egret_audit::platform::action::WORKSPACE_UPDATE,
+            egret_audit::platform::resource::WORKSPACE,
+            Some(id.to_string()),
+            serde_json::json!({ "name": body.name }),
+        ));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -404,10 +431,28 @@ async fn archive_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
+    // Only a real change is an event: an unknown id, or a workspace already
+    // archived, changes nothing and so is not audited.
+    let changes = st
+        .workspaces
+        .get_by_id(WorkspaceId(id))
+        .await
+        .map_err(AuthError)?
+        .is_some_and(|w| w.status != "archived");
     st.workspaces
         .archive(WorkspaceId(id))
         .await
         .map_err(AuthError)?;
+    if changes {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(id),
+            egret_audit::platform::action::WORKSPACE_ARCHIVE,
+            egret_audit::platform::resource::WORKSPACE,
+            Some(id.to_string()),
+            serde_json::json!({}),
+        ));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -462,10 +507,28 @@ async fn restore_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
+    // Only a real change is an event: an unknown id, or a workspace already
+    // active, changes nothing and so is not audited.
+    let changes = st
+        .workspaces
+        .get_by_id(WorkspaceId(id))
+        .await
+        .map_err(AuthError)?
+        .is_some_and(|w| w.status != "active");
     st.workspaces
         .set_status(WorkspaceId(id), "active")
         .await
         .map_err(AuthError)?;
+    if changes {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(id),
+            egret_audit::platform::action::WORKSPACE_RESTORE,
+            egret_audit::platform::resource::WORKSPACE,
+            Some(id.to_string()),
+            serde_json::json!({}),
+        ));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -802,7 +865,44 @@ impl From<AccessRequestEnriched> for AccessRequestDto {
 pub struct CreateAccessRequest {
     pub workspace_id: Uuid,
     pub role: Option<String>,
+    /// Why access is needed. At most 1000 characters (422 `reason_too_long`).
+    #[schema(max_length = 1000)]
     pub reason: Option<String>,
+}
+
+/// Errors of `POST /access-requests`: the shared mapping plus the reason cap.
+pub enum CreateRequestError {
+    Auth(AuthError),
+    ReasonTooLong,
+}
+
+impl From<AuthError> for CreateRequestError {
+    fn from(e: AuthError) -> Self {
+        Self::Auth(e)
+    }
+}
+
+impl axum::response::IntoResponse for CreateRequestError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Auth(e) => e.into_response(),
+            Self::ReasonTooLong => (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ErrorBody {
+                    error: format!(
+                        "reason is longer than {} characters",
+                        crate::access_requests::MAX_REASON_CHARS
+                    ),
+                    code: Some("reason_too_long".into()),
+                    details: Some(serde_json::json!({
+                        "field": "reason",
+                        "max": crate::access_requests::MAX_REASON_CHARS,
+                    })),
+                }),
+            )
+                .into_response(),
+        }
+    }
 }
 
 pub fn access_request_router() -> Router<WorkspaceState> {
@@ -858,6 +958,7 @@ async fn list_joinable(
         (status = 400, description = "The requested role is `data_api_invoker` (granted on one Data API endpoint, never workspace-wide)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 409, description = "A pending request for this workspace already exists", body = ErrorBody),
+        (status = 422, description = "`reason` is longer than 1000 characters (code `reason_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -865,7 +966,11 @@ async fn create_access_request(
     State(st): State<WorkspaceState>,
     Auth(p): Auth,
     Json(body): Json<CreateAccessRequest>,
-) -> Result<(axum::http::StatusCode, Json<AccessRequestDto>), AuthError> {
+) -> Result<(axum::http::StatusCode, Json<AccessRequestDto>), CreateRequestError> {
+    let reason = body.reason.as_deref().unwrap_or("");
+    if reason.chars().count() > crate::access_requests::MAX_REASON_CHARS {
+        return Err(CreateRequestError::ReasonTooLong);
+    }
     // Only workspaces the caller is NOT already a member of (and that are active)
     // are valid targets. `joinable` is the authoritative membership check: if the
     // target isn't in it, the caller is already a member or the ws is inactive.
@@ -877,16 +982,17 @@ async fn create_access_request(
     if !joinable.iter().any(|(id, _, _)| *id == body.workspace_id) {
         return Err(AuthError(Error::Conflict(
             "already a member or workspace not joinable".into(),
-        )));
+        ))
+        .into());
     }
 
     let role = body.role.as_deref().unwrap_or("ws_viewer");
-    let reason = body.reason.as_deref().unwrap_or("");
     let req = st
         .access_requests
         .create(p.user_id, WorkspaceId(body.workspace_id), role, reason)
         .await
         .map_err(AuthError)?;
+    notify_request_created(&st, &req).await;
 
     // Return the enriched DTO shape (workspace/requester names are None on the
     // freshly-created row — the requester already knows both).
@@ -1918,6 +2024,10 @@ async fn approve_access_request(
         )
         .await
         .map_err(AuthError)?;
+    if let Ok(Some(req)) = st.access_requests.get(id).await {
+        let granted = body.role.as_deref().unwrap_or(&req.requested_role);
+        notify_request_decided(&st, &req, true, Some(granted), None).await;
+    }
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ctx.workspace_id.0),
@@ -1970,6 +2080,9 @@ async fn deny_access_request(
         )
         .await
         .map_err(AuthError)?;
+    if let Ok(Some(req)) = st.access_requests.get(id).await {
+        notify_request_decided(&st, &req, false, None, body.note.as_deref()).await;
+    }
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ctx.workspace_id.0),
@@ -1979,6 +2092,116 @@ async fn deny_access_request(
         serde_json::json!({ "note": body.note }),
     ));
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ── Access-request mail (KI-210) ─────────────────────────────────────────────
+
+/// Hand `mail` to the notifier off the request path: SMTP may be slow or down,
+/// and neither may change the response of a request that already succeeded.
+fn spawn_mail(st: &WorkspaceState, mail: crate::notify::AccessRequestMail) {
+    if mail.to.is_empty() {
+        return;
+    }
+    if let Some(n) = st.notifier.clone() {
+        tokio::spawn(async move { n.notify(mail).await });
+    }
+}
+
+/// Emails of the workspace's live `ws_admin` users (direct grants; groups are
+/// not expanded). Best effort: a lookup error means no mail, never a failure.
+async fn workspace_admin_emails(st: &WorkspaceState, ws: WorkspaceId) -> Vec<String> {
+    let Ok(members) = st.members.list(ws).await else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for m in members {
+        if m.principal_type != "user" || m.role != "ws_admin" {
+            continue;
+        }
+        if !matches!(
+            st.members
+                .is_live_ws_admin(ws, "user", m.principal_id)
+                .await,
+            Ok(true)
+        ) {
+            continue;
+        }
+        if let Some(email) = m.principal_name.filter(|e| e.contains('@')) {
+            if !out.contains(&email) {
+                out.push(email);
+            }
+        }
+    }
+    out
+}
+
+async fn notify_request_created(st: &WorkspaceState, req: &crate::access_requests::AccessRequest) {
+    if st.notifier.is_none() {
+        return;
+    }
+    let ws = WorkspaceId(req.workspace_id);
+    // Cooldown: one "created" mail per requester and workspace per hour. A
+    // lookup error counts as "no earlier request" (a mail is better than none).
+    if let Ok(true) = st
+        .access_requests
+        .filed_since(
+            UserId(req.requester_id),
+            ws,
+            req.id,
+            req.created_at - crate::notify::CREATED_MAIL_COOLDOWN,
+        )
+        .await
+    {
+        return;
+    }
+    let (Ok(Some(workspace)), Ok(Some(requester))) = (
+        st.workspaces.get_by_id(ws).await,
+        st.users.find_by_id(UserId(req.requester_id)).await,
+    ) else {
+        return;
+    };
+    let admins = workspace_admin_emails(st, ws).await;
+    spawn_mail(
+        st,
+        crate::notify::created_mail(
+            req.workspace_id,
+            admins,
+            &workspace.name,
+            &requester.name,
+            &requester.email,
+            &req.requested_role,
+            &req.reason,
+        ),
+    );
+}
+
+async fn notify_request_decided(
+    st: &WorkspaceState,
+    req: &crate::access_requests::AccessRequest,
+    approved: bool,
+    role: Option<&str>,
+    note: Option<&str>,
+) {
+    if st.notifier.is_none() {
+        return;
+    }
+    let (Ok(Some(workspace)), Ok(Some(requester))) = (
+        st.workspaces.get_by_id(WorkspaceId(req.workspace_id)).await,
+        st.users.find_by_id(UserId(req.requester_id)).await,
+    ) else {
+        return;
+    };
+    spawn_mail(
+        st,
+        crate::notify::decided_mail(
+            req.workspace_id,
+            &requester.email,
+            &workspace.name,
+            approved,
+            role,
+            note,
+        ),
+    );
 }
 
 // ── OpenAPI fragments (E0·P4b-2) ─────────────────────────────────────────────

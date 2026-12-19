@@ -35,6 +35,7 @@ impl egret_analytics_api::engine_token::EngineTokenMinter for NoMinter {
 }
 
 struct Fx {
+    audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
     app: axum::Router,
     slug: String,
     admin_tok: String,
@@ -151,6 +152,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         public_url: "https://egret.test".into(),
         browser_url: "https://egret.test".into(),
     });
+    let (audit, audit_rx) = egret_audit::AuditSink::new(32);
     let st = AutomationState {
         db: db.clone(),
         slack_config: egret_automation::deliver::slack_config::SlackConfigRepo::new(
@@ -195,6 +197,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
             },
         }),
         runner,
+        audit,
     };
 
     let mut tok = Vec::new();
@@ -208,6 +211,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         );
     }
     Fx {
+        audit_rx: tokio::sync::Mutex::new(audit_rx),
         app: automation_router().with_state(st),
         slug,
         editor_tok: tok.pop().unwrap(),
@@ -530,4 +534,66 @@ async fn a_first_slack_save_without_a_token_is_refused(pool: sqlx::PgPool) {
 #[test]
 fn database_url_is_exported_rather_than_read_from_dotenv() {
     egret_test_db::assert_database_url_is_exported();
+}
+
+async fn drain(fx: &Fx) -> Vec<egret_audit::AuditEvent> {
+    let mut rx = fx.audit_rx.lock().await;
+    let mut out = vec![];
+    while let Ok(e) = rx.try_recv() {
+        out.push(e);
+    }
+    out
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn saving_and_removing_smtp_settings_is_audited_without_the_password(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    drain(&fx).await;
+    let (s, _) = req(&fx, &fx.admin_tok, "PUT", &path(&fx), Some(&config_body())).await;
+    assert_eq!(s, StatusCode::OK);
+    let evs = drain(&fx).await;
+    assert!(
+        !format!("{evs:?}").contains(SECRET),
+        "the audit event carries the relay password: {evs:?}"
+    );
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    match &evs[0] {
+        egret_audit::AuditEvent::Mutation {
+            action,
+            resource_type,
+            workspace_id,
+            detail,
+            ..
+        } => {
+            assert_eq!(action, "smtp:save");
+            assert_eq!(resource_type, "notification_settings");
+            assert!(workspace_id.is_some());
+            assert_eq!(detail["host"], "smtp.example.com");
+            assert_eq!(detail["password_changed"], true);
+        }
+        other => panic!("not a mutation: {other:?}"),
+    }
+    let (s, _) = req(&fx, &fx.admin_tok, "DELETE", &path(&fx), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let evs = drain(&fx).await;
+    assert!(
+        matches!(&evs[..], [egret_audit::AuditEvent::Mutation { action, .. }] if action == "smtp:delete"),
+        "{evs:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_refused_smtp_save_emits_nothing(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    drain(&fx).await;
+    // an editor is forbidden
+    let (s, _) = req(&fx, &fx.editor_tok, "PUT", &path(&fx), Some(&config_body())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // an invalid body from the admin is a 400
+    let bad = serde_json::json!({"host": " ", "port": 587, "from_address": "a@b.co", "tls_mode": "starttls"}).to_string();
+    let (s, _) = req(&fx, &fx.admin_tok, "PUT", &path(&fx), Some(&bad)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = req(&fx, &fx.editor_tok, "DELETE", &path(&fx), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(drain(&fx).await.is_empty());
 }

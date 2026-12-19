@@ -145,3 +145,60 @@ async fn impersonated_mutation_merges_detail_and_ordinary_is_unchanged() {
     assert_eq!(plain[0].detail, serde_json::json!({"name": "n"}));
     assert_eq!(plain[0].impersonator, None);
 }
+
+/// `action` ending in `*` is a prefix match; without it the match is exact.
+/// A `_` in the prefix is a literal underscore, not "any character".
+#[tokio::test]
+async fn action_filter_matches_exactly_or_by_prefix() {
+    let db = db().await;
+    let store = AuditStore::new(db);
+    let actor = uuid::Uuid::new_v4();
+    let ev = |action: &str| AuditEvent::Mutation {
+        actor: Some(actor),
+        impersonator: None,
+        workspace_id: None,
+        action: action.into(),
+        resource_type: "x".into(),
+        resource_id: None,
+        detail: serde_json::json!({}),
+    };
+    store
+        .insert_batch(&[
+            ev("secret:create"),
+            ev("secret:delete"),
+            ev("secretXdelete"),
+            ev("storage:create"),
+            ev("role:set_permissions"),
+            ev("role:setXpermissions"),
+        ])
+        .await
+        .unwrap();
+    let find = |a: &str| {
+        let store = store.clone();
+        let a = a.to_string();
+        async move {
+            let mut v: Vec<String> = store
+                .query(&AuditQuery {
+                    actor: Some(actor),
+                    action: Some(a),
+                    limit: 100,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.action)
+                .collect();
+            v.sort();
+            v
+        }
+    };
+    assert_eq!(find("secret:*").await, ["secret:create", "secret:delete"]);
+    assert_eq!(find("secret:create").await, ["secret:create"]);
+    // no star: exact, so a prefix alone finds nothing
+    assert!(find("secret:").await.is_empty());
+    // `_` is literal in a prefix
+    assert_eq!(find("role:set_*").await, ["role:set_permissions"]);
+    // `%` is literal too
+    assert!(find("%*").await.is_empty());
+}

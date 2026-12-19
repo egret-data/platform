@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { useControlPlaneAuditListAudit } from "@/api/generated/control-plane-audit/control-plane-audit";
+import {
+  useControlPlaneAuditListAudit,
+  useControlPlaneAuditListAuditActions,
+} from "@/api/generated/control-plane-audit/control-plane-audit";
 import type { AuditEntryDto } from "@/api/generated/model/auditEntryDto";
 import type { ControlPlaneAuditListAuditParams } from "@/api/generated/model/controlPlaneAuditListAuditParams";
 import { RelativeTime } from "@/components/explore/RelativeTime";
@@ -50,6 +53,9 @@ export default function AuditLog() {
   const [kind, setKind] = useState("changes");
   const [decision, setDecision] = useState("all");
   const [action, setAction] = useState("");
+  // Suggestions only: a failed load leaves the free-text filter working.
+  const actionsQuery = useControlPlaneAuditListAuditActions();
+  const knownActions = actionsQuery.data?.status === 200 ? actionsQuery.data.data : [];
   const [from, setFrom] = useState<Date | null>(null);
   const [to, setTo] = useState<Date | null>(null);
 
@@ -164,9 +170,19 @@ export default function AuditLog() {
                 id="audit-action"
                 value={action}
                 onChange={(e) => setAction(e.target.value)}
-                placeholder="e.g. secret:read"
+                placeholder="e.g. secret:create"
+                list="audit-action-suggestions"
+                autoComplete="off"
                 className="w-52"
               />
+              <datalist id="audit-action-suggestions">
+                {knownActions.map((a) => (
+                  <option key={a} value={a} />
+                ))}
+              </datalist>
+              <p className="text-xs text-muted-foreground">
+                Exact match; ends with * for a prefix (secret:*).
+              </p>
             </div>
 
             <div className="space-y-1.5">

@@ -59,6 +59,10 @@ pub struct AccessRequestEnriched {
     pub workspace_name: Option<String>,
 }
 
+/// Longest `reason` (in characters) a join request may carry. The create route
+/// refuses more with 422 `reason_too_long`; the admin mail truncates to it too.
+pub const MAX_REASON_CHARS: usize = 1000;
+
 const REQUEST_COLS: &str = "id, requester_id, workspace_id, requested_role, reason, status, \
      decided_by, decided_at, decision_note, expires_at, created_at";
 
@@ -93,6 +97,29 @@ impl AccessRequestRepo {
             }
             other => db_err(other),
         })
+    }
+
+    /// Whether `requester` filed another request for `workspace` (any status)
+    /// after `since`, not counting request `except`. Drives the admin-mail
+    /// cooldown (KI-210): the request is always stored, only the mail is skipped.
+    pub async fn filed_since(
+        &self,
+        requester_id: UserId,
+        workspace_id: WorkspaceId,
+        except: uuid::Uuid,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM access_requests \
+             WHERE requester_id = $1 AND workspace_id = $2 AND id <> $3 AND created_at > $4)",
+        )
+        .bind(requester_id.0)
+        .bind(workspace_id.0)
+        .bind(except)
+        .bind(since)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(db_err)
     }
 
     /// A user's own requests, newest first (enriched with workspace name).
