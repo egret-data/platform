@@ -30,6 +30,7 @@ export function FilterEditor({ columns, initial, onApply, children }: Props) {
   const [op, setOp] = useState<FilterOperator>(initial?.op ?? "eq");
   const [value, setValue] = useState(initial?.value ?? "");
   const [value2, setValue2] = useState(initial?.value2 ?? "");
+  const [items, setItems] = useState<string[] | undefined>(initial?.items);
 
   const baseId = useId();
   const colId = `${baseId}-column`;
@@ -55,7 +56,7 @@ export function FilterEditor({ columns, initial, onApply, children }: Props) {
     return [...base, { op, label: operatorLabel(type, op) }];
   }, [type, op]);
 
-  const form: FilterUi = { col, type, op, value, value2, indices: [] };
+  const form: FilterUi = { col, type, op, value, value2, indices: [], items };
   const error = validateFilter(form);
   const needsValue = op !== "is_null" && op !== "is_not_null" && op !== "is_true" && op !== "is_false";
   const isBetween = op === "between";
@@ -68,6 +69,12 @@ export function FilterEditor({ columns, initial, onApply, children }: Props) {
     setOp(initial?.op ?? "eq");
     setValue(initial?.value ?? "");
     setValue2(initial?.value2 ?? "");
+    setItems(initial?.items);
+  }
+
+  function changeValue(next: string) {
+    setValue(next);
+    setItems(undefined);
   }
 
   function handleOpenChange(next: boolean) {
@@ -82,6 +89,7 @@ export function FilterEditor({ columns, initial, onApply, children }: Props) {
     setOp(OPERATORS[nextType][0].op);
     setValue("");
     setValue2("");
+    setItems(undefined);
   }
 
   const describedBy = (extra?: string) =>
@@ -184,7 +192,7 @@ export function FilterEditor({ columns, initial, onApply, children }: Props) {
           placeholder={isList ? (type === "numeric" ? "1, 2, 3" : "DE, FR") : isPattern ? "a%b" : undefined}
           aria-invalid={!!error || undefined}
           aria-describedby={describedBy(isPattern ? hintId : undefined)}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => changeValue(e.target.value)}
           className="h-8 w-full text-sm"
         />
       </div>
@@ -213,7 +221,7 @@ export function FilterEditor({ columns, initial, onApply, children }: Props) {
         </div>
         <div className="space-y-1">
           <Label htmlFor={opId} className={FIELD_LABEL}>Operator</Label>
-          <Select value={op} onValueChange={(v) => setOp(v as FilterOperator)}>
+          <Select value={op} onValueChange={(v) => { if (v !== op) setItems(undefined); setOp(v as FilterOperator); }}>
             <SelectTrigger id={opId} disabled={!col} className="h-8 w-full text-sm">
               <SelectValue />
             </SelectTrigger>

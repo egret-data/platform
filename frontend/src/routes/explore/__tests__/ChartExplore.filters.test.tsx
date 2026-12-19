@@ -53,6 +53,11 @@ const CHARTS: Record<string, unknown> = {
     { col: "ghost", op: "eq", value: "x" },
     { col: "state", op: "eq", value: "CA" },
   ]),
+  "c-three": chart("c-three", "Three filters", [
+    { col: "state", op: "eq", value: "CA" },
+    { col: "amount", op: "ge", value: 100 },
+    { col: "active", op: "eq", value: true },
+  ]),
 };
 
 vi.mock("@/api/charts", async (importOriginal) => ({
@@ -185,6 +190,22 @@ describe("the chart filter builder", () => {
     expect(await saveAndGetFilters()).toEqual([
       { col: "state", op: "eq", value: "NY" },
       { col: "amount", op: "ge", value: 100 },
+    ]);
+  });
+
+  it("keeps an edited chip in its place among the other filters", async () => {
+    await mountChart("c-three");
+    const group = await screen.findByRole("group", { name: "Filters" });
+    await userEvent.click(within(group).getByRole("button", { name: "Edit filter: amount ≥ 100" }));
+    const value = screen.getByLabelText("Value");
+    await userEvent.clear(value);
+    await userEvent.type(value, "200");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(await saveAndGetFilters()).toEqual([
+      { col: "state", op: "eq", value: "CA" },
+      { col: "amount", op: "ge", value: 200 },
+      { col: "active", op: "eq", value: true },
     ]);
   });
 

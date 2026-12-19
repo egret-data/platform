@@ -62,15 +62,22 @@ everything else → string.
 | numeric | = ≠ > ≥ < ≤ | `eq ne gt ge lt le`, value number |
 | numeric | between (inclusive) | two filters on the col: `ge a` + `le b`, require `a ≤ b` |
 | numeric | is one of / is not one of | `in` / `not_in`, value `number[]` |
-| temporal | on / before / after / on or before / on or after | `eq lt gt le ge`, value `YYYY-MM-DD` |
+| temporal | on | `ge d` + `lt (d + 1 day)` |
+| temporal | before | `lt d` |
+| temporal | after | `ge (d + 1 day)` |
+| temporal | on or before | `lt (d + 1 day)` |
+| temporal | on or after | `ge d` |
 | temporal | between (both days inclusive) | `ge start` + `lt (end + 1 day)`, require `start ≤ end` |
 | boolean | is true / is false | `eq true` / `eq false` |
 | all | is empty / is not empty | `is_null` / `is_not_null`, no value |
 
 Notes:
-- Temporal `between` is half-open so a timestamp on the end day is included — the same shape a
-  drilled bucket already produces. `on` for a timestamp column is therefore stored as the
-  between pair for that single day, not `eq` (an `eq` on a timestamp matches only midnight).
+- Every day-based temporal operator is half-open over whole days, so a timestamp at 10:00 on day
+  `d` is handled the same on DATE and timestamp columns: `on d` is `ge d` + `lt d+1`, `before d`
+  is `lt d`, `after d` is `ge d+1`, `on or before d` is `lt d+1`, `on or after d` is `ge d`.
+  `on` is therefore never `eq` (an `eq` on a timestamp matches only midnight), and `after` /
+  `on or before` use the next-day bound rather than `gt d` / `le d` so the whole day `d` stays on
+  the correct side of the boundary.
 - `%` and `_` typed by the user are SQL wildcards (there is no portable `ESCAPE`). Accept them and
   say so in the popover hint and the docs.
 
@@ -84,7 +91,12 @@ Parse in this order, per column:
 3. `like`/`not_like` with `%v%` → contains / does not contain; `v%` → starts with; `%v` → ends with.
    Any other pattern → read-only label `matches "<pattern>"` (editable as raw pattern).
 4. Anything else maps 1:1 from the table. Pairs that don't match 1–2 (e.g. drilled hour bucket
-   `lt 2026-01-01T13:00`) stay as separate chips, each editable on its own.
+   `lt 2026-01-01T13:00`, or a contradictory `ge`/`lt` pair with `end < start`) stay as separate
+   chips, each editable on its own. A single `lt d` reads as `before d` and a single `ge d` as
+   `on or after d`; `after d` (`ge d+1`) and `on or before d` (`lt d+1`) read back in the same
+   canonical form (`on or after d+1` / `before d+1`) and re-apply to the same stored filter.
+   Legacy `gt d` / `le d` still read as `after d` / `on or before d` and re-apply as `ge d+1` /
+   `lt d+1`.
 
 ## Interaction rules
 
@@ -103,7 +115,9 @@ Parse in this order, per column:
 
 Value required for every operator except is empty / is not empty; numeric must parse to a finite
 number; `in` lists ≥ 1 non-blank item, trimmed, duplicates dropped; between bounds ordered;
-temporal values a valid `YYYY-MM-DD`. The backend 400 stays the backstop.
+temporal values a valid `YYYY-MM-DD`. A saved `in` list keeps its array items verbatim (commas
+inside an item survive edit and Apply); only a typed list splits on commas. Numeric filter values
+above 2^53 are rounded by the browser. The backend 400 stays the backstop.
 
 ## Out of scope
 

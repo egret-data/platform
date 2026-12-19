@@ -131,6 +131,24 @@ describe("FilterEditor", () => {
     expect(onApply).toHaveBeenCalledWith([{ col: "country", op: "in", value: ["DE", "FR"] }]);
   });
 
+  it("keeps a comma inside a saved string value through edit and Apply", async () => {
+    const initial = fromFilters([{ col: "name", op: "eq", value: "Smith, John" }], COLUMNS)[0];
+    const onApply = mount(vi.fn(), initial);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Value")).toHaveValue("Smith, John");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenCalledWith([{ col: "name", op: "eq", value: "Smith, John" }]);
+  });
+
+  it("keeps saved in-list items containing commas as they are", async () => {
+    const initial = fromFilters([{ col: "name", op: "in", value: ["Smith, John", "Doe"] }], COLUMNS)[0];
+    const onApply = mount(vi.fn(), initial);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Values")).toHaveValue("Smith, John, Doe");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onApply).toHaveBeenCalledWith([{ col: "name", op: "in", value: ["Smith, John", "Doe"] }]);
+  });
+
   it("offers the boolean operators and applies is true without a value", async () => {
     const onApply = mount();
     await userEvent.click(screen.getByRole("button", { name: "Add filter" }));

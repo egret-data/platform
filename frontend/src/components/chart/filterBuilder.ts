@@ -94,6 +94,7 @@ export interface FilterUi {
   value: string;
   value2: string;
   indices: number[];
+  items?: string[];
   missing?: boolean;
   raw?: ChartFilter[];
 }
@@ -135,16 +136,24 @@ function listStrings(raw: string): string[] {
   return out;
 }
 
-function listNumbers(raw: string): { ok: true; values: number[] } | { ok: false; empty: boolean } {
-  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
-  if (parts.length === 0) return { ok: false, empty: true };
+function stringsOf(ui: FilterUi): string[] {
+  return ui.items ?? listStrings(ui.value);
+}
+
+function parseNumbers(parts: string[]): { ok: true; values: number[] } | { ok: false; empty: boolean } {
+  const nonEmpty = parts.map((s) => s.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return { ok: false, empty: true };
   const out: number[] = [];
-  for (const p of parts) {
+  for (const p of nonEmpty) {
     const n = Number(p);
     if (!Number.isFinite(n)) return { ok: false, empty: false };
     if (!out.includes(n)) out.push(n);
   }
   return { ok: true, values: out };
+}
+
+function numericList(ui: FilterUi): { ok: true; values: number[] } | { ok: false; empty: boolean } {
+  return parseNumbers(ui.items ?? ui.value.split(","));
 }
 
 function rawValue(v: unknown): string {
@@ -172,7 +181,7 @@ export function validateFilter(ui: FilterUi): string | null {
       return ui.value.trim() ? null : "Enter a value.";
     }
     if (op === "in" || op === "not_in") {
-      return listStrings(ui.value).length >= 1 ? null : "Enter at least one value.";
+      return stringsOf(ui).some((item) => item.trim().length > 0) ? null : "Enter at least one value.";
     }
     return "This operator is not available for a text column.";
   }
@@ -189,7 +198,7 @@ export function validateFilter(ui: FilterUi): string | null {
       return a <= b ? null : "The lower bound must be at most the upper bound.";
     }
     if (op === "in" || op === "not_in") {
-      const parsed = listNumbers(ui.value);
+      const parsed = numericList(ui);
       if (!parsed.ok) return parsed.empty ? "Enter at least one value." : "Enter a valid number.";
       return null;
     }
@@ -233,7 +242,7 @@ export function toFilters(ui: FilterUi): ChartFilter[] {
         return [{ col, op: "like", value: `%${ui.value}` }];
       case "in":
       case "not_in":
-        return [{ col, op, value: listStrings(ui.value) }];
+        return [{ col, op, value: stringsOf(ui) }];
       default:
         break;
     }
@@ -254,7 +263,7 @@ export function toFilters(ui: FilterUi): ChartFilter[] {
       }
       case "in":
       case "not_in": {
-        const parsed = listNumbers(ui.value);
+        const parsed = numericList(ui);
         if (!parsed.ok) throw new Error("Enter a valid number.");
         return [{ col, op, value: parsed.values }];
       }
@@ -270,9 +279,9 @@ export function toFilters(ui: FilterUi): ChartFilter[] {
       case "before":
         return [{ col, op: "lt", value: d }];
       case "after":
-        return [{ col, op: "gt", value: d }];
+        return [{ col, op: "ge", value: shiftIsoDate(d, 1) }];
       case "on_or_before":
-        return [{ col, op: "le", value: d }];
+        return [{ col, op: "lt", value: shiftIsoDate(d, 1) }];
       case "on_or_after":
         return [{ col, op: "ge", value: d }];
       case "between":
@@ -320,7 +329,8 @@ function singleUi(f: ChartFilter, index: number, column: DatasetColumn): FilterU
   }
   if (f.op === "in" || f.op === "not_in") {
     const arr = Array.isArray(f.value) ? f.value : [];
-    return { ...base, op: f.op, value: arr.map(rawValue).join(", ") };
+    const items = arr.map(rawValue);
+    return { ...base, op: f.op, value: items.join(", "), items };
   }
   const raw = rawValue(valueOf(f));
   if (type === "boolean") {
@@ -383,18 +393,20 @@ export function fromFilters(filters: ChartFilter[], columns: DatasetColumn[]): F
         if (isIsoDate(startRaw) && isIsoDate(ltRaw)) {
           const start = startRaw.trim();
           const end = shiftIsoDate(ltRaw, -1);
-          const indices = [ges[0], lts[0]].sort((a, b) => a - b);
-          pairs.set(indices[0], {
-            indices,
-            ui: {
-              col: name,
-              type,
-              op: end === start ? "on" : "between",
-              value: start,
-              value2: end === start ? "" : end,
+          if (end >= start) {
+            const indices = [ges[0], lts[0]].sort((a, b) => a - b);
+            pairs.set(indices[0], {
               indices,
-            },
-          });
+              ui: {
+                col: name,
+                type,
+                op: end === start ? "on" : "between",
+                value: start,
+                value2: end === start ? "" : end,
+                indices,
+              },
+            });
+          }
         }
       }
     }
@@ -464,7 +476,7 @@ export function operatorText(ui: FilterUi): string {
       return `${label} ${ui.value} and ${ui.value2}`;
     case "in":
     case "not_in":
-      return `${label} ${listStrings(ui.value).join(", ")}`;
+      return `${label} ${stringsOf(ui).join(", ")}`;
     case "matches":
     case "not_matches":
     case "contains":

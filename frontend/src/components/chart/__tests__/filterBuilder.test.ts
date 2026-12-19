@@ -159,9 +159,9 @@ describe("toFilters: every operator row", () => {
     expect(toFilters(ui({ col: "created_at", type: "temporal", op: "before", value: "2026-01-15" })))
       .toEqual([{ col: "created_at", op: "lt", value: "2026-01-15" }]);
     expect(toFilters(ui({ col: "created_at", type: "temporal", op: "after", value: "2026-01-15" })))
-      .toEqual([{ col: "created_at", op: "gt", value: "2026-01-15" }]);
+      .toEqual([{ col: "created_at", op: "ge", value: "2026-01-16" }]);
     expect(toFilters(ui({ col: "created_at", type: "temporal", op: "on_or_before", value: "2026-01-15" })))
-      .toEqual([{ col: "created_at", op: "le", value: "2026-01-15" }]);
+      .toEqual([{ col: "created_at", op: "lt", value: "2026-01-16" }]);
     expect(toFilters(ui({ col: "created_at", type: "temporal", op: "on_or_after", value: "2026-01-15" })))
       .toEqual([{ col: "created_at", op: "ge", value: "2026-01-15" }]);
     expect(toFilters(ui({ col: "created_at", type: "temporal", op: "between", value: "2026-01-01", value2: "2026-01-31" })))
@@ -253,8 +253,6 @@ describe("fromFilters round-trips", () => {
       [{ col: "amount", op: "lt", value: 5 }, "lt", "5", ""],
       [{ col: "amount", op: "le", value: 5 }, "le", "5", ""],
       [{ col: "created_at", op: "lt", value: "2026-01-15" }, "before", "2026-01-15", ""],
-      [{ col: "created_at", op: "gt", value: "2026-01-15" }, "after", "2026-01-15", ""],
-      [{ col: "created_at", op: "le", value: "2026-01-15" }, "on_or_before", "2026-01-15", ""],
       [{ col: "created_at", op: "ge", value: "2026-01-15" }, "on_or_after", "2026-01-15", ""],
       [{ col: "active", op: "eq", value: true }, "is_true", "", ""],
       [{ col: "active", op: "eq", value: false }, "is_false", "", ""],
@@ -303,6 +301,74 @@ describe("fromFilters round-trips", () => {
     expect(parsedDay).toHaveLength(1);
     expect(parsedDay[0]).toMatchObject({ op: "on", value: "2026-01-15", indices: [0, 1] });
     expect(toFilters(parsedDay[0])).toEqual(day);
+  });
+
+  it("case 2b: a contradictory temporal ge/lt pair stays two separate chips", () => {
+    const contradictory: ChartFilter[] = [
+      { col: "created_at", op: "ge", value: "2026-02-01" },
+      { col: "created_at", op: "lt", value: "2026-01-01" },
+    ];
+    const parsed = fromFilters(contradictory, COLUMNS);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({ op: "on_or_after", value: "2026-02-01", indices: [0] });
+    expect(parsed[1]).toMatchObject({ op: "before", value: "2026-01-01", indices: [1] });
+  });
+
+  it("temporal day operators store half-open bounds and round-trip their stored filters", () => {
+    const cases: Array<[FilterUi["op"], ChartFilter[]]> = [
+      ["before", [{ col: "created_at", op: "lt", value: "2026-01-15" }]],
+      ["after", [{ col: "created_at", op: "ge", value: "2026-01-16" }]],
+      ["on_or_before", [{ col: "created_at", op: "lt", value: "2026-01-16" }]],
+      ["on_or_after", [{ col: "created_at", op: "ge", value: "2026-01-15" }]],
+    ];
+    for (const [op, stored] of cases) {
+      const built = toFilters(ui({ col: "created_at", type: "temporal", op, value: "2026-01-15" }));
+      expect(built).toEqual(stored);
+      const parsed = fromFilters(stored, COLUMNS);
+      expect(parsed).toHaveLength(1);
+      expect(toFilters(parsed[0])).toEqual(stored);
+    }
+    expect(fromFilters([{ col: "created_at", op: "lt", value: "2026-01-15" }], COLUMNS)[0])
+      .toMatchObject({ op: "before", value: "2026-01-15" });
+    expect(fromFilters([{ col: "created_at", op: "ge", value: "2026-01-15" }], COLUMNS)[0])
+      .toMatchObject({ op: "on_or_after", value: "2026-01-15" });
+    expect(fromFilters([{ col: "created_at", op: "ge", value: "2026-01-16" }], COLUMNS)[0])
+      .toMatchObject({ op: "on_or_after", value: "2026-01-16" });
+    expect(fromFilters([{ col: "created_at", op: "lt", value: "2026-01-16" }], COLUMNS)[0])
+      .toMatchObject({ op: "before", value: "2026-01-16" });
+  });
+
+  it("migrates legacy temporal gt/le to the half-open day bounds", () => {
+    const gt = fromFilters([{ col: "created_at", op: "gt", value: "2026-01-15" }], COLUMNS)[0];
+    expect(gt).toMatchObject({ op: "after", value: "2026-01-15" });
+    expect(toFilters(gt)).toEqual([{ col: "created_at", op: "ge", value: "2026-01-16" }]);
+    const le = fromFilters([{ col: "created_at", op: "le", value: "2026-01-15" }], COLUMNS)[0];
+    expect(le).toMatchObject({ op: "on_or_before", value: "2026-01-15" });
+    expect(toFilters(le)).toEqual([{ col: "created_at", op: "lt", value: "2026-01-16" }]);
+  });
+
+  it("excludes a timestamp at 10:00 on day d from after and includes it in on or before", () => {
+    const ts = "2026-01-15 10:00:00";
+    const after = toFilters(ui({ col: "created_at", type: "temporal", op: "after", value: "2026-01-15" }))[0];
+    const onOrBefore = toFilters(ui({ col: "created_at", type: "temporal", op: "on_or_before", value: "2026-01-15" }))[0];
+    expect(after).toEqual({ col: "created_at", op: "ge", value: "2026-01-16" });
+    expect(onOrBefore).toEqual({ col: "created_at", op: "lt", value: "2026-01-16" });
+    expect(ts >= "2026-01-16").toBe(false);
+    expect(ts < "2026-01-16").toBe(true);
+  });
+
+  it("keeps commas inside a string value and saved in-list items", () => {
+    const eq: ChartFilter = { col: "name", op: "eq", value: "Smith, John" };
+    const parsedEq = fromFilters([eq], COLUMNS);
+    expect(parsedEq).toHaveLength(1);
+    expect(parsedEq[0]).toMatchObject({ op: "eq", value: "Smith, John" });
+    expect(toFilters(parsedEq[0])).toEqual([eq]);
+
+    const list: ChartFilter = { col: "name", op: "in", value: ["Smith, John", "Doe"] };
+    const parsedList = fromFilters([list], COLUMNS);
+    expect(parsedList).toHaveLength(1);
+    expect(parsedList[0]).toMatchObject({ op: "in", value: "Smith, John, Doe", items: ["Smith, John", "Doe"] });
+    expect(toFilters(parsedList[0])).toEqual([list]);
   });
 
   it("case 4: a drilled hour bucket stays two editable chips", () => {
