@@ -1464,6 +1464,7 @@ mod tests {
             oidc: None,
             cookie_key: None,
             session_secure: false,
+            notifier: None,
         }
     }
 

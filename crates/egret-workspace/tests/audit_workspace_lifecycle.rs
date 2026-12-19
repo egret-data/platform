@@ -70,6 +70,7 @@ async fn ws_state_with_audit(db: &Db, audit: egret_audit::AuditSink) -> Workspac
         oidc: None,
         cookie_key: None,
         session_secure: false,
+        notifier: None,
     }
 }
 
@@ -157,14 +158,6 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn get(&self, path: &str) -> axum::response::Response {
-        self.request("GET", path, None).await
-    }
-
-    async fn put(&self, path: &str, body: &str) -> axum::response::Response {
-        self.request("PUT", path, Some(body)).await
-    }
-
     async fn post(&self, path: &str, body: &str) -> axum::response::Response {
         self.request("POST", path, Some(body)).await
     }
@@ -175,15 +168,15 @@ impl Fixture {
     }
 }
 
-fn drain(
-    f: &mut Fixture,
-) -> Vec<(
+type Seen = (
     String,
     String,
     Option<String>,
     Option<Uuid>,
     serde_json::Value,
-)> {
+);
+
+fn drain(f: &mut Fixture) -> Vec<Seen> {
     let mut out = vec![];
     while let Ok(e) = f.audit_rx.try_recv() {
         if let egret_audit::AuditEvent::Mutation {

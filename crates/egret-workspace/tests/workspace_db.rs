@@ -300,6 +300,7 @@ async fn ws_state(db: &Db) -> WorkspaceState {
         oidc: None,
         cookie_key: None,
         session_secure: false,
+        notifier: None,
     }
 }
 
