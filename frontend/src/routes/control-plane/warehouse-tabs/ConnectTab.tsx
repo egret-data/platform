@@ -3,6 +3,7 @@ import { Cable } from "lucide-react";
 
 import { type Warehouse, listStorage } from "@/api/controlPlane";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -10,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CopyButton } from "./shared";
 
@@ -19,13 +21,7 @@ export function ConnectTab({ warehouse }: { warehouse: Warehouse | undefined }) 
     queryFn: listStorage,
     retry: false,
   });
-  const sc = storage.data?.find((s) => s.id === warehouse?.storageConnId);
   const server = window.location.origin;
-  const s3 = sc?.endpoint ?? "http://localhost:9000";
-  // Iceberg REST clients append `/v1/...` themselves, so the catalog base URI is
-  // `/catalog` (egret serves the endpoints under `/catalog/v1`).
-  const catalogUri = `${server}/catalog`;
-  const tokenUri = `${server}/oauth/token`;
 
   if (!warehouse?.lakekeeperWarehouseId) {
     return (
@@ -36,6 +32,72 @@ export function ConnectTab({ warehouse }: { warehouse: Warehouse | undefined }) 
       </Card>
     );
   }
+
+  // N-2: a snippet is pasted into an engine, so its endpoint must be the one
+  // stored on the connection. Loading and failure get their own states; the
+  // old fallback invented `http://localhost:9000` for both.
+  if (storage.isLoading) {
+    return (
+      <Card>
+        <CardContent className="space-y-2 py-10">
+          <Skeleton className="h-4 w-1/2" />
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-4 w-2/3" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (storage.isError && !storage.data) {
+    return (
+      <Card>
+        <CardContent className="py-10 text-center text-sm">
+          <p className="text-muted-foreground">
+            Couldn&apos;t load this warehouse&apos;s storage connection, so the connection
+            snippets cannot be built.{" "}
+            <Button
+              type="button"
+              variant="link"
+              className="h-auto p-0"
+              onClick={() => void storage.refetch()}
+            >
+              Retry
+            </Button>
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const sc = storage.data?.find((s) => s.id === warehouse.storageConnId);
+  if (!sc) {
+    return (
+      <Card>
+        <CardContent className="py-10 text-center text-sm">
+          <p className="text-muted-foreground">
+            This warehouse&apos;s storage connection is not in the list egret can read, so its
+            endpoint cannot be shown.{" "}
+            <Button
+              type="button"
+              variant="link"
+              className="h-auto p-0"
+              onClick={() => void storage.refetch()}
+            >
+              Retry
+            </Button>
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  // Iceberg REST clients append `/v1/...` themselves, so the catalog base URI is
+  // `/catalog` (egret serves the endpoints under `/catalog/v1`).
+  const catalogUri = `${server}/catalog`;
+  const tokenUri = `${server}/oauth/token`;
+  // A connection with no custom endpoint (AWS by region) still has no endpoint
+  // to name; the placeholder says so rather than naming a host.
+  const s3 = sc.endpoint ?? "<S3_ENDPOINT>";
   // Clients pass the warehouse NAME (the token is scoped to it); egret resolves it
   // to the lakekeeper prefix internally.
   const wh = warehouse.name;

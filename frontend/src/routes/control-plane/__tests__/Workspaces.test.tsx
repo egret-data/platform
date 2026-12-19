@@ -84,8 +84,12 @@ describe("Workspaces list page", () => {
     expect(await screen.findByText("Engineering")).toBeInTheDocument();
     expect(screen.getByText("Old WS")).toBeInTheDocument();
     expect(screen.getByText("alice")).toBeInTheDocument();
-    // summary strip totals
-    expect(screen.getByText("2")).toBeInTheDocument(); // total
+    // Summary strip totals. The first count is every workspace, archived ones
+    // included, and KI-133 decided they are counted separately rather than
+    // hidden — so the label says so instead of reading "total".
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.getByText("all workspaces")).toBeInTheDocument();
+    expect(screen.queryByText("total")).not.toBeInTheDocument();
   });
 
   test("status facet filters to archived only", async () => {
