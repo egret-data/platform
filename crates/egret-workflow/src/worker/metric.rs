@@ -95,6 +95,25 @@ impl Metric {
     }
 }
 
+/// The timer name every task attempt records for how long it ran.
+pub const TASK_DURATION: &str = "task.duration";
+
+/// The tag key that carries a [`TASK_DURATION`] timer's outcome.
+pub const STATUS_TAG: &str = "status";
+
+/// One task attempt's duration, in seconds, tagged `status=success` or
+/// `status=failed`.
+pub fn task_duration(elapsed: Duration, ok: bool) -> Metric {
+    Metric::timer(
+        TASK_DURATION,
+        elapsed,
+        [(
+            STATUS_TAG.to_string(),
+            if ok { "success" } else { "failed" }.to_string(),
+        )],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +141,23 @@ mod tests {
         let m = Metric::counter("rows", 42.0, [("engine".into(), "trino".into())]);
         assert_eq!(m.value, 42.0);
         assert_eq!(m.tags.get("engine").unwrap(), "trino");
+    }
+
+    #[test]
+    fn task_duration_is_a_timer_tagged_with_its_outcome() {
+        let ok = task_duration(Duration::from_millis(250), true);
+        assert_eq!(ok.kind, MetricKind::Timer);
+        assert_eq!(ok.name, "task.duration");
+        assert!((ok.value - 0.25).abs() < 1e-9);
+        assert_eq!(ok.tags.len(), 1);
+        assert_eq!(ok.tags.get("status").unwrap(), "success");
+
+        let failed = task_duration(Duration::from_secs(2), false);
+        assert_eq!(failed.kind, MetricKind::Timer);
+        assert_eq!(failed.name, "task.duration");
+        assert!((failed.value - 2.0).abs() < 1e-9);
+        assert_eq!(failed.tags.len(), 1);
+        assert_eq!(failed.tags.get("status").unwrap(), "failed");
     }
 
     #[test]

@@ -1745,6 +1745,9 @@ async fn run_one(
     };
     // A hit has nothing to store; a miss stores the outputs once the run succeeds.
     let store_key = if cached.is_some() { None } else { cache_key };
+    // Every attempt, whatever handler runs it and whether it succeeds or fails,
+    // records one `task.duration` timer (KI-366).
+    let task_started = std::time::Instant::now();
     let handler = async {
         if let Some(outputs) = cached {
             input
@@ -1852,6 +1855,14 @@ async fn run_one(
         (other, _) => other,
     };
     // KI-112: the stored message (`task_runs.message`) is masked as the log is.
+    let elapsed = task_started.elapsed();
+    let outcome = outcome.map(|mut o| {
+        o.metrics.push(super::metric::task_duration(
+            elapsed,
+            o.state == RunState::Success,
+        ));
+        o
+    });
     let outcome = outcome.map(|o| Outcome {
         message: o
             .message
