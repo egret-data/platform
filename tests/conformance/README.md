@@ -12,7 +12,11 @@ writes the report. It tears the stack down on every path, including after a fail
 
 Docker (Compose v2) and the demo images built by `just demo-dbt-up` on this machine:
 `egret-demo-egret-dbt:dev`, `egret-demo-githost-stub:dev`, `egret-demo-trino-tls:dev` (plus
-`postgres:16` and the pinned `trinodb/trino` image). The images are overridable with
+`postgres:16` and the pinned `trinodb/trino` image). The CI build step gets them without starting
+the stack with `tests/conformance/ci-build-images.sh <project>`, which pulls the base image pins
+from `lib/stack base-images` and runs the same Compose build as `just demo-dbt-up` for only
+`egret`, `trino-tls` and `githost-stub` (the egret image comes from the checked-out commit; layer
+and cargo-target caches stay in the daemon). The images are overridable with
 `CONFORMANCE_EGRET_IMAGE`, `CONFORMANCE_GITHOST_IMAGE`, `CONFORMANCE_TRINO_TLS_IMAGE`,
 `CONFORMANCE_TRINO_IMAGE` and `CONFORMANCE_POSTGRES_IMAGE`; `CONFORMANCE_STACK_TIMEOUT` (600 s)
 bounds the health wait.
@@ -208,7 +212,9 @@ step while leaving the stack up.
 `docker` checks the compose file (one project per run, no fixed host port, conformance label,
 `down -v`, and the g2 project's compose identical to the Trino default), the empty git-host
 certificate guard, the missing-image guard and the stale-stack sweep (dead pid swept; live pid,
-foreign prefix, prefix-of-prefix and mixed-case project kept or swept correctly); a local git
+foreign prefix, prefix-of-prefix and mixed-case project kept or swept correctly), `base-images`
+and `ci-build-images.sh` (the project's engine image pin, only base images pulled, only the
+conformance services built, never `up`); a local git
 fixture covers lock-only cloning (pinned SHA kept after upstream HEAD moved, runtime overlay,
 missing / malformed / unreachable pin exit 3 before any stack, clone failure exit 5 naming
 `source`); `lib/tests/test_drive.py` checks the driver's decisions (a terminal `error` fails the
@@ -230,11 +236,12 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 65 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 69 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
-and the consumer step ignoring a run when none is expected, and three L follow-up mutations:
+and the consumer step ignoring a run when none is expected, three L follow-up mutations:
 system schemas listed on StarRocks, the keep-stack path skipping the final report, and StarRocks
-duplicate table names allowed) and requires the test files to go red
+duplicate table names allowed, and four CI image-build mutations: base-images disabled or listing
+built images, and the build step skipping compose or its image pulls) and requires the test files to go red
 for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec under a systemd
 scope, or `ulimit -v`) and wraps each test script in a 120 s timeout; a test timeout is reported as
 `TIMEOUT`, never counted as a killed mutation. `mutate.sh --batch N/M` runs one slice of the list
@@ -297,10 +304,14 @@ overlay (`down -v`). Normal conformance runs never invoke Airflow.
 
 ## CI
 
-`.github/workflows/conformance.yml` runs on `workflow_dispatch` and on pull requests labelled
-`run-conformance`, on the self-hosted runner (`egret-local`), matrixed by project, and uploads
-`out/<project>/report.md` as an artifact. There is **no nightly schedule yet**; it will be added
-in PR 19 when the suite is green (to avoid a red run occupying the runner every night).
+`.github/workflows/conformance.yml` runs nightly, on `workflow_dispatch` and on pull requests
+labelled `run-conformance`, on the self-hosted runner (`egret-local`), matrixed by project, and
+uploads `out/<project>/report.md` as an artifact. Before the harness runs it executes
+`ci-build-images.sh` for the matrix project: the runner's Docker daemon keeps the built
+`egret-demo-*` images and BuildKit caches between runs, and the egret image is rebuilt from the
+checked-out commit (cargo jobs capped for the runner's memory limit). After the harness, also on
+failure, the workflow removes dangling images and prunes the BuildKit cache down to 20 GB; tagged
+base images and volumes are left alone.
 
 `demo_dwh` is **not** in the matrix/nightly: its upstream repository is private (`license: null`,
 anonymous clone refused) and the workflow checks out with `persist-credentials: false`, so adding

@@ -19,6 +19,7 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 # so the image shipped a stale binary (#816). The registry and git caches stay
 # shared: their contents are immutable per lockfile.
 ARG CARGO_TARGET_CACHE=egret-demo
+ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=egret-target-${CARGO_TARGET_CACHE},target=/src/target \
@@ -81,7 +82,7 @@ USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
-COPY dbt-image/requirements.txt /opt/egret-dbt/requirements.txt
+COPY dbt-image/requirements-1.10.txt /opt/egret-dbt/requirements.txt
 RUN python -m venv /opt/egret-dbt/venv \
  && /opt/egret-dbt/venv/bin/pip install --no-cache-dir -r /opt/egret-dbt/requirements.txt
 COPY dbt-image/egret_dbt_server /opt/egret-dbt/egret_dbt_server

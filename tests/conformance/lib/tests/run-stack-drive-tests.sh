@@ -386,6 +386,44 @@ else
   bad "g2 compose file differs from the Trino default"
 fi
 
+# 9. images the CI build step must pull/build before run.sh, without starting the demo stack.
+setup
+out="$(env -u CONFORMANCE_STACK -u CONFORMANCE_PROJECT -u CONFORMANCE_OUT_DIR \
+  -u CONFORMANCE_SCHEMA_PREFIX CONFORMANCE_PROJECT_DIR="$PROJECT" "$STACK" base-images 2>&1)"
+eq "base-images: trino" "$out" $'postgres:16\ntrinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534'
+out="$(env -u CONFORMANCE_STACK -u CONFORMANCE_PROJECT -u CONFORMANCE_OUT_DIR \
+  -u CONFORMANCE_SCHEMA_PREFIX CONFORMANCE_PROJECT_DIR="$PROJECT" CONFORMANCE_ENGINE=starrocks \
+  "$STACK" base-images 2>&1)"
+eq "base-images: starrocks" "$out" $'postgres:16\nghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0'
+if grep -q 'egret-demo-' <<<"$out"; then bad "base-images: built images listed"; else ok "base-images: built images omitted"; fi
+
+CI="$SRC/ci-build-images.sh"
+ci_env=(env -u CONFORMANCE_STACK -u CONFORMANCE_PROJECT -u CONFORMANCE_PROJECT_DIR \
+  -u CONFORMANCE_OUT_DIR -u CONFORMANCE_SCHEMA_PREFIX -u CONFORMANCE_ENGINE PATH="$WORK/bin:$PATH")
+setup
+: >"$FAKE_DOCKER_LOG"
+"${ci_env[@]}" "$CI" basic_cosmos_dag >"$WORK/ci-trino.out" 2>&1
+eq "ci-build trino: exits 0" "$?" 0
+has "$FAKE_DOCKER_LOG" 'pull postgres:16'
+has "$FAKE_DOCKER_LOG" 'pull trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534'
+has "$FAKE_DOCKER_LOG" 'compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo-dbt.yml build'
+has "$FAKE_DOCKER_LOG" 'egret trino-tls githost-stub'
+lacks "$FAKE_DOCKER_LOG" ' pull egret-demo'
+lacks "$FAKE_DOCKER_LOG" ' up '
+setup
+: >"$FAKE_DOCKER_LOG"
+"${ci_env[@]}" "$CI" starrocks_jaffle_shop >"$WORK/ci-starrocks.out" 2>&1
+eq "ci-build starrocks: exits 0" "$?" 0
+has "$FAKE_DOCKER_LOG" 'pull ghcr.io/egret-data/egret-starrocks-allin1:4.2.0-egret.2@sha256:36ea422833129de30346da5af1b4ab0804b0d0724f5cfe265c8bc44a213605a0'
+lacks "$FAKE_DOCKER_LOG" 'pull trinodb/trino'
+has "$FAKE_DOCKER_LOG" 'egret trino-tls githost-stub'
+setup
+: >"$FAKE_DOCKER_LOG"
+"${ci_env[@]}" "$CI" no_such_project >"$WORK/ci-unknown.out" 2>&1
+eq "ci-build unknown project: exit 2" "$?" 2
+lacks "$FAKE_DOCKER_LOG" 'pull '
+lacks "$FAKE_DOCKER_LOG" ' build '
+
 # 7. drive decisions (terminal failure, collect, sql) with a fake client
 if ! timeout 60 python3 "$HERE/test_drive.py" "$SRC"; then
   bad "drive unit tests"
