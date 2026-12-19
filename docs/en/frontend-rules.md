@@ -341,13 +341,13 @@ Each row is a legacy list in `frontend/eslint-rules/legacy.js`: the files that b
 
 | Rule | Lint rule | Files | Note |
 |---|---|---|---|
-| FE-VISUAL-1 | `egret/no-raw-palette` | 10 | includes the Button `ai` variant's raw gradient (`frontend/src/components/ui/button.tsx`) |
+| FE-VISUAL-1 | `egret/no-raw-palette` | 7 | includes the Button `ai` variant's raw gradient (`frontend/src/components/ui/button.tsx`) |
 | FE-VISUAL-3 | `egret/no-arbitrary-text-size` | 16 | |
 | FE-ACTION-1 | `egret/no-window-confirm` | 2 | `DatasetDetail.tsx`, `DatabasesPage.tsx` |
 | FE-A11Y-1 | `jsx-a11y/aria-role` | 3 | |
 | FE-A11Y-1 | `jsx-a11y/click-events-have-key-events` | 4 | |
 | FE-A11Y-1 | `jsx-a11y/heading-has-content` | 2 | |
-| FE-A11Y-1, FE-FORM-2 | `jsx-a11y/label-has-associated-control` | 33 | |
+| FE-A11Y-1, FE-FORM-2 | `jsx-a11y/label-has-associated-control` | 32 | |
 | FE-A11Y-1 | `jsx-a11y/no-noninteractive-element-interactions` | 3 | |
 | FE-A11Y-1 | `jsx-a11y/no-noninteractive-tabindex` | 2 | |
 | FE-A11Y-1 | `jsx-a11y/no-static-element-interactions` | 1 | |
