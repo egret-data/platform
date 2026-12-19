@@ -2349,6 +2349,31 @@ mod tests {
         );
     }
 
+    /// KI-170: a dbt alert's body takes `send_email`'s `Some(msg)` arm
+    /// (the dbt message, not `alert_email_body`); the notes still wrap it in
+    /// the same order, trimmed. Chart and dashboard attachments ride on an
+    /// `alert` and take the `None` arm already covered above.
+    #[test]
+    fn dbt_alert_plain_text_carries_the_notes_around_the_summary() {
+        let mut s = schedule_with_notes(Some("  On-call runbook.  "), Some("  Ack in #data.  "));
+        s.r#type = "dbt_alert".into();
+        let msg = "[prod] 2 failing node(s)\n\n- model.shop.orders failed https://egret.internal/pipelines/default/runs/p1/r0";
+        let text = schedule_email_text(&s, msg);
+        assert!(
+            text.starts_with("On-call runbook.\n\n[prod] 2 failing node(s)"),
+            "{text:?}"
+        );
+        assert!(text.contains(msg), "{text:?}");
+        assert!(text.ends_with("runs/p1/r0\n\nAck in #data.\n"), "{text:?}");
+        assert!(
+            !text.contains("  On-call"),
+            "the opening note is trimmed: {text:?}"
+        );
+
+        let empty = schedule_with_notes(None, None);
+        assert_eq!(schedule_email_text(&empty, msg), format!("{msg}\n"));
+    }
+
     /// The unchanged half: an engine `alert` DOES attach a CSV of its
     /// triggering rows (`send_email`'s own `if s.r#type != "dataapi_alert"`
     /// guard), so its body must keep saying so.
