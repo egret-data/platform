@@ -206,6 +206,27 @@ pub(crate) fn opts_from_profile_with(p: &Value, allow_insecure: bool) -> Result<
         .into())
 }
 
+/// Largest magnitude a JSON number keeps exactly in a double-based client (2^53).
+const JSON_SAFE_INT: u64 = 1 << 53;
+
+/// An integer as a JSON number when every client reads it back exactly, its decimal text
+/// otherwise (BIGINT and BIGINT UNSIGNED beyond 2^53 would round in JavaScript).
+fn int_cell(i: i64) -> Value {
+    if i.unsigned_abs() <= JSON_SAFE_INT {
+        Value::from(i)
+    } else {
+        Value::String(i.to_string())
+    }
+}
+
+fn uint_cell(u: u64) -> Value {
+    if u <= JSON_SAFE_INT {
+        Value::from(u)
+    } else {
+        Value::String(u.to_string())
+    }
+}
+
 fn cell(v: My, ty: ColumnType) -> Value {
     use ColumnType::*;
     match v {
@@ -216,8 +237,8 @@ fn cell(v: My, ty: ColumnType) -> Value {
                 MYSQL_TYPE_TINY | MYSQL_TYPE_SHORT | MYSQL_TYPE_LONG | MYSQL_TYPE_INT24
                 | MYSQL_TYPE_LONGLONG | MYSQL_TYPE_YEAR => t
                     .parse::<i64>()
-                    .map(Value::from)
-                    .or_else(|_| t.parse::<u64>().map(Value::from))
+                    .map(int_cell)
+                    .or_else(|_| t.parse::<u64>().map(uint_cell))
                     .unwrap_or(Value::String(t)),
                 MYSQL_TYPE_FLOAT | MYSQL_TYPE_DOUBLE => t
                     .parse::<f64>()
@@ -229,8 +250,8 @@ fn cell(v: My, ty: ColumnType) -> Value {
                 _ => Value::String(t),
             }
         }
-        My::Int(i) => Value::from(i),
-        My::UInt(u) => Value::from(u),
+        My::Int(i) => int_cell(i),
+        My::UInt(u) => uint_cell(u),
         My::Float(f) => serde_json::Number::from_f64(f as f64)
             .map(Value::Number)
             .unwrap_or(Value::Null),
@@ -1012,19 +1033,47 @@ mod tests {
         // TINYINT and BOOLEAN are numbers.
         assert_eq!(text(b"1", MYSQL_TYPE_TINY), json!(1));
         assert_eq!(text(b"-128", MYSQL_TYPE_TINY), json!(-128));
-        // BIGINT to the last value, and the unsigned range above it (LARGEINT shows as one).
+        // BIGINT and the unsigned range above it: a JSON number up to 2^53 (what a JS client
+        // keeps exactly), the decimal text beyond, so no client rounds it.
+        assert_eq!(
+            text(b"9007199254740992", MYSQL_TYPE_LONGLONG),
+            json!(9_007_199_254_740_992_i64)
+        );
+        assert_eq!(
+            text(b"-9007199254740992", MYSQL_TYPE_LONGLONG),
+            json!(-9_007_199_254_740_992_i64)
+        );
+        assert_eq!(
+            text(b"9007199254740993", MYSQL_TYPE_LONGLONG),
+            json!("9007199254740993")
+        );
+        assert_eq!(
+            text(b"-9007199254740993", MYSQL_TYPE_LONGLONG),
+            json!("-9007199254740993")
+        );
         assert_eq!(
             text(b"9223372036854775807", MYSQL_TYPE_LONGLONG),
-            json!(i64::MAX)
+            json!("9223372036854775807")
         );
         assert_eq!(
             text(b"-9223372036854775808", MYSQL_TYPE_LONGLONG),
-            json!(i64::MIN)
+            json!("-9223372036854775808")
         );
         assert_eq!(
             text(b"18446744073709551615", MYSQL_TYPE_LONGLONG),
-            json!(u64::MAX)
+            json!("18446744073709551615")
         );
+        // The binary protocol takes the same path.
+        assert_eq!(
+            cell(My::UInt(u64::MAX), MYSQL_TYPE_LONGLONG),
+            json!("18446744073709551615")
+        );
+        assert_eq!(
+            cell(My::Int(i64::MIN), MYSQL_TYPE_LONGLONG),
+            json!("-9223372036854775808")
+        );
+        assert_eq!(cell(My::Int(42), MYSQL_TYPE_LONGLONG), json!(42));
+        assert_eq!(cell(My::UInt(2), MYSQL_TYPE_LONGLONG), json!(2));
         // LARGEINT beyond u64: a string, never rounded through f64.
         let big = "170141183460469231731687303715884105727";
         assert_eq!(text(big.as_bytes(), MYSQL_TYPE_VARCHAR), json!(big));
@@ -2575,7 +2624,7 @@ mod tests {
         println!("{:?}", row.rows);
         let (full, nulls) = (&row.rows[0], &row.rows[1]);
         assert_eq!(full[2], json!(-128));
-        assert_eq!(full[3], json!(i64::MAX));
+        assert_eq!(full[3], json!(i64::MAX.to_string()));
         assert_eq!(full[4], json!("170141183460469231731687303715884105727"));
         assert_eq!(full[5], json!("1234567890123456789012345678.1200000000"));
         assert_eq!(full[6], json!(1.5));
