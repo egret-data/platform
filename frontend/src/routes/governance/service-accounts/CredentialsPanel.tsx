@@ -83,11 +83,12 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
   // `service_account:manage` (the Data API audience's mint key) is workspace-scoped, and `/auth/me`
   // lists platform-scope grants only. For a workspace-scoped account it comes from `/me/workspaces`
   // for that account's workspace, so the people who hold it see Create and Rotate and everybody
-  // else does not; `platform_admin` holds it everywhere. While the list is loading, or from a
-  // server that does not send `permissions`, it reads as held so a holder never loses the controls
-  // on first paint. A catalog credential needs `catalog_registry:create`, which is platform-scoped
-  // and visible in `me.permissions`. Rotate, revoke and expiry also need `user:update`
-  // (platform-scoped). A refused call still becomes an inline message (`credentialErrorText`).
+  // else does not; `platform_admin` holds it everywhere. It fails closed: while the list is
+  // loading, when the workspace is missing from it, or from a server that does not send
+  // `permissions`, the controls stay hidden. A catalog credential needs `catalog_registry:create`,
+  // which is platform-scoped and visible in `me.permissions`. Rotate, revoke and expiry also need
+  // `user:update` (platform-scoped). A refused call still becomes an inline message
+  // (`credentialErrorText`).
   const { me } = useAuth();
   const isPlatformAdmin = !!me?.platform_roles.includes("platform_admin");
   const { data: myWorkspaces } = useMyWorkspaces(!!me);
@@ -95,11 +96,7 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
   const canManageInWorkspace =
     isPlatformAdmin ||
     (account.scope === "workspace" &&
-      (myWorkspaces === undefined ||
-        (() => {
-          const entry = myWorkspaces.find((w) => w.id === account.workspace_id);
-          return entry !== undefined && (entry.permissions === undefined || entry.permissions.includes("service_account:manage"));
-        })()));
+      (myWorkspaces?.find((w) => w.id === account.workspace_id)?.permissions?.includes("service_account:manage") ?? false));
   const canCreate = account.scope === "platform" ? canCreateCatalog : canManageInWorkspace || canCreateCatalog;
   const canRotate = (c: Credential) =>
     c.audience === "catalog" ? canCreateCatalog : account.scope === "platform" || canManageInWorkspace;

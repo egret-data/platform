@@ -824,7 +824,7 @@ async fn my_workspaces_lists_dbt_read_for_a_platform_admin_who_is_not_a_member()
 /// `DbtPermissions.test.tsx`); `/me/workspaces` can only report keys listed here, and a key
 /// that is not listed reads as "not held" for everybody, admins included.
 #[test]
-fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
+fn page_permissions_list_every_key_the_ui_gates_on() {
     for key in [
         "dbt:read",
         "dbt:develop",

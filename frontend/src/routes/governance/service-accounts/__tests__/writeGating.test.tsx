@@ -203,6 +203,57 @@ describe("Credentials panel", () => {
     expect(screen.getByRole("button", { name: "Revoke api key" })).toBeEnabled();
   });
 
+  it("shows Create and Rotate on a workspace account when service_account:manage is held in its own workspace only", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({
+      data: [
+        ...workspacePermissions(["service_account:manage", "service_account:read"]),
+        { id: "ws-2", slug: "ws2", name: "Other", features: [], permissions: ["service_account:read"] },
+      ],
+    });
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
+    expect(await screen.findByRole("button", { name: "Rotate api key" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Create credential/i })).toBeEnabled();
+  });
+
+  it("hides Create and Rotate on a workspace account when service_account:manage is only held in another workspace", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({
+      data: [
+        ...workspacePermissions(["service_account:manage", "service_account:read"]),
+        { id: "ws-2", slug: "ws2", name: "Other", features: [], permissions: ["service_account:read"] },
+      ],
+    });
+    mount(<CredentialsPanel account={{ ...WS_ACCOUNT, workspace_id: "ws-2" }} />, meWith(["user:read", "user:update"]));
+    await screen.findByText("api key");
+    expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
+  });
+
+  it("hides Create and Rotate when the account's workspace is missing from /me/workspaces", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({
+      data: [{ id: "ws-2", slug: "ws2", name: "Other", features: [], permissions: ["service_account:manage"] }],
+    });
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
+    await screen.findByText("api key");
+    expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
+  });
+
+  it("fails closed while /me/workspaces is loading", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({ data: undefined });
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
+    await screen.findByText("api key");
+    expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
+  });
+
+  it("fails closed for a server that does not send workspace permissions", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({ data: workspacePermissions(undefined) });
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
+    await screen.findByText("api key");
+    expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
+  });
+
   it("shows Create and Rotate to platform_admin even when workspace permissions omit service_account:manage", async () => {
     hooks.useMyWorkspaces.mockReturnValue({ data: workspacePermissions([]) });
     mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith([], ["platform_admin"]));

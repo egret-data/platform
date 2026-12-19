@@ -16,8 +16,13 @@ const api = vi.hoisted(() => ({
   setCredentialExpiry: vi.fn(),
 }));
 const cp = vi.hoisted(() => ({ listWarehouses: vi.fn(), listRoles: vi.fn() }));
+const hooks = vi.hoisted(() => ({ useMyWorkspaces: vi.fn() }));
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+vi.mock("@/api/hooks", async (importActual) => ({
+  ...(await importActual<typeof import("@/api/hooks")>()),
+  useMyWorkspaces: hooks.useMyWorkspaces,
+}));
 vi.mock("@/api/serviceAccounts", async (importActual) => ({
   ...(await importActual<typeof import("@/api/serviceAccounts")>()),
   ...api,
@@ -89,6 +94,9 @@ async function choose(user: ReturnType<typeof userEvent.setup>, label: string, o
 
 beforeEach(() => {
   vi.resetAllMocks();
+  hooks.useMyWorkspaces.mockReturnValue({
+    data: [{ id: "ws-1", slug: "ws", name: "Workspace", features: [], permissions: ["service_account:manage"] }],
+  });
   api.listCredentials.mockResolvedValue([cred({}), CATALOG_CRED, REVOKED, EXPIRED]);
   cp.listWarehouses.mockResolvedValue([
     { id: "wh-1", name: "Lake", workspaceId: "ws-1", storageConnId: "s", lakekeeperWarehouseId: null },
