@@ -1026,8 +1026,9 @@ async fn due_sla_deadlines(exec: impl sqlx::PgExecutor<'_>, limit: i64) -> Resul
 /// sla_deadline IS NOT NULL AND sla_deadline <= now()` is the claim. It takes
 /// the row lock; a concurrent loser re-evaluates the `WHERE` against the
 /// committed row, matches nothing, and returns `false`. Clearing the deadline in
-/// the same statement also means `NONE` and "not actually violated" never
-/// rescan.
+/// the same statement means a breach never rescans; when it does not end the
+/// execution (`NONE`), the deadline is re-armed to the next SLA's limit in the
+/// same transaction, so every `MAX_DURATION` SLA keeps its own turn (KI-367).
 ///
 /// Terminal and `KILLING` executions are not settled (the deadline is already
 /// cleared), mirroring [`sla_terminal`]'s skips: a kill in progress wins, and a
@@ -1059,11 +1060,31 @@ async fn enforce_sla_deadline(pool: &PgPool, execution_id: Uuid) -> Result<bool>
         let Some(flow) = surface.flow() else {
             return Ok(false);
         };
-        let Some(violation) = crate::sla::max_duration_violation(&flow.sla, elapsed) else {
-            return Ok(false);
+        let violation = crate::sla::max_duration_violation(&flow.sla, elapsed);
+        let terminal = violation
+            .as_ref()
+            .and_then(|v| crate::sla::state_for(v.behavior));
+        let Some(terminal) = terminal else {
+            // Nothing that ends the execution is reached (a `NONE` breach, or
+            // none at all): the claim cleared the single deadline column, so
+            // hand it to the next SLA still ahead (KI-367). Strictly ahead of
+            // `elapsed`, so it is never already due and never rescans.
+            if let Some(next) = crate::sla::next_max_duration_limit(&flow.sla, elapsed) {
+                sqlx::query(
+                    "UPDATE workflow.executions \
+                        SET sla_deadline = created_at + make_interval(secs => $2) \
+                      WHERE id = $1",
+                )
+                .bind(execution_id)
+                .bind(next.num_seconds() as f64)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+            }
+            return Ok(violation.is_some());
         };
-        let Some(terminal) = crate::sla::state_for(violation.behavior) else {
-            return Ok(true);
+        let Some(violation) = violation else {
+            return Ok(false);
         };
         tracing::warn!(
             execution = %execution_id,
