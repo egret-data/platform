@@ -95,6 +95,28 @@ class EgretPluginHostTest {
     }
 
     @Test
+    void a_refused_kv_key_and_host_render_secret_have_dedicated_exit_codes() {
+        var kv = new EgretKVStore("a.b", "a.b", List.of(), new java.util.ArrayList<>());
+        var key = assertThrows(EgretInvalidKvKey.class,
+            () -> kv.put("", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "v"), true));
+        assertEquals(5, EgretPluginHost.exitCodeFor(key));
+        assertEquals("invalid KV key: Key cannot be null or empty", EgretPluginHost.failureMessage(key));
+
+        var ctx = ShimRunContext.forTest(Map.of(), EgretVariableRenderer.build());
+        var secret = assertThrows(io.kestra.core.exceptions.IllegalVariableEvaluationException.class,
+            () -> ctx.render("{{ secret('top-secret-key-name') }}"));
+        assertEquals(6, EgretPluginHost.exitCodeFor(secret));
+        assertEquals(EgretSecretFunction.REASON, EgretPluginHost.failureMessage(secret));
+        assertFalse(EgretPluginHost.failureMessage(secret).contains("top-secret-key-name"));
+
+        // a generic throw and an undefined variable keep exit 3
+        assertEquals(3, EgretPluginHost.exitCodeFor(new IllegalStateException("x")));
+        var missing = assertThrows(io.kestra.core.exceptions.IllegalVariableEvaluationException.class,
+            () -> ctx.render("{{ missing.x }}"));
+        assertEquals(3, EgretPluginHost.exitCodeFor(missing));
+    }
+
+    @Test
     void egret_unsupported_anywhere_in_the_cause_chain_is_exit_4() {
         var wrapped = new RuntimeException("plugin wrapped it", new EgretUnsupported("storage()"));
         assertEquals(4, EgretPluginHost.exitCodeFor(wrapped));

@@ -68,6 +68,7 @@ import jakarta.validation.ConstraintViolationException;
  * stdout    = "&lt;LEVEL&gt; &lt;message&gt;" lines; one "::{"outputs": {…}}::" on success;
  *             one "::{"egretFailure": {"code": n, "message": "…"}}::" before a non-zero exit
  * exit      = 0 ok | 2 refused/invalid | 3 plugin threw | 4 needs what egret does not provide
+ *           | 5 invalid KV key | 6 secret() in a host render
  *             (a plugin's localPath() or sdk(); namespaceKv() is bridged since #18a;
  *             Kestra's secret key or services; namespace files are provided since
  *             W9b, 2026-10-06, read-only)
@@ -89,6 +90,8 @@ public final class EgretPluginHost {
     static final int EXIT_REFUSED = 2;
     static final int EXIT_PLUGIN_THREW = 3;
     static final int EXIT_NEEDS_W9 = 4;
+    static final int EXIT_INVALID_KV_KEY = 5;
+    static final int EXIT_SECRET_IN_RENDER = 6;
     static final int MAX_FAILURE_BYTES = 4096;
     /** grace 15 s (workflow.plugin_host.kill_grace_s) − 2 s, when EGRET_KILL_WAIT_MS is unset. */
     static final long DEFAULT_KILL_WAIT_MS = 13_000;
@@ -689,11 +692,20 @@ public final class EgretPluginHost {
         }
     }
 
-    /** 4 when anything in the cause chain is {@link EgretUnsupported}, 2 for a constraint violation, else 3. */
+    /**
+     * 4 when anything in the cause chain is {@link EgretUnsupported}, 5 for an invalid KV key,
+     * 6 for {@code secret()} in a host render, 2 for a constraint violation, else 3.
+     */
     static int exitCodeFor(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
             if (c instanceof EgretUnsupported) {
                 return EXIT_NEEDS_W9;
+            }
+            if (c instanceof EgretInvalidKvKey) {
+                return EXIT_INVALID_KV_KEY;
+            }
+            if (c instanceof EgretSecretRefused) {
+                return EXIT_SECRET_IN_RENDER;
             }
         }
         if (t instanceof ConstraintViolationException) {
@@ -702,9 +714,10 @@ public final class EgretPluginHost {
         return EXIT_PLUGIN_THREW;
     }
 
-    private static String failureMessage(Throwable t) {
+    static String failureMessage(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
-            if (c instanceof EgretUnsupported) {
+            if (c instanceof EgretUnsupported || c instanceof EgretInvalidKvKey
+                || c instanceof EgretSecretRefused) {
                 return c.getMessage();
             }
         }

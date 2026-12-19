@@ -1,6 +1,7 @@
 package io.kestra.core.runners;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,10 +51,29 @@ class EgretKVStoreTest {
 
     @Test
     void put_validates_the_key() {
-        var kv = new EgretKVStore("a.b", List.of());
-        assertThrows(IllegalArgumentException.class,
+        var sink = new ArrayList<EgretKVStore.Mutation>();
+        var kv = new EgretKVStore("a.b", "a.b", List.of(), sink);
+        var empty = assertThrows(IllegalArgumentException.class,
             () -> kv.put("", new KVValueAndMetadata(new KVMetadata("d", (java.time.Instant) null), "v"), true));
-        assertThrows(IllegalArgumentException.class, () -> kv.delete("-bad"));
+        assertEquals("invalid KV key: Key cannot be null or empty", empty.getMessage());
+        assertEquals(5, EgretPluginHost.exitCodeFor(empty));
+        var bad = assertThrows(IllegalArgumentException.class, () -> kv.delete("-bad"));
+        assertTrue(bad.getMessage().startsWith("invalid KV key: Key must start with an alphanumeric"),
+            bad.getMessage());
+        assertFalse(bad.getMessage().contains("-bad"), bad.getMessage());
+        assertEquals(5, EgretPluginHost.exitCodeFor(bad));
+        // a refused key records nothing: the run fails and nothing is written
+        assertTrue(sink.isEmpty());
+    }
+
+    @Test
+    void a_valid_key_is_still_accepted() {
+        var sink = new ArrayList<EgretKVStore.Mutation>();
+        var kv = new EgretKVStore("a.b", "a.b", List.of(), sink);
+        kv.put("A-1._x", new KVValueAndMetadata(null, "v"), true);
+        assertEquals("v", kv.getValue("A-1._x").orElseThrow().value());
+        assertTrue(kv.delete("A-1._x"));
+        assertEquals(2, sink.size());
     }
 
     @Test

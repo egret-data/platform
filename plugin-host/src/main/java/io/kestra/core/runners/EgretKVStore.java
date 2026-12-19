@@ -97,7 +97,7 @@ public final class EgretKVStore implements KVStore {
 
     @Override
     public void put(String key, KVValueAndMetadata value, boolean overwrite) {
-        KVStore.validateKey(key);
+        validateKey(key);
         requireOwn("put");
         if (!overwrite && current(key) != null) {
             throw new KVStoreException("Cannot set value for key '" + key
@@ -113,12 +113,21 @@ public final class EgretKVStore implements KVStore {
 
     @Override
     public boolean delete(String key) {
-        KVStore.validateKey(key);
+        validateKey(key);
         requireOwn("delete");
         boolean existed = current(key) != null;
         mutations.add(new Mutation("delete", namespace, key, null, null, null));
         pending.put(key, null);
         return existed;
+    }
+
+    /** Kestra's key rule, refused as egret's own invalid-key failure (KI-369, exit 5). */
+    private static void validateKey(String key) {
+        try {
+            KVStore.validateKey(key);
+        } catch (IllegalArgumentException e) {
+            throw new EgretInvalidKvKey("invalid KV key: " + e.getMessage());
+        }
     }
 
     /** A flow writes only its own namespace's KV (egret's rule, enforced again on write-back). */
