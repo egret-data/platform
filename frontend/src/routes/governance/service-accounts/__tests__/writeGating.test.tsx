@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ApiError } from "@/api/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Credential, ServiceAccountDetailDto, ServiceAccountDto } from "@/api/serviceAccounts";
@@ -13,6 +15,8 @@ import { AsUser, READER_ME, WRITER_ME, meWith } from "@/test/asUser";
 const api = vi.hoisted(() => ({
   listServiceAccounts: vi.fn(),
   listCredentials: vi.fn(),
+  createCredential: vi.fn(),
+  rotateCredential: vi.fn(),
 }));
 const access = vi.hoisted(() => ({ listGroups: vi.fn(), listRoles: vi.fn() }));
 const cp = vi.hoisted(() => ({ listWarehouses: vi.fn(), listRoles: vi.fn() }));
@@ -40,6 +44,12 @@ vi.mock("@/api/generated/admin-workspaces/admin-workspaces", async (importActual
  * (`user:create|update|delete`, `group:manage_members`, `user:assign_role`, and for a credential
  * `service_account:manage` or `catalog_registry:create`). A read-only principal sees the page
  * but no enabled write action.
+ *
+ * `service_account:manage` is workspace-scoped (rbac.rs), and `/auth/me` carries platform-scope
+ * grants only, so `me.permissions` can never say whether a workspace admin holds it. The Data API
+ * mint controls (Create credential, Rotate on a data-api credential) therefore stay visible and a
+ * 403 becomes an inline message. `catalog_registry:create` and `user:*` are platform-scoped, so
+ * those still gate.
  */
 const ACCOUNT: ServiceAccountDetailDto = {
   user_id: "sa-1",
@@ -52,6 +62,7 @@ const ACCOUNT: ServiceAccountDetailDto = {
   groups: ["etl"],
   roles: ["viewer"],
 };
+const WS_ACCOUNT: ServiceAccountDetailDto = { ...ACCOUNT, scope: "workspace", workspace_id: "ws-1" };
 const ROW: ServiceAccountDto = {
   user_id: "sa-1",
   scope: "platform",
@@ -124,6 +135,14 @@ describe("Service accounts index", () => {
     expect(screen.getByRole("button", { name: "Delete ci-bot" })).toBeEnabled();
   });
 
+  it("shows a data_steward (a platform role that is not platform_admin) the list and no write control", async () => {
+    index(meWith(["user:read", "workspace:read", "policy:read", "tag:read"], ["data_steward"]));
+    await screen.findByText("ci-bot");
+    expect(screen.queryByRole("button", { name: /Create service account/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disable ci-bot" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete ci-bot" })).not.toBeInTheDocument();
+  });
+
   it("gates Disable on user:update and Delete on user:delete separately", async () => {
     index(meWith(["user:read", "user:update"]));
     expect(await screen.findByRole("button", { name: "Disable ci-bot" })).toBeEnabled();
@@ -132,10 +151,17 @@ describe("Service accounts index", () => {
 });
 
 describe("Credentials panel", () => {
-  it("shows a read-only principal the credential but no Create, Rotate, Expiry or Revoke", async () => {
+  const CATALOG_CRED: Credential = {
+    ...CRED,
+    id: "c-2",
+    audience: "catalog",
+    name: "lake key",
+    catalog: { warehouse_id: "w1", catalog_role_id: "r1", consumer_type: "spark" },
+  } as Credential;
+
+  it("shows a read-only principal the credential but no Expiry or Revoke", async () => {
     mount(<CredentialsPanel account={ACCOUNT} />, READER_ME);
     await screen.findByText("api key");
-    expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set expiry for api key" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Revoke api key" })).not.toBeInTheDocument();
@@ -149,12 +175,51 @@ describe("Credentials panel", () => {
     expect(screen.getByRole("button", { name: "Revoke api key" })).toBeEnabled();
   });
 
-  it("keeps Revoke and Expiry for user:update but hides Rotate and Create without a mint key", async () => {
-    mount(<CredentialsPanel account={ACCOUNT} />, meWith(["user:read", "user:update"]));
-    expect(await screen.findByRole("button", { name: "Revoke api key" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Set expiry for api key" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
+  it("keeps Create and Rotate for a workspace admin whose service_account:manage never reaches /auth/me", async () => {
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
+    expect(await screen.findByRole("button", { name: "Rotate api key" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Create credential/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Revoke api key" })).toBeEnabled();
+  });
+
+  it("keeps Create visible for a principal with no permission keys at all (fail open on a workspace key)", async () => {
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith([]));
+    await screen.findByText("api key");
+    expect(screen.getByRole("button", { name: /Create credential/i })).toBeEnabled();
+  });
+
+  it("hides Create on a platform-scoped account without catalog_registry:create (its only audience is catalog)", async () => {
+    mount(<CredentialsPanel account={ACCOUNT} />, meWith(["user:update"]));
+    await screen.findByText("api key");
     expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
+  });
+
+  it("hides Rotate on a catalog credential without catalog_registry:create, shows it with the key", async () => {
+    api.listCredentials.mockResolvedValue([CATALOG_CRED]);
+    const { unmount } = mount(<CredentialsPanel account={ACCOUNT} />, meWith(["user:update"]));
+    await screen.findByText("lake key");
+    expect(screen.getByRole("button", { name: "Revoke lake key" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Rotate lake key" })).not.toBeInTheDocument();
+    unmount();
+    mount(<CredentialsPanel account={ACCOUNT} />, meWith(["user:update", "catalog_registry:create"]));
+    expect(await screen.findByRole("button", { name: "Rotate lake key" })).toBeEnabled();
+  });
+
+  it("turns a 403 on Rotate into an inline message", async () => {
+    api.rotateCredential.mockRejectedValue(new ApiError(403, "Forbidden"));
+    mount(<CredentialsPanel account={ACCOUNT} />, meWith(["user:update"]));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Rotate api key" }));
+    expect(await screen.findByText(/don't have permission/i)).toBeInTheDocument();
+  });
+
+  it("turns a 403 on Create credential into an inline message in the dialog", async () => {
+    api.createCredential.mockRejectedValue(new ApiError(403, "Forbidden"));
+    const user = userEvent.setup();
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith([]));
+    await user.click(await screen.findByRole("button", { name: /Create credential/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /^Create/ }));
+    await waitFor(() => expect(within(dialog).getByText(/don't have permission/i)).toBeInTheDocument());
   });
 });
 

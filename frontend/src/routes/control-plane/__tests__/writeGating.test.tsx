@@ -231,6 +231,18 @@ describe("Users", () => {
     }
   });
 
+  test("a data_steward (a platform role that is not platform_admin) sees no write control", async () => {
+    const user = userEvent.setup();
+    mount(<UsersPage />, meWith(["user:read", "workspace:read", "policy:read", "tag:read"], ["data_steward"]));
+    await screen.findByText("alice@example.com");
+    expect(screen.queryByRole("button", { name: /New user/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Actions for alice@example.com/i }));
+    await screen.findByRole("menuitem", { name: /View access/i });
+    for (const name of ["Edit", "Reset password", "Delete"]) {
+      expect(screen.queryByRole("menuitem", { name })).not.toBeInTheDocument();
+    }
+  });
+
   test("a writer gets enabled New user, Edit, Reset password and Delete", async () => {
     const user = userEvent.setup();
     mount(<UsersPage />, WRITER_ME);

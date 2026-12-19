@@ -79,11 +79,16 @@ function ExpiryDialog({
 
 /** One service account's credentials (SA3): list, create, rotate, revoke, set expiry. */
 export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto }) {
-  // Minting needs the audience's own key (`service_account:manage` for data-api,
-  // `catalog_registry:create` for catalog); rotate, revoke and expiry also need `user:update`.
-  const canManageSa = useCan("service_account:manage");
+  // `service_account:manage` (the Data API audience's mint key) is workspace-scoped, and `/auth/me`
+  // lists platform-scope grants only, so a workspace admin never sees it there. Hiding on it would
+  // remove Create and Rotate from the people who hold it. So the Data API controls always show and a
+  // refused call becomes an inline message (`credentialErrorText`). A catalog credential needs
+  // `catalog_registry:create`, which is platform-scoped and so visible in `me.permissions`.
+  // Rotate, revoke and expiry also need `user:update` (platform-scoped).
   const canCreateCatalog = useCan("catalog_registry:create");
-  const canMint = canManageSa || canCreateCatalog;
+  // A platform-scoped account can only hold catalog credentials, so its Create needs the platform key.
+  const canCreate = account.scope === "workspace" || canCreateCatalog;
+  const canRotate = (c: Credential) => c.audience !== "catalog" || canCreateCatalog;
   const canUpdate = useCan("user:update");
   const id = account.user_id;
   const qc = useQueryClient();
@@ -157,7 +162,7 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
           engine masks.
         </AlertDescription>
       </Alert>
-      {canMint && (
+      {canCreate && (
         <div>
           <Button type="button" size="sm" onClick={() => setCreating(true)}>
             <Plus aria-hidden className="mr-2 h-4 w-4" />
@@ -216,7 +221,7 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
                 <TableCell>
                   {c.status === "revoked" || !canUpdate ? null : (
                     <div className="flex justify-end gap-1">
-                      {canMint && (
+                      {canRotate(c) && (
                         <Button
                           type="button"
                           variant="ghost"
