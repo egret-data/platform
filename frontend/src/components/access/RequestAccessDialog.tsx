@@ -34,12 +34,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { errorStatus } from "@/lib/httpStatus";
+import { errorCode, errorStatus } from "@/lib/httpStatus";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { errorText } from "@/lib/errorText";
 
 const ROLES = ["ws_viewer", "ws_editor"];
 const DEFAULT_ROLE = "ws_viewer";
+const MAX_REASON_CHARS = 1000;
+const REASON_TOO_LONG = "Reason must be 1,000 characters or fewer.";
 
 function statusBadge(status: AccessRequest["status"]) {
   switch (status) {
@@ -68,6 +70,7 @@ export default function RequestAccessDialog({ open, onOpenChange }: RequestAcces
   const [workspaceId, setWorkspaceId] = useState("");
   const [role, setRole] = useState(DEFAULT_ROLE);
   const [reason, setReason] = useState("");
+  const [reasonError, setReasonError] = useState<string | null>(null);
 
   const joinable = joinableQ.data ?? [];
   const mine = mineQ.data ?? [];
@@ -77,6 +80,7 @@ export default function RequestAccessDialog({ open, onOpenChange }: RequestAcces
     setWorkspaceId("");
     setRole(DEFAULT_ROLE);
     setReason("");
+    setReasonError(null);
   }
 
   function submit() {
@@ -89,7 +93,9 @@ export default function RequestAccessDialog({ open, onOpenChange }: RequestAcces
           reset();
         },
         onError: (e) => {
-          if (errorStatus(e) === 409) {
+          if (errorStatus(e) === 422 && errorCode(e) === "reason_too_long") {
+            setReasonError(REASON_TOO_LONG);
+          } else if (errorStatus(e) === 409) {
             toast.error("You already requested or are a member.");
           } else {
             toast.error(errorText(e));
@@ -158,14 +164,30 @@ export default function RequestAccessDialog({ open, onOpenChange }: RequestAcces
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="request-access-reason">Reason</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="request-access-reason">Reason</Label>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {reason.length} / {MAX_REASON_CHARS}
+              </span>
+            </div>
             <Textarea
               id="request-access-reason"
               aria-label="Reason"
+              aria-invalid={reasonError !== null}
+              aria-describedby={reasonError ? "request-access-reason-error" : undefined}
+              maxLength={MAX_REASON_CHARS}
               placeholder="Why do you need access? (optional)"
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                setReasonError(null);
+              }}
             />
+            {reasonError && (
+              <p id="request-access-reason-error" role="alert" className="text-sm text-destructive">
+                {reasonError}
+              </p>
+            )}
           </div>
         </div>
 
