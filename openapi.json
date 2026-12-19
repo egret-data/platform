@@ -61663,7 +61663,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -61876,7 +61876,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -61968,7 +61968,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -62164,7 +62164,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -62450,7 +62450,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -62636,7 +62636,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -63018,7 +63018,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -63218,7 +63218,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -63697,7 +63697,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -63883,7 +63883,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -64011,7 +64011,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -64233,7 +64233,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -64361,7 +64361,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -64583,7 +64583,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -64675,7 +64675,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -64872,7 +64872,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission",
+            "description": "Missing workflow:manage permission; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -65401,7 +65401,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -66097,7 +66097,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace.",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -66495,7 +66495,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -66836,7 +66836,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -67205,7 +67205,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -67390,7 +67390,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -67575,7 +67575,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -67712,7 +67712,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68028,7 +68028,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68300,7 +68300,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68652,7 +68652,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68759,7 +68759,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68869,7 +68869,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68966,7 +68966,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -69076,7 +69076,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -69173,7 +69173,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -69283,7 +69283,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -69704,7 +69704,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -69969,7 +69969,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -70061,7 +70061,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -70624,7 +70624,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -70732,7 +70732,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -70868,7 +70868,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough** — starting an execution is a write.",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough** — starting an execution is a write; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -71290,7 +71290,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -71420,7 +71420,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -71530,7 +71530,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -71657,7 +71657,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -71904,7 +71904,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -73972,7 +73972,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -74123,7 +74123,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -74262,7 +74262,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -74500,7 +74500,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -75194,7 +75194,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -75351,6 +75351,290 @@
             "session_cookie": []
           },
           {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "workflow"
+        ],
+        "summary": "Set the inheritance key-value entry",
+        "operationId": "put_kv_inheritance_key",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace; it needs no flow",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "description",
+            "in": "header",
+            "description": "The key's description, stored with this revision (`\"\"` is kept as given).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "ttl",
+            "in": "header",
+            "description": "An ISO-8601 duration (`PT1H`, `P1D`): the key expires that long after the write. `PT0S` is accepted (expired at once); a negative one, a malformed one, or one over 1,000 years is 400.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "`*` makes the write a create: it is refused (409 `kv_exists`) when the key exists, that is when its latest revision is live (neither deleted nor expired, judged under the key's lock). Absent, the write overwrites. Only `*` is accepted; any other value is 400.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "`text/plain` (or no `Content-Type`), at most `workflow.storage.max_read_bytes`. The key is `inheritance`; the value rules are those of `PUT …/kv/{key}`.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored as the `inheritance` key's next revision."
+          },
+          "400": {
+            "description": "A refused namespace, an `If-None-Match` other than `*`, a malformed or negative `ttl`, an empty body, a body that is a single Ion value containing a blob, clob or s-expression at any depth, a timestamp outside years 1-9999 in UTC, a raw-text body that is not UTF-8, or one nesting deeper than 100 levels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "No byte of the body arrived for 30 seconds, or the body took longer than 12 hours in all; nothing was stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`code` `kv_exists`: `If-None-Match: *` was sent and the key exists; nothing was written. Without a `code`: the key is busy for longer than the API waits (5 s); nothing was written, try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body, or the value as stored, is over `workflow.storage.max_read_bytes`; nothing was stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "A `Content-Type` other than `text/plain`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Internal storage or the database is unavailable or not configured; nothing was stored and the request can be retried.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "workflow"
+        ],
+        "summary": "Delete the inheritance key-value entry",
+        "operationId": "delete_kv_inheritance_key",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`true`: the `inheritance` key was live and is now soft-deleted; `false`: there was no live key, nothing done.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A refused namespace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key is busy for longer than the API waits (5 s); nothing was deleted, try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Internal storage is not configured, or the database is unavailable; nothing was deleted and the request can be retried.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
             "session_cookie_host": []
           }
         ]
@@ -75607,7 +75891,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -75753,7 +76037,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
             "content": {
               "application/json": {
                 "schema": {

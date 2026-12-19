@@ -195,6 +195,9 @@ pub async fn create_folder(db: &Db, ws: Uuid, owner: UserId, entity_type: &str) 
 /// module never has to construct one by hand.
 pub struct App {
     router: axum::Router,
+    /// A clone of the state the router was built with, so a test can attach
+    /// a stateful middleware (the legacy read-only guard) to the composed app.
+    workflow_state: egret_workflow::WorkflowState,
     sessions: egret_auth::session::SessionService,
     /// **The audit sink's receiving end, kept rather than dropped.**
     ///
@@ -445,11 +448,13 @@ fn app_with_dbs_and_pdp(
         webhook_wait_poll_interval: std::time::Duration::from_millis(20),
         webhook_wait_cap: egret_workflow::webhook_routes::WEBHOOK_WAIT_CAP,
     };
+    let workflow_state = state.clone();
     let router = axum::Router::new()
         .nest("/api", egret_workflow::management_router())
         .with_state(state);
     App {
         router,
+        workflow_state,
         sessions,
         audit: std::sync::Mutex::new(audit_rx),
     }
@@ -460,11 +465,23 @@ impl App {
     /// (#1236), exactly as `egret-server::build_router` does on the `/api`
     /// workflow group.
     pub fn with_legacy_read_only_guard(mut self) -> App {
-        self.router = self.router.layer(axum::middleware::from_fn(
+        self.router = self.router.layer(axum::middleware::from_fn_with_state(
+            self.workflow_state.clone(),
             egret_workflow::legacy_read_only_guard,
         ));
         self
     }
+}
+
+/// Every audit event emitted since the last call, drained, with its full
+/// shape (actor, workspace, action, resource, detail).
+pub fn audit_events(app: &App) -> Vec<egret_audit::AuditEvent> {
+    let mut rx = app.audit.lock().expect("audit receiver");
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        out.push(ev);
+    }
+    out
 }
 
 /// The `(action, resource_id, detail)` of every audit mutation emitted since the
