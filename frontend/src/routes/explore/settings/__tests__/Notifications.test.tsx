@@ -182,6 +182,36 @@ describe("Workspace settings — Notifications", () => {
     expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
   });
 
+  // L1: an error on a background refetch must not throw away settings that
+  // already loaded. The cached data is still what the user sees and edits, so
+  // Save stays usable and no load-error state replaces the form.
+  it("a failed refetch keeps the loaded settings and Save usable", async () => {
+    const refetch = vi.fn();
+    smtpMock.mockReturnValue({
+      data: CONFIGURED,
+      isLoading: false,
+      isError: true,
+      refetch,
+    });
+    slackMock.mockReturnValue({
+      data: { has_token: true, default_channel: "#ops", updated_at: "2026-08-11T09:00:00Z" },
+      isLoading: false,
+      isError: true,
+      refetch,
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(screen.queryByTestId("smtp-load-error")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("slack-load-error")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/smtp host/i)).toHaveValue("smtp.example.com");
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /save slack settings/i })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(saveMutate).toHaveBeenCalled());
+  });
+
   it("cannot send a test before anything is saved", () => {
     smtpMock.mockReturnValue({
       data: undefined,

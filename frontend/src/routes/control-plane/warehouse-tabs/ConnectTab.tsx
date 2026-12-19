@@ -48,7 +48,7 @@ export function ConnectTab({ warehouse }: { warehouse: Warehouse | undefined }) 
     );
   }
 
-  if (storage.isError) {
+  if (storage.isError && !storage.data) {
     return (
       <Card>
         <CardContent className="py-10 text-center text-sm">

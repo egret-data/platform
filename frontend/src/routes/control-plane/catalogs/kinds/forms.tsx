@@ -860,8 +860,8 @@ export function EgretWarehouseForm({
           store with a different key prefix. Said here, before the submit,
           rather than only in the 409 it produces. */}
       <p className="text-xs text-muted-foreground" data-testid="warehouse-storage-hint">
-        Each warehouse needs its own bucket or key prefix: egret refuses a storage location that
-        overlaps another warehouse&apos;s, even through a connection with a different key prefix.
+        Use a bucket or key prefix that no other catalog warehouse uses, even one reached
+        through a different connection.
       </p>
     </ConfigSection>
   );

@@ -35,6 +35,7 @@ import { SettingsNote } from "@/routes/explore/settings/SettingsNote";
 export default function Notifications() {
   const ws = useParams().workspace!;
   const { data, isLoading, isError, refetch } = useSmtpConfig(ws);
+  const loadFailed = isError && !data;
   const { save, sendTest, remove } = useSmtpMutations(ws);
 
   const [host, setHost] = useState("");
@@ -110,7 +111,7 @@ export default function Notifications() {
       {/* N-4: a failed read is not an unconfigured workspace. Without this,
           the page rendered an empty form over a working relay and enabled
           Save, so submitting it wrote blanks into a live configuration. */}
-      {isError && (
+      {loadFailed && (
         <Alert variant="destructive" data-testid="smtp-load-error">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
@@ -234,7 +235,7 @@ export default function Notifications() {
         <div className="flex items-center gap-2">
           {/* Save waits for a successful read: with the settings still loading
               or the read failed, this form holds placeholders, not values. */}
-          <Button type="submit" disabled={save.isPending || isLoading || isError}>
+          <Button type="submit" disabled={save.isPending || isLoading || loadFailed}>
             Save
           </Button>
           {/* Disabled until something is stored: the endpoint sends through the
@@ -282,6 +283,7 @@ export default function Notifications() {
  */
 function SlackSection({ ws }: { ws: string }) {
   const { data, isLoading, isError, refetch } = useSlackConfig(ws);
+  const loadFailed = isError && !data;
   const { save, remove } = useSlackMutations(ws);
   const [token, setToken] = useState("");
   const [channel, setChannel] = useState("");
@@ -321,7 +323,7 @@ function SlackSection({ ws }: { ws: string }) {
 
       {/* N-4, Slack half: a failed read must not look like "no app configured",
           and its Save must not overwrite the stored token with a blank. */}
-      {isError && (
+      {loadFailed && (
         <Alert variant="destructive" data-testid="slack-load-error">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
@@ -382,7 +384,7 @@ function SlackSection({ ws }: { ws: string }) {
         {/* Named, not just "Save": there are two forms on this page, and two
             buttons reading "Save" are ambiguous to anyone navigating by
             control name rather than by eye. */}
-        <Button type="submit" disabled={save.isPending || isLoading || isError}>
+        <Button type="submit" disabled={save.isPending || isLoading || loadFailed}>
           {save.isPending ? "Saving…" : "Save Slack settings"}
         </Button>
         {data?.has_token && (

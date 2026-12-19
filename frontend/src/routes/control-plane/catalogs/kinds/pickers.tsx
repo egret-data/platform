@@ -110,6 +110,7 @@ export function StorageSelect({
     retry: false,
   });
   const items = q.data ?? [];
+  const loadFailed = q.isError && !q.data;
   return (
     <div className="space-y-1.5">
       <Select value={value} onValueChange={onChange}>
@@ -117,7 +118,7 @@ export function StorageSelect({
           <SelectValue placeholder="Select a storage connection" />
         </SelectTrigger>
         <SelectContent>
-          {q.isError ? (
+          {loadFailed ? (
             <SelectItem value={NONE} disabled>
               Couldn&apos;t load storage connections
             </SelectItem>
@@ -138,7 +139,7 @@ export function StorageSelect({
           )}
         </SelectContent>
       </Select>
-      {q.isError && (
+      {loadFailed && (
         <p className="text-xs text-destructive">
           Couldn&apos;t load storage connections.{" "}
           <Button
@@ -177,6 +178,7 @@ export function SecretSelect({
     retry: false,
   });
   const items = pickableSecrets(q.data ?? []);
+  const loadFailed = q.isError && !q.data;
   return (
     <div className="space-y-1.5">
       <Select value={value} onValueChange={onChange}>
@@ -184,7 +186,7 @@ export function SecretSelect({
           <SelectValue placeholder={placeholder ?? "Select a secret"} />
         </SelectTrigger>
         <SelectContent>
-          {q.isError ? (
+          {loadFailed ? (
             <SelectItem value={NONE} disabled>
               Couldn&apos;t load secrets
             </SelectItem>
@@ -205,7 +207,7 @@ export function SecretSelect({
           )}
         </SelectContent>
       </Select>
-      {q.isError && (
+      {loadFailed && (
         <p className="text-xs text-destructive">
           Couldn&apos;t load secrets.{" "}
           <Button

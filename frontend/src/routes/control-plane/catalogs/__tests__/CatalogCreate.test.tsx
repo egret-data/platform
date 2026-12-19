@@ -440,13 +440,13 @@ describe("the egret-warehouse branch", () => {
   // the same store with key prefixes that contain one another. The create form
   // said nothing about it, so the first time an operator met the rule was a 409
   // after submitting.
-  test("says a warehouse needs its own bucket or key prefix", async () => {
+  test("says to use a bucket or key prefix no other warehouse uses", async () => {
     const user = setup();
     renderPage();
     await choose(user, "Kind", "egret warehouse");
 
     expect(screen.getByTestId("warehouse-storage-hint")).toHaveTextContent(
-      /own bucket or key prefix/i,
+      /bucket or key prefix that no other catalog warehouse uses/i,
     );
   });
 });
