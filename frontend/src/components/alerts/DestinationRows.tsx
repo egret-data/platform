@@ -141,6 +141,18 @@ export function DestinationRows({
                   onChange={(e) => patch(d.id, { url: e.target.value })}
                   placeholder="https://hooks.example.com/egret"
                 />
+                <p className="text-xs text-muted-foreground">
+                  Private, loopback and link-local hosts are refused. An operator can allow a
+                  specific host with the automation.webhook_allow_hosts setting.{" "}
+                  <a
+                    href="https://egret-data.github.io/docs/platform/explore/alerts-and-reports/notifications#webhook"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline hover:text-foreground"
+                  >
+                    Notifications docs
+                  </a>
+                </p>
                 <Label htmlFor={`dest-${d.id}-secret`} className="mt-1">
                   Signing secret
                 </Label>

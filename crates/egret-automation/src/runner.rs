@@ -995,7 +995,7 @@ impl AutomationRunner {
             &EmailMessage {
                 to,
                 subject: &content.subject,
-                body: content.body.clone(),
+                body: schedule_email_text(s, &content.body),
                 html: Some(email::notification_html(&email::NotificationBody {
                     title: &s.name,
                     header: s.message.as_deref(),
@@ -1333,10 +1333,11 @@ impl AutomationRunner {
             .value
             .map(|v| v.to_string())
             .unwrap_or_else(|| "(no value)".into());
-        let body = match msg {
+        let summary = match msg {
             Some(m) => m.body.clone(),
             None => alert_email_body(&s.r#type, &s.name, &value),
         };
+        let body = schedule_email_text(s, &summary);
 
         // A `dataapi_alert` measures `dataapi.access_log` directly — there is
         // no query result set (`evaluate_and_deliver_dataapi_alert` always
@@ -1395,7 +1396,7 @@ impl AutomationRunner {
                     title: &s.name,
                     header: s.message.as_deref(),
                     footer: s.message_footer.as_deref(),
-                    summary: &body,
+                    summary: &summary,
                     image_cid: attachments.iter().find_map(|a| a.inline_cid.as_deref()),
                     url: &self.object_url(s, &self.workspace_slug(s.workspace_id).await),
                 })),
@@ -1552,6 +1553,13 @@ fn bi_compile_err(e: egret_bi::BiApiError) -> EvalError {
         egret_bi::BiApiError::Auth(err) => err.to_string(),
         egret_bi::BiApiError::Domain(d) => d.to_string(),
     })
+}
+
+/// The plain-text part of a schedule's email: the trimmed opening note, the
+/// machine summary, then the trimmed closing note, skipping empty notes
+/// (KI-170). Shared by alert and report sends.
+fn schedule_email_text(s: &Schedule, summary: &str) -> String {
+    email::notification_text(s.message.as_deref(), summary, s.message_footer.as_deref())
 }
 
 /// The alert email's own summary line (fix-wave finding 1).
@@ -2264,6 +2272,106 @@ mod tests {
         );
         assert!(body.contains("Error spike"));
         assert!(body.contains("0.72"));
+    }
+
+    fn schedule_with_notes(opening: Option<&str>, closing: Option<&str>) -> Schedule {
+        Schedule {
+            id: Uuid::nil(),
+            workspace_id: Uuid::nil(),
+            r#type: "alert".into(),
+            name: "Orders dropped".into(),
+            description: String::new(),
+            active: true,
+            crontab: "* * * * *".into(),
+            timezone: "UTC".into(),
+            next_run_at: None,
+            database_id: None,
+            sql: None,
+            validator_type: None,
+            validator_config: serde_json::Value::Null,
+            last_eval_at: None,
+            last_state: None,
+            last_value: None,
+            chart_id: None,
+            dashboard_id: None,
+            report_format: None,
+            custom_width: None,
+            custom_height: None,
+            dataapi_endpoint_id: None,
+            dataapi_metric: None,
+            dataapi_error_code: None,
+            dataapi_window_s: None,
+            dbt_condition: None,
+            grace_period_s: 0,
+            working_timeout_s: 0,
+            log_retention_days: 0,
+            email_subject: None,
+            message: opening.map(str::to_string),
+            message_footer: closing.map(str::to_string),
+            skip_if_empty: false,
+            folder_id: None,
+            deleted_at: None,
+            created_by: None,
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    /// KI-170: both alert and report plain-text bodies wrap the machine
+    /// summary in the trimmed notes, skipping empty notes.
+    #[test]
+    fn alert_plain_text_carries_the_notes_around_the_summary() {
+        let s = schedule_with_notes(Some("  Why you got this.  "), Some("  What to do.  "));
+        let text = schedule_email_text(&s, &alert_email_body("alert", "Orders dropped", "3"));
+        assert!(
+            text.starts_with("Why you got this.\n\nThe alert \"Orders dropped\" fired."),
+            "{text:?}"
+        );
+        assert!(
+            text.ends_with("The triggering rows are attached.\n\nWhat to do.\n"),
+            "{text:?}"
+        );
+        assert!(!text.contains("  Why"), "the note is trimmed: {text:?}");
+
+        let empty = schedule_with_notes(None, Some("   "));
+        assert_eq!(
+            schedule_email_text(&empty, "The report \"Weekly\" is attached."),
+            "The report \"Weekly\" is attached.\n"
+        );
+    }
+
+    /// KI-170: a report send uses the same composition.
+    #[test]
+    fn report_plain_text_carries_the_notes_around_the_summary() {
+        let s = schedule_with_notes(Some("Opening"), Some("Closing"));
+        assert_eq!(
+            schedule_email_text(&s, "The report \"Weekly\" is attached.\n"),
+            "Opening\n\nThe report \"Weekly\" is attached.\n\nClosing\n"
+        );
+    }
+
+    /// KI-170: a dbt alert's body takes `send_email`'s `Some(msg)` arm
+    /// (the dbt message, not `alert_email_body`); the notes still wrap it in
+    /// the same order, trimmed. Chart and dashboard attachments ride on an
+    /// `alert` and take the `None` arm already covered above.
+    #[test]
+    fn dbt_alert_plain_text_carries_the_notes_around_the_summary() {
+        let mut s = schedule_with_notes(Some("  On-call runbook.  "), Some("  Ack in #data.  "));
+        s.r#type = "dbt_alert".into();
+        let msg = "[prod] 2 failing node(s)\n\n- model.shop.orders failed https://egret.internal/pipelines/default/runs/p1/r0";
+        let text = schedule_email_text(&s, msg);
+        assert!(
+            text.starts_with("On-call runbook.\n\n[prod] 2 failing node(s)"),
+            "{text:?}"
+        );
+        assert!(text.contains(msg), "{text:?}");
+        assert!(text.ends_with("runs/p1/r0\n\nAck in #data.\n"), "{text:?}");
+        assert!(
+            !text.contains("  On-call"),
+            "the opening note is trimmed: {text:?}"
+        );
+
+        let empty = schedule_with_notes(None, None);
+        assert_eq!(schedule_email_text(&empty, msg), format!("{msg}\n"));
     }
 
     /// The unchanged half: an engine `alert` DOES attach a CSV of its

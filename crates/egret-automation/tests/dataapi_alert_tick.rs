@@ -924,6 +924,86 @@ async fn a_dataapi_alert_email_carries_no_csv_attachment(pool: sqlx::PgPool) {
     );
 }
 
+/// KI-170: the plain-text part of an alert email carries the notes around
+/// the machine summary, trimmed and in order.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_dataapi_alert_email_plain_text_carries_the_notes_around_the_summary(pool: sqlx::PgPool) {
+    let fx = setup(
+        pool,
+        "call_count",
+        serde_json::json!({"op": ">", "threshold": 0}),
+        0,
+        true,
+    )
+    .await;
+    seed_call(&fx).await;
+    sqlx::query("UPDATE automation.schedules SET message = $2, message_footer = $3 WHERE id = $1")
+        .bind(fx.schedule)
+        .bind("  Opening note for on-call.  ")
+        .bind("  Closing note: check the dashboard.  ")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO automation.schedule_recipients (schedule_id, kind, config) \
+         VALUES ($1, 'email', $2)",
+    )
+    .bind(fx.schedule)
+    .bind(serde_json::json!({"addresses": ["oncall@example.com"]}))
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    let (port, rx) = fake_smtp().await;
+    fx.runner
+        .smtp
+        .upsert(
+            fx.ws,
+            &SmtpConfigBody {
+                host: "127.0.0.1".into(),
+                port: port as i32,
+                username: None,
+                from_address: "alerts@egret.local".into(),
+                from_name: None,
+                tls_mode: TlsMode::None,
+                password: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(fx.runner.tick_once().await, 1, "one schedule was due");
+    let log = run_log(&fx).await;
+    assert_eq!(log[0].0, "success", "delivery must succeed: {:?}", log[0]);
+
+    let raw = rx
+        .await
+        .expect("the fake SMTP server never received a DATA payload");
+    let raw = String::from_utf8_lossy(&raw);
+    let (plain, _) = raw
+        .split_once("Content-Type: text/html")
+        .expect("the mail must have an HTML part");
+    let opening = plain
+        .find("Opening note for on-call.")
+        .unwrap_or_else(|| panic!("plain text is missing the opening note:\n{plain}"));
+    let summary = plain
+        .find("The alert \"dataapi tick test\" fired.")
+        .unwrap_or_else(|| panic!("plain text is missing the machine summary:\n{plain}"));
+    let closing = plain
+        .find("Closing note: check the dashboard.")
+        .unwrap_or_else(|| panic!("plain text is missing the closing note:\n{plain}"));
+    assert!(
+        opening < summary && summary < closing,
+        "opening note, summary and closing note must be in that order:\n{plain}"
+    );
+    assert!(
+        !plain.contains("  Opening note"),
+        "the opening note must be trimmed in the plain-text part:\n{plain}"
+    );
+}
+
 /// `#[sqlx::test]` resolves `DATABASE_URL` through dotenvy, so an unexported
 /// variable does not skip these tests — it silently points them at the database
 /// `.env` names, which is the DEV one. See

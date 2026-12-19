@@ -428,6 +428,35 @@ mod tests {
         assert!(raw.contains("Content-Disposition: attachment"), "{raw}");
     }
 
+    /// KI-170: the plain-text part carries the trimmed opening note, then the
+    /// machine summary, then the trimmed closing note.
+    #[test]
+    fn plain_text_puts_the_notes_around_the_summary() {
+        let text = notification_text(
+            Some("  Numbers for Monday's standup.  "),
+            "The alert \"Orders\" fired.\n\nObserved value: 7\n",
+            Some("  Questions to #data.  "),
+        );
+        assert_eq!(
+            text,
+            "Numbers for Monday's standup.\n\nThe alert \"Orders\" fired.\n\n\
+             Observed value: 7\n\nQuestions to #data.\n"
+        );
+    }
+
+    /// An empty or whitespace-only note renders nothing at all.
+    #[test]
+    fn plain_text_skips_empty_notes() {
+        assert_eq!(
+            notification_text(None, "The report is attached.", None),
+            "The report is attached.\n"
+        );
+        assert_eq!(
+            notification_text(Some("   "), "The report is attached.", Some("\n\t")),
+            "The report is attached.\n"
+        );
+    }
+
     /// The layout the user asked for, asserted as ORDER rather than presence:
     /// "why you are getting this" / picture / result / "what to do about it".
     /// Three `contains` would pass with the footer above the header.
@@ -503,6 +532,23 @@ mod tests {
         };
         assert!(send(&config("none", false), None, &msg).await.is_ok());
     }
+}
+
+/// The plain-text part of a notification: the trimmed opening note, the
+/// machine summary, then the trimmed closing note, skipping empty notes.
+/// Mirrors the order [`notification_html`] renders, without the image.
+pub fn notification_text(header: Option<&str>, summary: &str, footer: Option<&str>) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(h) = header.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(h);
+    }
+    parts.push(summary.trim());
+    if let Some(f) = footer.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(f);
+    }
+    let mut text = parts.join("\n\n");
+    text.push('\n');
+    text
 }
 
 /// What [`notification_html`] renders around the delivered object.
