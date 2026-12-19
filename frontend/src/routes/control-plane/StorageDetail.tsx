@@ -20,6 +20,7 @@ import { StorageObjectBrowser } from "@/routes/control-plane/StorageBrowser";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { Input } from "@/components/ui/input";
@@ -54,6 +55,7 @@ const TABS = ["overview", "warehouses", "browse"] as const;
  * `?tab=`; editing reuses the shared AddStorageDialog.
  */
 export default function StorageDetail() {
+  const canDelete = useCan("storage:delete");
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -117,14 +119,16 @@ export default function StorageDetail() {
           </>
         }
         actions={
-          <Button
-            size="sm"
-            variant="outline"
-            className="text-destructive hover:text-destructive"
-            onClick={() => setDeleteOpen(true)}
-          >
-            <Trash2 className="mr-1 h-4 w-4" /> Delete
-          </Button>
+          canDelete ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 className="mr-1 h-4 w-4" /> Delete
+            </Button>
+          ) : undefined
         }
       />
 
@@ -210,6 +214,7 @@ function ConfigRow({
 /** Read/edit config for one connection. "Edit" flips the Value cells into inputs
  * so the table is edited in place, rather than opening a full form dialog. */
 function OverviewTab({ conn, loading }: { conn: Storage | undefined; loading: boolean }) {
+  const canUpdate = useCan("storage:update");
   const qc = useQueryClient();
   const secretsQ = useQuery({ queryKey: secretsQueryKey, queryFn: listSecrets, retry: false });
 
@@ -300,11 +305,11 @@ function OverviewTab({ conn, loading }: { conn: Storage | undefined; loading: bo
               Save
             </Button>
           </div>
-        ) : (
+        ) : canUpdate ? (
           <Button size="sm" variant="outline" className="shrink-0" onClick={startEdit}>
             <Pencil className="mr-1 h-4 w-4" /> Edit
           </Button>
-        )}
+        ) : null}
       </div>
 
       {error && (

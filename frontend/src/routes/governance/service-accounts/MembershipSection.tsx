@@ -13,6 +13,7 @@ import {
   type ServiceAccountDetailDto,
 } from "@/api/serviceAccounts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -44,11 +45,13 @@ function MemberList({
   kind,
   names,
   pending,
+  canRemove,
   onRemove,
 }: {
   kind: Kind;
   names: string[];
   pending: boolean;
+  canRemove: boolean;
   onRemove: (name: string) => void;
 }) {
   if (names.length === 0) {
@@ -59,16 +62,20 @@ function MemberList({
       {names.map((name) => (
         <li key={name} className="inline-flex items-center gap-1 rounded-md border bg-muted/40 py-0.5 pl-2 pr-0.5 text-sm">
           <span>{name}</span>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6"
-            aria-label={`Remove ${name}`}
-            disabled={pending}
-            onClick={() => onRemove(name)}
-          >
-            <X aria-hidden className="h-3.5 w-3.5" />
-          </Button>
+          {canRemove ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              aria-label={`Remove ${name}`}
+              disabled={pending}
+              onClick={() => onRemove(name)}
+            >
+              <X aria-hidden className="h-3.5 w-3.5" />
+            </Button>
+          ) : (
+            <span className="pr-1.5" />
+          )}
         </li>
       ))}
     </ul>
@@ -136,6 +143,9 @@ function AddPicker({
 /** The groups and platform roles a service account holds, each removable, and a picker for more. */
 export function MembershipSection({ account }: { account: ServiceAccountDetailDto }) {
   const id = account.user_id;
+  // `POST/DELETE …/groups` need group:manage_members, `…/roles` need user:assign_role.
+  const canManageGroups = useCan("group:manage_members");
+  const canAssignRoles = useCan("user:assign_role");
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
@@ -191,32 +201,36 @@ export function MembershipSection({ account }: { account: ServiceAccountDetailDt
           {groups.isPending ? (
             <Skeleton className="h-7 w-48" />
           ) : (
-            <MemberList kind="group" names={account.groups} pending={busy} onRemove={removeBy(allGroups, removeGroup.mutate)} />
+            <MemberList kind="group" names={account.groups} pending={busy} canRemove={canManageGroups} onRemove={removeBy(allGroups, removeGroup.mutate)} />
           )}
-          <AddPicker
-            kind="group"
-            options={allGroups.filter((g) => !account.groups.includes(g.name))}
-            loading={groups.isPending}
-            failed={groups.isError}
-            pending={busy}
-            onAdd={addGroup.mutate}
-          />
+          {canManageGroups && (
+            <AddPicker
+              kind="group"
+              options={allGroups.filter((g) => !account.groups.includes(g.name))}
+              loading={groups.isPending}
+              failed={groups.isError}
+              pending={busy}
+              onAdd={addGroup.mutate}
+            />
+          )}
         </div>
         <div className="space-y-3">
           <h3 className="text-sm font-medium">Platform roles</h3>
           {roles.isPending ? (
             <Skeleton className="h-7 w-48" />
           ) : (
-            <MemberList kind="role" names={account.roles} pending={busy} onRemove={removeBy(platformRoles, removeRole.mutate)} />
+            <MemberList kind="role" names={account.roles} pending={busy} canRemove={canAssignRoles} onRemove={removeBy(platformRoles, removeRole.mutate)} />
           )}
-          <AddPicker
-            kind="role"
-            options={platformRoles.filter((r) => !account.roles.includes(r.name))}
-            loading={roles.isPending}
-            failed={roles.isError}
-            pending={busy}
-            onAdd={addRole.mutate}
-          />
+          {canAssignRoles && (
+            <AddPicker
+              kind="role"
+              options={platformRoles.filter((r) => !account.roles.includes(r.name))}
+              loading={roles.isPending}
+              failed={roles.isError}
+              pending={busy}
+              onAdd={addRole.mutate}
+            />
+          )}
         </div>
       </div>
     </Section>

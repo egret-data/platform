@@ -45,7 +45,7 @@ function wrap(ui: React.ReactNode, path = "/", qc = new QueryClient({ defaultOpt
   return render(
     <QueryClientProvider client={qc}>
       <AuthContext.Provider
-        value={{ me: { user_id: "1", email: "a@b.c", platform_roles: [], permissions: ["catalog_registry:read", "engine:read", "storage:read"] }, isLoading: false }}
+        value={{ me: { user_id: "1", email: "a@b.c", platform_roles: [], permissions: ["catalog_registry:read", "engine:read", "storage:read", "secret:update", "secret:delete"] }, isLoading: false }}
       >
         <MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>
       </AuthContext.Provider>

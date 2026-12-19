@@ -21,7 +21,7 @@ import {
   unassignGroupRole,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
-import { useAuth } from "@/auth/useAuth";
+import { useAuth, useCan } from "@/auth/useAuth";
 import { FacetSelect, FACET_ALL } from "@/components/explore/FacetSelect";
 import { FilterableTable, type Column } from "@/components/explore/FilterableTable";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -77,6 +77,10 @@ export default function GroupsPage() {
   // platform_admin-only on the backend; group lifecycle (create/rename/
   // delete) stays delegatable.
   const isAdmin = me?.platform_roles.includes("platform_admin") ?? false;
+  // Write controls follow the permission the route checks; the server stays the gate.
+  const canCreate = useCan("group:create");
+  const canUpdate = useCan("group:update");
+  const canDelete = useCan("group:delete");
 
   const groups = useQuery<AccessGroup[], ApiError>({
     queryKey: groupsQueryKey,
@@ -210,27 +214,31 @@ export default function GroupsPage() {
                   Manage members
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem
-                disabled={isOidc}
-                title={isOidc ? OIDC_TOOLTIP : undefined}
-                onClick={() => setRenameTarget(g)}
-              >
-                <Pencil className="mr-2 h-4 w-4" />
-                Rename
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                disabled={isOidc}
-                title={isOidc ? OIDC_TOOLTIP : undefined}
-                className="text-destructive focus:text-destructive"
-                onClick={() => {
-                  setDeleteError(null);
-                  setDeleteTarget(g);
-                }}
-              >
-                <Trash2 className="mr-2 h-4 w-4" />
-                Delete
-              </DropdownMenuItem>
+              {canUpdate && (
+                <DropdownMenuItem
+                  disabled={isOidc}
+                  title={isOidc ? OIDC_TOOLTIP : undefined}
+                  onClick={() => setRenameTarget(g)}
+                >
+                  <Pencil className="mr-2 h-4 w-4" />
+                  Rename
+                </DropdownMenuItem>
+              )}
+              {canDelete && <DropdownMenuSeparator />}
+              {canDelete && (
+                <DropdownMenuItem
+                  disabled={isOidc}
+                  title={isOidc ? OIDC_TOOLTIP : undefined}
+                  className="text-destructive focus:text-destructive"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteTarget(g);
+                  }}
+                >
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         );
@@ -253,10 +261,12 @@ export default function GroupsPage() {
             assignments.
           </p>
         </div>
-        <Button size="sm" onClick={() => setCreateOpen(true)}>
-          <Plus className="mr-1 h-4 w-4" />
-          New group
-        </Button>
+        {canCreate && (
+          <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus className="mr-1 h-4 w-4" />
+            New group
+          </Button>
+        )}
       </div>
 
       <div className="space-y-4">
@@ -291,10 +301,12 @@ export default function GroupsPage() {
                     title="No groups yet"
                     description="Groups bundle role grants — synced from OIDC or created locally."
                     action={
-                      <Button size="sm" onClick={() => setCreateOpen(true)}>
-                        <Plus className="mr-1 h-4 w-4" />
-                        New group
-                      </Button>
+                      canCreate ? (
+                        <Button size="sm" onClick={() => setCreateOpen(true)}>
+                          <Plus className="mr-1 h-4 w-4" />
+                          New group
+                        </Button>
+                      ) : undefined
                     }
                   />
                 )

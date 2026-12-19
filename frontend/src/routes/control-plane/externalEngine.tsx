@@ -19,7 +19,7 @@ import {
 } from "@/api/generated/control-plane-engines/control-plane-engines";
 import { getPolicyAdminListProfilesQueryKey } from "@/api/generated/policy-admin/policy-admin";
 import type { ModelledRangerPluginDto } from "@/api/generated/model";
-import { useAuth } from "@/auth/useAuth";
+import { useCan } from "@/auth/useAuth";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -118,11 +118,7 @@ export const NO_TAG_SERVICE_SUFFIX = "no tag service: give it one on its Advance
 export const noTagService = (p: { type: string; tag_service?: string | null }) =>
   p.type === "trino" && !p.tag_service;
 
-/** platform_admin, or the permission key — the rule `RequirePermission` applies. */
-export function useCan(perm: string): boolean {
-  const { me } = useAuth();
-  return !!me && (me.platform_roles.includes("platform_admin") || me.permissions.includes(perm));
-}
+export { useCan };
 
 export function isExternal(e: { origin?: string | null } | undefined): boolean {
   return e?.origin === "external";

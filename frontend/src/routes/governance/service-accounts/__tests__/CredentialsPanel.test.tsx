@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ApiError } from "@/api/client";
 import { credentialsQueryKey, type CreatedCredential, type Credential, type ServiceAccountDetailDto } from "@/api/serviceAccounts";
 import { CredentialsPanel } from "@/routes/governance/service-accounts/CredentialsPanel";
+import { AsUser } from "@/test/asUser";
 
 const api = vi.hoisted(() => ({
   listCredentials: vi.fn(),
@@ -73,7 +74,9 @@ function renderPanel(account: ServiceAccountDetailDto = SA) {
   const invalidate = vi.spyOn(qc, "invalidateQueries");
   render(
     <QueryClientProvider client={qc}>
-      <CredentialsPanel account={account} />
+      <AsUser>
+        <CredentialsPanel account={account} />
+      </AsUser>
     </QueryClientProvider>,
   );
   return { invalidate };
