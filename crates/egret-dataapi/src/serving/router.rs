@@ -2136,10 +2136,20 @@ fn transform_response(
 /// builds `row_counts` in the same loop that walks `snap.statements`, and the
 /// hit path compares the lengths and re-executes rather than truncating.
 fn meta_contract(snap: &EndpointSnapshot, row_counts: &[u64]) -> MetaContract {
+    let named = |columns: &[ColumnSpec]| -> Vec<ColumnSpec> {
+        columns
+            .iter()
+            .map(|c| ColumnSpec {
+                name: apply_naming(&c.name, &snap.output.naming),
+                ty: c.ty.clone(),
+                required: c.required,
+            })
+            .collect()
+    };
     if snap.statements.len() == 1 && snap.output.transform.is_none() {
         return MetaContract::Single {
             row_count: row_counts.first().copied().unwrap_or(0),
-            columns: snap.statements[0].columns.clone(),
+            columns: named(&snap.statements[0].columns),
         };
     }
     MetaContract::Several {
@@ -2152,7 +2162,7 @@ fn meta_contract(snap: &EndpointSnapshot, row_counts: &[u64]) -> MetaContract {
                     stmt.name.clone(),
                     StatementMeta {
                         row_count,
-                        columns: stmt.columns.clone(),
+                        columns: named(&stmt.columns),
                     },
                 )
             })
