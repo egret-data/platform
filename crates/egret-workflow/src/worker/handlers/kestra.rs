@@ -77,7 +77,9 @@
 //! `0` success, the `::{"outputs": …}::` marker's map as the outputs, as it
 //! is; `2` the host refused the task (unknown type, invalid properties);
 //! `3` the plugin threw; `4` the plugin asked for something egret does not
-//! provide -- `localPath`/`decrypt`/`sdk`/`services`. A plugin's
+//! provide -- `localPath`/`decrypt`/`sdk`/`services`; `5` the host refused an
+//! invalid KV key written through `namespaceKv()`; `6` the host refused
+//! `secret()` called in a host render. A plugin's
 //! `namespaceKv()` is bridged since #18a (the handler stages the KV and applies
 //! the plugin's writes on exit 0). Internal storage is provided (W9a): a refused storage call (a write outside the prefix, a file not
 //! staged) is the plugin's own failure, exit 3. So are namespace files
@@ -467,8 +469,10 @@ fn trigger_commands(host: &PluginHostConfig, task_json: String) -> TaskCommands 
 /// task's; the host gets them pre-rendered with the `variables` snapshot.
 ///
 /// A non-zero exit is an error naming it: 2 "trigger refused" (including a
-/// realtime trigger), 3 "trigger threw", 4 "needs unsupported"; a run past
-/// [`EVALUATE_TIMEOUT`] is `InvalidInput` too; a runner outage is `Internal`.
+/// realtime trigger), 3 "trigger threw", 4 "needs unsupported", 5 "trigger
+/// refused an invalid KV key", 6 "trigger refused secret() in a host render";
+/// a run past [`EVALUATE_TIMEOUT`] is `InvalidInput` too; a runner outage is
+/// `Internal`.
 ///
 /// **The container is released on every path** (success, error exit, timeout,
 /// outage): `run` never deletes it and the orphan sweep ignores run ids it does
@@ -568,6 +572,8 @@ async fn evaluate_trigger_within(
             2 => "trigger refused",
             3 => "trigger threw",
             4 => "trigger needs a service egret does not provide (needs unsupported)",
+            5 => "trigger refused an invalid KV key",
+            6 => "trigger refused secret() in a host render",
             _ => "trigger host failed",
         };
         return Err(Error::InvalidInput(
@@ -784,7 +790,7 @@ pub fn outcome_of(
                 },
             }
         }
-        2 => failed(format!("the plugin host refused the task: {}", said())),
+        2 | 5 | 6 => failed(format!("the plugin host refused the task: {}", said())),
         3 => failed(format!("the plugin failed: {}", said())),
         // W9b (2026-10-06): namespace files are provided, so no longer named here.
         4 => failed(format!(
@@ -1989,10 +1995,20 @@ mod tests {
         `io.kestra.plugin.core.kv` tasks and the `kv()` function, not through a plugin's \
         RunContext; use a `core.kv` task before or after this one.";
 
+    /// The host's `invalid KV key` refusal reason: Kestra's `KVStore.validateKey` message
+    /// behind the host's own prefix (KI-369).
+    const INVALID_KV_KEY_REASON: &str = "invalid KV key: Key must start with an alphanumeric \
+        character (uppercase or lowercase) and can contain alphanumeric characters (uppercase or \
+        lowercase), dots (.), underscores (_), and hyphens (-) only.";
+
+    /// The host's refusal when a host render calls `secret()` (KI-371).
+    const SECRET_HOST_RENDER_REASON: &str = "secret(): a plugin host render has no secret \
+        source; egret resolves secret() in its pre-render (plugin host \u{a7}3.1)";
+
     /// **Each host exit code is a named reason.**
     #[tokio::test]
     async fn exit_codes_map_to_named_reasons() {
-        let cases: [(i32, Option<&str>, String); 6] = [
+        let cases: [(i32, Option<&str>, String); 8] = [
             (
                 2,
                 Some("invalid io.kestra.plugin.jdbc.postgresql.Query: sql: must not be null"),
@@ -2023,6 +2039,16 @@ mod tests {
                 ),
             ),
             (
+                5,
+                Some(INVALID_KV_KEY_REASON),
+                format!("{QUERY}: the plugin host refused the task: {INVALID_KV_KEY_REASON}"),
+            ),
+            (
+                6,
+                Some(SECRET_HOST_RENDER_REASON),
+                format!("{QUERY}: the plugin host refused the task: {SECRET_HOST_RENDER_REASON}"),
+            ),
+            (
                 3,
                 None,
                 format!("{QUERY}: the plugin failed: (the host printed no reason)"),
@@ -2049,6 +2075,32 @@ mod tests {
                 out.outputs, None,
                 "exit {code}: a plugin that threw has no Output"
             );
+        }
+    }
+
+    /// **The refused KV-key and host-render reasons are masked and keep no outputs**:
+    /// the host's marker can echo a secret, as for exit 3, and nothing new leaks.
+    #[tokio::test]
+    async fn a_refused_kv_key_or_host_render_secret_is_masked() {
+        for (code, reason) in [(5, INVALID_KV_KEY_REASON), (6, SECRET_HOST_RENDER_REASON)] {
+            let spy = Spy::ok(CommandsResult {
+                exit_code: code,
+                host_failure: Some(HostFailure {
+                    code,
+                    message: format!("{reason} near {PASSWORD}"),
+                }),
+                ..CommandsResult::default()
+            });
+            let out = handler(spy).run(&task()).await.expect("no worker error");
+            assert_eq!(out.state, RunState::Failed, "exit {code}");
+            let got = message(&out);
+            assert_eq!(
+                got,
+                format!("{QUERY}: the plugin host refused the task: {reason} near ******"),
+                "exit {code}"
+            );
+            assert!(!got.contains(PASSWORD), "exit {code}: {got}");
+            assert_eq!(out.outputs, None, "exit {code}");
         }
     }
 
@@ -3969,6 +4021,8 @@ mod tests {
             (2, "trigger refused (exit 2)"),
             (3, "trigger threw (exit 3)"),
             (4, "(needs unsupported) (exit 4)"),
+            (5, "trigger refused an invalid KV key (exit 5)"),
+            (6, "trigger refused secret() in a host render (exit 6)"),
         ] {
             let spy = Spy::ok(exit_with(code));
             let err = eval_with(&*spy, None).await.expect_err("must fail");

@@ -1,7 +1,9 @@
 package io.kestra.core.runners;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
@@ -63,6 +65,25 @@ class ShimRunContextRenderTest {
     void an_undefined_variable_throws() {
         var ctx = ShimRunContext.forTest(Map.of(), EgretVariableRenderer.build());
         assertThrows(IllegalVariableEvaluationException.class, () -> ctx.render("{{ missing.x }}"));
+    }
+
+    @Test
+    void secret_in_a_host_render_is_refused_with_a_dedicated_reason() {
+        var ctx = ctx();
+        var e = assertThrows(IllegalVariableEvaluationException.class,
+            () -> ctx.render("{{ secret('top-secret-key-name') }}"));
+        assertEquals(6, EgretPluginHost.exitCodeFor(e), e.toString());
+        var messages = new java.util.ArrayList<String>();
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            messages.add(String.valueOf(t.getMessage()));
+        }
+        var all = String.join(" | ", messages);
+        assertTrue(all.contains("secret(): a plugin host render has no secret source; egret "
+            + "resolves secret() in its pre-render (plugin host \u00a73.1)"), all);
+        // the dedicated refusal names no argument and echoes no secret
+        for (String m : messages) {
+            assertFalse(m.contains("top-secret-key-name"), m);
+        }
     }
 
     @Test
