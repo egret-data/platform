@@ -5,6 +5,8 @@ import {
   funnelSteps, stepOpacity, type FunnelBuildConfig, type FunnelStep, type ResultColumn,
 } from "./echarts/options/funnel";
 import { SERIES_PALETTE } from "./echarts/palette";
+import { FUNNEL_IMAGE_SOURCE_ATTR, registerFunnelImageSource } from "./export-chart";
+import { buildFunnelExportSvg } from "./FunnelExportImage";
 
 /**
  * Metabase-style Funnel — a port of its `FunnelNormal`, not an ECharts `funnel` series.
@@ -90,6 +92,7 @@ function useMeasuredSize() {
 
   return {
     ref,
+    size,
     isNarrow: size != null && size.width < MIN_WIDE_CARD_WIDTH_PX,
     isShort: size != null && size.height <= SHORT_CARD_HEIGHT_PX,
   };
@@ -161,11 +164,12 @@ export function FunnelChart({
    *  draws through `EChartsRenderer`; fired directly for "No data", which never reaches it. */
   onFinished?: () => void;
 }) {
-  const { ref, isNarrow, isShort } = useMeasuredSize();
+  const { ref, size, isNarrow, isShort } = useMeasuredSize();
 
   const steps = funnelSteps(columns, rows, {
     dimension, metric, stepOrder, hiddenSteps, columnSettings, metricTypes,
   });
+  const metricTitle = metric ? titleOf(metric, columnSettings) : undefined;
 
   // Declared before the early return below so the hook still runs on every render, per the rules
   // of hooks. Two of this component's three shapes draw synchronously — "No data" and the default
@@ -175,11 +179,26 @@ export function FunnelChart({
     if (steps.length === 0 || type !== "bar") onFinished?.();
   }, [steps.length, type, onFinished]);
 
+  // The export-only chart image: the default trapezoid funnel registers a builder that builds one
+  // SVG from these steps when the export menu asks; bar mode already exports through ECharts.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || steps.length === 0 || type === "bar") return;
+    el.setAttribute(FUNNEL_IMAGE_SOURCE_ATTR, "");
+    const unregister = registerFunnelImageSource(el, () => buildFunnelExportSvg(steps, {
+      width: size?.width, height: size?.height, metricTitle, isNarrow, isShort,
+    }));
+    return () => {
+      unregister();
+      el.removeAttribute(FUNNEL_IMAGE_SOURCE_ATTR);
+    };
+  }, [ref, steps, type, size, isNarrow, isShort, metricTitle]);
+
   if (steps.length === 0) {
     return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">No data</div>;
   }
 
-  const label = `Funnel chart of ${titleOf(metric, columnSettings) ?? "a metric"} by ${titleOf(dimension, columnSettings) ?? "a dimension"}. ${
+  const label = `Funnel chart of ${metricTitle ?? "a metric"} by ${titleOf(dimension, columnSettings) ?? "a dimension"}. ${
     steps.map(stepSpoken).join("; ")
   }.`;
 

@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { rowsToCsv, exportFilename } from "../export-chart";
+import {
+  rowsToCsv, exportFilename, chartImageSvg, svgExportSize, FUNNEL_IMAGE_SOURCE_ATTR,
+} from "../export-chart";
 
 const cols = [{ name: "region", type: "VARCHAR" }, { name: "rev", type: "DOUBLE" }];
 
@@ -68,5 +70,48 @@ describe("rowsToCsv — pivot rollup results", () => {
 
   it("emits just the header when every row was a rollup row", () => {
     expect(rowsToCsv(cols, [[null, 30, 1]])).toBe("region,revenue");
+  });
+});
+
+describe("chartImageSvg — only the chart's own marked image", () => {
+  const host = (html: string) => {
+    const el = document.createElement("div");
+    el.innerHTML = html;
+    return el;
+  };
+
+  it("returns the svg inside a data-chart-image marker, ignoring icons before it", () => {
+    const el = host('<svg data-testid="icon"></svg><div data-chart-image=""><svg data-testid="chart"></svg></div>');
+    expect(chartImageSvg(el)?.getAttribute("data-testid")).toBe("chart");
+  });
+
+  it("stays null for a table, an object detail or a lone icon (other chart types unchanged)", () => {
+    expect(chartImageSvg(host("<table><tr><td>1</td></tr></table>"))).toBeNull();
+    expect(chartImageSvg(host("<svg></svg>"))).toBeNull();
+  });
+
+  it("stays null for a funnel marker whose image was never built", () => {
+    expect(chartImageSvg(host(`<div ${FUNNEL_IMAGE_SOURCE_ATTR}=""></div>`))).toBeNull();
+  });
+});
+
+describe("svgExportSize", () => {
+  it("uses the element's laid-out size when it has one", () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.getBoundingClientRect = () => ({ width: 320, height: 180 }) as DOMRect;
+    expect(svgExportSize(svg)).toEqual({ width: 320, height: 180 });
+  });
+
+  it("falls back to the svg's own size attributes for an image built off-screen", () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "640");
+    svg.setAttribute("height", "360");
+    svg.setAttribute("viewBox", "0 0 640 360");
+    expect(svgExportSize(svg)).toEqual({ width: 640, height: 360 });
+  });
+
+  it("falls back to 600×400 when there is no size anywhere", () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    expect(svgExportSize(svg)).toEqual({ width: 600, height: 400 });
   });
 });

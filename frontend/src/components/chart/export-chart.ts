@@ -109,24 +109,78 @@ export function downloadCsv(title: string | undefined, columns: ResultColumn[], 
  * for "the first <svg> in the card". Every icon in this app is an inline <svg> too: the object
  * detail's pager arrows, a trend's arrow, a menu chevron. Asked for any <svg>, the exporter handed
  * the Object detail's 32x32 pager arrow to the rasteriser and downloaded a 286-byte picture of it.
- * `EChartsRenderer` is the one surface that draws a whole chart into ONE <svg>, so it is the one
- * that carries this; a card without it (a table, an object detail, a progress bar, a trapezoid
- * funnel drawn as one <svg> per band) has no single image to export and is not offered `.png` —
- * Metabase's `canSavePng` likewise leaves out table, pivot and object.
+ * `EChartsRenderer` is the one on-screen surface that draws a whole chart into ONE <svg>, so it is
+ * the one that carries this; a card without it (a table, an object detail, a progress bar) has no
+ * single image to export and is not offered `.png` — Metabase's `canSavePng` likewise leaves out
+ * table, pivot and object. The default trapezoid funnel is HTML + one <svg> per band, so it does
+ * NOT carry this marker; it registers an on-demand image builder instead (see below), so its
+ * `.png` is built for export only and never changes the on-screen funnel.
  */
 export const CHART_IMAGE_ATTR = "data-chart-image";
 
-/** The chart image inside `container`, or null when the card did not draw one. */
+/**
+ * THE EXPORT-ONLY SURFACE'S MARKER. The default trapezoid funnel is HTML + per-band SVGs on screen
+ * (so its steps stay real markup and real buttons when drillable), so it has no `[data-chart-image]`
+ * element to hand the rasteriser. Instead its root carries this marker and registers a builder
+ * with `registerFunnelImageSource`; the image is built on demand as one `<svg>` for export only.
+ */
+export const FUNNEL_IMAGE_SOURCE_ATTR = "data-funnel-image-source";
+
+const funnelImageBuilders = new WeakMap<Element, () => string>();
+
+/** Attach an on-demand chart-image builder to a funnel root; returns its unregister function. */
+export function registerFunnelImageSource(el: Element, build: () => string): () => void {
+  funnelImageBuilders.set(el, build);
+  return () => {
+    funnelImageBuilders.delete(el);
+  };
+}
+
+function parseImageMarkup(markup: string): SVGElement | null {
+  if (!markup || typeof document === "undefined") return null;
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  return template.content.querySelector<SVGElement>(`[${CHART_IMAGE_ATTR}] svg`);
+}
+
+/**
+ * The chart image inside `container`, or null when the card did not draw one. An ECharts-rasterised
+ * chart is a `[data-chart-image]` element already in the DOM; the trapezoid funnel builds its one
+ * SVG on demand (so nothing extra sits in the on-screen funnel, and a stale marker with no builder
+ * still answers null, keeping other card types on the three table formats).
+ */
 export function chartImageSvg(container: ParentNode | null | undefined): SVGElement | null {
-  return container?.querySelector<SVGElement>(`[${CHART_IMAGE_ATTR}] svg`) ?? null;
+  const direct = container?.querySelector<SVGElement>(`[${CHART_IMAGE_ATTR}] svg`);
+  if (direct) return direct;
+  const source = container?.querySelector<Element>(`[${FUNNEL_IMAGE_SOURCE_ATTR}]`);
+  const build = source ? funnelImageBuilders.get(source) : undefined;
+  return build ? parseImageMarkup(build()) : null;
+}
+
+/**
+ * The pixel size to rasterise an SVG at: its laid-out box when it is in the page, else the SVG's
+ * own `width`/`height`/`viewBox` (a detached image built for export has no layout box).
+ */
+export function svgExportSize(svg: SVGElement): { width: number; height: number } {
+  const rect = svg.getBoundingClientRect();
+  const vb = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
+  const hasVb = vb.length === 4 && vb[2] > 0 && vb[3] > 0;
+  const dim = (name: "width" | "height") => {
+    const v = Number(svg.getAttribute(name));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  };
+  return {
+    width: rect.width || dim("width") || (hasVb ? vb[2] : 0) || 600,
+    height: rect.height || dim("height") || (hasVb ? vb[3] : 0) || 400,
+  };
 }
 
 /** Rasterise an <svg> element to a PNG Blob via Image → canvas. ECharts SVG has no foreignObject, so no taint. */
 export function svgToPngBlob(svg: SVGElement, scale = 2): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    const rect = svg.getBoundingClientRect();
-    const w = Math.max(1, Math.round((rect.width || 600) * scale));
-    const h = Math.max(1, Math.round((rect.height || 400) * scale));
+    const size = svgExportSize(svg);
+    const w = Math.max(1, Math.round(size.width * scale));
+    const h = Math.max(1, Math.round(size.height * scale));
     const xml = new XMLSerializer().serializeToString(svg);
     const svgUrl = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }));
     const img = new Image();
