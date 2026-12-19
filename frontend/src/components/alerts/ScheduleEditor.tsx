@@ -1,3 +1,4 @@
+import { ReportFormatSelect, formatForTarget } from "./ReportFormatSelect";
 import { useEffect, useRef, useState } from "react";
 import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPES_ALLOWED, SCOPE_KIND_LABEL, conditionLine, conditionProblem, dbtAlertError, savedWarnings } from "@/components/dbt/alerts/dbtAlert";
 import type { DbtAlertCondition, DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
@@ -331,6 +332,11 @@ export function ScheduleEditor({
       setTargetId(existing.dashboard_id);
     }
     setReportFormat(existing.report_format ?? "png");
+    // A row saved before the guard (dashboard + csv/text) never rendered; show
+    // pdf, which is what the migration moved it to.
+    if (existing.dashboard_id && !existing.chart_id) {
+      setReportFormat((f) => formatForTarget("dashboard", f));
+    }
     // The first stored target is the primary one shown above; the rest are
     // the extras. A pre-0115 report has no target rows at all and falls back
     // to the chart_id/dashboard_id the columns still hold.
@@ -1078,6 +1084,9 @@ export function ScheduleEditor({
                 value={targetKind}
                 onValueChange={(v) => {
                   setTargetKind(v as "dashboard" | "chart");
+                  // A dashboard cannot be csv/text (the server answers 422
+                  // `report_format_invalid`), so fall back rather than save it.
+                  setReportFormat((f) => formatForTarget(v as "dashboard" | "chart", f));
                   // Clear the id: a chart id in the dashboard slot is exactly the
                   // "both targets" shape the server rejects.
                   setTargetId("");
@@ -1153,20 +1162,17 @@ export function ScheduleEditor({
               details={
                 extraTargets.length > 0
                   ? "Several objects are always delivered as a multi-page PDF — a PNG has no second page."
-                  : "PNG and PDF are rendered; CSV and text come straight from the query."
+                  : targetKind === "dashboard"
+                    ? "A dashboard has no single table, so it can only be sent as PNG or PDF."
+                    : "PNG and PDF are rendered; CSV and text come straight from the query."
               }
             >
-              <Select value={reportFormat} onValueChange={setReportFormat}>
-                <SelectTrigger id="sched-format" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="png">PNG image</SelectItem>
-                  <SelectItem value="pdf">PDF</SelectItem>
-                  <SelectItem value="csv">CSV data</SelectItem>
-                  <SelectItem value="text">Text</SelectItem>
-                </SelectContent>
-              </Select>
+              <ReportFormatSelect
+                id="sched-format"
+                targetKind={targetKind}
+                value={reportFormat}
+                onValueChange={setReportFormat}
+              />
             </ConfigTableRow>
           </ConfigTable>
 

@@ -4146,3 +4146,115 @@ async fn a_deadline_missed_dbt_alert_validates_finish_by_and_round_trips_deadlin
         "{got}"
     );
 }
+
+// ── KI-186: a dashboard report is png/pdf only ───────────────────────────
+
+#[tokio::test]
+async fn ki186_create_and_update_refuse_csv_and_text_for_a_dashboard_target() {
+    let fx = fixture!();
+    let owner = mk_user(&fx.db, "ki186_owner").await;
+    let chart = mk_chart(&fx.db, fx.ws, owner).await;
+    let dash = mk_dashboard(&fx.db, fx.ws, owner).await;
+    let path = format!("/ws/{}/alerts", fx.slug);
+
+    let refused = |s: StatusCode, v: &serde_json::Value, what: &str| {
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {v}");
+        assert_eq!(v["code"], "report_format_invalid", "{what}: {v}");
+    };
+
+    // create: dashboard column, csv and text
+    for fmt in ["csv", "text"] {
+        let (s, v) = req(
+            &fx,
+            &fx.editor_tok,
+            "POST",
+            &path,
+            Some(report_json("d", fmt, None, Some(dash), &[])),
+        )
+        .await;
+        refused(s, &v, &format!("create dashboard {fmt}"));
+    }
+    // create: chart column but a dashboard among the targets (a mix)
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &path,
+        Some(report_json(
+            "mix",
+            "csv",
+            Some(chart),
+            None,
+            &[("chart", chart), ("dashboard", dash)],
+        )),
+    )
+    .await;
+    refused(s, &v, "create mix csv");
+
+    // negative controls: chart+csv, dashboard+pdf, and the mix as pdf all save
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &path,
+        Some(report_json("chart csv", "csv", Some(chart), None, &[])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let chart_id = v["id"].as_str().unwrap().to_string();
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &path,
+        Some(report_json("dash pdf", "pdf", None, Some(dash), &[])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let dash_id = v["id"].as_str().unwrap().to_string();
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &path,
+        Some(report_json(
+            "mix pdf",
+            "pdf",
+            Some(chart),
+            None,
+            &[("chart", chart), ("dashboard", dash)],
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // update: a dashboard report switched to csv, a chart report repointed at a dashboard with csv
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "PUT",
+        &format!("{path}/{dash_id}"),
+        Some(report_json("dash pdf", "csv", None, Some(dash), &[])),
+    )
+    .await;
+    refused(s, &v, "update dashboard -> csv");
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "PUT",
+        &format!("{path}/{chart_id}"),
+        Some(report_json("chart csv", "csv", None, Some(dash), &[])),
+    )
+    .await;
+    refused(s, &v, "update chart -> dashboard csv");
+    // and the refused update changed nothing
+    let (_, still) = req(
+        &fx,
+        &fx.editor_tok,
+        "GET",
+        &format!("{path}/{dash_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(still["report_format"], "pdf");
+}
