@@ -825,7 +825,7 @@ async fn my_workspaces_lists_dbt_read_for_a_platform_admin_who_is_not_a_member()
 /// `DbtPermissions.test.tsx`); `/me/workspaces` can only report keys listed here, and a key
 /// that is not listed reads as "not held" for everybody, admins included.
 #[test]
-fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
+fn page_permissions_list_every_key_the_ui_gates_on() {
     for key in [
         "dbt:read",
         "dbt:develop",
@@ -833,6 +833,8 @@ fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
         "dbt:design:read",
         "dbt:design:write",
         "dbt:design:approve",
+        "service_account:read",
+        "service_account:manage",
         "pipeline:manage",
         "pipeline:backfill",
         "alert:manage",
@@ -846,4 +848,79 @@ fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
             "PAGE_PERMISSIONS is missing {key}"
         );
     }
+}
+
+/// The frontend gates Create credential and Rotate on a workspace-scoped service
+/// account on `service_account:manage` read from `/me/workspaces`, so the key
+/// must be listed there: a `ws_admin` holds it in their workspace and a
+/// `ws_viewer` does not.
+#[tokio::test]
+async fn my_workspaces_reports_service_account_manage_to_a_holder_and_not_a_non_holder() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let (audit, _audit_rx) = egret_audit::AuditSink::new(16);
+    let st = ws_state_with_audit(&db, audit).await;
+    let creator = seed_user(&db).await;
+    let holder = seed_user(&db).await;
+    let non_holder = seed_user(&db).await;
+    let ws = st
+        .workspaces
+        .create(&uniq("perm-sa-manage"), "Service accounts", creator)
+        .await
+        .unwrap();
+    st.members
+        .add(ws.id, "user", holder.0, "ws_admin", creator)
+        .await
+        .unwrap();
+    st.members
+        .add(ws.id, "user", non_holder.0, "ws_viewer", creator)
+        .await
+        .unwrap();
+
+    async fn perms_for(caller: UserId, st: &WorkspaceState, ws_id: Uuid) -> Vec<String> {
+        let cookie = login_cookie(caller, &st.sessions).await;
+        let app = axum::Router::new()
+            .nest("/me", me_router())
+            .with_state(st.clone());
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/me/workspaces")
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ws = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == ws_id.to_string())
+            .unwrap_or_else(|| panic!("workspace {ws_id} missing from {json}"));
+        ws["permissions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no permissions array on {ws}"))
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    let holder_perms = perms_for(holder, &st, ws.id.0).await;
+    assert!(
+        holder_perms.iter().any(|p| p == "service_account:manage"),
+        "ws_admin must hold service_account:manage: {holder_perms:?}"
+    );
+    let non_holder_perms = perms_for(non_holder, &st, ws.id.0).await;
+    assert!(
+        !non_holder_perms
+            .iter()
+            .any(|p| p == "service_account:manage"),
+        "ws_viewer must not hold service_account:manage: {non_holder_perms:?}"
+    );
 }

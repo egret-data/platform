@@ -100,6 +100,9 @@ pub struct WorkspaceDto {
 /// - `data_api_endpoint:read`: Data API → Endpoints and Activity
 ///   (`egret-dataapi`'s `EP_READ`).
 /// - `service_account:read`: Data API → Clients (`SA_READ`).
+/// - `service_account:manage`: issuing and rotating a Data API credential on a
+///   workspace-scoped service account (`egret-dataapi`'s `SA_MANAGE`; the control-plane
+///   credentials routes check it in the account's workspace).
 /// - `workflow:read`: every Workflows page (`egret-workflow`'s `WF_READ`).
 /// - `workspace:manage_members`: the Workspace settings sections Members,
 ///   Roles, Access requests, Shared objects, Engines and Notifications.
@@ -126,6 +129,7 @@ pub struct WorkspaceDto {
 pub const PAGE_PERMISSIONS: &[&str] = &[
     "data_api_endpoint:read",
     "service_account:read",
+    "service_account:manage",
     "workflow:read",
     "workspace:manage_members",
     "dbt:read",

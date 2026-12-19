@@ -16,7 +16,8 @@ import {
 } from "@/api/serviceAccounts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { useCan } from "@/auth/useAuth";
+import { useMyWorkspaces } from "@/api/hooks";
+import { useAuth, useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DATE_TIME_FORMAT, DateTimePicker } from "@/components/ui/date-time-picker";
@@ -80,15 +81,25 @@ function ExpiryDialog({
 /** One service account's credentials (SA3): list, create, rotate, revoke, set expiry. */
 export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto }) {
   // `service_account:manage` (the Data API audience's mint key) is workspace-scoped, and `/auth/me`
-  // lists platform-scope grants only, so a workspace admin never sees it there. Hiding on it would
-  // remove Create and Rotate from the people who hold it. So the Data API controls always show and a
-  // refused call becomes an inline message (`credentialErrorText`). A catalog credential needs
-  // `catalog_registry:create`, which is platform-scoped and so visible in `me.permissions`.
-  // Rotate, revoke and expiry also need `user:update` (platform-scoped).
+  // lists platform-scope grants only. For a workspace-scoped account it comes from `/me/workspaces`
+  // for that account's workspace, so the people who hold it see Create and Rotate and everybody
+  // else does not; `platform_admin` holds it everywhere. It fails closed: while the list is
+  // loading, when the workspace is missing from it, or from a server that does not send
+  // `permissions`, the controls stay hidden. A catalog credential needs `catalog_registry:create`,
+  // which is platform-scoped and visible in `me.permissions`. Rotate, revoke and expiry also need
+  // `user:update` (platform-scoped). A refused call still becomes an inline message
+  // (`credentialErrorText`).
+  const { me } = useAuth();
+  const isPlatformAdmin = !!me?.platform_roles.includes("platform_admin");
+  const { data: myWorkspaces } = useMyWorkspaces(!!me);
   const canCreateCatalog = useCan("catalog_registry:create");
-  // A platform-scoped account can only hold catalog credentials, so its Create needs the platform key.
-  const canCreate = account.scope === "workspace" || canCreateCatalog;
-  const canRotate = (c: Credential) => c.audience !== "catalog" || canCreateCatalog;
+  const canManageInWorkspace =
+    isPlatformAdmin ||
+    (account.scope === "workspace" &&
+      (myWorkspaces?.find((w) => w.id === account.workspace_id)?.permissions?.includes("service_account:manage") ?? false));
+  const canCreate = account.scope === "platform" ? canCreateCatalog : canManageInWorkspace || canCreateCatalog;
+  const canRotate = (c: Credential) =>
+    c.audience === "catalog" ? canCreateCatalog : account.scope === "platform" || canManageInWorkspace;
   const canUpdate = useCan("user:update");
   const id = account.user_id;
   const qc = useQueryClient();
