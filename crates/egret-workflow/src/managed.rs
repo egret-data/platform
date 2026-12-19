@@ -555,6 +555,12 @@ impl PipelineFlowPort for HiddenPipelineFlows {
         .await
     }
 
+    async fn kill_execution(&self, workspace: Uuid, execution: Uuid) -> Result<()> {
+        crate::worker::kill_execution(&self.db.pool, workspace, execution, true)
+            .await
+            .map(|_| ())
+    }
+
     async fn existing(&self) -> Result<Vec<(Uuid, Uuid, String)>> {
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT workspace_id, flow_id FROM workflow.flows WHERE managed_by = 'release'",
