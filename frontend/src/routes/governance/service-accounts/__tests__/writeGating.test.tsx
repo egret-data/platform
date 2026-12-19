@@ -5,7 +5,7 @@ import { ApiError } from "@/api/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Credential, ServiceAccountDetailDto, ServiceAccountDto } from "@/api/serviceAccounts";
-import type { Me } from "@/api/hooks";
+import type { Me, WorkspaceSummary } from "@/api/hooks";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CredentialsPanel } from "@/routes/governance/service-accounts/CredentialsPanel";
 import { MembershipSection } from "@/routes/governance/service-accounts/MembershipSection";
@@ -20,8 +20,13 @@ const api = vi.hoisted(() => ({
 }));
 const access = vi.hoisted(() => ({ listGroups: vi.fn(), listRoles: vi.fn() }));
 const cp = vi.hoisted(() => ({ listWarehouses: vi.fn(), listRoles: vi.fn() }));
+const hooks = vi.hoisted(() => ({ useMyWorkspaces: vi.fn() }));
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+vi.mock("@/api/hooks", async (importActual) => ({
+  ...(await importActual<typeof import("@/api/hooks")>()),
+  useMyWorkspaces: hooks.useMyWorkspaces,
+}));
 vi.mock("@/api/serviceAccounts", async (importActual) => ({
   ...(await importActual<typeof import("@/api/serviceAccounts")>()),
   ...api,
@@ -46,10 +51,11 @@ vi.mock("@/api/generated/admin-workspaces/admin-workspaces", async (importActual
  * but no enabled write action.
  *
  * `service_account:manage` is workspace-scoped (rbac.rs), and `/auth/me` carries platform-scope
- * grants only, so `me.permissions` can never say whether a workspace admin holds it. The Data API
- * mint controls (Create credential, Rotate on a data-api credential) therefore stay visible and a
- * 403 becomes an inline message. `catalog_registry:create` and `user:*` are platform-scoped, so
- * those still gate.
+ * grants only, so `me.permissions` can never say whether a workspace admin holds it. On a
+ * workspace-scoped account the Data API mint controls (Create credential, Rotate on a data-api
+ * credential) follow `service_account:manage` for that account's workspace from `/me/workspaces`.
+ * `platform_admin` sees them everywhere. `catalog_registry:create` and `user:*` are platform-scoped
+ * and still gate on `me.permissions`. A refused call still becomes an inline message.
  */
 const ACCOUNT: ServiceAccountDetailDto = {
   user_id: "sa-1",
@@ -108,7 +114,12 @@ beforeEach(() => {
   ]);
   cp.listWarehouses.mockResolvedValue([]);
   cp.listRoles.mockResolvedValue([]);
+  hooks.useMyWorkspaces.mockReturnValue({ data: undefined });
 });
+
+function workspacePermissions(permissions: string[] | undefined): WorkspaceSummary[] {
+  return [{ id: "ws-1", slug: "ws", name: "Workspace", features: [], ...(permissions ? { permissions } : {}) }];
+}
 
 describe("Service accounts index", () => {
   const index = (me: Me) =>
@@ -175,16 +186,27 @@ describe("Credentials panel", () => {
     expect(screen.getByRole("button", { name: "Revoke api key" })).toBeEnabled();
   });
 
-  it("keeps Create and Rotate for a workspace admin whose service_account:manage never reaches /auth/me", async () => {
+  it("keeps Create and Rotate for a workspace admin who holds service_account:manage there", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({ data: workspacePermissions(["service_account:manage", "service_account:read"]) });
     mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
     expect(await screen.findByRole("button", { name: "Rotate api key" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Create credential/i })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Revoke api key" })).toBeEnabled();
   });
 
-  it("keeps Create visible for a principal with no permission keys at all (fail open on a workspace key)", async () => {
-    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith([]));
+  it("hides Create and Rotate on a workspace account for a principal who lacks service_account:manage there", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({ data: workspacePermissions(["service_account:read"]) });
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith(["user:read", "user:update"]));
     await screen.findByText("api key");
+    expect(screen.queryByRole("button", { name: /Create credential/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rotate api key" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revoke api key" })).toBeEnabled();
+  });
+
+  it("shows Create and Rotate to platform_admin even when workspace permissions omit service_account:manage", async () => {
+    hooks.useMyWorkspaces.mockReturnValue({ data: workspacePermissions([]) });
+    mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith([], ["platform_admin"]));
+    expect(await screen.findByRole("button", { name: "Rotate api key" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Create credential/i })).toBeEnabled();
   });
 
@@ -214,6 +236,7 @@ describe("Credentials panel", () => {
 
   it("turns a 403 on Create credential into an inline message in the dialog", async () => {
     api.createCredential.mockRejectedValue(new ApiError(403, "Forbidden"));
+    hooks.useMyWorkspaces.mockReturnValue({ data: workspacePermissions(["service_account:manage"]) });
     const user = userEvent.setup();
     mount(<CredentialsPanel account={WS_ACCOUNT} />, meWith([]));
     await user.click(await screen.findByRole("button", { name: /Create credential/i }));
