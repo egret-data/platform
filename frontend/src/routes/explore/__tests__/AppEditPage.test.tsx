@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 
 // ── mocks ────────────────────────────────────────────────────────────────────
@@ -71,7 +71,69 @@ describe("AppEditPage", () => {
     const frame = await screen.findByTitle("Revenue editor");
     expect(screen.getByRole("status").textContent).toMatch(/Starting your editor/);
     fireEvent.load(frame);
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    // KI-156: the iframe is another origin, so `load` says the page arrived, not that the kernel
+    // is connected. The blocking overlay goes, but a "connecting" strip stays up.
+    await waitFor(() => expect(screen.queryByText(/Starting your editor/)).toBeNull());
+    expect(screen.getByRole("status").textContent).toMatch(/Connecting to the runtime/);
+    expect(screen.getByRole("status").textContent).toMatch(/30 s/);
+  });
+
+  it("drops the connecting strip about 30 s after the iframe loads, and not before", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      requestAppTicket.mockResolvedValue("https://apps.egret.test/_ticket?t=egt_abc");
+      renderPage();
+      fireEvent.load(await screen.findByTitle("Revenue editor"));
+      expect(screen.getByRole("status").textContent).toMatch(/Connecting to the runtime/);
+      await act(async () => {
+        vi.advanceTimersByTime(29_000);
+      });
+      expect(screen.getByRole("status").textContent).toMatch(/Connecting to the runtime/);
+      await act(async () => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the connecting countdown again after Reload editor", async () => {
+    requestAppTicket
+      .mockResolvedValueOnce("https://apps.egret.test/_ticket?t=egt_one")
+      .mockResolvedValueOnce("https://apps.egret.test/_ticket?t=egt_two");
+    renderPage();
+    fireEvent.load(await screen.findByTitle("Revenue editor"));
+    fireEvent.click(screen.getByRole("button", { name: /Reload editor/ }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Starting your editor/));
+    await waitFor(() =>
+      expect(screen.getByTitle("Revenue editor").getAttribute("src")).toContain("egt_two"),
+    );
+    fireEvent.load(screen.getByTitle("Revenue editor"));
+    expect(screen.getByRole("status").textContent).toMatch(/Connecting to the runtime/);
+  });
+
+  it("explains what the editor lacks, links the authoring docs, and can be dismissed", async () => {
+    requestAppTicket.mockResolvedValue("https://apps.egret.test/_ticket?t=egt_abc");
+    renderPage();
+    await screen.findByTitle("Revenue editor");
+    const note = screen.getByRole("note");
+    expect(note.textContent).toMatch(/autocomplete/i);
+    expect(note.textContent).toMatch(/hover/i);
+    expect(note.textContent).toMatch(/package manager/i);
+    expect(note.textContent).toMatch(/data-source/i);
+    const link = within(note).getByRole("link", { name: /authoring/i });
+    expect(link.getAttribute("href")).toContain("/platform/explore/apps/authoring");
+    expect(link.getAttribute("rel")).toContain("noopener");
+    fireEvent.click(within(note).getByRole("button", { name: /dismiss/i }));
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("shows no editor notice when the editor could not open", async () => {
+    requestAppTicket.mockRejectedValue(Object.assign(new Error("forbidden"), { status: 403 }));
+    renderPage();
+    await screen.findByText("You can't edit this app");
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   it("does not spend a second ticket when React mounts the page twice", async () => {

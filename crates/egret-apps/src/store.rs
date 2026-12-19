@@ -666,6 +666,18 @@ impl AppStore {
         }
         // Still holding the lock: no other saver can observe or change this row
         // until this transaction commits or rolls back.
+        //
+        // An unchanged save is not a save (KI-156): marimo writes the starter back on
+        // first open, and that must not move rev 1 to rev 2 with identical bytes. The
+        // comparison is under the row lock, against the objects of `expected` (which is
+        // the current revision here), so it cannot race another saver. An unreadable or
+        // missing object is simply "changed": fall through to the normal write.
+        if self
+            .draft_is_unchanged(ws, id, expected, source, layout)
+            .await
+        {
+            return Ok(SaveOutcome::Saved { revision: expected });
+        }
         let next = expected + 1;
         self.store
             .put(&self.draft_key(ws, id, next), source.as_bytes().to_vec())
@@ -719,6 +731,33 @@ impl AppStore {
         Ok(SaveOutcome::Saved {
             revision: new_revision,
         })
+    }
+
+    /// Whether the objects of `revision` already hold exactly `source` and `layout`
+    /// (`None` layout = no layout object). Any read error other than "not found" counts
+    /// as changed, so a transient store failure costs a bump, never a lost save.
+    async fn draft_is_unchanged(
+        &self,
+        ws: WorkspaceId,
+        id: Uuid,
+        revision: i64,
+        source: &str,
+        layout: Option<&str>,
+    ) -> bool {
+        match self.store.get(&self.draft_key(ws, id, revision)).await {
+            Ok(b) if b == source.as_bytes() => {}
+            _ => return false,
+        }
+        match (
+            self.store
+                .get(&self.draft_layout_key(ws, id, revision))
+                .await,
+            layout,
+        ) {
+            (Ok(b), Some(l)) => b == l.as_bytes(),
+            (Err(StorageError::NotFound(_)), None) => true,
+            _ => false,
+        }
     }
 
     /// Called only after the handler resolved the app in the workspace. Locking the

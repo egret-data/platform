@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { History, Loader2, RefreshCw, Rocket } from "lucide-react";
+import { History, Info, Loader2, RefreshCw, Rocket, X } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -27,6 +27,11 @@ import { BackLink } from "@/components/layout/DetailHeader";
 /** The `code` of the 409 the server answers when the draft is still the new-app starter. */
 const STARTER_DRAFT_CODE = "starter_draft";
 
+/** How long after the iframe's `load` marimo may still be starting its kernel (KI-156). */
+const RUNTIME_CONNECT_MS = 30_000;
+
+const AUTHORING_DOCS_URL = "https://egret-data.github.io/docs/platform/explore/apps/authoring";
+
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-downloads";
 
 type Load =
@@ -45,6 +50,11 @@ export default function AppEditPage() {
   const [load, setLoad] = useState<Load>({ state: "ticketing" });
   const [frameLoaded, setFrameLoaded] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  // The iframe is another origin, so egret cannot see marimo's kernel state: `load` only means the
+  // page arrived. After it, the editor may still show "Not connected to a runtime" for ~30 s, so a
+  // strip says so for that long instead of the overlay pretending the editor is ready (KI-156).
+  const [connecting, setConnecting] = useState(false);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
   // One ticket per (app, attempt). React runs this effect twice in development (mount, cleanup,
   // mount), and a ticket is spent by its first use, so the second run must not ask again — but it
   // also must not be the one that throws the first run's answer away. So the answer is accepted
@@ -57,6 +67,7 @@ export default function AppEditPage() {
     requested.current = key;
     setLoad({ state: "ticketing" });
     setFrameLoaded(false);
+    setConnecting(false);
     requestAppTicket(ws, appId, "edit")
       .then((url) => {
         if (requested.current === key) setLoad({ state: "ready", url });
@@ -65,6 +76,12 @@ export default function AppEditPage() {
         if (requested.current === key) setLoad({ state: "failed", ...describeFailure(e) });
       });
   }, [ws, appId, attempt]);
+
+  useEffect(() => {
+    if (!connecting) return;
+    const t = setTimeout(() => setConnecting(false), RUNTIME_CONNECT_MS);
+    return () => clearTimeout(t);
+  }, [connecting]);
 
   async function doPublish() {
     try {
@@ -122,6 +139,32 @@ export default function AppEditPage() {
         </div>
       </div>
 
+      {load.state !== "failed" && !noticeDismissed && (
+        <div role="note" className="flex items-start gap-2 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            This editor has no autocomplete or hover help, and its package manager and data-source panel are not
+            available. Egret blocks those marimo features on purpose, so the browser console may show blocked requests.{" "}
+            <a
+              href={AUTHORING_DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2"
+            >
+              Authoring docs
+            </a>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            className="ml-auto shrink-0 rounded p-0.5 hover:bg-muted"
+            onClick={() => setNoticeDismissed(true)}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="relative min-h-0 flex-1">
         {load.state === "failed" && (
           <div className="p-4">
@@ -143,7 +186,10 @@ export default function AppEditPage() {
             referrerPolicy="no-referrer"
             allow="clipboard-write"
             className="h-full w-full border-0"
-            onLoad={() => setFrameLoaded(true)}
+            onLoad={() => {
+              setFrameLoaded(true);
+              setConnecting(true);
+            }}
           />
         )}
         {load.state !== "failed" && !frameLoaded && (
@@ -154,6 +200,16 @@ export default function AppEditPage() {
             <Loader2 className="h-5 w-5 animate-spin" />
             Starting your editor…
             <span className="text-xs">The first open after a while can take up to a minute.</span>
+          </div>
+        )}
+        {load.state === "ready" && frameLoaded && connecting && (
+          <div
+            role="status"
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 border-b bg-background/95 px-4 py-1.5 text-xs text-muted-foreground"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Connecting to the runtime… The first connect can take about 30 s; until then the editor may say
+            “Not connected to a runtime”.
           </div>
         )}
       </div>
