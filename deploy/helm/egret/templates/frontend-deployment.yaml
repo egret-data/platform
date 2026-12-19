@@ -18,3 +18,17 @@ spec:
             - { name: APPS_ORIGIN, value: "{{ .Values.apps.origin }}" }
           {{- end }}
           readinessProbe: { httpGet: { path: /health, port: 80 }, initialDelaySeconds: 3, periodSeconds: 5 }
+          {{- if .Values.workflow.webhooksEnabled }}
+          volumeMounts:
+            # KI-188: the opt-in /workflows/v1/ proxy location, included by
+            # nginx-prod.conf through the /etc/nginx/workflows-webhooks/*.conf glob.
+            - name: workflows-webhooks
+              mountPath: /etc/nginx/workflows-webhooks
+              readOnly: true
+          {{- end }}
+      {{- if .Values.workflow.webhooksEnabled }}
+      volumes:
+        - name: workflows-webhooks
+          configMap:
+            name: egret-frontend-workflows-webhooks
+      {{- end }}

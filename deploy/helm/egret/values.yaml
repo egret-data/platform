@@ -133,7 +133,9 @@ workflow:
   # The ANONYMOUS webhook surface. Off by default, and it should stay off unless
   # you have read `egret_workflow::webhook_routes`' module doc: the key in the
   # URL is the whole credential, the surface's own security review says it is
-  # not approved for exposure, and the in-process bounds are per replica.
+  # not approved for exposure, and the in-process bounds are per replica. On,
+  # the chart also routes ONLY `/workflows/v1` (the ingress and the frontend
+  # nginx) to the backend, never `/workflows/` broadly (KI-188).
   webhooksEnabled: false
   # The claim loop and the lease reaper. Off by default: until W10 nothing in any
   # binary called them, so a deployment that says nothing keeps behaving exactly
