@@ -146,6 +146,17 @@ beforeEach(() => {
 });
 
 describe("Catalogs list", () => {
+  // KI-435: a failed list read hides the zero-count strip and disables New catalog.
+  test("a failed list read hides the summary strip and disables New catalog (KI-435)", async () => {
+    vi.mocked(registry.useControlPlaneCatalogRegistryListRegistryCatalogs).mockReturnValue(
+      listResult([], { isError: true, error: new Error("boom"), data: undefined }),
+    );
+    renderPage();
+    expect(await screen.findByText(/Failed to load catalogs/)).toBeInTheDocument();
+    expect(screen.queryByText(/needing attention/)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /New catalog/i })).toHaveAttribute("aria-disabled", "true");
+  });
+
   test("renders a catalog with its kind badge, engine count and workspace name", async () => {
     vi.mocked(registry.useControlPlaneCatalogRegistryListRegistryCatalogs).mockReturnValue(
       listResult([catalog()]),

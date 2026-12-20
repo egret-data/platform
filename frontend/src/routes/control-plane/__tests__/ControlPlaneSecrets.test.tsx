@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import ControlPlaneSecrets from "@/routes/control-plane/ControlPlaneSecrets";
 import * as api from "@/api/controlPlane";
+import { ApiError } from "@/api/client";
 import { AsUser } from "@/test/asUser";
 
 vi.mock("@/api/controlPlane");
@@ -44,6 +45,15 @@ describe("ControlPlaneSecrets", () => {
     expect(screen.getByText("Secrets")).toBeInTheDocument();
     expect(await screen.findByText("prod-s3-secret")).toBeInTheDocument();
     expect(screen.getByText("S3 credentials")).toBeInTheDocument();
+  });
+
+  // KI-435: a failed list read hides the zero-count strip and disables Add.
+  test("a failed list read hides the summary strip and disables Add secret (KI-435)", async () => {
+    vi.mocked(api.listSecrets).mockRejectedValue(new ApiError(500, "boom"));
+    renderPage();
+    expect(await screen.findByText(/Failed to load secrets/)).toBeInTheDocument();
+    expect(screen.queryByText(/secrets/, { selector: "span" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Add secret/i })).toBeDisabled();
   });
 
   test("opens the Add dialog", async () => {

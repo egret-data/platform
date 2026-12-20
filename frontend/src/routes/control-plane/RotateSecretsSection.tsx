@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { rotateEngineSecrets } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { useCan } from "@/auth/useAuth";
 import { ConfigSection } from "@/components/form/ConfigSection";
 import {
   AlertDialog,
@@ -31,6 +32,8 @@ import { Button } from "@/components/ui/button";
 export function RotateSecretsSection({ engineId }: { engineId: string }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  // KI-430: POST /engines/{id}/rotate-secrets is engine:update.
+  const canUpdate = useCan("engine:update");
 
   const mutation = useMutation<void, ApiError, string>({
     mutationFn: (id) => rotateEngineSecrets(id),
@@ -42,6 +45,8 @@ export function RotateSecretsSection({ engineId }: { engineId: string }) {
     onError: (e) =>
       toast.error(e.message ?? "Failed to rotate the engine's secrets."),
   });
+
+  if (!canUpdate) return null;
 
   return (
     <ConfigSection

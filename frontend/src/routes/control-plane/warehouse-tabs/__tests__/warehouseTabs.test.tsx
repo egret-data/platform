@@ -246,6 +246,29 @@ describe("warehouse tabs", () => {
     await waitFor(() => expect(vi.mocked(api.listNamespaces)).toHaveBeenCalledWith("w1"));
   });
 
+  // KI-433: a failed config read shows the error, no fallback defaults, and
+  // no Edit/Save — a save can never PUT the fallback values over the real policy.
+  test("Settings: after a failed config read shows the error, no fallback defaults, and cannot edit or save (KI-433)", async () => {
+    vi.mocked(api.getWarehouseConfig).mockRejectedValue(new ApiError(500, "boom"));
+    vi.mocked(api.listWarehouseTasks).mockResolvedValue([]);
+    renderTab(<SettingsTab warehouseId="w1" storageConnId="st-1" />);
+
+    expect(await screen.findByTestId("warehouse-config-error")).toHaveTextContent(
+      /Couldn't read this warehouse's settings/,
+    );
+    expect(screen.getByTestId("warehouse-settings-unavailable")).toBeInTheDocument();
+    // No unchecked fallback values rendered as if they were the warehouse's.
+    expect(screen.queryByText("Inactive")).toBeNull();
+    expect(screen.queryByText("Hard delete")).toBeNull();
+    expect(screen.queryByText(/Allow v1 and v2/)).toBeNull();
+    // No way to enter edit mode or save.
+    expect(screen.queryByRole("button", { name: /Edit/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Save/ })).toBeNull();
+    expect(api.setWarehouseStatus).not.toHaveBeenCalled();
+    expect(api.setDeleteProfile).not.toHaveBeenCalled();
+    expect(api.setFormatPolicy).not.toHaveBeenCalled();
+  });
+
   test("SettingsTab's background-tasks card names the permission and the remedy on a 403", async () => {
     // Independent of the config read above it (already covered by the 404/403
     // pair test): give it a clean 200 so only the tasks query's own failure is

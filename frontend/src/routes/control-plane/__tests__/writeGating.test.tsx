@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import * as api from "@/api/controlPlane";
+import { ApiError } from "@/api/client";
 import * as access from "@/api/access";
 import * as hooks from "@/api/hooks";
 import * as gen from "@/api/generated/control-plane-secrets/control-plane-secrets";
@@ -241,6 +242,15 @@ describe("Users", () => {
     for (const name of ["Edit", "Reset password", "Delete"]) {
       expect(screen.queryByRole("menuitem", { name })).not.toBeInTheDocument();
     }
+  });
+
+  // KI-435: a failed user list read hides the zero-count strip and disables New user.
+  test("a failed users read hides the summary strip and disables New user", async () => {
+    vi.mocked(access.listUsers).mockRejectedValue(new ApiError(500, "boom"));
+    mount(<UsersPage />, WRITER_ME);
+    expect(await screen.findByText("boom")).toBeInTheDocument();
+    expect(screen.queryByText(/active/, { selector: "button" })).toBeNull();
+    expect(screen.getByRole("button", { name: /New user/i })).toBeDisabled();
   });
 
   test("a writer gets enabled New user, Edit, Reset password and Delete", async () => {

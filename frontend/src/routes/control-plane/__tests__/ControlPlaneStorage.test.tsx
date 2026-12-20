@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import ControlPlaneStorage from "@/routes/control-plane/ControlPlaneStorage";
 import * as api from "@/api/controlPlane";
+import { ApiError } from "@/api/client";
 import { AsUser } from "@/test/asUser";
 
 vi.mock("@/api/controlPlane");
@@ -49,6 +50,15 @@ describe("ControlPlaneStorage", () => {
     expect(screen.getByText("Storage")).toBeInTheDocument();
     expect(await screen.findByText("prod-lakehouse")).toBeInTheDocument();
     expect(screen.getByText("my-data-lake")).toBeInTheDocument();
+  });
+
+  // KI-435: a failed list read hides the zero-count strip and disables Add.
+  test("a failed list read hides the summary strip and disables Add connection (KI-435)", async () => {
+    vi.mocked(api.listStorage).mockRejectedValue(new ApiError(500, "boom"));
+    renderPage();
+    expect(await screen.findByText(/Failed to load storage connections/)).toBeInTheDocument();
+    expect(screen.queryByText(/connections/, { selector: "span" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Add connection/i })).toBeDisabled();
   });
 
   test("opens the Add dialog", async () => {
