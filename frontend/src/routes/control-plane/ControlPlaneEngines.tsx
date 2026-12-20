@@ -163,14 +163,17 @@ export default function ControlPlaneEngines() {
               </Link>
             </Button>
           )}
-          <Button
-            onClick={() => goCreate(activeType)}
-            disabled={!canProvision}
-            title={canProvision ? undefined : "Egret cannot provision this engine type."}
-          >
-            <Plus className="h-4 w-4" />
-            Add engine
-          </Button>
+          {/* KI-395: the server answers 403 to POST /engines without engine:create. */}
+          {canRegister && (
+            <Button
+              onClick={() => goCreate(activeType)}
+              disabled={!canProvision}
+              title={canProvision ? undefined : "Egret cannot provision this engine type."}
+            >
+              <Plus className="h-4 w-4" />
+              Add engine
+            </Button>
+          )}
         </div>
       </div>
 
@@ -203,7 +206,7 @@ export default function ControlPlaneEngines() {
                 rows={(engines.data ?? []).filter((e) => e.type === type.value)}
                 loading={engines.isLoading}
                 onAdd={
-                  PROVISIONABLE.has(type.value)
+                  canRegister && PROVISIONABLE.has(type.value)
                     ? () => goCreate(type.value)
                     : undefined
                 }
@@ -331,7 +334,7 @@ function EngineTable({
           description={
             onAdd
               ? 'Use "Add engine" above to provision a cluster against a catalog warehouse.'
-              : "Egret cannot provision this engine type."
+              : "Egret cannot provision this engine type, or you cannot add one."
           }
         />
       }
