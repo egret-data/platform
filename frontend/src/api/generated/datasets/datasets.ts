@@ -486,6 +486,11 @@ export type datasetsDsUpdateResponse404 = {
   status: 404
 }
 
+export type datasetsDsUpdateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsUpdateResponse500 = {
   data: ErrorBody
   status: 500
@@ -494,7 +499,7 @@ export type datasetsDsUpdateResponse500 = {
 export type datasetsDsUpdateResponseSuccess = (datasetsDsUpdateResponse200) & {
   headers: Headers;
 };
-export type datasetsDsUpdateResponseError = (datasetsDsUpdateResponse401 | datasetsDsUpdateResponse403 | datasetsDsUpdateResponse404 | datasetsDsUpdateResponse500) & {
+export type datasetsDsUpdateResponseError = (datasetsDsUpdateResponse401 | datasetsDsUpdateResponse403 | datasetsDsUpdateResponse404 | datasetsDsUpdateResponse422 | datasetsDsUpdateResponse500) & {
   headers: Headers;
 };
 
@@ -1603,11 +1608,6 @@ export const useDatasetsDsData = <TError = ErrorBody,
   status: 200
 }
 
-export type datasetsDsDuplicateResponse400 = {
-  data: ErrorBody
-  status: 400
-}
-
 export type datasetsDsDuplicateResponse401 = {
   data: ErrorBody
   status: 401
@@ -1628,6 +1628,11 @@ export type datasetsDsDuplicateResponse409 = {
   status: 409
 }
 
+export type datasetsDsDuplicateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsDuplicateResponse500 = {
   data: ErrorBody
   status: 500
@@ -1636,7 +1641,7 @@ export type datasetsDsDuplicateResponse500 = {
 export type datasetsDsDuplicateResponseSuccess = (datasetsDsDuplicateResponse200) & {
   headers: Headers;
 };
-export type datasetsDsDuplicateResponseError = (datasetsDsDuplicateResponse400 | datasetsDsDuplicateResponse401 | datasetsDsDuplicateResponse403 | datasetsDsDuplicateResponse404 | datasetsDsDuplicateResponse409 | datasetsDsDuplicateResponse500) & {
+export type datasetsDsDuplicateResponseError = (datasetsDsDuplicateResponse401 | datasetsDsDuplicateResponse403 | datasetsDsDuplicateResponse404 | datasetsDsDuplicateResponse409 | datasetsDsDuplicateResponse422 | datasetsDsDuplicateResponse500) & {
   headers: Headers;
 };
 

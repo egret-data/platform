@@ -228,6 +228,11 @@ export type chartsChCreateResponse404 = {
   status: 404
 }
 
+export type chartsChCreateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type chartsChCreateResponse500 = {
   data: ErrorBody
   status: 500
@@ -236,7 +241,7 @@ export type chartsChCreateResponse500 = {
 export type chartsChCreateResponseSuccess = (chartsChCreateResponse200) & {
   headers: Headers;
 };
-export type chartsChCreateResponseError = (chartsChCreateResponse400 | chartsChCreateResponse401 | chartsChCreateResponse403 | chartsChCreateResponse404 | chartsChCreateResponse500) & {
+export type chartsChCreateResponseError = (chartsChCreateResponse400 | chartsChCreateResponse401 | chartsChCreateResponse403 | chartsChCreateResponse404 | chartsChCreateResponse422 | chartsChCreateResponse500) & {
   headers: Headers;
 };
 
@@ -716,6 +721,11 @@ export type chartsChUpdateResponse404 = {
   status: 404
 }
 
+export type chartsChUpdateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type chartsChUpdateResponse500 = {
   data: ErrorBody
   status: 500
@@ -724,7 +734,7 @@ export type chartsChUpdateResponse500 = {
 export type chartsChUpdateResponseSuccess = (chartsChUpdateResponse200) & {
   headers: Headers;
 };
-export type chartsChUpdateResponseError = (chartsChUpdateResponse400 | chartsChUpdateResponse401 | chartsChUpdateResponse403 | chartsChUpdateResponse404 | chartsChUpdateResponse500) & {
+export type chartsChUpdateResponseError = (chartsChUpdateResponse400 | chartsChUpdateResponse401 | chartsChUpdateResponse403 | chartsChUpdateResponse404 | chartsChUpdateResponse422 | chartsChUpdateResponse500) & {
   headers: Headers;
 };
 

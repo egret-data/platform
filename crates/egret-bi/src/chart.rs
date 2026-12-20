@@ -62,6 +62,7 @@ impl ChartRepo {
         params: &serde_json::Value,
         created_by: Option<Uuid>,
     ) -> Result<Chart, BiError> {
+        let name = crate::validation::validate_name("chart", "chart", name)?;
         let sql = format!(
             "INSERT INTO analytics.charts (workspace_id, dataset_id, name, description, viz_type, params, created_by) \
              VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING {COLS}"
@@ -69,7 +70,7 @@ impl ChartRepo {
         sqlx::query_as::<_, Chart>(sqlx::AssertSqlSafe(sql))
             .bind(workspace_id)
             .bind(dataset_id)
-            .bind(name)
+            .bind(&name)
             .bind(description)
             .bind(viz_type)
             .bind(params)
@@ -172,12 +173,13 @@ impl ChartRepo {
         viz_type: &str,
         params: &serde_json::Value,
     ) -> Result<(), BiError> {
+        let name = crate::validation::validate_name("chart", "chart", name)?;
         sqlx::query(
             "UPDATE analytics.charts SET dataset_id=$2, name=$3, description=$4, viz_type=$5, params=$6, updated_at=now() WHERE id=$1",
         )
         .bind(id)
         .bind(dataset_id)
-        .bind(name)
+        .bind(&name)
         .bind(description)
         .bind(viz_type)
         .bind(params)

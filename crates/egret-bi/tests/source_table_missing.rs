@@ -105,12 +105,13 @@ impl Fx {
         let db = Db::connect(&url, 5).await.expect("connect");
         db.migrate().await.expect("migrate");
 
-        let creator: Uuid =
-            sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
-                .bind(format!("creator_{}@egret.local", Uuid::new_v4().simple()))
-                .fetch_one(&db.pool)
-                .await
-                .expect("creator");
+        let creator: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id",
+        )
+        .bind(format!("creator_{}@egret.local", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("creator");
         let slug = format!("miss-{}", Uuid::new_v4().simple());
         let ws: Uuid = sqlx::query_scalar(
             "INSERT INTO workspaces (slug, name, created_by, status) \
@@ -270,7 +271,12 @@ impl Fx {
         handle
     }
 
-    async fn req(&self, method: &str, uri: &str, body: Option<serde_json::Value>) -> (StatusCode, serde_json::Value, String) {
+    async fn req(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value, String) {
         let mut b = Request::builder()
             .method(method)
             .uri(uri)
@@ -278,7 +284,9 @@ impl Fx {
         if body.is_some() {
             b = b.header("Content-Type", "application/json");
         }
-        let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+        let body = body
+            .map(|v| Body::from(v.to_string()))
+            .unwrap_or_else(Body::empty);
         let resp = self
             .app
             .clone()
@@ -309,7 +317,10 @@ impl Fx {
             "the engine rejected the formula",
             "query failed",
         ] {
-            assert!(!raw.contains(leak), "raw engine text leaked ({leak}): {raw}");
+            assert!(
+                !raw.contains(leak),
+                "raw engine text leaked ({leak}): {raw}"
+            );
         }
     }
 }
@@ -331,7 +342,11 @@ async fn dataset_data_preview_maps_missing_table() {
         return;
     };
     let (status, body, raw) = fx
-        .req("POST", &format!("/ws/{}/datasets/{}/data", fx.slug, fx.ds), None)
+        .req(
+            "POST",
+            &format!("/ws/{}/datasets/{}/data", fx.slug, fx.ds),
+            None,
+        )
         .await;
     fx.stub.abort();
     fx.assert_missing(status, &body, &raw);
@@ -406,7 +421,10 @@ async fn classification_uses_the_engine_error_name_not_only_message_text() {
     // The engine's code says TABLE_NOT_FOUND even though the message carries none
     // of the wording a text heuristic would look for.
     let stub = fx
-        .serve_error("the requested object is unavailable", Some("TABLE_NOT_FOUND"))
+        .serve_error(
+            "the requested object is unavailable",
+            Some("TABLE_NOT_FOUND"),
+        )
         .await;
     let (status, body, raw) = fx
         .req(
@@ -420,7 +438,10 @@ async fn classification_uses_the_engine_error_name_not_only_message_text() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["code"], "source_table_missing", "{body}");
     assert_eq!(body["table"], "unknown", "{body}");
-    assert!(!raw.contains("the requested object is unavailable"), "{raw}");
+    assert!(
+        !raw.contains("the requested object is unavailable"),
+        "{raw}"
+    );
 }
 
 #[tokio::test]

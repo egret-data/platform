@@ -160,13 +160,14 @@ impl DashboardRepo {
         description: &str,
         created_by: Option<Uuid>,
     ) -> Result<Dashboard, BiError> {
+        let name = crate::validation::validate_name("dashboard", "dashboard", name)?;
         let sql = format!(
             "INSERT INTO analytics.dashboards (workspace_id, name, description, created_by) \
              VALUES ($1,$2,$3,$4) RETURNING {COLS}"
         );
         sqlx::query_as::<_, Dashboard>(sqlx::AssertSqlSafe(sql))
             .bind(workspace_id)
-            .bind(name)
+            .bind(&name)
             .bind(description)
             .bind(created_by)
             .fetch_one(&self.db.pool)
@@ -234,11 +235,12 @@ impl DashboardRepo {
         width: &str,
         updated_by: Option<Uuid>,
     ) -> Result<(), BiError> {
+        let name = crate::validation::validate_name("dashboard", "dashboard", name)?;
         sqlx::query(
             "UPDATE analytics.dashboards SET name=$2, description=$3, parameters=$4, width=$5, updated_by=$6, updated_at=now() WHERE id=$1",
         )
         .bind(id)
-        .bind(name)
+        .bind(&name)
         .bind(description)
         .bind(parameters)
         .bind(width)

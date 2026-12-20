@@ -514,7 +514,10 @@ mod tests {
             assert_eq!(body[field], value, "{body}");
             let raw = body.to_string();
             assert!(!raw.contains("line 1:15"), "raw engine dump leaked: {raw}");
-            assert!(!raw.contains("Getting analyzing error"), "raw engine dump leaked: {raw}");
+            assert!(
+                !raw.contains("Getting analyzing error"),
+                "raw engine dump leaked: {raw}"
+            );
         }
         // A denial that quotes a missing-looking name is not a missing table.
         for (name, msg) in [
