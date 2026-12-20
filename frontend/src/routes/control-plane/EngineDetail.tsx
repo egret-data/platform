@@ -29,7 +29,7 @@ import {
 import { useAdminWorkspacesListWs } from "@/api/generated/admin-workspaces/admin-workspaces";
 import type { EngineDependentDto } from "@/api/generated/model/engineDependentDto";
 import { ApiError } from "@/api/client";
-import { useAuth } from "@/auth/useAuth";
+import { useAuth, useCan } from "@/auth/useAuth";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
@@ -255,6 +255,10 @@ function EngineActions({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [blockedBy, setBlockedBy] = useState<EngineDependentDto[] | null>(null);
   const deleting = engine.status.phase === "deleting";
+  // KI-430: restart is engine:provision, delete is engine:delete; the server
+  // refuses either without the key, so the controls are not offered.
+  const canRestart = useCan("engine:provision");
+  const canDelete = useCan("engine:delete");
 
   const restartMutation = useMutation<void, ApiError, string>({
     mutationFn: restartEngine,
@@ -283,9 +287,11 @@ function EngineActions({
     },
   });
 
+  if (!canRestart && !canDelete) return null;
+
   return (
     <>
-      {deleting && (
+      {deleting && canDelete && (
         <Button
           variant="destructive"
           size="sm"
@@ -301,94 +307,102 @@ function EngineActions({
         </Button>
       )}
 
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => setRestartOpen(true)}
-        disabled={restartMutation.isPending}
-      >
-        {restartMutation.isPending ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
-        ) : (
-          <RotateCw className="h-4 w-4" />
-        )}
-        Restart
-      </Button>
+      {canRestart && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setRestartOpen(true)}
+          disabled={restartMutation.isPending}
+        >
+          {restartMutation.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RotateCw className="h-4 w-4" />
+          )}
+          Restart
+        </Button>
+      )}
 
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="outline"
-            size="sm"
-            className="px-2"
-            aria-label="More engine actions"
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            className="cursor-pointer text-destructive focus:text-destructive"
-            onClick={() => setDeleteOpen(true)}
-          >
-            <Trash2 className="h-4 w-4" />
-            Delete engine
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-
-      <AlertDialog open={restartOpen} onOpenChange={setRestartOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Restart engine?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {onDocker(engine)
-                ? "This restarts the coordinator and worker containers; running queries are interrupted."
-                : "This rolls the coordinator and worker pods; running queries are interrupted."}
-              {!isStarRocksType(engine.type) &&
-                ` If the ${nodesNoun(engine)} are gone, they are created again.`}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={(e) => {
-                e.preventDefault();
-                restartMutation.mutate(engineId);
-              }}
-              disabled={restartMutation.isPending}
+      {canDelete && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="px-2"
+              aria-label="More engine actions"
             >
-              {restartMutation.isPending && (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              )}
-              Restart
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              className="cursor-pointer text-destructive focus:text-destructive"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 className="h-4 w-4" />
+              Delete engine
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
-      <ConfirmDeleteDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={`Delete «${engine.name}»?`}
-        description={
-          onDocker(engine)
-            ? "This removes the engine's containers. It cannot be undone."
-            : "This destroys the engine's Kubernetes cluster. It cannot be undone."
-        }
-        confirmText={engine.name}
-        onConfirm={() => deleteMutation.mutate(engine.id)}
-      >
-        <ul className="list-disc space-y-1 pl-5">
-          <li>Query history and notebook engine access on its workspace connections are removed.</li>
-          <li>Saved queries that use it lose their connection.</li>
-          <li>
-            Data API endpoints (including trashed ones), alerts and datasets that use it block
-            the delete — you will be shown where they are.
-          </li>
-        </ul>
-      </ConfirmDeleteDialog>
+      {canRestart && (
+        <AlertDialog open={restartOpen} onOpenChange={setRestartOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Restart engine?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {onDocker(engine)
+                  ? "This restarts the coordinator and worker containers; running queries are interrupted."
+                  : "This rolls the coordinator and worker pods; running queries are interrupted."}
+                {!isStarRocksType(engine.type) &&
+                  ` If the ${nodesNoun(engine)} are gone, they are created again.`}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                onClick={(e) => {
+                  e.preventDefault();
+                  restartMutation.mutate(engineId);
+                }}
+                disabled={restartMutation.isPending}
+              >
+                {restartMutation.isPending && (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                )}
+                Restart
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+
+      {canDelete && (
+        <ConfirmDeleteDialog
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          title={`Delete «${engine.name}»?`}
+          description={
+            onDocker(engine)
+              ? "This removes the engine's containers. It cannot be undone."
+              : "This destroys the engine's Kubernetes cluster. It cannot be undone."
+          }
+          confirmText={engine.name}
+          onConfirm={() => deleteMutation.mutate(engine.id)}
+        >
+          <ul className="list-disc space-y-1 pl-5">
+            <li>Query history and notebook engine access on its workspace connections are removed.</li>
+            <li>Saved queries that use it lose their connection.</li>
+            <li>
+              Data API endpoints (including trashed ones), alerts and datasets that use it block
+              the delete — you will be shown where they are.
+            </li>
+          </ul>
+        </ConfirmDeleteDialog>
+      )}
 
       <AlertDialog
         open={blockedBy !== null}
@@ -844,6 +858,7 @@ function PodHealthTable({
   const [logsPod, setLogsPod] = useState<string | null>(null);
   const [execPod, setExecPod] = useState<string | null>(null);
   const [execConfirmPod, setExecConfirmPod] = useState<string | null>(null);
+  const canExec = useCan("engine:provision");
 
   return (
     <>
@@ -886,13 +901,15 @@ function PodHealthTable({
                     >
                       Logs
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setExecConfirmPod(pod.name)}
-                    >
-                      Exec
-                    </Button>
+                    {canExec && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setExecConfirmPod(pod.name)}
+                      >
+                        Exec
+                      </Button>
+                    )}
                   </>
                 )}
               </TableCell>
@@ -1231,6 +1248,9 @@ function ConfigurationTab({
 }) {
   // Goes true when any raw-JSON override fails to parse; blocks Save.
   const [rawInvalid, setRawInvalid] = useState(false);
+  // KI-430: PUT /engines/{id} is engine:update. Without it the settings are
+  // shown read-only, so a Save can never be attempted or sent.
+  const canUpdate = useCan("engine:update");
 
   return (
     <section className="space-y-4">
@@ -1241,20 +1261,32 @@ function ConfigurationTab({
           {docker ? " recreates the engine's containers." : " re-provisions the engine."}
         </p>
       </div>
+      {!canUpdate && (
+        <Alert data-testid="engine-settings-readonly">
+          <AlertDescription>
+            Changing this engine&apos;s configuration needs the engine:update permission, which
+            this account does not have. A platform administrator can grant it.
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="space-y-4">
-        <TrinoConfigEditor
-          cfg={cfg}
-          imageVersion={imageVersion}
-          onInvalidChange={setRawInvalid}
-          engineId={engineId}
-          docker={docker}
-        />
-        <SaveBar
-          cfg={cfg}
-          disabled={rawInvalid || cfg.ingressHostMissing}
-          review
-          docker={docker}
-        />
+        <fieldset disabled={!canUpdate} className="min-w-0">
+          <TrinoConfigEditor
+            cfg={cfg}
+            imageVersion={imageVersion}
+            onInvalidChange={setRawInvalid}
+            engineId={engineId}
+            docker={docker}
+          />
+        </fieldset>
+        {canUpdate && (
+          <SaveBar
+            cfg={cfg}
+            disabled={rawInvalid || cfg.ingressHostMissing}
+            review
+            docker={docker}
+          />
+        )}
       </div>
     </section>
   );

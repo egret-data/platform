@@ -141,6 +141,9 @@ export default function UsersPage() {
     retry: false,
   });
   const rows = users.data ?? [];
+  // KI-435: on a failed list read, hide the zero-count strip and disable New.
+  const listFailed = users.isError;
+  const failedTitle = "The user list could not be loaded. Reload the page to try again.";
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<AccessUser | null>(null);
@@ -426,7 +429,12 @@ export default function UsersPage() {
             </Button>
           )}
           {canCreate && (
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
+            <Button
+              size="sm"
+              onClick={() => setCreateOpen(true)}
+              disabled={listFailed}
+              title={listFailed ? failedTitle : undefined}
+            >
               <Plus className="mr-1 h-4 w-4" />
               New user
             </Button>
@@ -440,25 +448,27 @@ export default function UsersPage() {
               <AlertDescription>{deleteError}</AlertDescription>
             </Alert>
           )}
-          <SummaryStrip
-            items={[
-              { label: "users", value: total },
-              {
-                label: "active",
-                value: active,
-                active: statusFacet === "active",
-                onClick: () =>
-                  setStatusFacet((f) => (f === "active" ? FACET_ALL : "active")),
-              },
-              {
-                label: "disabled",
-                value: total - active,
-                active: statusFacet === "disabled",
-                onClick: () =>
-                  setStatusFacet((f) => (f === "disabled" ? FACET_ALL : "disabled")),
-              },
-            ]}
-          />
+          {!listFailed && (
+            <SummaryStrip
+              items={[
+                { label: "users", value: total },
+                {
+                  label: "active",
+                  value: active,
+                  active: statusFacet === "active",
+                  onClick: () =>
+                    setStatusFacet((f) => (f === "active" ? FACET_ALL : "active")),
+                },
+                {
+                  label: "disabled",
+                  value: total - active,
+                  active: statusFacet === "disabled",
+                  onClick: () =>
+                    setStatusFacet((f) => (f === "disabled" ? FACET_ALL : "disabled")),
+                },
+              ]}
+            />
+          )}
           {bulk.bulkMode && bulk.someSelected && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 p-2 text-sm">
               <span className="font-medium">{bulk.selectedIds.length} selected</span>

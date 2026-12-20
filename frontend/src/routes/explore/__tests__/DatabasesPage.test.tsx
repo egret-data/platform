@@ -32,7 +32,7 @@ vi.mock("@/api/databases", async (importOriginal) => ({
   useUpdateDatabase: () => updateMutation(),
   useDeleteDatabase: () => deleteMutation(),
   useTestDatabase: () => testMutation(),
-  useWsEngineView: (ws: string, engineId: string) => wsEngineViewMock(ws, engineId),
+  useWsEngineView: (ws: string, engineId: string, opts?: { enabled?: boolean }) => wsEngineViewMock(ws, engineId, opts),
 }));
 
 // SecretPicker pulls the named-secrets list; stub it so the Select renders.
@@ -798,6 +798,36 @@ describe("DatabasesPage", () => {
     expect(
       screen.getByRole("button", { name: /test connection for prod-trino/i }),
     ).toBeInTheDocument();
+  });
+
+  // KI-424: the engine view is only requested when the card is expanded, so
+  // opening Workspace settings -> Connections makes no GET /ws/.../engines/:id.
+  it("requests the provisioned engine view only when the card is expanded (KI-424)", () => {
+    databasesMock.mockReturnValue({
+      data: [provisionedDb],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    renderAt();
+    expect(wsEngineViewMock).toHaveBeenLastCalledWith("eng", "eng-1", { enabled: false });
+
+    fireEvent.click(screen.getByRole("button", { name: /show catalogs for trino-prod/i }));
+    expect(wsEngineViewMock).toHaveBeenLastCalledWith("eng", "eng-1", { enabled: true });
+  });
+
+  it("shows an error in the expanded card when the engine view fails, not 'No catalogs'", async () => {
+    databasesMock.mockReturnValue({
+      data: [provisionedDb],
+      isLoading: false,
+      isError: false,
+      error: null,
+    });
+    wsEngineViewMock.mockReturnValue({ data: undefined, isLoading: false, isError: true });
+    renderAt();
+    fireEvent.click(screen.getByRole("button", { name: /show catalogs for trino-prod/i }));
+    expect(screen.getByText(/Could not load this engine's catalogs/)).toBeInTheDocument();
+    expect(screen.queryByText("No catalogs.")).not.toBeInTheDocument();
   });
 
   it("expands a provisioned card to show catalogs with storage/secret names", async () => {

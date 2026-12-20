@@ -88,9 +88,10 @@ export function useDatabases(ws: string, opts: { enabled?: boolean } = {}) {
  * `GET /ws/{ws}/engines/{engine_id}`). Used by the workspace Engines page to
  * expand a provisioned card. Unwraps orval's `{ data, status }` envelope.
  */
-export function useWsEngineView(ws: string, engineId: string) {
+export function useWsEngineView(ws: string, engineId: string, opts: { enabled?: boolean } = {}) {
   return useDatabasesEngineDetail<WsEngineDetailDto | undefined, ApiError>(ws, engineId, {
     query: {
+      enabled: opts.enabled ?? true,
       retry: false,
       select: (r) => (r.status === 200 ? (r.data as WsEngineDetailDto) : undefined),
     },

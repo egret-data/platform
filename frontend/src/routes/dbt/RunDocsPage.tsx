@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/explore/EmptyState";
 import { BookOpen } from "lucide-react";
 import { dbtListRuns, getDbtRunArtifactUrl, useDbtGetRun } from "@/api/generated/dbt/dbt";
 import { buildDocs, DOC_KINDS, type DocNode } from "@/components/dbt/artifactModels";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { useRunArtifact } from "@/routes/dbt/useRunArtifact";
 
 /**
@@ -46,6 +47,8 @@ export default function RunDocsPage() {
 
   const loading = latest.isLoading || (!!runId && (manifest.isLoading || catalog.isLoading));
   const failed = latest.isError || manifest.isError || catalog.isError;
+  // KI-431: a refused read is a 403 panel, not "this run has no docs".
+  const refused = [latest.error, manifest.error, catalog.error, run.error].find(isForbidden);
   const nodes = useMemo(() => (manifest.data ? buildDocs(manifest.data, catalog.data) : []), [manifest.data, catalog.data]);
 
   return (
@@ -55,7 +58,11 @@ export default function RunDocsPage() {
         title="Project docs"
         description={runId ? <span className="font-mono text-xs">From run {runId.slice(0, 8)}</span> : undefined}
       />
-      {loading ? (
+      {refused ? (
+        <Forbidden
+          reason={refusalReason(refused, "You need the dbt:run:read permission to see this run's docs.")}
+        />
+      ) : loading ? (
         <ListSkeleton rows={6} cols={2} />
       ) : failed ? (
         <Alert variant="destructive">

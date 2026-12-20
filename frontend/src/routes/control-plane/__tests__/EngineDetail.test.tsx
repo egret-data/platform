@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -139,7 +139,7 @@ beforeEach(() => {
 /** Keys passed to `invalidateQueries` by the render most recently started. */
 let invalidated: unknown[][];
 
-function renderDetail(entry = `/control-plane/engines/${ENGINE.id}`, me: Me | null = null) {
+function renderDetail(entry = `/control-plane/engines/${ENGINE.id}`, me: Me | null = ADMIN) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   invalidated = [];
   const original = qc.invalidateQueries.bind(qc);
@@ -204,6 +204,56 @@ describe("EngineDetail — a provisioned engine (control for the external branch
     await screen.findByRole("heading", { name: "analytics-trino" });
     expect(screen.queryByRole("link", { name: "Open in Engine & policy" })).not.toBeInTheDocument();
   });
+
+  // KI-430 / KI-419: engine:read-only is offered no write control the API refuses.
+  test("a read-only principal gets no Restart, Delete, Save, Add or Rotate controls (KI-430)", async () => {
+    const infra: Me = { user_id: "u8", email: "i@example.com", platform_roles: [], permissions: ["engine:read"] };
+    renderDetail(undefined, infra);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+    expect(screen.queryByRole("button", { name: "Restart" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More engine actions" })).not.toBeInTheDocument();
+    cleanup();
+
+    renderDetail(`/control-plane/engines/${ENGINE.id}?tab=settings`, infra);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+    expect(screen.getByTestId("engine-settings-readonly")).toHaveTextContent(/engine:update/);
+    expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Image")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add secret" })).toBeDisabled();
+    cleanup();
+
+    renderDetail(`/control-plane/engines/${ENGINE.id}?tab=settings&section=workload`, infra);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+    expect(screen.getByRole("button", { name: "Add root group" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add selector" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+    cleanup();
+
+    renderDetail(`/control-plane/engines/${ENGINE.id}?tab=settings&section=security`, infra);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+    expect(screen.getByRole("button", { name: "Add user" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Rotate secrets" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+  });
+
+  test("a principal holding the engine write keys (not platform_admin) keeps Restart, Delete and Save (KI-430)", async () => {
+    const writer: Me = {
+      user_id: "u7",
+      email: "w@example.com",
+      platform_roles: [],
+      permissions: ["engine:read", "engine:update", "engine:provision", "engine:delete"],
+    };
+    renderDetail(undefined, writer);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+    expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "More engine actions" })).toBeEnabled();
+    cleanup();
+
+    renderDetail(`/control-plane/engines/${ENGINE.id}?tab=settings`, writer);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+    expect(screen.queryByTestId("engine-settings-readonly")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
 });
 
 /**
@@ -259,6 +309,23 @@ describe("EngineDetail — an engine Docker runs", () => {
     expect(within(table).getByRole("columnheader", { name: "Pod" })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: "Logs" })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: "Exec" })).toBeInTheDocument();
+  });
+
+  // KI-430: pod exec is engine:provision.
+  test("hides Exec from a principal without engine:provision, keeping Logs", async () => {
+    const noProvision: Me = {
+      user_id: "u6",
+      email: "p@example.com",
+      platform_roles: [],
+      permissions: ["engine:read", "engine:update", "engine:delete"],
+    };
+    mockRuntime("kubernetes");
+    renderDetail(undefined, noProvision);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+
+    const table = await screen.findByRole("table");
+    expect(within(table).getByRole("button", { name: "Logs" })).toBeInTheDocument();
+    expect(within(table).queryByRole("button", { name: "Exec" })).not.toBeInTheDocument();
   });
 
   test("Restart and Delete speak of containers, not pods or a Kubernetes cluster (KI-196)", async () => {

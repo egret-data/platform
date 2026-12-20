@@ -365,8 +365,11 @@ export default function Catalogs() {
   const attached = rows.filter((c) => c.engines.length > 0).length;
   const needingAttention = rows.filter((c) => attachmentWarning(c, now) !== null).length;
 
+  // KI-435: on a failed list read, hide the zero-count strip and disable New.
+  const listFailed = catalogsQ.isError;
+  const failedTitle = "The catalog list could not be loaded. Reload the page to try again.";
   const newCatalogButton = canCreate ? (
-    <Button asChild className="shrink-0">
+    <Button asChild className="shrink-0" disabled={listFailed} title={listFailed ? failedTitle : undefined}>
       <Link to="/control-plane/catalogs/new">
         <Plus className="h-4 w-4" />
         New catalog
@@ -423,13 +426,15 @@ export default function Catalogs() {
         {newCatalogButton}
       </div>
 
-      <SummaryStrip
-        items={[
-          { label: "catalogs", singular: "catalog", value: total },
-          { label: "attached to an engine", value: attached },
-          { label: "needing attention", value: needingAttention },
-        ]}
-      />
+      {!listFailed && (
+        <SummaryStrip
+          items={[
+            { label: "catalogs", singular: "catalog", value: total },
+            { label: "attached to an engine", value: attached },
+            { label: "needing attention", value: needingAttention },
+          ]}
+        />
+      )}
 
       {wsFilter && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
