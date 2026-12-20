@@ -85,7 +85,7 @@ axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
 # 0.6, not the newer 0.7: lakekeeper, kube-client, axum-prometheus and reqwest are
 # all on 0.6, so 0.7 buys a second tower-http and nothing else.
-tower-http = { version = "0.6", features = ["trace", "cors"] }
+tower-http = { version = "0.6", features = ["trace", "cors", "request-id"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
