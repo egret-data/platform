@@ -189,7 +189,7 @@ export function CredentialsPanel({ account }: { account: ServiceAccountDetailDto
       {credentials.isPending ? (
         <Skeleton className="h-20 w-full" />
       ) : credentials.isError ? (
-        <TabError what="the credentials" onRetry={() => void credentials.refetch()} detail={credentials.error.message} />
+        <TabError what="the credentials" onRetry={() => void credentials.refetch()} error={credentials.error} />
       ) : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">No credentials yet.</p>
       ) : (

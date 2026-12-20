@@ -193,17 +193,40 @@ describe("Lineage tab", () => {
   it("shows an error with a retry, never an empty state", async () => {
     serveData(fixture({ "c-ice|sales|orders": { status: 504, body: { error: "timed out" } } }));
     open(TABLE);
+    // KI-400: the sentence and a Retry; the server's own text sits behind "Details", never in the sentence.
     expect(
-      await within(panel()).findByText("The lineage could not be loaded. Retry, or reload the page. timed out"),
+      await within(panel()).findByText("The lineage could not be loaded. Retry, or reload the page. The server had a problem."),
     ).toBeInTheDocument();
+    expect(within(panel()).getByText(/timed out/)).not.toBeVisible();
     expect(within(panel()).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(within(panel()).queryByText("No view or materialized view reads this table")).not.toBeInTheDocument();
   });
 
-  it("shows the server's message on a 503", async () => {
-    serveData(fixture({ "c-ice|sales|orders": { status: 503, body: { error: "warehouse unavailable" } } }));
+  it("keeps the server's message and code behind Details on a 503, never raw JSON in the panel", async () => {
+    serveData(
+      fixture({ "c-ice|sales|orders": { status: 503, body: { error: '{"driver":"trino","detail":"warehouse unavailable"}', code: "warehouse_down" } } }),
+    );
     open(TABLE);
-    expect(await within(panel()).findByText(/warehouse unavailable/)).toBeInTheDocument();
+    const details = await within(panel()).findByTestId("error-details");
+    expect(details).not.toHaveAttribute("open");
+    expect(within(details).getByText(/warehouse_down/)).not.toBeVisible();
+    expect(within(panel()).queryByText(/\{"driver"/)).not.toBeVisible();
+    await userEvent.setup().click(within(details).getByText("Details"));
+    expect(within(details).getByText(/warehouse_down/)).toBeVisible();
+  });
+
+  it("does not print a 4xx body that is raw JSON", async () => {
+    serveData(fixture({ "c-ice|sales|orders": { status: 400, body: { error: '{"raw":"body","trace":"x"}' } } }));
+    open(TABLE);
+    const details = await within(panel()).findByTestId("error-details");
+    expect(within(details).getByText(/\{"raw"/)).not.toBeVisible();
+    expect(within(panel()).getByText("The lineage could not be loaded. Retry, or reload the page.")).toBeVisible();
+  });
+
+  it("shows a 4xx message the server worded for the reader", async () => {
+    serveData(fixture({ "c-ice|sales|orders": { status: 404, body: { error: "catalog not found" } } }));
+    open(TABLE);
+    expect(await within(panel()).findByText(/catalog not found/)).toBeVisible();
   });
 
   it("asks for lineage once when Overview is opened and then the Lineage tab", async () => {

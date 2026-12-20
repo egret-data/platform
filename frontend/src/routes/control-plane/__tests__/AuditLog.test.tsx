@@ -6,6 +6,7 @@ import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import AuditLog from "@/routes/control-plane/AuditLog";
 import * as auditApi from "@/api/generated/control-plane-audit/control-plane-audit";
+import { ApiError } from "@/api/client";
 import type { AuditEntryDto } from "@/api/generated/model/auditEntryDto";
 
 vi.mock("@/api/generated/control-plane-audit/control-plane-audit");
@@ -97,6 +98,22 @@ describe("AuditLog", () => {
     vi.clearAllMocks();
     mockHook({ entries: ENTRIES, nextCursor: null });
     mockActions(["secret:create", "secret:delete", "storage:create"]);
+  });
+
+  // KI-400: a failed read says what happened in a sentence and offers Retry; the server's text is behind Details.
+  test("a failed load prints no raw response body, only a sentence, Retry and Details", async () => {
+    const refetch = vi.fn();
+    mockHook(undefined, {
+      isError: true,
+      error: new ApiError(500, '{"error":"pq: connection refused","trace":"abc"}', "db_down"),
+      refetch,
+    });
+    renderPage();
+    expect(await screen.findByText(/The audit log could not be loaded\./)).toBeVisible();
+    expect(screen.getByText(/The server had a problem\./)).toBeVisible();
+    expect(screen.getByText(/pq: connection refused/)).not.toBeVisible();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalled();
   });
 
   // KI-134: the Action filter suggests the known actions instead of leaving the

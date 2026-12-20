@@ -1,7 +1,6 @@
 import { Fragment, useRef, type ComponentType, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AppWindow, BarChart3, Database, FileCode2, Folder, LayoutDashboard, Table2, X } from "lucide-react";
-import type { ApiError } from "@/api/client";
 import type { BiObject, TableUsage } from "@/api/generated/model";
 import { useControlPlaneGovernanceTagUsage } from "@/api/generated/control-plane-governance/control-plane-governance";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -178,8 +177,7 @@ export function WhereUsedTab({ tagId }: { tagId: string }) {
   const removal = useRemoveClassification(() => dataHeading.current);
 
   if (q.isError) {
-    const message = (q.error as unknown as ApiError | null)?.message;
-    return <TabError what="classification's usage" onRetry={() => void q.refetch()} detail={message} />;
+    return <TabError what="classification's usage" onRetry={() => void q.refetch()} error={q.error} />;
   }
   if (q.data?.status !== 200) {
     return (
