@@ -25903,7 +25903,7 @@
             }
           },
           "404": {
-            "description": "Referenced dataset not in this workspace",
+            "description": "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -26016,7 +26016,7 @@
             }
           },
           "404": {
-            "description": "Referenced dataset not in this workspace",
+            "description": "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -26136,7 +26136,7 @@
             }
           },
           "404": {
-            "description": "No such chart in this workspace",
+            "description": "No such chart in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -26668,7 +26668,7 @@
             }
           },
           "404": {
-            "description": "No such chart in this workspace, or its dataset is gone",
+            "description": "No such chart in this workspace, its dataset is gone, or the chart or its dataset is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -27380,7 +27380,7 @@
             }
           },
           "404": {
-            "description": "No such dashboard in this workspace",
+            "description": "No such dashboard in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -27934,7 +27934,7 @@
             }
           },
           "404": {
-            "description": "No such dashboard, or the card is not on this dashboard",
+            "description": "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -28477,7 +28477,7 @@
             }
           },
           "404": {
-            "description": "No such dashboard in this workspace",
+            "description": "No such dashboard in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -32689,7 +32689,7 @@
             }
           },
           "422": {
-            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32789,7 +32789,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -33943,7 +33943,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -34840,7 +34840,7 @@
             }
           },
           "422": {
-            "description": "The source table does not exist (`source_table_missing`, with `table`)",
+            "description": "The source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -35139,7 +35139,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -59082,7 +59082,7 @@
             }
           },
           "404": {
-            "description": "No such object in this workspace",
+            "description": "No such object in this workspace, or it is a trashed dataset, chart or dashboard you cannot manage",
             "content": {
               "application/json": {
                 "schema": {
