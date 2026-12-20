@@ -1190,3 +1190,48 @@ async fn a_subdirectory_missing_on_the_branch_is_refused_at_save() {
     assert_eq!(s, StatusCode::OK, "{up}");
     assert_eq!(up["subdirectory"], "unreachable/dir");
 }
+
+/// KI-420 follow-up: a subdirectory probe against a remote that never answers gives up at the
+/// short save-time timeout, and the save still succeeds (fail-open; session start reports it).
+#[tokio::test]
+async fn a_save_succeeds_when_the_subdirectory_probe_times_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hang = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let fx = Fixture::new()
+        .await
+        .with_subdirectories(std::sync::Arc::new(egret_dbt::GitSubdirectoryProbe));
+    fx.set_feature(true).await;
+    let admin = fx.member("dbt_secret_manager").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let mut b = body(eng, "Shop");
+    b["repo_url"] = json!(format!("https://git.example.test:{port}/acme/shop.git"));
+    let (s, p) = create(&fx, &admin, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap();
+    let started = std::time::Instant::now();
+    let (s, up) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        fx.send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"subdirectory": "analytics/shop"}).to_string(),
+        ),
+    )
+    .await
+    .expect("the save-time probe must give up at its short timeout");
+    hang.abort();
+    assert_eq!(s, StatusCode::OK, "{up}");
+    assert_eq!(up["subdirectory"], "analytics/shop");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "the probe did not stop at a short timeout"
+    );
+}
