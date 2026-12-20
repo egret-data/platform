@@ -661,7 +661,7 @@ describe("OverviewTab", () => {
   it("shows a lineage error without hiding the columns", async () => {
     serveData(fixture({ lineage: { "c-ice|sales|v_orders": { status: 503, body: { error: "warehouse unavailable" } } } }));
     renderPage("/governance/data/ice/sales/v_orders");
-    expect(await within(panel()).findByText("The view's security mode and lineage could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The view's security mode and lineage could not be loaded. Retry, or reload the page. warehouse unavailable")).toBeInTheDocument();
     expect(within(panel()).getByRole("table", { name: "Columns" })).toBeInTheDocument();
   });
 });

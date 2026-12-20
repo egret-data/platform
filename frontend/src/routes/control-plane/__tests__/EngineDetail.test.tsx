@@ -1983,8 +1983,7 @@ describe("EngineDetail — Catalogs tab: Test runs against THIS engine", () => {
     // measured — it measured nothing.
     expect(box).toHaveAttribute("data-tone", "neutral");
     expect(box).toHaveTextContent(/nothing was measured/i);
-    expect(box).toHaveTextContent(SERVER_ERROR_TEXT);
-    expect(box).not.toHaveTextContent("bad gateway");
+    expect(box).toHaveTextContent("bad gateway");
   });
 
   test("a catalog whose stored configuration does not parse can still be tested", async () => {

@@ -14,12 +14,33 @@ const BARE_STATUS_TEXT =
   /^(bad request|unauthorized|payment required|forbidden|not found|method not allowed|not acceptable|conflict|gone|precondition failed|payload too large|unsupported media type|unprocessable entity|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway timeout)\.?$/i;
 
 const STACK_TRACE =
-  /(^|\n)\s*at\s+[\w$.<>[\]/-]+\s*\(?|traceback \(most recent call last\)|\bFile "[^"]+", line \d+/i;
+  /(?:^|\n)\s*at\s+(?:async\s+)?[\w$.<>[\]/-]+\s*\([^)\n]*:\d+(?::\d+)?\)|traceback \(most recent call last\)|\bFile "[^"]+", line \d+/im;
 
-const SQL_TEXT =
-  /^\s*(select\s+[\s\S]+?\s+from\s|insert\s+into\s|update\s+\S+\s+set\s|delete\s+from\s|create\s+(or\s+replace\s+)?(table|view|index|schema|database|warehouse|materialized)\b|alter\s+table\b|drop\s+(table|view|index|schema|database|materialized)\b|with\s+\w+\s+as\s*\(|truncate\s+table\b|grant\s+\S+\s+on\s|revoke\s+\S+\s+on\s)/i;
+const SQL_IDENT = String.raw`[\w."\x60\[\]]+`;
+const SQL_TEXT = new RegExp(
+  [
+    String.raw`^select\s+(?:distinct\s+)?(?:\*|\d+(?:\.\d+)?|'(?:[^']|'')*'|null\b|true\b|false\b|${SQL_IDENT}\s*\([^)]*\)|.+?\s+from\s+${SQL_IDENT}(?:\s+(?:where|group|order|limit|offset|join|left|right|inner|outer|cross|full|union|having|as|on|using)\b|\s*;?\s*$))`,
+    String.raw`^insert\s+into\s+${SQL_IDENT}(?:\s*\(|\s+(?:values|select)\b|\s*;?\s*$)`,
+    String.raw`^update\s+${SQL_IDENT}\s+set\s+${SQL_IDENT}\s*=`,
+    String.raw`^delete\s+from\s+${SQL_IDENT}(?:\s+(?:where|using|returning)\b|\s*;?\s*$)`,
+    String.raw`^create\s+(?:or\s+replace\s+)?(?:table|view|index|schema|database|warehouse|materialized\s+view)\s+(?:if\s+not\s+exists\s+)?${SQL_IDENT}(?:\s*\(|\s+(?:as|on)\b|\s*;?\s*$)`,
+    String.raw`^alter\s+table\s+${SQL_IDENT}\s+\w+`,
+    String.raw`^drop\s+(?:table|view|index|schema|database|materialized\s+view)\s+(?:if\s+exists\s+)?${SQL_IDENT}`,
+    String.raw`^with\s+\w+\s+as\s*\(`,
+    String.raw`^truncate\s+table\s+${SQL_IDENT}`,
+    String.raw`^(?:grant|revoke)\s+.+?\s+on\s+\S+\s+(?:to|from)\s+\S+`,
+  ].join("|"),
+  "i",
+);
 
-/** A message that is not for a reader: JSON, HTML, a stack trace, SQL, multi-line or too long. */
+const FILESYSTEM_PATH =
+  /(?:^|[\s"'(:=])\/(?:[\w.@+-]+\/)+[\w.@+-]+|(?:^|[\s"'(:=])[a-zA-Z]:[\\/][^\s"')]+/;
+
+const POSTGRES_ERROR =
+  /\bSQLSTATE\b|\bduplicate key value violates unique constraint\b|\bviolates (?:foreign key|check|not-null) constraint\b/i;
+const POSTGRES_SEVERITY = /^\s*(?:ERROR|FATAL|PANIC):\s/;
+
+/** A message that is not for a reader: JSON, HTML, a stack trace, SQL, a file path, a Postgres driver error, multi-line or too long. */
 export function looksRaw(message: string): boolean {
   const m = message.trim();
   if (!m) return false;
@@ -27,6 +48,8 @@ export function looksRaw(message: string): boolean {
   if (m.includes("\n") || m.length > 160) return true;
   if (STACK_TRACE.test(m)) return true;
   if (SQL_TEXT.test(m)) return true;
+  if (FILESYSTEM_PATH.test(m)) return true;
+  if (POSTGRES_ERROR.test(m) || POSTGRES_SEVERITY.test(m)) return true;
   return false;
 }
 
@@ -55,10 +78,34 @@ function requestIdOf(e: unknown): string | undefined {
   return undefined;
 }
 
-/** The one sentence a 5xx shows; the request id is appended when the API sent one. */
-export function serverErrorText(e: unknown): string {
+const UPSTREAM_STATUSES = new Set([502, 503, 504]);
+
+function messageOf(e: unknown): string {
+  const msg = e && typeof e === "object" && "message" in e ? (e as { message?: unknown }).message : undefined;
+  return typeof msg === "string" ? msg.trim() : typeof e === "string" ? e.trim() : "";
+}
+
+function withRequestId(text: string, e: unknown): string {
   const id = requestIdOf(e);
-  return id ? `${SERVER_ERROR_TEXT} (Request id: ${id})` : SERVER_ERROR_TEXT;
+  return id ? `${text} (Request id: ${id})` : text;
+}
+
+/** The one sentence a 500 shows; the request id is appended when the API sent one. */
+export function serverErrorText(e: unknown): string {
+  return withRequestId(SERVER_ERROR_TEXT, e);
+}
+
+/** The short sentence a 502/503/504 upstream error carried, when it reads as one. */
+export function upstreamSentence(e: unknown, status: number): string | undefined {
+  if (!UPSTREAM_STATUSES.has(status)) return undefined;
+  const message = messageOf(e);
+  return message && !looksRaw(message) ? message : undefined;
+}
+
+/** What a 5xx shows: a readable upstream sentence on 502/503/504, the shared sentence for 500, plus the request id. */
+export function upstreamErrorText(e: unknown, status: number): string {
+  const sentence = upstreamSentence(e, status);
+  return sentence ? withRequestId(sentence, e) : serverErrorText(e);
 }
 
 /** What `fetch` throws when the request never got an answer. The wording differs per browser. */
@@ -77,21 +124,16 @@ function friendlyMessage(text: string, status: number | undefined): string | und
 export function errorText(e: unknown, fallback = "Something went wrong. Try again."): string {
   if (isNetworkError(e)) return NETWORK_ERROR_TEXT;
   const status = errorStatus(e);
-  const msg = e && typeof e === "object" && "message" in e ? (e as { message?: unknown }).message : undefined;
   // A bare "forbidden" (or nothing) is replaced by the plain sentence; a specific reason from the
   // server ("requires ws_admin") is the more useful thing to show, so it stays.
   if (status === 403) {
-    const reason = typeof msg === "string" ? msg.trim() : typeof e === "string" ? e.trim() : "";
+    const reason = messageOf(e);
     if (reason && reason.toLowerCase() !== "forbidden" && !looksRaw(reason)) return reason;
     return "You don’t have permission to do that. Ask a workspace admin for access.";
   }
-  // A 5xx is egret's fault: never its response body, a sentence with the request id when one came back.
-  if (status !== undefined && status >= 500) return serverErrorText(e);
-  const fromMsg = typeof msg === "string" ? friendlyMessage(msg, status) : undefined;
+  // A 5xx is egret's fault: never a raw response body; an upstream 502/503/504 may keep its short sentence.
+  if (status !== undefined && status >= 500) return upstreamErrorText(e, status);
+  const fromMsg = friendlyMessage(messageOf(e), status);
   if (fromMsg) return fromMsg;
-  if (typeof e === "string") {
-    const fromString = friendlyMessage(e, status);
-    if (fromString) return fromString;
-  }
   return fallback;
 }

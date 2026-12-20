@@ -5,6 +5,7 @@ import {
   looksRaw,
   NETWORK_ERROR_TEXT,
   serverErrorText,
+  upstreamErrorText,
 } from "@/lib/errorText";
 
 export { looksRaw };
@@ -38,7 +39,11 @@ export function describeError(err: unknown): ErrorDescription {
     return { summary: "Something went wrong.", details };
   }
   if (serverFault) {
-    return { summary: serverErrorText(err), details };
+    const upstream = upstreamErrorText(err, status);
+    if (upstream !== serverErrorText(err)) {
+      return { summary: upstream, details: facts.length ? facts.join(" · ") : undefined };
+    }
+    return { summary: upstream, details };
   }
   if (!rawMessage || looksRaw(rawMessage) || looksLikeStatusText(rawMessage)) {
     return { summary: "", details };

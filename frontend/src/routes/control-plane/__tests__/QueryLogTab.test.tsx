@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import EngineDetail from "@/routes/control-plane/EngineDetail";
-import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import {
   ADMIN,
   CATALOGS,
@@ -280,11 +279,10 @@ describe("Set up query log", () => {
 });
 
 describe("the list's states", () => {
-  test("an error shows the shared server sentence, not an empty list or the raw body", async () => {
+  test("an error shows the server's message, not an empty list", async () => {
     stubFetch(routes(SR, { [`GET ${BASE}`]: { status: 502, body: { error: "FE fe-0 rejected the read" } } }));
     renderTab();
-    expect(await screen.findByText(SERVER_ERROR_TEXT, {}, T)).toBeInTheDocument();
-    expect(screen.queryByText("FE fe-0 rejected the read")).not.toBeInTheDocument();
+    expect(await screen.findByText("FE fe-0 rejected the read", {}, T)).toBeInTheDocument();
     expect(screen.queryByText(/No statements/)).not.toBeInTheDocument();
   });
 

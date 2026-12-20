@@ -193,11 +193,10 @@ describe("Lineage tab", () => {
   it("shows an error with a retry, never an empty state", async () => {
     serveData(fixture({ "c-ice|sales|orders": { status: 504, body: { error: "timed out" } } }));
     open(TABLE);
-    // KI-400: the sentence and a Retry; the server's own text sits behind "Details", never in the sentence.
+    // KI-400: the sentence and a Retry; an upstream 504 keeps its short server sentence.
     expect(
-      await within(panel()).findByText("The lineage could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin."),
+      await within(panel()).findByText("The lineage could not be loaded. Retry, or reload the page. timed out"),
     ).toBeInTheDocument();
-    expect(within(panel()).getByText(/timed out/)).not.toBeVisible();
     expect(within(panel()).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(within(panel()).queryByText("No view or materialized view reads this table")).not.toBeInTheDocument();
   });
