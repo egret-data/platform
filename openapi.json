@@ -25781,7 +25781,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the dataset is Blocked for the caller (per-object dataset:read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25893,7 +25893,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:read permission",
+            "description": "Missing chart:read permission, or the dataset is Blocked for the caller (per-object dataset:read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26006,7 +26006,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:read permission, or the charts module is disabled",
+            "description": "Missing chart:read permission, the dataset is Blocked for the caller (per-object dataset:read), or the charts module is disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -26242,7 +26242,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the new dataset is Blocked for the caller (per-object dataset:read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26658,7 +26658,7 @@
             }
           },
           "403": {
-            "description": "No chart:read grant on this chart",
+            "description": "No chart:read grant on this chart, or the chart's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -26778,7 +26778,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the chart's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -27924,7 +27924,7 @@
             }
           },
           "403": {
-            "description": "No dashboard:read grant on this dashboard",
+            "description": "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {

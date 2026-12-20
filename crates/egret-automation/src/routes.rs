@@ -439,6 +439,44 @@ async fn validate_targets_in_workspace(
     Ok(())
 }
 
+/// KI-389 (S2): refuse to save a schedule whose chart / dashboard / target reads a dataset that
+/// is Blocked for one of its owners (403, nothing written). The run-time twin is
+/// `AutomationRunner::ensure_dataset_not_blocked`.
+async fn refuse_blocked_datasets(
+    st: &AutomationState,
+    ws: Uuid,
+    new: &crate::repo::NewSchedule,
+) -> Result<(), AutomationApiError> {
+    let mut objects: Vec<(&str, Uuid)> = Vec::new();
+    objects.extend(new.chart_id.map(|id| ("chart", id)));
+    objects.extend(new.dashboard_id.map(|id| ("dashboard", id)));
+    objects.extend(
+        new.targets
+            .iter()
+            .map(|(k, id)| (if k == "chart" { "chart" } else { "dashboard" }, *id)),
+    );
+    if objects.is_empty() {
+        return Ok(());
+    }
+    for owner in &new.owners {
+        let blocked = crate::blocked::blocked_dataset(
+            &st.db,
+            &*st.pdp,
+            &st.charts,
+            &st.dashboards,
+            ws,
+            *owner,
+            &objects,
+        )
+        .await
+        .map_err(|e| AutomationApiError::from(AutomationError::Internal(e)))?;
+        if blocked.is_some() {
+            return Err(AutomationApiError::from(egret_core::Error::Forbidden));
+        }
+    }
+    Ok(())
+}
+
 /// Refuse an owner the caller NAMED who is not a member of `ws`.
 ///
 /// Takes the body's own `owners: &[Uuid]` — never `NewSchedule::owners` —
@@ -599,6 +637,7 @@ async fn create(
     // back to the creator inside `to_new`, and that fallback must never be
     // checked (see `validate_owners_in_workspace`'s doc comment).
     validate_owners_in_workspace(&st, ctx.workspace_id.0, &body.owners).await?;
+    refuse_blocked_datasets(&st, ctx.workspace_id.0, &new).await?;
     let made = st
         .schedules
         .create(ctx.workspace_id.0, &new, Some(ctx.principal.user_id))
@@ -765,6 +804,7 @@ async fn update(
             }
         }
     }
+    refuse_blocked_datasets(&st, ctx.workspace_id.0, &new).await?;
     st.schedules
         .update(ctx.workspace_id.0, id, &new, Some(ctx.principal.user_id))
         .await

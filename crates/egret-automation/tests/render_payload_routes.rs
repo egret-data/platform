@@ -1190,3 +1190,62 @@ async fn a_dashboard_with_only_text_cards_renders_without_charts(pool: sqlx::PgP
 fn database_url_is_exported_rather_than_read_from_dotenv() {
     egret_test_db::assert_database_url_is_exported();
 }
+
+// ── KI-389 (S2): a Blocked dataset also stops what a render token reads ─────────
+
+/// Block `owner` on `dataset` (a deny object grant).
+async fn block_owner(fx: &Fx) {
+    let role_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM roles WHERE scope = 'workspace' AND name = 'ws_editor'")
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect) \
+         VALUES ('user', $1, $2, 'object', 'dataset', $3, 'deny')",
+    )
+    .bind(fx.owner)
+    .bind(role_id)
+    .bind(fx.dataset)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn ki389_a_blocked_owner_gets_neither_the_payload_nor_rows(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    // Control: before the block both steps work.
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let chart_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["cards"][0]
+        ["chart_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    block_owner(&fx).await;
+
+    // Step one (the saved spec and dataset column names) is refused for a fresh token ...
+    let token2 = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token2).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "payload must be refused: {body}");
+    assert!(!body.contains("orderpriority"), "leaked a column: {body}");
+    // ... and step two (rows) is refused for the token that already passed step one.
+    let calls_before = fx.seen_sql.lock().unwrap().len();
+    let (s, body) = post_data(
+        &fx,
+        &token,
+        serde_json::json!([{"chart_id": chart_id, "filters": [], "temporal_units": {}}]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "data must be refused: {body}");
+    assert!(!body.contains("1-URGENT"), "leaked a row: {body}");
+    assert_eq!(
+        fx.seen_sql.lock().unwrap().len(),
+        calls_before,
+        "the engine must never be asked"
+    );
+}
