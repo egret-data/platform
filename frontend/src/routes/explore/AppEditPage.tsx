@@ -109,10 +109,10 @@ export default function AppEditPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-3 border-b px-4 py-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2">
         {/* A tool header (FE-PAGE-7): the back link and the compact title. */}
         <BackLink to={`/explore/${ws}/apps`}>Apps</BackLink>
-        <PageTitle size="compact" className="truncate">{app?.name ?? "App"}</PageTitle>
+        <PageTitle size="compact" className="min-w-0 truncate">{app?.name ?? "App"}</PageTitle>
         {app &&
           (app.latest_version_no == null ? (
             <Badge variant="outline">Draft only</Badge>
@@ -120,7 +120,7 @@ export default function AppEditPage() {
             <Badge variant="secondary">Published v{app.latest_version_no}</Badge>
           ))}
         {app && <span className="text-xs text-muted-foreground">Draft revision {app.draft_revision}</span>}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 lg:ml-auto lg:w-auto">
           <span className="hidden text-xs text-muted-foreground md:inline">
             Save in the editor (Ctrl/⌘+S) before publishing.
           </span>
