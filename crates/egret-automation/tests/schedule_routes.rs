@@ -2699,14 +2699,16 @@ async fn grant_object_scoped_data_api_read(db: &Db, user: Uuid, endpoint_id: Uui
 /// A WORKSPACE-scoped `dataapi_alert` (`dataapi_endpoint_id IS NULL` — it
 /// watches every endpoint) — inserted directly, the same way
 /// `dataapi_alert_tick.rs`'s fixture does, since `CreateSchedule` cannot
-/// express this type yet (Task 5). `next_run_at` is left in the past so a
-/// row exists to update; nothing here ticks it.
+/// express this type yet (Task 5). `next_run_at` is set in the future so a
+/// `tick_once()` driven by a sibling test on this process's shared database
+/// never claims this row as due; the tests using it exercise the routes, not
+/// the tick.
 async fn insert_workspace_scoped_dataapi_alert(db: &Db, ws: Uuid, owner: Uuid, name: &str) -> Uuid {
     let schedule: Uuid = sqlx::query_scalar(
         "INSERT INTO automation.schedules \
            (workspace_id, type, name, crontab, next_run_at, validator_type, validator_config, \
             dataapi_metric, dataapi_window_s) \
-         VALUES ($1,'dataapi_alert',$2,'* * * * *',now() - interval '1 minute', \
+         VALUES ($1,'dataapi_alert',$2,'* * * * *',now() + interval '1 day', \
                  'operator', $3, 'call_count', 3600) RETURNING id",
     )
     .bind(ws)
@@ -2888,7 +2890,7 @@ async fn updating_an_endpoint_scoped_dataapi_alert_needs_data_api_endpoint_read(
            (workspace_id, type, name, crontab, next_run_at, validator_type, validator_config, \
             dataapi_metric, dataapi_window_s, dataapi_endpoint_id) \
          VALUES ($1,'dataapi_alert','z2-authz-object','* * * * *', \
-                 now() - interval '1 minute','operator',$2,'call_count',3600,$3) RETURNING id",
+                 now() + interval '1 day','operator',$2,'call_count',3600,$3) RETURNING id",
     )
     .bind(fx.ws)
     .bind(serde_json::json!({"op": ">", "threshold": 0}))
@@ -3033,7 +3035,7 @@ async fn updating_a_dataapi_alert_cannot_be_repointed_to_an_unreadable_endpoint(
            (workspace_id, type, name, crontab, next_run_at, validator_type, validator_config, \
             dataapi_metric, dataapi_window_s, dataapi_endpoint_id) \
          VALUES ($1,'dataapi_alert','z2-repoint','* * * * *', \
-                 now() - interval '1 minute','operator',$2,'call_count',3600,$3) RETURNING id",
+                 now() + interval '1 day','operator',$2,'call_count',3600,$3) RETURNING id",
     )
     .bind(fx.ws)
     .bind(serde_json::json!({"op": ">", "threshold": 0}))
@@ -3110,7 +3112,7 @@ async fn updating_a_dataapi_alert_cannot_be_widened_to_the_workspace_by_omitting
            (workspace_id, type, name, crontab, next_run_at, validator_type, validator_config, \
             dataapi_metric, dataapi_window_s, dataapi_endpoint_id) \
          VALUES ($1,'dataapi_alert','z2-widen','* * * * *', \
-                 now() - interval '1 minute','operator',$2,'call_count',3600,$3) RETURNING id",
+                 now() + interval '1 day','operator',$2,'call_count',3600,$3) RETURNING id",
     )
     .bind(fx.ws)
     .bind(serde_json::json!({"op": ">", "threshold": 0}))
@@ -4270,6 +4272,12 @@ async fn ki186_create_and_update_refuse_csv_and_text_for_a_dashboard_target() {
 // routes refuse it (egret-bi); a schedule reads the same dataset as its OWNER
 // on a timer, so it needs the same refusal at save time and again at run time.
 
+/// `tick_once()` claims every due schedule in this process's shared database
+/// (libtest runs the file's tests as threads against one DB). The two tests
+/// below each make their own schedule due and tick it; serialize those
+/// sections so neither test's tick can claim the other's due schedule.
+static TICK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The dataset behind a chart made by [`mk_chart`].
 async fn dataset_of(db: &Db, chart: Uuid) -> Uuid {
     sqlx::query_scalar("SELECT dataset_id FROM analytics.charts WHERE id = $1")
@@ -4761,6 +4769,7 @@ async fn ki389_dataapi_and_dbt_alerts_are_not_gated() {
         false,
     )
     .await;
+    let _tick = TICK_LOCK.lock().await;
     for kind in ["dataapi_alert", "dbt_alert"] {
         let schedule: Uuid = if kind == "dataapi_alert" {
             insert_workspace_scoped_dataapi_alert(&fx.db, fx.ws, editor, "ki389-neg-dataapi").await
@@ -4838,6 +4847,7 @@ async fn ki389_the_scheduled_tick_stops_a_report_for_a_blocked_owner() {
         false,
     )
     .await;
+    let _tick = TICK_LOCK.lock().await;
     sqlx::query(
         "UPDATE automation.schedules SET next_run_at = now() - interval '1 minute' WHERE id = $1",
     )
