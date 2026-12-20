@@ -458,7 +458,7 @@ describe("principal page: errors", () => {
     let fail = true;
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(fail ? json(500, { error: "boom" }) : json(200, STEWARD_ROLE))));
     open("/governance/people/roles/steward", me(["policy:read", "role:read"]));
-    expect(await screen.findByText("The role could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await screen.findByText("The role could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "steward" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Manage in Control Plane" })).toBeInTheDocument();
     fail = false;

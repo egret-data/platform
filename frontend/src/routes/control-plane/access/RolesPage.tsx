@@ -218,6 +218,7 @@ export default function RolesPage() {
       key: "name",
       label: "Role",
       sortable: true,
+      className: "max-w-[14rem] sm:max-w-xs",
       value: (r) => r.name,
       cell: (r) => {
         const parentName = r.parentRoleId ? nameById.get(r.parentRoleId) : undefined;
@@ -276,6 +277,7 @@ export default function RolesPage() {
       key: "actions",
       label: "",
       className: "text-right",
+      pinEnd: true,
       cell: (r) => {
         const seeded = isSeeded(r);
         return (

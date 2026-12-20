@@ -1,6 +1,7 @@
 import type { EChartsCoreOption } from "echarts/core";
 import type { ColumnFormat } from "../../format-types";
 import { formatValue } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import {
   ariaDescription,
   baseOption,
@@ -1547,16 +1548,6 @@ export function buildPieBreakdown(
   walk(rootSlices, 0, rootTotal, []);
 
   return { ...model, rows: out, notes: pieDivergenceNotes(rings, dims, fmt) };
-}
-
-const HTML_ESCAPES: Record<string, string> = {
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-};
-
-/** Every string below goes into an ECharts tooltip via `innerHTML`, and every one of them is a
- * DIMENSION VALUE — data, from a query the reader does not necessarily control. */
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 }
 
 /**

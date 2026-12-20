@@ -12,11 +12,13 @@ import { errorText } from "@/lib/errorText";
  * Per-row actions. Live: Edit, Refresh, Duplicate, Move to folder,
  * Move to Trash. Trashed: Restore, Delete permanently.
  */
-export function DatasetActionsMenu({ ws, ds, trashed, folders, onDuplicate, onMove, onNewFolder, onTrash, onRestore, onDeletePermanent, onShare, onTags }: {
+export function DatasetActionsMenu({ ws, ds, trashed, folders, canManage = true, onDuplicate, onMove, onNewFolder, onTrash, onRestore, onDeletePermanent, onShare, onTags }: {
   ws: string;
   ds: DatasetSummary;
   trashed: boolean;
   folders: Folder[];
+  /** Whether to offer anything beyond Open (KI-381). Defaults to `true` for older callers. */
+  canManage?: boolean;
   onDuplicate: (ds: DatasetSummary) => void;
   onMove: (ds: DatasetSummary, folderId: string | null) => void;
   onNewFolder: (ds: DatasetSummary) => void;
@@ -30,11 +32,20 @@ export function DatasetActionsMenu({ ws, ds, trashed, folders, onDuplicate, onMo
   const refresh = useRefreshDataset(ws, ds.id);
 
   if (trashed) {
+    if (!canManage) return null;
     return (
       <RowActionsMenu>
         <DropdownMenuItem onClick={() => onRestore(ds)}>Restore</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => onDeletePermanent(ds)}>Delete permanently</DropdownMenuItem>
+      </RowActionsMenu>
+    );
+  }
+
+  if (!canManage) {
+    return (
+      <RowActionsMenu>
+        <DropdownMenuItem onClick={() => nav(`/explore/${ws}/datasets/${ds.id}`)}>Open</DropdownMenuItem>
       </RowActionsMenu>
     );
   }

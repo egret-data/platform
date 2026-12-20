@@ -1,7 +1,6 @@
 import { Fragment } from "react";
 import { Link } from "react-router-dom";
 import { FileCode2 } from "lucide-react";
-import type { ApiError } from "@/api/client";
 import type { HandWrittenPolicy, HandWrittenProfile, HandWrittenTarget, MatchWord } from "@/api/generated/model";
 import { useControlPlaneGovernanceObjectHandwritten } from "@/api/generated/control-plane-governance/control-plane-governance";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -133,10 +132,9 @@ function Body({
   const q = useControlPlaneGovernanceObjectHandwritten(catalogId, params, { query: { retry: false } });
 
   if (q.isError) {
-    const message = (q.error as unknown as ApiError | null)?.message;
     return (
       <Section title="Manual policies">
-        <TabError what="manual policies" onRetry={() => void q.refetch()} detail={message} />
+        <TabError what="manual policies" onRetry={() => void q.refetch()} error={q.error} />
       </Section>
     );
   }

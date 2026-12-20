@@ -117,6 +117,7 @@ export default function GroupsPage() {
       key: "name",
       label: "Group",
       sortable: true,
+      className: "max-w-[14rem] sm:max-w-xs",
       value: (g) => g.name,
       cell: (g) => {
         const isOidc = g.source === "oidc";
@@ -182,6 +183,7 @@ export default function GroupsPage() {
       key: "actions",
       label: "",
       className: "text-right",
+      pinEnd: true,
       cell: (g) => {
         const isOidc = g.source === "oidc";
         return (

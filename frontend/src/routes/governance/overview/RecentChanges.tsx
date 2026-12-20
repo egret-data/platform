@@ -14,6 +14,7 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { fullTimestamp, timeAgo } from "@/lib/relativeTime";
 import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { TERM } from "@/routes/governance/glossary";
+import { TabError } from "@/routes/governance/tabParts";
 import { LINK } from "@/routes/governance/overview/AttentionRow";
 import { changeSentence } from "@/routes/governance/overview/changeSentence";
 import { refUrl } from "@/routes/governance/overview/refUrl";
@@ -72,14 +73,7 @@ export function RecentChanges() {
 
   if (first.isError) {
     return (
-      <Alert variant="destructive">
-        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-          <span>{(first.error as unknown as Error | undefined)?.message || "Could not load recent changes."}</span>
-          <Button size="sm" variant="outline" onClick={() => void first.refetch()}>
-            Retry
-          </Button>
-        </AlertDescription>
-      </Alert>
+      <TabError what="recent changes" error={first.error ?? new Error("")} onRetry={() => void first.refetch()} />
     );
   }
   const page = first.data?.status === 200 ? first.data.data : undefined;

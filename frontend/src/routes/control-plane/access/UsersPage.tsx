@@ -179,6 +179,7 @@ export default function UsersPage() {
       key: "user",
       label: "User",
       sortable: true,
+      className: "max-w-[14rem] sm:max-w-xs",
       value: (u) => `${u.name ?? ""} ${u.email}`.trim(),
       cell: (u) => (
         <Link to={`/control-plane/users/${u.id}`} className="group flex items-center gap-3 text-left">
@@ -269,6 +270,7 @@ export default function UsersPage() {
       key: "actions",
       label: "",
       className: "text-right",
+      pinEnd: true,
       cell: (u) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

@@ -186,7 +186,7 @@ function ClearedPeople({ tag }: { tag: Tag }) {
       </>
     );
   } else if (peopleQ.isError && !peopleQ.isFetching) {
-    list = <TabError what="cleared people" onRetry={() => void peopleQ.refetch()} />;
+    list = <TabError what="cleared people" onRetry={() => void peopleQ.refetch()} error={peopleQ.error} />;
   } else if (!answer) {
     list = <Skeleton className="h-4 w-64" />;
   } else if (answer.count === 0) {
@@ -362,6 +362,7 @@ export function ClearanceTab({ tag }: { tag: Tag }) {
       {(rolesQ.isError && !refused(rolesQ.error)) || (groupsQ.isError && !refused(groupsQ.error)) ? (
         <TabError
           what="roles and groups"
+          error={rolesQ.error ?? groupsQ.error}
           onRetry={() => {
             void rolesQ.refetch();
             void groupsQ.refetch();

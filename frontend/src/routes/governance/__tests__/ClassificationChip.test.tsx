@@ -57,6 +57,18 @@ describe("ClassificationChip", () => {
     expect(onRemove).toHaveBeenCalledOnce();
   });
 
+  // KI-399: a long name is truncated with the full name in the title; Remove stays rendered and does not shrink.
+  it("truncates a long name with a title and keeps Remove in the chip", () => {
+    const long = "Personally identifiable information — customer contact details, restricted";
+    show(ME(["tag:read"]), { tag: { ...SECRET, name: long, key: "pii.customer.contact" }, onRemove: vi.fn() });
+    const chip = screen.getByTitle(`${long} (pii.customer.contact)`);
+    expect(chip).toHaveClass("max-w-[16rem]");
+    expect(screen.getByText(long)).toHaveClass("truncate");
+    const remove = screen.getByRole("button", { name: `Remove ${long} from sales.orders.email` });
+    expect(chip).toContainElement(remove);
+    expect(remove).toHaveClass("shrink-0");
+  });
+
   it("marks an inherited chip and never offers Remove on it", () => {
     show(ME(["tag:read"]), { inherited: true, onRemove: vi.fn() });
     expect(screen.getByText("from table")).toBeInTheDocument();

@@ -28,7 +28,7 @@ export default function ByNameRedirect() {
   if (found.isError) {
     return (
       <PageContainer>
-        <TabError what="user" onRetry={() => void found.refetch()} />
+        <TabError what="user" onRetry={() => void found.refetch()} error={found.error} />
       </PageContainer>
     );
   }

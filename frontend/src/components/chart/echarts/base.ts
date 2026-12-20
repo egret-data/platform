@@ -1,3 +1,4 @@
+import { escapeHtml } from "@/lib/escapeHtml";
 import { ARIA_A11Y, CHART_THEME, COLOR_FALLBACK, SERIES_PALETTE, mixColor, resolveColor, resolveFontFamily } from "./palette";
 
 /**
@@ -132,9 +133,9 @@ export function itemTooltip(format: (v: unknown) => string, opts: { percent?: bo
     trigger: "item" as const,
     ...tooltipSurface(),
     formatter: (p: { name?: string; value?: unknown; percent?: number; data?: { slicePercent?: number } }) => {
-      const name = String(p.name ?? "");
+      const name = escapeHtml(String(p.name ?? ""));
       if (p.value == null || (typeof p.value === "number" && Number.isNaN(p.value))) return name;
-      const value = format(p.value);
+      const value = escapeHtml(format(p.value));
       // A datum that states its own share wins over ECharts'. Required, not merely preferred, for
       // the pie: a `sunburst` series has no `percent` at all — only `PieSeriesModel.getDataParams`
       // adds one (and only it honours `percentPrecision`), and the pie is a sunburst now, so every

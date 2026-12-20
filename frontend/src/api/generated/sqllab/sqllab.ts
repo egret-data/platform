@@ -966,6 +966,11 @@ export type sqllabSaveResponse403 = {
   status: 403
 }
 
+export type sqllabSaveResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type sqllabSaveResponse500 = {
   data: ErrorBody
   status: 500
@@ -974,7 +979,7 @@ export type sqllabSaveResponse500 = {
 export type sqllabSaveResponseSuccess = (sqllabSaveResponse200) & {
   headers: Headers;
 };
-export type sqllabSaveResponseError = (sqllabSaveResponse401 | sqllabSaveResponse403 | sqllabSaveResponse500) & {
+export type sqllabSaveResponseError = (sqllabSaveResponse401 | sqllabSaveResponse403 | sqllabSaveResponse422 | sqllabSaveResponse500) & {
   headers: Headers;
 };
 
@@ -1213,6 +1218,11 @@ export type sqllabUpdateResponse404 = {
   status: 404
 }
 
+export type sqllabUpdateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type sqllabUpdateResponse500 = {
   data: ErrorBody
   status: 500
@@ -1221,7 +1231,7 @@ export type sqllabUpdateResponse500 = {
 export type sqllabUpdateResponseSuccess = (sqllabUpdateResponse200) & {
   headers: Headers;
 };
-export type sqllabUpdateResponseError = (sqllabUpdateResponse401 | sqllabUpdateResponse403 | sqllabUpdateResponse404 | sqllabUpdateResponse500) & {
+export type sqllabUpdateResponseError = (sqllabUpdateResponse401 | sqllabUpdateResponse403 | sqllabUpdateResponse404 | sqllabUpdateResponse422 | sqllabUpdateResponse500) & {
   headers: Headers;
 };
 

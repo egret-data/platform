@@ -187,7 +187,7 @@ function PeopleList({
   );
   const noun = NOUN[kind];
 
-  if (people.isError) return <TabError what={noun.many} onRetry={() => void people.refetch()} />;
+  if (people.isError) return <TabError what={noun.many} onRetry={() => void people.refetch()} error={people.error} />;
   if (people.data?.status !== 200) return <ListSkeleton rows={6} cols={3} />;
   const { items, total } = people.data.data;
 

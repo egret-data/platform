@@ -23,6 +23,10 @@ pub enum EngineError {
     Connect(String),
     #[error("engine: {0}")]
     Engine(String),
+    /// Engine rejected the statement with a machine-readable error name/code
+    /// (Trino `errorName`, e.g. `TABLE_NOT_FOUND`). Display matches `Engine`.
+    #[error("engine: {message}")]
+    EngineCode { code: String, message: String },
     #[error("timeout")]
     Timeout,
     #[error("cancelled")]
@@ -33,6 +37,18 @@ pub enum EngineError {
     Storage(#[from] egret_storage::StorageError),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
+}
+
+impl EngineError {
+    /// The engine's own message for a statement it rejected (code variant or
+    /// plain), used by callers that unshift/classify engine wording.
+    pub fn engine_message(&self) -> Option<&str> {
+        match self {
+            EngineError::Engine(m) => Some(m),
+            EngineError::EngineCode { message, .. } => Some(message),
+            _ => None,
+        }
+    }
 }
 
 impl From<crate::registry::DatabaseError> for EngineError {

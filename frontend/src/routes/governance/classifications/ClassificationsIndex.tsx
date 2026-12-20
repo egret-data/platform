@@ -130,11 +130,12 @@ export default function ClassificationsIndex() {
       key: "name",
       label: "Name",
       sortable: true,
+      className: "max-w-[14rem] sm:max-w-xs",
       value: (t) => t.name,
       cell: (t) => (
         <span className="flex items-center gap-2">
           <TagSwatch color={t.color} />
-          <Link to={tagUrl(t.id)} className={ENTITY_LINK_CLASS}>
+          <Link to={tagUrl(t.id)} className={`min-w-0 truncate ${ENTITY_LINK_CLASS}`} title={t.name}>
             {t.name}
           </Link>
         </span>
@@ -219,7 +220,7 @@ export default function ClassificationsIndex() {
 
   let body: ReactNode;
   if (tagsQ.isError) {
-    body = <TabError what="list of classifications" onRetry={() => void tagsQ.refetch()} />;
+    body = <TabError what="list of classifications" onRetry={() => void tagsQ.refetch()} error={tagsQ.error} />;
   } else if (!rows || !shown) {
     body = <ListSkeleton rows={6} cols={6} />;
   } else if (rows.length === 0) {

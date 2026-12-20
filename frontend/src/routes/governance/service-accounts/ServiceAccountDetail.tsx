@@ -61,7 +61,7 @@ export default function ServiceAccountDetail() {
     return (
       <PageContainer>
         <DetailHeader back={BACK} title={<span className="sr-only">Service account</span>} />
-        <TabError what="the service account" onRetry={() => void account.refetch()} detail={account.error.message} />
+        <TabError what="the service account" onRetry={() => void account.refetch()} error={account.error} />
       </PageContainer>
     );
   }

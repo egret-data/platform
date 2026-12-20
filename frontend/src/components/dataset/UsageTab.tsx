@@ -10,11 +10,13 @@ import { ChartTypeIcon } from "@/components/dataset/ChartList";
 interface Props {
   ws: string;
   datasetId: string;
+  /** Whether to offer Create a chart here (KI-381; `chart:manage`). */
+  canCreateChart?: boolean;
 }
 
 // Lists the charts built on this dataset and the dashboards that contain them — the "where is
 // this used?" view (Superset's Charts tab / Metabase's usage panel). Read-only.
-export function UsageTab({ ws, datasetId }: Props) {
+export function UsageTab({ ws, datasetId, canCreateChart = true }: Props) {
   const { data, isLoading, isError, error } = useDatasetUsage(ws, datasetId);
 
   if (isLoading) {
@@ -40,11 +42,11 @@ export function UsageTab({ ws, datasetId }: Props) {
             variant="dashed"
             icon={BarChart3}
             title="No charts use this dataset yet."
-            action={
+            action={canCreateChart ? (
               <Button asChild size="sm" variant="outline">
                 <Link to={`/explore/${ws}/charts/new?dataset=${datasetId}`}>Create a chart</Link>
               </Button>
-            }
+            ) : undefined}
           />
         ) : (
           <>

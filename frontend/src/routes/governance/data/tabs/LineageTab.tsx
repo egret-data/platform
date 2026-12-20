@@ -6,7 +6,6 @@ import {
   useControlPlaneGovernanceObjectLineage,
 } from "@/api/generated/control-plane-governance/control-plane-governance";
 import type { GovernanceCatalog, LineageReader, LineageTableRef, ViewLineageInfo } from "@/api/generated/model";
-import { ApiError } from "@/api/client";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -51,8 +50,7 @@ function Lineage({ path, catalog }: { path: ObjectPath; catalog: GovernanceCatal
   const known = new Set(catalogsQ.data?.status === 200 ? catalogsQ.data.data.map((c) => c.name) : []);
 
   if (lineage.isError) {
-    const detail = lineage.error instanceof ApiError ? lineage.error.message : undefined;
-    return <TabError what="lineage" detail={detail} onRetry={() => void lineage.refetch()} />;
+    return <TabError what="lineage" error={lineage.error} onRetry={() => void lineage.refetch()} />;
   }
   // The page's own catalog gate already failed if the list did; wait for it here too, so a reader never shows unlinked and then linked.
   if (lineage.data?.status !== 200 || catalogsQ.data?.status !== 200) {

@@ -1,9 +1,8 @@
 import { Link } from "react-router-dom";
 import type { AttentionResponse, Finding, NotChecked, Severity } from "@/api/generated/model";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { TabError } from "@/routes/governance/tabParts";
 import { AttentionRow, LINK, SEVERITY } from "@/routes/governance/overview/AttentionRow";
 
 /** What each check looks at, for the "Not checked for you" lines. */
@@ -74,14 +73,7 @@ export function AttentionSection({
 }) {
   if (isError) {
     return (
-      <Alert variant="destructive">
-        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-          <span>{(error as Error | undefined)?.message || "Could not load what needs attention."}</span>
-          <Button size="sm" variant="outline" onClick={onRetry}>
-            Retry
-          </Button>
-        </AlertDescription>
-      </Alert>
+      <TabError what="list of what needs attention" error={error ?? new Error("")} onRetry={onRetry} />
     );
   }
   if (isLoading || !data) return <ListSkeleton cols={1} rows={3} />;

@@ -161,6 +161,7 @@ impl DatasetRepo {
             SourceSpec::Virtual { sql } => (None, None, None, Some(sql.clone())),
         };
 
+        let name = crate::validation::validate_name("dataset", "dataset", name)?;
         let mut tx = self.db.pool.begin().await?;
         let ds = match sqlx::query_as::<_, Dataset>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO analytics.datasets (workspace_id, database_id, name, description, catalog, schema_name, table_name, sql, created_by) \
@@ -168,7 +169,7 @@ impl DatasetRepo {
         )))
         .bind(ws)
         .bind(database_id)
-        .bind(name)
+        .bind(&name)
         .bind(description)
         .bind(&catalog)
         .bind(&schema_name)
@@ -299,13 +300,20 @@ impl DatasetRepo {
         description: &str,
         sql: Option<&str>,
     ) -> Result<Dataset, BiError> {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.datasets WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let stored = stored.ok_or_else(|| BiError::NotFound(id.to_string()))?;
+        let name = crate::validation::validate_name_change("dataset", "dataset", &stored, name)?;
         let ds = sqlx::query_as::<_, Dataset>(sqlx::AssertSqlSafe(format!(
             "UPDATE analytics.datasets SET name=$2, description=$3, \
              sql = CASE WHEN sql IS NULL THEN sql ELSE COALESCE($4, sql) END, \
              updated_at = now() WHERE id=$1 RETURNING {COLS}"
         )))
         .bind(id)
-        .bind(name)
+        .bind(&name)
         .bind(description)
         .bind(sql)
         .fetch_optional(&self.db.pool)
@@ -469,6 +477,7 @@ impl DatasetRepo {
         name: &str,
         user: Option<UserId>,
     ) -> Result<Dataset, BiError> {
+        let name = crate::validation::validate_name("dataset", "dataset", name)?;
         let mut tx = self.db.pool.begin().await?;
         let ds = match sqlx::query_as::<_, Dataset>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO analytics.datasets (workspace_id, database_id, name, description, catalog, schema_name, table_name, sql, created_by, folder_id) \
@@ -476,7 +485,7 @@ impl DatasetRepo {
              FROM analytics.datasets WHERE id = $1 RETURNING {COLS}"
         )))
         .bind(id)
-        .bind(name)
+        .bind(&name)
         .bind(user.map(|u| u.0))
         .fetch_optional(&mut *tx)
         .await

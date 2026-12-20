@@ -78,7 +78,7 @@ export default function ControlPlaneStorage() {
       key: "name",
       label: "Name",
       sortable: true,
-      className: "font-medium",
+      className: "font-medium max-w-[14rem] sm:max-w-xs",
       value: (c) => c.name,
       cell: (c) => (
         <Link
@@ -131,6 +131,7 @@ export default function ControlPlaneStorage() {
       key: "actions",
       label: "",
       className: "w-10 text-right",
+      pinEnd: true,
       cell: (c) =>
         canDelete ? (
           <div className="flex justify-end">

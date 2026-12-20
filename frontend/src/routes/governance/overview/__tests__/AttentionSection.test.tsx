@@ -347,14 +347,15 @@ describe("Needs attention", () => {
     expect(screen.queryByText(/Nothing needs attention/)).not.toBeInTheDocument();
   });
 
-  it("shows the server's message and retries", async () => {
+  it("words a 5xx as a sentence, keeps the server's text behind Details, and retries", async () => {
     let calls = 0;
     serve(() => {
       calls += 1;
       return calls === 1 ? { status: 500, body: { error: "the snapshot failed" } } : { status: 200, body: response() };
     });
     openOverview();
-    expect(await screen.findByText("the snapshot failed")).toBeInTheDocument();
+    expect(await screen.findByText(/The server had a problem\./)).toBeVisible();
+    expect(screen.getByText(/the snapshot failed/)).not.toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Nothing needs attention.")).toBeInTheDocument();
   });

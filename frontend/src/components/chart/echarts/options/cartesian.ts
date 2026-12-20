@@ -4,7 +4,9 @@ import type { EChartsSize } from "../EChartsRenderer";
 import type { ColumnFormat } from "../../format-types";
 import { isNumericType, isTemporalType } from "../../format-types";
 import { formatValue, specifiesDateRendering } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { ariaDescription, baseTextStyle, tooltipSurface } from "../base";
+import { axisTitleExtents, axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
 import { CHART_THEME, COLOR_FALLBACK, lineType, mixColor, resolveColor, symbolShape } from "../palette";
 import { colorsForKeys } from "../keyColors";
 import { isExtractUnit, temporalLabel } from "@/components/chart/temporal-units";
@@ -1340,7 +1342,7 @@ export function bubbleDiameter(value: number, lo: number, hi: number): number {
  * NO X-AXIS SCALE OR X BOUNDS EITHER, unchanged: Metabase's keys are `graph.y_axis.scale`/`.min`/
  * `.max` with no x twin, so those would be settings with no parity, no control and no way to undo.
  */
-function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBuildConfig): EChartsCoreOption {
+function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBuildConfig, size?: EChartsSize): EChartsCoreOption {
   const idx = Object.fromEntries(columns.map((c, i) => [c.name, i]));
   const di = cfg.xAxis != null ? idx[cfg.xAxis] : undefined;
   const xMetric = cfg.xMetric!;
@@ -1582,8 +1584,17 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
     };
   }
 
+  const grid = { ...CHART_THEME.grid, bottom: (CHART_THEME.grid.bottom as number) + (xTitle != null ? 22 : 0) };
+  const plotWidth = size
+    ? estimatePlotWidth(size, widestOfMetric(1), axisFmt(yMetric, widestOfMetric(1)), Boolean(yTitle))
+    : undefined;
+  const plotHeight = size ? plotHeightLessLabels({ size, band: 0, grid }) : undefined;
+  const xTitleFit = fitAxisTitle(xTitle, plotWidth);
+  const yTitleFit = fitAxisTitle(yTitle, plotHeight);
+  const axisTitleNote = axisTitleTooltip([{ axis: "X", fit: xTitleFit }, { axis: "Y", fit: yTitleFit }]);
+
   return {
-    grid: { ...CHART_THEME.grid, bottom: (CHART_THEME.grid.bottom as number) + (xTitle != null ? 22 : 0) },
+    grid,
     tooltip: {
       trigger: "item", ...tooltipSurface(),
       /**
@@ -1599,17 +1610,17 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
        */
       formatter: (p: { data: Pt & { metric?: string }; value: number[] }) => {
         const m = p.data.metric ?? yMetric;
-        const head = p.data.name ? `${p.data.name}<br/>` : "";
+        const head = p.data.name ? `${escapeHtml(p.data.name)}<br/>` : "";
         const bubble = cfg.bubbleMetric != null && p.data.bubble != null
-          ? `<br/>${cfg.bubbleMetric}: ${fmtM(cfg.bubbleMetric, p.data.bubble)}`
+          ? `<br/>${escapeHtml(cfg.bubbleMetric)}: ${escapeHtml(fmtM(cfg.bubbleMetric, p.data.bubble))}`
           : "";
         // The additional tooltip metrics, last and unmarked — see the same block in `baseOption`
         // for why they sit after everything drawn. They came in on the datum, so the point's own
         // row is what they describe and no lookup can slide.
         const extra = (p.data.extra ?? [])
-          .map((e) => `<br/>${displayTitle(cfg, e.metric)}: ${fmtM(e.metric, e.value)}`)
+          .map((e) => `<br/>${escapeHtml(displayTitle(cfg, e.metric) ?? "")}: ${escapeHtml(fmtM(e.metric, e.value))}`)
           .join("");
-        return `${head}${cfg.xMetric}: ${fmtM(cfg.xMetric!, p.value[0])}<br/>${m}: ${fmtM(m, p.value[1])}${bubble}${extra}`;
+        return `${head}${escapeHtml(cfg.xMetric ?? "")}: ${escapeHtml(fmtM(cfg.xMetric!, p.value[0]))}<br/>${escapeHtml(m)}: ${escapeHtml(fmtM(m, p.value[1]))}${bubble}${extra}${axisTitleNote}`;
       },
     },
     ...(showLegend ? { legend: { type: "scroll", bottom: 0, textStyle: { color: axisLabelColor } } } : {}),
@@ -1626,7 +1637,7 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
      * key whose control this chart has always shown.
      */
     xAxis: {
-      type: "value", name: xTitle, nameLocation: "middle", nameGap: 28,
+      type: "value", name: xTitleFit?.name, nameLocation: "middle", nameGap: 28,
       // The family's title ink (`baseOption`'s axes do the same); ECharts' default reads far paler.
       nameTextStyle: { color: axisLabelColor },
       axisLabel: { fontSize: CHART_THEME.axisFontSize, color: axisLabelColor, formatter: axisFmt(xMetric, widestOfMetric(0)) },
@@ -1672,7 +1683,7 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
     yAxis: {
       type: cfg.logScale ? ("log" as const) : ("value" as const),
       scale: unpinFromZeroOn(cfg),
-      name: yTitle,
+      name: yTitleFit?.name,
       // KI-256: ECharts' default `nameLocation` is "end" (the axis top, clipped); centre beside the axis
       // like every other cartesian value axis, clear of the tick labels.
       nameLocation: "middle", nameGap: 44,
@@ -1709,7 +1720,7 @@ export function buildCartesianOption(
   size?: EChartsSize,
 ): EChartsCoreOption {
   if (cfg0.kind === "scatter" && cfg0.xMetric && cfg0.yMetrics.length > 0) {
-    return scatterXY(columns, rows, cfg0);
+    return scatterXY(columns, rows, cfg0, size);
   }
   // Resolve the x-scale ONCE, here, on the same principle as the axis split below it: every
   // downstream reader — `usesXScale`, `applyXScale`, `foldable`, `ordinalX`, `scaleAxis` — goes on
@@ -2497,6 +2508,9 @@ function baseOption(
   // label's projected share infinite and hide the axis. Both are decisions taken against a guessed
   // width, which is the one thing `size`'s own doc says never to do, so decline instead.
   const measurable = size != null && size.width > 0 && size.height > 0;
+  const verticalPlotWidth = measurable && size && !horizontal
+    ? estimatePlotWidth(size, widestOf(leftSeries), fmtFor(leftSeries), Boolean(yTitle))
+    : undefined;
   /** What the category axis draws, wherever that axis sits — measured by the ladder below on a
    *  vertical chart and by the row chart's two fits further down, so the two cannot disagree about
    *  which strings are on the card. */
@@ -2521,7 +2535,7 @@ function baseOption(
         // The widest VALUE the left axis carries and the axis's own formatter — not the formatted
         // datum, which is what this passed until the gutter was found reserving 10px for "24.7K" on
         // an axis whose top tick is "25K". `estimatePlotWidth` rounds to a tick it would draw.
-        plotWidth: estimatePlotWidth(size, widestOf(leftSeries), fmtFor(leftSeries), Boolean(yTitle)),
+        plotWidth: verticalPlotWidth!,
         // The CONTAINER's height, not an inset one: the 70% guard is a share of the whole card
         // (Metabase's `checkHeight`), so passing a grid-adjusted height silently tightens it.
         outerHeight: size.height,
@@ -2819,6 +2833,36 @@ function baseOption(
     height: p.height,
     containLabel: false,
   }));
+  const plotWidth = horizontal
+    ? (measurable && size ? plotWidthLessGutter(size, categoryGutter ?? 0, Boolean(xTitle)) : undefined)
+    : verticalPlotWidth;
+  const plotHeight = size ? plotHeightLessLabels({ size, band: categoryBand, grid }) : undefined;
+  const panelWidth = panels && panelGrids
+    ? axisTitleExtents(size, panelGrids[panelGrids.length - 1]).horizontal
+    : undefined;
+  const panelStackBottom = panels && size
+    ? size.height - (panels[panels.length - 1].top + panels[panels.length - 1].height)
+    : undefined;
+  const valueTitleExtent = panels && size
+    ? axisTitleExtents(size, { top: panels[0].top, bottom: panelStackBottom }).vertical
+    : plotHeight;
+  const xLabelOverhang = ordinalX && categoryGutter != null
+    ? categoryOverhangPx({
+        rotate, widestLabel: categoryGutter,
+        fitsUpright: !explicitRotate && fit?.kind === "show",
+      })
+    : 0;
+  const categoryTitleExtent = horizontal
+    ? plotHeight
+    : panels
+      ? panelWidth
+      : plotWidth != null ? Math.max(0, plotWidth - xLabelOverhang) : undefined;
+  const xTitleFit = fitAxisTitle(xTitle, categoryTitleExtent);
+  const yTitleFit = fitAxisTitle(yTitle, horizontal ? plotWidth : valueTitleExtent);
+  const axisTitleNote = axisTitleTooltip([
+    { axis: horizontal ? "Y" : "X", fit: xTitleFit },
+    { axis: horizontal ? "X" : "Y", fit: yTitleFit },
+  ]);
 
   /**
    * …AND A VERTICAL CHART'S LEFT-HAND VALUE AXIS HAS THE SAME DEFECT ON THE OTHER DIMENSION, which
@@ -2891,7 +2935,7 @@ function baseOption(
 
   const categoryAxis = {
     type: "category" as const, data: categories,
-    name: xTitle, nameLocation: "middle" as const,
+    name: xTitleFit?.name, nameLocation: "middle" as const,
     // `nameGap` is measured from the AXIS LINE, so what it has to clear is whatever sits between the
     // line and the name — nothing at the bottom of a vertical chart, where 28 has always been right,
     // but the whole column of category names on a row chart, where the title was drawn straight
@@ -3013,7 +3057,7 @@ function baseOption(
   // than pretending it is gone; what it will not do is let one be newly chosen.
   const scaleAxis = {
     type: cfg.xScale === "timeseries" ? ("time" as const) : ("value" as const),
-    name: xTitle, nameLocation: "middle" as const, nameGap: 28,
+    name: xTitleFit?.name, nameLocation: "middle" as const, nameGap: 28,
     nameTextStyle: { color: axisLabelColor },
     axisLabel: { fontSize: CHART_THEME.axisFontSize, color: axisLabelColor },
     axisLine: { show: cfg.xAxisTicks !== false, lineStyle: { color: gridLine } },
@@ -3055,7 +3099,7 @@ function baseOption(
       // holding the current code up, and the mutation run records it surviving.
       id: position === "right" ? "yValueRight" : VALUE_AXIS_ID,
       type: cfg.logScale ? ("log" as const) : ("value" as const),
-      name: position === "right" ? undefined : yTitle,
+      name: position === "right" ? undefined : yTitleFit?.name,
       nameLocation: "middle" as const,
       nameTextStyle: { color: axisLabelColor },
       // Clear of the tick labels: a vertical axis's numbers are far wider than a horizontal
@@ -3329,7 +3373,7 @@ function baseOption(
         top: (panels[0].top + panels[panels.length - 1].top + panels[panels.length - 1].height) / 2,
         rotation: Math.PI / 2,
         style: {
-          text: yTitle,
+          text: yTitleFit?.name ?? "",
           fill: axisLabelColor,
           fontSize: CHART_THEME.axisFontSize,
           fontWeight: CHART_THEME.labelWeight,
@@ -3355,10 +3399,10 @@ function baseOption(
     const arr = Array.isArray(params) ? params : [params];
     const visible = arr.filter((p) => p.value != null && p.seriesName && !p.seriesName.endsWith(" trend"));
     if (visible.length === 0) return "";
-    const header = visible[0].axisValueLabel ?? visible[0].name ?? "";
+    const header = escapeHtml(visible[0].axisValueLabel ?? visible[0].name ?? "");
     // On a value/time x-axis the datum is an [x, y] pair — take y.
     const yOf = (v: unknown) => (Array.isArray(v) ? Number(v[1]) : Number(v));
-    const lines = visible.map((p) => `${p.marker ?? ""} ${p.seriesName ?? ""}: <b>${tipFmt(p.seriesName ?? "", yOf(p.value))}</b>`);
+    const lines = visible.map((p) => `${p.marker ?? ""} ${escapeHtml(p.seriesName ?? "")}: <b>${escapeHtml(tipFmt(p.seriesName ?? "", yOf(p.value)))}</b>`);
     /**
      * The additional tooltip metrics, AFTER every plotted series and with no marker of their own —
      * Metabase renders them `isSecondary: true` (`CartesianChart/events.ts:385`) for the same
@@ -3374,11 +3418,11 @@ function baseOption(
      */
     const extras = tooltipExtras?.get(String(visible[0].name ?? visible[0].axisValueLabel ?? ""));
     for (const e of extras ?? []) {
-      lines.push(`${displayTitle(cfg, e.metric)}: <b>${
-        formatValue(e.value, cfg.metricTypes?.[e.metric] ?? "double", cfg.columnSettings?.[e.metric])
+      lines.push(`${escapeHtml(displayTitle(cfg, e.metric) ?? "")}: <b>${
+        escapeHtml(formatValue(e.value, cfg.metricTypes?.[e.metric] ?? "double", cfg.columnSettings?.[e.metric]))
       }</b>`);
     }
-    return `${header}<br/>${lines.join("<br/>")}`;
+    return `${header}<br/>${lines.join("<br/>")}${axisTitleNote}`;
   };
 
   // The first plotted series carries the values a screen reader hears; the rest are named
@@ -3546,7 +3590,8 @@ function baseOption(
      * nothing and the aria update it already holds still goes out.
      */
     if (splitting) return {};
-    const axis = { id: VALUE_AXIS_ID, name: yTitleFor(selected) ?? "" };
+    const valueTitleWidth = horizontal ? plotWidth : valueTitleExtent;
+    const axis = { id: VALUE_AXIS_ID, name: fitAxisTitle(yTitleFor(selected), valueTitleWidth)?.name ?? "" };
     return horizontal ? { xAxis: axis } : { yAxis: axis };
   };
 

@@ -80,7 +80,7 @@ function HolderCell({ f }: { f: ReuseFinding }) {
 export function ReusedNames({ q, onClearSearch }: { q: string; onClearSearch: () => void }) {
   const report = usePermUsernameReuse({ query: { retry: false } });
 
-  if (report.isError) return <TabError what="reused names" onRetry={() => void report.refetch()} />;
+  if (report.isError) return <TabError what="reused names" onRetry={() => void report.refetch()} error={report.error} />;
   if (report.data?.status !== 200) return <ListSkeleton rows={4} cols={5} />;
   const { findings, baselineTakenAt } = report.data.data;
   if (findings.length === 0) {

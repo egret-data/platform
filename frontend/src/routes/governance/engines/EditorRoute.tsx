@@ -29,7 +29,7 @@ export function EngineEditorRoute() {
       (q.error as unknown as ApiError | null)?.status === 404 ? (
         <NotFound sentence="No engine with this id." />
       ) : (
-        <TabError what="engine" onRetry={() => void q.refetch()} />
+        <TabError what="engine" onRetry={() => void q.refetch()} error={q.error} />
       );
   } else if (!data) {
     body = <ListSkeleton rows={6} cols={2} />;

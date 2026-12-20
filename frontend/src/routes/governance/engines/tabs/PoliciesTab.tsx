@@ -268,7 +268,7 @@ export function PoliciesTab({ ctx }: { ctx: TabContext }) {
   ];
 
   let body: ReactNode;
-  if (policies.isError) body = <TabError what="policies" onRetry={policies.refetch} />;
+  if (policies.isError) body = <TabError what="policies" onRetry={policies.refetch} error={policies.error} />;
   else if (policies.isLoading) body = <ListSkeleton rows={5} cols={6} />;
   else if (total === 0) body = <EmptyState icon={FileText} title={NO_POLICY} />;
   else if (rows.length === 0)

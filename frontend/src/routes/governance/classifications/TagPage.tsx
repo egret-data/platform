@@ -86,7 +86,7 @@ export default function TagPage() {
   if (tagsQ.isError) {
     content = (
       <section aria-label={TERM.classification}>
-        <TabError what="classification" onRetry={() => void tagsQ.refetch()} />
+        <TabError what="classification" onRetry={() => void tagsQ.refetch()} error={tagsQ.error} />
       </section>
     );
   } else if (!tagsQ.data) {

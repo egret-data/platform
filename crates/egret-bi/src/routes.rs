@@ -154,6 +154,7 @@ fn dto(q: crate::saved::SavedQuery) -> SavedQueryDto {
         (status = 200, description = "Saved query created", body = SavedQueryDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing saved_query:manage permission", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`saved_query_name_blank` / `saved_query_name_too_long`), or the SQL is empty (`saved_query_sql_empty`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -255,6 +256,7 @@ async fn load(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing saved_query:manage permission", body = ErrorBody),
         (status = 404, description = "No such saved query", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`saved_query_name_blank` / `saved_query_name_too_long`), or the SQL is empty (`saved_query_sql_empty`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -852,6 +854,7 @@ async fn introspect(
         (status = 400, description = "Invalid source or introspection failed", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dataset:manage permission (or the database is not granted)", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -862,6 +865,7 @@ async fn ds_create(
 ) -> Result<Json<DatasetDetailDto>, BiApiError> {
     // conn_spec_perm enforces DS_MANAGE (and that the db is granted) — single auth checkpoint.
     let spec = conn_spec_perm(&st, &ctx, b.database_id, DS_MANAGE).await?;
+    let name = crate::validation::validate_name("dataset", "dataset", &b.name)?;
     let source = match b.source {
         CreateSource::Physical {
             catalog,
@@ -884,7 +888,7 @@ async fn ds_create(
         .create(
             ctx.workspace_id.0,
             b.database_id,
-            &b.name,
+            &name,
             &b.description,
             &source,
             &columns,
@@ -1107,6 +1111,7 @@ async fn ds_get(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1141,6 +1146,7 @@ async fn ds_update(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 422, description = "The source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1186,8 +1192,8 @@ async fn ds_refresh(
     request_body = DuplicateDataset,
     responses(
         (status = 200, description = "The copy: same source, every column setting and metric (not the certification)", body = DatasetDetailDto),
-        (status = 400, description = "Empty name", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`)", body = ErrorBody),
         (status = 403, description = "No dataset:read on the source, or no dataset:manage (or the database is not granted)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 409, description = "A dataset with this name already exists", body = ErrorBody),
@@ -1213,13 +1219,10 @@ async fn ds_duplicate(
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
     conn_spec_perm(&st, &ctx, ds.database_id, DS_MANAGE).await?;
-    let name = b.name.trim();
-    if name.is_empty() {
-        return Err(crate::BiError::BadRequest("name is required".into()).into());
-    }
+    let name = crate::validation::validate_name("dataset", "dataset", &b.name)?;
     let copy = st
         .datasets
-        .duplicate(id, name, Some(ctx.principal.user_id))
+        .duplicate(id, &name, Some(ctx.principal.user_id))
         .await
         .map_err(BiApiError::from)?;
     Ok(Json(load_detail(&st, copy.id).await?))
@@ -1333,7 +1336,7 @@ pub struct DatasetDataBody {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dataset:read grant on this dataset", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2173,6 +2176,7 @@ async fn ch_set_folder(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace", body = ErrorBody),
+        (status = 422, description = "The copy's name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2246,6 +2250,7 @@ async fn ch_list(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2257,6 +2262,7 @@ async fn ch_create(
     egret_core::authz::require(&*st.pdp, &ctx, CH_MANAGE)
         .await
         .map_err(BiApiError::from)?;
+    let name = crate::validation::validate_name("chart", "chart", &b.name)?;
     let ds = st
         .datasets
         .get(b.dataset_id)
@@ -2274,7 +2280,7 @@ async fn ch_create(
         .create(
             ctx.workspace_id.0,
             b.dataset_id,
-            &b.name,
+            &name,
             &b.description,
             &b.viz_type,
             &b.params,
@@ -2336,6 +2342,7 @@ async fn ch_get(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
         (status = 404, description = "No such chart, or referenced dataset not in this workspace", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2420,7 +2427,7 @@ async fn ch_remove(
     responses(
         (status = 200, description = "Compiled SQL + target database id (the client submits it to the query seam)", body = ChartDataResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
@@ -2550,7 +2557,7 @@ pub async fn resolve_delegation(
     responses(
         (status = 200, description = "The chart's SAVED query, executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Chart has no runnable query, or its saved spec is invalid", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No chart:read grant on this chart", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace, or its dataset is gone", body = ErrorBody),
@@ -2630,7 +2637,7 @@ async fn ch_run(
     responses(
         (status = 200, description = "The client-supplied spec, compiled + executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, or the charts module is disabled", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
@@ -2897,7 +2904,7 @@ pub struct CardRunBody {
     responses(
         (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard", body = ErrorBody),
         (status = 404, description = "No such dashboard, or the card is not on this dashboard", body = ErrorBody),
@@ -3142,6 +3149,7 @@ async fn db_list(
         (status = 200, description = "Dashboard created (empty layout)", body = DashboardDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dashboard:manage permission", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dashboard_name_blank` / `dashboard_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3319,9 +3327,17 @@ async fn apply_dashboard_update(
     st: &BiState,
     ctx: &egret_core::context::WorkspaceContext,
     id: Uuid,
-    b: UpdateDashboard,
+    mut b: UpdateDashboard,
     kind: &str,
 ) -> Result<DashboardDetailDto, BiApiError> {
+    let current = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    b.name =
+        crate::validation::validate_name_change("dashboard", "dashboard", &current.name, &b.name)?;
     require_cards_in_ws(st, ctx, &b.cards).await?;
     crate::model::validate_layout(&b.tabs, &b.cards).map_err(BiApiError::from)?;
     if b.width != "fixed" && b.width != "full" {
@@ -3395,6 +3411,7 @@ async fn apply_dashboard_update(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dashboard:manage permission", body = ErrorBody),
         (status = 404, description = "No such dashboard, or a referenced chart not in this workspace", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dashboard_name_blank` / `dashboard_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3883,7 +3900,7 @@ async fn folders_list(
         (status = 403, description = "Missing the entity kind's manage permission", body = ErrorBody),
         (status = 404, description = "Unknown entity kind", body = ErrorBody),
         (status = 409, description = "A folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)", body = ErrorBody),
-        (status = 422, description = "The name is blank after trimming (`code: folder_name_blank`)", body = ErrorBody),
+        (status = 422, description = "The name is blank after trimming or over 255 characters (`code: folder_name_blank` / `folder_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3927,7 +3944,7 @@ async fn folders_create(
         (status = 403, description = "Missing the entity kind's manage permission", body = ErrorBody),
         (status = 404, description = "Unknown entity kind, or no such folder in this workspace", body = ErrorBody),
         (status = 409, description = "Another folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)", body = ErrorBody),
-        (status = 422, description = "The name is blank after trimming (`code: folder_name_blank`)", body = ErrorBody),
+        (status = 422, description = "The name is blank after trimming or over 255 characters (`code: folder_name_blank` / `folder_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

@@ -130,7 +130,7 @@ export function AdvancedTab({ ctx }: { ctx: TabContext }) {
 
   let list;
   if (policies.isError) {
-    list = <TabError what="policies of this enforcement point" onRetry={policies.refetch} />;
+    list = <TabError what="policies of this enforcement point" onRetry={policies.refetch} error={policies.error} />;
   } else if (policies.isLoading) {
     list = <ListSkeleton rows={3} cols={4} />;
   } else if (handWritten.length === 0) {

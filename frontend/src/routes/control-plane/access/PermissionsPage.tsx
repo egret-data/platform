@@ -111,6 +111,8 @@ export default function PermissionsPage() {
     {
       key: "description",
       label: "Description",
+      // KI-398: wrap, so the "Granted to" button stays inside the table box.
+      className: "min-w-[14rem] max-w-xl whitespace-normal",
       value: (r) => r.description,
       cell: (r) => <span className="text-muted-foreground">{r.description || "—"}</span>,
     },

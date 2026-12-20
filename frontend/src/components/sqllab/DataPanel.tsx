@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { ApiError } from "@/api/client";
 import { fqnOf, useCatalogs, useColumns, useDatabases, useSchemas, useSearchObjects, useTables } from "@/api/sqllab";
 import { emptySchemaIndex, type SchemaIndex, type SchemaSink } from "./schemaIndex";
+import { sqlLabRefusalMessage } from "./permissionMessage";
 
 export interface DataPanelProps {
   ws: string;
@@ -20,6 +21,8 @@ export interface DataPanelProps {
   onSchema?: (index: SchemaIndex) => void;
   /** Preview a table's data (fully-qualified name) — opens a new query tab. */
   onPreview?: (fqn: string) => void;
+  /** Caller holds `query:run`; default true (unknown) so a 403 is not blamed on it. */
+  canRunQueries?: boolean;
   /** Called when the user clicks the collapse button. */
   /** Omitted when the panel lives in a sheet (it has its own close button). */
   onCollapse?: () => void;
@@ -81,17 +84,29 @@ function InfoRow({ depth, children, spinning, error }: { depth: number; children
 /** Loading / error / empty state shared by every tree level. Distinguishing an
  *  error (e.g. the catalog-browse endpoint returning 403/502) from a genuinely
  *  empty level avoids the misleading "No catalogs." on an access failure. */
-function levelState(q: { isLoading: boolean; isError: boolean }, depth: number, emptyLabel: string, hasRows: boolean) {
+function levelState(
+  q: { isLoading: boolean; isError: boolean; error?: unknown },
+  depth: number,
+  emptyLabel: string,
+  hasRows: boolean,
+  canRunQueries = true,
+) {
   if (q.isLoading) return <InfoRow depth={depth} spinning>Loading…</InfoRow>;
-  if (q.isError) return <InfoRow depth={depth} error>Couldn’t load — no access or engine error.</InfoRow>;
+  if (q.isError) {
+    return (
+      <InfoRow depth={depth} error>
+        {sqlLabRefusalMessage(q.error, "Couldn’t load — no access or engine error.", canRunQueries)}
+      </InfoRow>
+    );
+  }
   if (!hasRows) return <InfoRow depth={depth}>{emptyLabel}</InfoRow>;
   return null;
 }
 
 // ── columns (leaf) ─────────────────────────────────────────────────────────
-function ColumnList({ ws, db, catalog, schema, table, depth, filter, onInsert, sink }: {
+function ColumnList({ ws, db, catalog, schema, table, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; catalog: string; schema: string; table: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const columns = useColumns(ws, db, catalog, schema, table, true);
   useEffect(() => {
@@ -101,7 +116,7 @@ function ColumnList({ ws, db, catalog, schema, table, depth, filter, onInsert, s
       sink.columns([table, `${schema}.${table}`, fqn], columns.data.map((c) => ({ name: c.name, type: c.type })));
     }
   }, [columns.data, catalog, schema, table, sink]);
-  const state = levelState(columns, depth, "No columns.", !!columns.data?.length);
+  const state = levelState(columns, depth, "No columns.", !!columns.data?.length, canRunQueries);
   if (state) return state;
   const rows = columns.data!.filter((c) => matches(c.name, filter));
   if (!rows.length) return <InfoRow depth={depth}>No match.</InfoRow>;
@@ -123,9 +138,9 @@ function ColumnList({ ws, db, catalog, schema, table, depth, filter, onInsert, s
 }
 
 // ── tables ─────────────────────────────────────────────────────────────────
-function TableNode({ ws, db, catalog, schema, table, depth, filter, onInsert, sink }: {
+function TableNode({ ws, db, catalog, schema, table, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; catalog: string; schema: string; table: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const qualified = catalog ? `${catalog}.${schema}.${table}` : `${schema}.${table}`;
@@ -149,15 +164,15 @@ function TableNode({ ws, db, catalog, schema, table, depth, filter, onInsert, si
       />
       {expanded && (
         <ColumnList ws={ws} db={db} catalog={catalog} schema={schema} table={table} depth={depth + 1}
-          filter={filter} onInsert={onInsert} sink={sink} />
+          filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
       )}
     </div>
   );
 }
 
-function TableList({ ws, db, catalog, schema, depth, filter, onInsert, sink }: {
+function TableList({ ws, db, catalog, schema, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; catalog: string; schema: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const tables = useTables(ws, db, catalog, schema);
   useEffect(() => {
@@ -167,7 +182,7 @@ function TableList({ ws, db, catalog, schema, depth, filter, onInsert, sink }: {
       sink.tables([...tables.data, ...fqns]);
     }
   }, [tables.data, catalog, schema, sink]);
-  const state = levelState(tables, depth, "No tables.", !!tables.data?.length);
+  const state = levelState(tables, depth, "No tables.", !!tables.data?.length, canRunQueries);
   if (state) return state;
   const rows = tables.data!.filter((t) => matches(t, filter));
   if (!rows.length) return <InfoRow depth={depth}>No match.</InfoRow>;
@@ -175,16 +190,16 @@ function TableList({ ws, db, catalog, schema, depth, filter, onInsert, sink }: {
     <>
       {rows.map((t) => (
         <TableNode key={t} ws={ws} db={db} catalog={catalog} schema={schema} table={t} depth={depth}
-          filter={filter} onInsert={onInsert} sink={sink} />
+          filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
       ))}
     </>
   );
 }
 
 // ── schemas ────────────────────────────────────────────────────────────────
-function SchemaNode({ ws, db, catalog, schema, depth, filter, onInsert, sink }: {
+function SchemaNode({ ws, db, catalog, schema, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; catalog: string; schema: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -192,21 +207,21 @@ function SchemaNode({ ws, db, catalog, schema, depth, filter, onInsert, sink }: 
       <TreeRow depth={depth} label={schema} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
       {expanded && (
         <TableList ws={ws} db={db} catalog={catalog} schema={schema} depth={depth + 1}
-          filter={filter} onInsert={onInsert} sink={sink} />
+          filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
       )}
     </div>
   );
 }
 
-function SchemaList({ ws, db, catalog, depth, filter, onInsert, sink }: {
+function SchemaList({ ws, db, catalog, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; catalog: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const schemas = useSchemas(ws, db, catalog);
   useEffect(() => {
     if (schemas.data?.length) sink.names(schemas.data);
   }, [schemas.data, sink]);
-  const state = levelState(schemas, depth, "No schemas.", !!schemas.data?.length);
+  const state = levelState(schemas, depth, "No schemas.", !!schemas.data?.length, canRunQueries);
   if (state) return state;
   const rows = schemas.data!.filter((s) => matches(s, filter));
   if (!rows.length) return <InfoRow depth={depth}>No match.</InfoRow>;
@@ -214,16 +229,16 @@ function SchemaList({ ws, db, catalog, depth, filter, onInsert, sink }: {
     <>
       {rows.map((s) => (
         <SchemaNode key={s} ws={ws} db={db} catalog={catalog} schema={s} depth={depth}
-          filter={filter} onInsert={onInsert} sink={sink} />
+          filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
       ))}
     </>
   );
 }
 
 // ── catalogs (Trino and StarRocks) ──────────────────────────────────────────────────
-function CatalogNode({ ws, db, catalog, depth, filter, onInsert, sink }: {
+function CatalogNode({ ws, db, catalog, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; catalog: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -231,21 +246,21 @@ function CatalogNode({ ws, db, catalog, depth, filter, onInsert, sink }: {
       <TreeRow depth={depth} label={catalog} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
       {expanded && (
         <SchemaList ws={ws} db={db} catalog={catalog} depth={depth + 1}
-          filter={filter} onInsert={onInsert} sink={sink} />
+          filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
       )}
     </div>
   );
 }
 
-function CatalogList({ ws, db, depth, filter, onInsert, sink }: {
+function CatalogList({ ws, db, depth, filter, onInsert, sink, canRunQueries = true }: {
   ws: string; db: string; depth: number;
-  filter: string; onInsert: (t: string) => void; sink: SchemaSink;
+  filter: string; onInsert: (t: string) => void; sink: SchemaSink; canRunQueries?: boolean;
 }) {
   const catalogs = useCatalogs(ws, db);
   useEffect(() => {
     if (catalogs.data?.length) sink.names(catalogs.data);
   }, [catalogs.data, sink]);
-  const state = levelState(catalogs, depth, "No catalogs.", !!catalogs.data?.length);
+  const state = levelState(catalogs, depth, "No catalogs.", !!catalogs.data?.length, canRunQueries);
   if (state) return state;
   const rows = catalogs.data!.filter((c) => matches(c, filter));
   if (!rows.length) return <InfoRow depth={depth}>No match.</InfoRow>;
@@ -253,13 +268,13 @@ function CatalogList({ ws, db, depth, filter, onInsert, sink }: {
     <>
       {rows.map((c) => (
         <CatalogNode key={c} ws={ws} db={db} catalog={c} depth={depth}
-          filter={filter} onInsert={onInsert} sink={sink} />
+          filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
       ))}
     </>
   );
 }
 
-export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPreview, onCollapse }: DataPanelProps) {
+export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPreview, canRunQueries = true, onCollapse }: DataPanelProps) {
   const { data: databases, isError: dbsError, error: dbsErr } = useDatabases(ws);
   // `databases` is undefined until the list loads. Don't pick the browse branch
   // until it settles: guessing non-Trino for a Trino db fires an invalid
@@ -392,7 +407,9 @@ export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPrevi
           search.isLoading ? (
             <InfoRow depth={0} spinning>Searching…</InfoRow>
           ) : search.isError ? (
-            <InfoRow depth={0} error>Search failed — check access or engine.</InfoRow>
+            <InfoRow depth={0} error>
+              {sqlLabRefusalMessage(search.error, "Search failed — check access or engine.", canRunQueries)}
+            </InfoRow>
           ) : !search.data?.length ? (
             <InfoRow depth={0}>No objects match “{debounced.trim()}”.</InfoRow>
           ) : (
@@ -419,9 +436,9 @@ export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPrevi
             })
           )
         ) : hasCatalogs ? (
-          <CatalogList ws={ws} db={dbId} depth={0} filter={filter} onInsert={onInsert} sink={sink} />
+          <CatalogList ws={ws} db={dbId} depth={0} filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
         ) : (
-          <SchemaList ws={ws} db={dbId} catalog="" depth={0} filter={filter} onInsert={onInsert} sink={sink} />
+          <SchemaList ws={ws} db={dbId} catalog="" depth={0} filter={filter} onInsert={onInsert} sink={sink} canRunQueries={canRunQueries} />
         )}
       </div>
     </div>

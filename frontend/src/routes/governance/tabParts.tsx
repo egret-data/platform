@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { RotateCw } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { describeError } from "@/lib/describeError";
 
 /*
  * Parts the Governance areas' tabs share (Data, People): a read's error with a
@@ -20,12 +21,40 @@ export function RequiredMark() {
   return <span className="font-normal text-muted-foreground"> (required)</span>;
 }
 
-/** A tab's (or a section's) error: what failed, and a retry. Never an empty state. */
-export function TabError({ what, onRetry, detail }: { what: string; onRetry: () => void; detail?: string }) {
+/**
+ * A tab's (or a section's) error: what failed, and a retry. Never an empty state.
+ *
+ * Pass the thrown `error` and the panel words it (KI-400): a sentence for a 4xx the server
+ * worded for the user, a plain "server had a problem" for a 5xx, and the server's own text,
+ * status and code only behind "Details", never as the sentence. `detail` (a ready sentence)
+ * is kept for callers that have no error object.
+ */
+export function TabError({
+  what,
+  onRetry,
+  detail,
+  error,
+}: {
+  what: string;
+  onRetry: () => void;
+  detail?: string;
+  error?: unknown;
+}) {
+  const d = error !== undefined && error !== null ? describeError(error) : null;
+  const sentence = d ? d.summary : detail;
   return (
     <Alert variant="destructive">
       <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-        <span>{failedText(what)}{detail ? ` ${detail}` : ""}</span>
+        <span className="min-w-0">
+          {failedText(what)}
+          {sentence ? ` ${sentence}` : ""}
+          {d?.details ? (
+            <details className="mt-1 text-xs" data-testid="error-details">
+              <summary className="cursor-pointer">Details</summary>
+              <span className="mt-1 block break-words font-mono">{d.details}</span>
+            </details>
+          ) : null}
+        </span>
         <Button variant="outline" size="sm" onClick={onRetry}>
           <RotateCw aria-hidden />
           Retry

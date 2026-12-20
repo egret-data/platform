@@ -206,6 +206,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       key: "member",
       label: "Member",
       sortable: true,
+      className: "max-w-[14rem] sm:max-w-xs",
       value: (m) => m.principal_name ?? m.principal_id,
       cell: (m) => (
         <span className="flex min-w-0 items-center gap-2">
@@ -271,6 +272,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       key: "actions",
       label: "",
       className: "text-right w-10",
+      pinEnd: true,
       cell: (m) => {
         const lastAdmin = m.role === ADMIN_ROLE && adminCount <= 1;
         // Impersonate is a ws_admin (or platform_admin) capability, already

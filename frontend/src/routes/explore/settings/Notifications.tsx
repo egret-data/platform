@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { SettingsNote } from "@/routes/explore/settings/SettingsNote";
+import { Forbidden } from "@/routes/Forbidden";
+import { errorStatus } from "@/lib/httpStatus";
 
 /**
  * Workspace SMTP settings.
@@ -34,7 +36,7 @@ import { SettingsNote } from "@/routes/explore/settings/SettingsNote";
  */
 export default function Notifications() {
   const ws = useParams().workspace!;
-  const { data, isLoading, isError, refetch } = useSmtpConfig(ws);
+  const { data, isLoading, isError, error: loadError, refetch } = useSmtpConfig(ws);
   const loadFailed = isError && !data;
   const { save, sendTest, remove } = useSmtpMutations(ws);
 
@@ -93,6 +95,17 @@ export default function Notifications() {
     } catch (err) {
       setError(messageOf(err, "The relay refused the test message"));
     }
+  }
+
+  // KI-396: a refusal is not a load failure. A non-admin gets the same
+  // in-section 403 as Members and Roles, not the form over a Retry that cannot work.
+  if (errorStatus(loadError) === 403) {
+    return (
+      <div className="flex flex-col gap-6">
+        <h2 className="text-lg font-semibold">Notifications</h2>
+        <Forbidden level="section" reason="Only a workspace admin can change notification settings." />
+      </div>
+    );
   }
 
   return (

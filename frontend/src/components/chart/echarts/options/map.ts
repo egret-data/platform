@@ -3,6 +3,7 @@ import type { ResultColumn } from "@/components/chart/ChartTable";
 import type { MapType } from "@/api/charts";
 import type { RegionExtent } from "../maps/registry";
 import { ariaDescription, baseOption, itemTooltip, tooltipSurface } from "../base";
+import { escapeHtml } from "@/lib/escapeHtml";
 import {
   COLOR_FALLBACK, SERIES_PALETTE, choroplethScale, mixColor, resolveColor, scaleLightness,
 } from "../palette";
@@ -363,12 +364,12 @@ function buildPinOption(columns: ResultColumn[], rows: unknown[][], cfg: MapBuil
       formatter: (p: { name?: string; value?: unknown; data?: { extra?: PinExtra[] } }) => {
         const v = Array.isArray(p.value) ? (p.value as number[]) : [];
         const where = v.length === 2 ? `${coord(v[1])}, ${coord(v[0])}` : "";
-        const head = p.name ? `${p.name}<br/>${where}` : where;
+        const head = p.name ? `${escapeHtml(p.name)}<br/>${where}` : where;
         // The extra columns come LAST, under the coordinate: name and place identify the pin, and
         // the columns are what the reader asked to see about it. Read off the datum rather than
         // looked up by index, so a tooltip cannot bind to a row the option no longer holds.
         const extra = (p.data?.extra ?? [])
-          .map((e) => `<br/>${cfg.columnLabels?.[e.col]?.trim() || e.col}: ${fmtCol(e.col, e.value)}`)
+          .map((e) => `<br/>${escapeHtml(cfg.columnLabels?.[e.col]?.trim() || e.col)}: ${escapeHtml(fmtCol(e.col, e.value))}`)
           .join("");
         return `${head}${extra}`;
       },

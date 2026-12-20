@@ -3,12 +3,14 @@ import type { EChartsSize } from "../EChartsRenderer";
 import type { ColumnFormat } from "../../format-types";
 import { sortCategories } from "./cartesian";
 import { formatValue, specifiesDateRendering } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { boundarySteps, namesAPeriod, periodName } from "../../temporal-period";
 import {
   bottomNameGapClearOf, categoryLabelBand, estimatePlotWidth, fitXLabels, plotHeightLessLabels,
   verticalValueAxisFit, widestLabelWidth, type XLabelFit,
 } from "../axisLabelFit";
 import { ariaDescription, baseOption, tooltipSurface, TOOLTIP_WEIGHT } from "../base";
+import { axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
 import { CHART_THEME, SERIES_PALETTE, COLOR_FALLBACK, resolveColor } from "../palette";
 
 export interface ResultColumn { name: string; type: string }
@@ -312,6 +314,9 @@ export function buildWaterfallOption(
   // breath, which is worse than either outcome alone and looks like the setting doing nothing.
   // Metabase's own auto-selection likewise applies only while the setting is untouched.
   const explicitRotate = cfg.xLabelRotation != null;
+  const plotWidth = measurable && size
+    ? estimatePlotWidth(size, widest, (v) => fmt(v, true), Boolean(yTitle))
+    : undefined;
   const fit: XLabelFit | undefined = measurable && size && !explicitRotate
     ? fitXLabels({
         // THE STRING THE AXIS ACTUALLY DRAWS, by construction — same closure, same argument.
@@ -329,7 +334,7 @@ export function buildWaterfallOption(
         // (`fmt(v, true)` below), and `yTitle` is what adds 26 to `grid.left` below. The VALUE and
         // the formatter, not the formatted value: `estimatePlotWidth` rounds to a tick the axis
         // would actually draw before measuring, which a pre-formatted string cannot be.
-        plotWidth: estimatePlotWidth(size, widest, (v) => fmt(v, true), Boolean(yTitle)),
+        plotWidth: plotWidth!,
         // The CONTAINER's height, not an inset one: the 70% guard is a share of the whole card
         // (Metabase's `checkHeight`), so passing a grid-adjusted height silently tightens it.
         outerHeight: size.height,
@@ -402,6 +407,16 @@ export function buildWaterfallOption(
     bottom: (CHART_THEME.grid.bottom as number) + (xTitle ? 22 : 0),
     left: (CHART_THEME.grid.left as number) + (yTitle ? 26 : 0),
   };
+  const plotHeight = size ? plotHeightLessLabels({ size, band: categoryBand, grid }) : undefined;
+  const labelOverhang = categoryGutter != null
+    ? categoryOverhangPx({
+        rotate, widestLabel: categoryGutter,
+        fitsUpright: !explicitRotate && fit?.kind === "show",
+      })
+    : 0;
+  const xTitleFit = fitAxisTitle(xTitle, plotWidth != null ? Math.max(0, plotWidth - labelOverhang) : undefined);
+  const yTitleFit = fitAxisTitle(yTitle, plotHeight);
+  const axisTitleNote = axisTitleTooltip([{ axis: "X", fit: xTitleFit }, { axis: "Y", fit: yTitleFit }]);
   /**
    * How far the value axis runs. A waterfall's bars float: each spans `base[i]` to
    * `base[i] + bars[i].value`, so the axis has to hold both ends of every step and the origin the
@@ -482,10 +497,10 @@ export function buildWaterfallOption(
         if (!p) return "";
         const i = p.dataIndex;
         const delta = deltas[i];
-        if (delta == null) return String(p.name ?? "");
+        if (delta == null) return escapeHtml(String(p.name ?? ""));
         const isTotal = cfg.showTotal !== false && i === categories.length - 1;
         const swatch = bars[i]?.itemStyle.color ?? increase;
-        const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${swatch};margin-right:6px"></span>`;
+        const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${escapeHtml(swatch)};margin-right:6px"></span>`;
         // THE RAW BUCKET, not `drawLabel`'s period name — so a month-bucketed waterfall's axis
         // reads "January 2026" while this tooltip still reads "2026-01-01".
         //
@@ -511,15 +526,15 @@ export function buildWaterfallOption(
         // its formatter `axisValueLabel: "2026-01-01"` while the axis draws "January 2026". So the
         // two families' tooltips still agree with each other on a dashboard, which is the property
         // this note was protecting.
-        const head = `<div style="font-weight:${TOOLTIP_WEIGHT.header}">${categories[i]}</div>`;
-        const line = `<div>${dot}<span style="font-weight:${TOOLTIP_WEIGHT.value}">${fmt(delta)}</span></div>`;
-        if (isTotal) return head + line;
-        return `${head}${line}<div style="font-weight:${TOOLTIP_WEIGHT.name}">Running total: ${fmt(runningTotals[i])}</div>`;
+        const head = `<div style="font-weight:${TOOLTIP_WEIGHT.header}">${escapeHtml(categories[i])}</div>`;
+        const line = `<div>${dot}<span style="font-weight:${TOOLTIP_WEIGHT.value}">${escapeHtml(fmt(delta))}</span></div>`;
+        if (isTotal) return head + line + axisTitleNote;
+        return `${head}${line}<div style="font-weight:${TOOLTIP_WEIGHT.name}">Running total: ${escapeHtml(fmt(runningTotals[i]))}</div>${axisTitleNote}`;
       },
     },
     xAxis: {
       type: "category", data: categories,
-      name: xTitle, nameLocation: "middle",
+      name: xTitleFit?.name, nameLocation: "middle",
       // `nameGap` is measured from the AXIS LINE, and what sits between the line and the name is the
       // column of category labels — which, once the ladder above turns them 90°, run down into
       // exactly the band 28 places the title in. `bottomNameGapClearOf` states the three terms and
@@ -567,7 +582,7 @@ export function buildWaterfallOption(
     },
     yAxis: {
       type: cfg.logScale ? "log" : "value",
-      name: yTitle, nameLocation: "middle", nameGap: 44,
+      name: yTitleFit?.name, nameLocation: "middle", nameGap: 44,
       nameTextStyle: { color: axisLabelColor },
       // The ends the fit's interval divides, written FIRST so a range the user set outranks them —
       // see `verticalValueAxisFit` for why ECharts will not round them itself once an `interval` is

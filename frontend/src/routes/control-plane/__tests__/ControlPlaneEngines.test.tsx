@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import ControlPlaneEngines from "@/routes/control-plane/ControlPlaneEngines";
 import * as api from "@/api/controlPlane";
 import { AuthContext } from "@/auth/useAuth";
+import type { Me } from "@/api/hooks";
 
 /** Stub for the create route: echoes the `?type=` so navigation can be asserted. */
 function CreateStub() {
@@ -37,14 +38,19 @@ const ENGINE: api.Engine = {
   },
 };
 
-function renderPage() {
+const ADMIN_ME: Me = { user_id: "a", email: "a@x", platform_roles: ["platform_admin"], permissions: [] };
+const STEWARD_ME: Me = { user_id: "d", email: "dg@x", platform_roles: ["data_steward"], permissions: ["engine:read"] };
+
+function renderPage(me = ADMIN_ME) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <ControlPlaneEngines />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <AuthContext.Provider value={{ me, isLoading: false }}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ControlPlaneEngines />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AuthContext.Provider>,
   );
 }
 
@@ -172,18 +178,36 @@ describe("ControlPlaneEngines", () => {
     expect(deleting.className).toBe(within(row2).getByText("Provisioning").className);
   });
 
+  // KI-395: POST /engines is 403 without engine:create, so a steward is not offered it.
+  test("Add engine is offered to a platform admin and to engine:create, not to a data steward", async () => {
+    renderPage(ADMIN_ME);
+    await screen.findByText("analytics-trino");
+    expect(screen.getByRole("button", { name: /Add engine/i })).toBeEnabled();
+    cleanup();
+    renderPage({ ...STEWARD_ME, platform_roles: [], permissions: ["engine:read", "engine:create"] });
+    await screen.findByText("analytics-trino");
+    expect(screen.getByRole("button", { name: /Add engine/i })).toBeEnabled();
+    cleanup();
+    renderPage(STEWARD_ME);
+    await screen.findByText("analytics-trino");
+    expect(screen.queryByRole("button", { name: /Add engine/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Register external engine" })).not.toBeInTheDocument();
+  });
+
   test("Add engine navigates to the create page with the active engine type", async () => {
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={["/"]}>
-          <Routes>
-            <Route path="/" element={<ControlPlaneEngines />} />
-            <Route path="/control-plane/engines/new" element={<CreateStub />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
+      <AuthContext.Provider value={{ me: ADMIN_ME, isLoading: false }}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/"]}>
+            <Routes>
+              <Route path="/" element={<ControlPlaneEngines />} />
+              <Route path="/control-plane/engines/new" element={<CreateStub />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AuthContext.Provider>,
     );
     await screen.findByText("analytics-trino");
 

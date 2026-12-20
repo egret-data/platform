@@ -188,7 +188,7 @@ export function EnginePermissionsTab({
   return (
     <div className="space-y-6">
       {toolbar}
-      {capsQ.isError ? <TabError what="capability catalogue" onRetry={() => void capsQ.refetch()} /> : null}
+      {capsQ.isError ? <TabError what="capability catalogue" onRetry={() => void capsQ.refetch()} error={capsQ.error} /> : null}
       <Section title="Granted">
         {grants.grants.length === 0 ? (
           <EmptyState icon={KeyRound} title={NOTHING_GRANTED} />

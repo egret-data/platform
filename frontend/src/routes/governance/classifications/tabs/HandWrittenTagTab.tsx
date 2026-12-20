@@ -1,7 +1,6 @@
 import { Fragment } from "react";
 import { Link } from "react-router-dom";
 import { FileCode2 } from "lucide-react";
-import type { ApiError } from "@/api/client";
 import type { TagPolicyRow } from "@/api/generated/model";
 import { useControlPlaneGovernanceTagHandwritten } from "@/api/generated/control-plane-governance/control-plane-governance";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -65,8 +64,7 @@ export function HandWrittenTagTab({ tagId }: { tagId: string }) {
 function Body({ tagId }: { tagId: string }) {
   const q = useControlPlaneGovernanceTagHandwritten(tagId, { query: { retry: false } });
   if (q.isError) {
-    const message = (q.error as unknown as ApiError | null)?.message;
-    return <TabError what="manual tag policies" onRetry={() => void q.refetch()} detail={message} />;
+    return <TabError what="manual tag policies" onRetry={() => void q.refetch()} error={q.error} />;
   }
   if (q.data?.status !== 200) return <ListSkeleton rows={3} cols={4} />;
   const d = q.data.data;
