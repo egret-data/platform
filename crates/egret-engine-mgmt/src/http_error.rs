@@ -99,7 +99,9 @@ pub enum EngineHttpError {
     #[error("the query log is not set up on this engine")]
     QueryLogNotReady(&'static str),
     /// An engine update was applied, then the follow-up read of the engine
-    /// failed (KI-401). 500, but the committed change must still be audited.
+    /// failed (KI-401). 500 with the generic internal-error body; the detail
+    /// is logged, never returned, and the committed change must still be
+    /// audited.
     #[error("engine updated but the follow-up read failed: {0}")]
     UpdateApplied(String),
     #[error("internal error")]
@@ -396,9 +398,17 @@ impl IntoResponse for EngineHttpError {
             }
             EngineHttpError::BadRequest(_) => error_json(StatusCode::BAD_REQUEST, msg),
             EngineHttpError::BadGateway => error_json(StatusCode::BAD_GATEWAY, msg),
-            EngineHttpError::Internal | EngineHttpError::UpdateApplied(_) => {
-                error_json(StatusCode::INTERNAL_SERVER_ERROR, msg)
+            EngineHttpError::UpdateApplied(detail) => {
+                tracing::error!(
+                    error = %detail,
+                    "engine update was applied but the follow-up read failed"
+                );
+                error_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal error".to_string(),
+                )
             }
+            EngineHttpError::Internal => error_json(StatusCode::INTERNAL_SERVER_ERROR, msg),
         }
     }
 }
@@ -497,6 +507,24 @@ mod tests {
                 "error": "secret is in use by 2 reference(s)",
                 "code": "secret_in_use",
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn update_applied_hides_the_inner_detail_behind_the_generic_500() {
+        let resp = EngineHttpError::UpdateApplied("pool timed out while reading engine 123".into())
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let j = body(resp).await;
+        assert_eq!(j, serde_json::json!({ "error": "internal error" }));
+        let text = j.to_string();
+        assert!(
+            !text.contains("pool timed out"),
+            "the DB detail leaked into the response: {text}"
+        );
+        assert!(
+            !text.contains("follow-up read failed"),
+            "the internal message leaked into the response: {text}"
         );
     }
 }
