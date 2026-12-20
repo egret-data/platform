@@ -175,3 +175,12 @@ async fn an_empty_recipient_list_sends_nothing(pool: sqlx::PgPool) {
     let _ = n.deliver(&mail(ws, &[])).await;
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// `#[sqlx::test]` resolves `DATABASE_URL` through dotenvy, so an unexported
+/// variable does not skip these tests — it silently points them at the database
+/// `.env` names, which is the DEV one. See
+/// `egret_test_db::assert_database_url_is_exported`.
+#[test]
+fn database_url_is_exported_rather_than_read_from_dotenv() {
+    egret_test_db::assert_database_url_is_exported();
+}

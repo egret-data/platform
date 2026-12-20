@@ -313,3 +313,12 @@ async fn the_migration_pauses_a_single_bad_row_it_moves_to_pdf(pool: PgPool) {
     assert_eq!(format, "pdf");
     assert!(!active, "the moved schedule must be paused");
 }
+
+/// `#[sqlx::test]` resolves `DATABASE_URL` through dotenvy, so an unexported
+/// variable does not skip these tests — it silently points them at the database
+/// `.env` names, which is the DEV one. See
+/// `egret_test_db::assert_database_url_is_exported`.
+#[test]
+fn database_url_is_exported_rather_than_read_from_dotenv() {
+    egret_test_db::assert_database_url_is_exported();
+}
