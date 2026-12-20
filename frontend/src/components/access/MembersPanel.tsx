@@ -211,14 +211,14 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       value: (m) => m.principal_name ?? m.principal_id,
       cell: (m) => (
         <div className="min-w-0">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium" title={m.principal_id}>
+          <div className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
+            <span className="max-w-full min-w-0 truncate font-medium" title={m.principal_id}>
               {m.principal_name ?? m.principal_id}
             </span>
             {m.is_platform_admin && (
               <Badge
                 variant="outline"
-                className="border-highlight/50 text-highlight"
+                className="max-w-full border-highlight/50 text-highlight"
                 title="Also a platform admin — has access to every workspace"
               >
                 platform admin

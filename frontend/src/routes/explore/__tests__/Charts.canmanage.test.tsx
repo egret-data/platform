@@ -72,6 +72,8 @@ describe("KI-381: Charts list write controls follow chart:manage", () => {
     expect(screen.queryByRole("link", { name: "+ Chart" })).toBeNull();
     expect(screen.queryByRole("button", { name: "New folder" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Bulk select" })).toBeNull();
+    // KI-441: the trashed list is chart:manage-only, so a Viewer must not get the switch.
+    expect(screen.queryByRole("button", { name: "Trash" })).toBeNull();
   });
 
   it("keeps Open in the row menu for a Viewer and drops the mutations", async () => {
@@ -91,6 +93,7 @@ describe("KI-381: Charts list write controls follow chart:manage", () => {
     expect(screen.getByRole("link", { name: "+ Chart" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New folder" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Bulk select" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Actions" }));
     expect(await screen.findByRole("menuitem", { name: "Duplicate" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Move to Trash" })).toBeInTheDocument();

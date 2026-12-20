@@ -97,6 +97,23 @@ describe("the list's mutating affordances", () => {
     workspace.permissions = ["alert:manage"];
   });
 
+  it("hides the Trash button when the caller lacks dashboard:manage", () => {
+    row = { ...base, can_manage: true };
+    workspace.permissions = ["dashboard:read"];
+    renderList();
+    // KI-441: `?trashed=true` answers 403 without dashboard:manage, so do not offer the switch.
+    expect(screen.queryByRole("button", { name: "Trash" })).toBeNull();
+    workspace.permissions = ["alert:manage"];
+  });
+
+  it("shows the Trash button when the caller has dashboard:manage", () => {
+    row = { ...base, can_manage: true };
+    workspace.permissions = ["dashboard:manage"];
+    renderList();
+    expect(screen.getByRole("button", { name: "Trash" })).toBeTruthy();
+    workspace.permissions = ["alert:manage"];
+  });
+
   it("withholds Subscribe when the alerts feature is off", async () => {
     row = { ...base, can_manage: true };
     workspace.features = [];

@@ -67,6 +67,8 @@ describe("ControlPlaneSecrets", () => {
     expect(link.parentElement?.className).toMatch(/\bmin-w-0\b/);
     // No artificial max-w caps the Name column; the fixed table gives it the leftover width.
     expect(link.closest("td")?.className).not.toMatch(/\bmax-w-/);
+    // The fixed table layout gives the Name column the leftover width so the long token truncates.
+    expect(screen.getByRole("table")).toHaveClass("table-fixed");
   });
 
   test("hides Type, Description and Created below sm while keeping their values searchable on the detail page", async () => {
