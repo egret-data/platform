@@ -187,10 +187,10 @@ export default function DatasetDetail() {
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <PageTitle className="truncate">{ds.name}</PageTitle>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <PageTitle className="min-w-0 max-w-full break-words">{ds.name}</PageTitle>
                 <Badge variant="secondary" className="gap-1">
                   {ds.kind === "virtual" ? <Sigma className="h-3 w-3" /> : <Table2 className="h-3 w-3" />}
                   {ds.kind}
@@ -212,7 +212,7 @@ export default function DatasetDetail() {
                 <code title={source} className="min-w-0 max-w-2xl truncate rounded bg-muted px-1.5 py-0.5 font-mono">{source || "—"}</code>
               </div>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
               {canManageCharts && (
                 <Button asChild className="gap-1.5">
                   <Link to={`/explore/${ws}/charts/new?dataset=${ds.id}`}><BarChart3 className="h-4 w-4" /> Create chart</Link>
