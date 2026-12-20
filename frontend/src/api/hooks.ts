@@ -51,7 +51,10 @@ export function useMe() {
 }
 
 export function useAuthConfig() {
-  return useQuery({ queryKey: ["auth-config"], queryFn: () => apiJson<{ oidc_enabled: boolean }>("/auth/config") });
+  return useQuery({
+    queryKey: ["auth-config"],
+    queryFn: () => apiJson<{ oidc_enabled: boolean; local_login: boolean }>("/auth/config"),
+  });
 }
 
 export function useMyWorkspaces(enabled: boolean) {

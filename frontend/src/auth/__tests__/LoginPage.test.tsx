@@ -40,7 +40,7 @@ function renderLogin() {
 }
 
 test("OIDC enabled: SSO is primary and local form is hidden behind break-glass", async () => {
-  useAuthConfig.mockReturnValue({ data: { oidc_enabled: true } });
+  useAuthConfig.mockReturnValue({ data: { oidc_enabled: true, local_login: true } });
   const user = userEvent.setup();
   renderLogin();
 
@@ -60,7 +60,7 @@ test("OIDC enabled: SSO is primary and local form is hidden behind break-glass",
 });
 
 test("OIDC disabled: local form is visible immediately, no SSO link", () => {
-  useAuthConfig.mockReturnValue({ data: { oidc_enabled: false } });
+  useAuthConfig.mockReturnValue({ data: { oidc_enabled: false, local_login: true } });
   renderLogin();
 
   expect(screen.getByPlaceholderText("Email")).toBeInTheDocument();
@@ -70,11 +70,37 @@ test("OIDC disabled: local form is visible immediately, no SSO link", () => {
   ).not.toBeInTheDocument();
 });
 
+// KI-143: local sign-in disabled with SSO on hides the break-glass link and
+// form entirely.
+test("local_login false: SSO only, no break-glass link or local form", () => {
+  useAuthConfig.mockReturnValue({ data: { oidc_enabled: true, local_login: false } });
+  renderLogin();
+
+  expect(
+    screen.getByRole("link", { name: /sign in with sso/i }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /admin sign-in/i }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByPlaceholderText("Email")).not.toBeInTheDocument();
+  expect(screen.queryByPlaceholderText("Password")).not.toBeInTheDocument();
+});
+
+// KI-143: with local_login enabled (default), the break-glass link is shown.
+test("local_login true: break-glass link is shown when OIDC is enabled", () => {
+  useAuthConfig.mockReturnValue({ data: { oidc_enabled: true, local_login: true } });
+  renderLogin();
+
+  expect(
+    screen.getByRole("button", { name: /admin sign-in/i }),
+  ).toBeInTheDocument();
+});
+
 // KI-002: a locked-out sign-in says when the user can try again, from the
 // server's `retry_after_secs`, rather than "a few minutes".
 test("a 429 says when to try again", async () => {
   const { ApiError } = await import("@/api/client");
-  useAuthConfig.mockReturnValue({ data: { oidc_enabled: false } });
+  useAuthConfig.mockReturnValue({ data: { oidc_enabled: false, local_login: true } });
   mutateAsync.mockRejectedValue(
     new ApiError(429, "too many failed sign-in attempts", "rate_limited", {
       error: "too many failed sign-in attempts",
@@ -95,7 +121,7 @@ test("a 429 says when to try again", async () => {
 });
 
 test("sign-in uses the shared standalone state frame (KI-279)", () => {
-  useAuthConfig.mockReturnValue({ data: { oidc_enabled: false } });
+  useAuthConfig.mockReturnValue({ data: { oidc_enabled: false, local_login: true } });
   const { container } = renderLogin();
   expect(container.querySelector("[data-state-page][data-standalone]")).not.toBeNull();
   expect(screen.getByRole("heading", { level: 1, name: "Sign in to Egret" })).toBeInTheDocument();
