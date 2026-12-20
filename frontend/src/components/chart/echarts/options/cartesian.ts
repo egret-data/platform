@@ -4,6 +4,7 @@ import type { EChartsSize } from "../EChartsRenderer";
 import type { ColumnFormat } from "../../format-types";
 import { isNumericType, isTemporalType } from "../../format-types";
 import { formatValue, specifiesDateRendering } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { ariaDescription, baseTextStyle, tooltipSurface } from "../base";
 import { axisTitleExtents, axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
 import { CHART_THEME, COLOR_FALLBACK, lineType, mixColor, resolveColor, symbolShape } from "../palette";
@@ -1609,17 +1610,17 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
        */
       formatter: (p: { data: Pt & { metric?: string }; value: number[] }) => {
         const m = p.data.metric ?? yMetric;
-        const head = p.data.name ? `${p.data.name}<br/>` : "";
+        const head = p.data.name ? `${escapeHtml(p.data.name)}<br/>` : "";
         const bubble = cfg.bubbleMetric != null && p.data.bubble != null
-          ? `<br/>${cfg.bubbleMetric}: ${fmtM(cfg.bubbleMetric, p.data.bubble)}`
+          ? `<br/>${escapeHtml(cfg.bubbleMetric)}: ${escapeHtml(fmtM(cfg.bubbleMetric, p.data.bubble))}`
           : "";
         // The additional tooltip metrics, last and unmarked — see the same block in `baseOption`
         // for why they sit after everything drawn. They came in on the datum, so the point's own
         // row is what they describe and no lookup can slide.
         const extra = (p.data.extra ?? [])
-          .map((e) => `<br/>${displayTitle(cfg, e.metric)}: ${fmtM(e.metric, e.value)}`)
+          .map((e) => `<br/>${escapeHtml(displayTitle(cfg, e.metric) ?? "")}: ${escapeHtml(fmtM(e.metric, e.value))}`)
           .join("");
-        return `${head}${cfg.xMetric}: ${fmtM(cfg.xMetric!, p.value[0])}<br/>${m}: ${fmtM(m, p.value[1])}${bubble}${extra}${axisTitleNote}`;
+        return `${head}${escapeHtml(cfg.xMetric ?? "")}: ${escapeHtml(fmtM(cfg.xMetric!, p.value[0]))}<br/>${escapeHtml(m)}: ${escapeHtml(fmtM(m, p.value[1]))}${bubble}${extra}${axisTitleNote}`;
       },
     },
     ...(showLegend ? { legend: { type: "scroll", bottom: 0, textStyle: { color: axisLabelColor } } } : {}),
@@ -3398,10 +3399,10 @@ function baseOption(
     const arr = Array.isArray(params) ? params : [params];
     const visible = arr.filter((p) => p.value != null && p.seriesName && !p.seriesName.endsWith(" trend"));
     if (visible.length === 0) return "";
-    const header = visible[0].axisValueLabel ?? visible[0].name ?? "";
+    const header = escapeHtml(visible[0].axisValueLabel ?? visible[0].name ?? "");
     // On a value/time x-axis the datum is an [x, y] pair — take y.
     const yOf = (v: unknown) => (Array.isArray(v) ? Number(v[1]) : Number(v));
-    const lines = visible.map((p) => `${p.marker ?? ""} ${p.seriesName ?? ""}: <b>${tipFmt(p.seriesName ?? "", yOf(p.value))}</b>`);
+    const lines = visible.map((p) => `${p.marker ?? ""} ${escapeHtml(p.seriesName ?? "")}: <b>${escapeHtml(tipFmt(p.seriesName ?? "", yOf(p.value)))}</b>`);
     /**
      * The additional tooltip metrics, AFTER every plotted series and with no marker of their own —
      * Metabase renders them `isSecondary: true` (`CartesianChart/events.ts:385`) for the same
@@ -3417,8 +3418,8 @@ function baseOption(
      */
     const extras = tooltipExtras?.get(String(visible[0].name ?? visible[0].axisValueLabel ?? ""));
     for (const e of extras ?? []) {
-      lines.push(`${displayTitle(cfg, e.metric)}: <b>${
-        formatValue(e.value, cfg.metricTypes?.[e.metric] ?? "double", cfg.columnSettings?.[e.metric])
+      lines.push(`${escapeHtml(displayTitle(cfg, e.metric) ?? "")}: <b>${
+        escapeHtml(formatValue(e.value, cfg.metricTypes?.[e.metric] ?? "double", cfg.columnSettings?.[e.metric]))
       }</b>`);
     }
     return `${header}<br/>${lines.join("<br/>")}${axisTitleNote}`;

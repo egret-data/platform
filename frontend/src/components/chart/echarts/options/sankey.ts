@@ -2,6 +2,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import type { EChartsSize } from "../EChartsRenderer";
 import type { ColumnFormat } from "../../format-types";
 import { formatValue, formatDimensionValue } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { ariaDescription, baseOption, tooltipSurface } from "../base";
 import { CHART_THEME, COLOR_FALLBACK, resolveColor, resolveFontFamily } from "../palette";
 import { colorsForKeys } from "../keyColors";
@@ -348,11 +349,11 @@ export function buildSankeyOption(
       // and guess at. `p.data` carries the link, so the ends ARE recoverable, and they are: the
       // edge branch rebuilds the label from them rather than reprinting ECharts' join.
       formatter: (p: { dataType?: string; name?: string; value?: unknown; data?: { source?: unknown; target?: unknown } }) => {
-        if (p.dataType !== "edge") return nodeLabel(p.name);
+        if (p.dataType !== "edge") return escapeHtml(nodeLabel(p.name));
         const ends = p.data?.source != null && p.data?.target != null
-          ? `${nodeLabel(p.data.source)} > ${nodeLabel(p.data.target)}`
-          : String(p.name ?? "");
-        return `${ends}: ${fmt(p.value)}`;
+          ? `${escapeHtml(nodeLabel(p.data.source))} > ${escapeHtml(nodeLabel(p.data.target))}`
+          : String(p.name ?? "").split(" > ").map(escapeHtml).join(" > ");
+        return `${ends}: ${escapeHtml(fmt(p.value))}`;
       },
     },
     series: [{

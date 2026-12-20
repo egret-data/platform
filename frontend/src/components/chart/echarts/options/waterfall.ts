@@ -3,6 +3,7 @@ import type { EChartsSize } from "../EChartsRenderer";
 import type { ColumnFormat } from "../../format-types";
 import { sortCategories } from "./cartesian";
 import { formatValue, specifiesDateRendering } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { boundarySteps, namesAPeriod, periodName } from "../../temporal-period";
 import {
   bottomNameGapClearOf, categoryLabelBand, estimatePlotWidth, fitXLabels, plotHeightLessLabels,
@@ -496,10 +497,10 @@ export function buildWaterfallOption(
         if (!p) return "";
         const i = p.dataIndex;
         const delta = deltas[i];
-        if (delta == null) return String(p.name ?? "");
+        if (delta == null) return escapeHtml(String(p.name ?? ""));
         const isTotal = cfg.showTotal !== false && i === categories.length - 1;
         const swatch = bars[i]?.itemStyle.color ?? increase;
-        const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${swatch};margin-right:6px"></span>`;
+        const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${escapeHtml(swatch)};margin-right:6px"></span>`;
         // THE RAW BUCKET, not `drawLabel`'s period name — so a month-bucketed waterfall's axis
         // reads "January 2026" while this tooltip still reads "2026-01-01".
         //
@@ -525,10 +526,10 @@ export function buildWaterfallOption(
         // its formatter `axisValueLabel: "2026-01-01"` while the axis draws "January 2026". So the
         // two families' tooltips still agree with each other on a dashboard, which is the property
         // this note was protecting.
-        const head = `<div style="font-weight:${TOOLTIP_WEIGHT.header}">${categories[i]}</div>`;
-        const line = `<div>${dot}<span style="font-weight:${TOOLTIP_WEIGHT.value}">${fmt(delta)}</span></div>`;
+        const head = `<div style="font-weight:${TOOLTIP_WEIGHT.header}">${escapeHtml(categories[i])}</div>`;
+        const line = `<div>${dot}<span style="font-weight:${TOOLTIP_WEIGHT.value}">${escapeHtml(fmt(delta))}</span></div>`;
         if (isTotal) return head + line + axisTitleNote;
-        return `${head}${line}<div style="font-weight:${TOOLTIP_WEIGHT.name}">Running total: ${fmt(runningTotals[i])}</div>${axisTitleNote}`;
+        return `${head}${line}<div style="font-weight:${TOOLTIP_WEIGHT.name}">Running total: ${escapeHtml(fmt(runningTotals[i]))}</div>${axisTitleNote}`;
       },
     },
     xAxis: {

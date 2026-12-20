@@ -2,6 +2,7 @@ import { measureText, type TextMeasurer } from "@/components/chart/measure-text"
 import type { EChartsSize } from "./EChartsRenderer";
 import { TOOLTIP_WEIGHT } from "./base";
 import { CHART_THEME, resolveFontFamily } from "./palette";
+import { escapeHtml } from "@/lib/escapeHtml";
 
 /** Truncation mark ECharts uses for short axis labels; kept identical so titles match. */
 export const AXIS_TITLE_ELLIPSIS = "…";
@@ -100,14 +101,6 @@ export function categoryOverhangPx({
   if (rotate === 45) return (widestLabel + fontSize) / Math.SQRT2;
   if (rotate === 90) return fontSize;
   return fitsUpright ? 0 : widestLabel;
-}
-
-const HTML_ESCAPES: Record<string, string> = {
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-};
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch] ?? ch);
 }
 
 /**
