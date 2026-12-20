@@ -26758,7 +26758,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the chart's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {

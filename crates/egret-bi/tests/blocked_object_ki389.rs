@@ -725,6 +725,16 @@ async fn blocked_dataset_charts_are_not_duplicated_and_do_not_leak_columns() {
         .await
         .unwrap();
 
+    // An object guest (no workspace membership) reaches the deny only through `deny_scopes`
+    // (the PDP is not asked), so this is the case where a group or an expiry is decided there.
+    let guest = seed_user(&db).await;
+    sqlx::query("INSERT INTO user_groups (user_id, group_id) VALUES ($1, $2)")
+        .bind(guest)
+        .bind(group)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
     let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
         egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
             .await
@@ -774,6 +784,9 @@ async fn blocked_dataset_charts_are_not_duplicated_and_do_not_leak_columns() {
     block_for(&db, "user", by_user, "dataset", ds_u, false).await;
     block_for(&db, "group", group, "dataset", ds_g, false).await;
     block_for(&db, "user", expired, "dataset", ds_x, true).await;
+    allow_guest(&db, guest, "chart", ch_g, owner).await;
+    allow_guest(&db, guest, "chart", ch_x, owner).await;
+    block_for(&db, "user", guest, "dataset", ds_x, true).await;
 
     let app = chart_router().merge(dataset_router()).with_state(st);
     let u = |p: &str| format!("/ws/{slug}{p}");
@@ -851,6 +864,23 @@ async fn blocked_dataset_charts_are_not_duplicated_and_do_not_leak_columns() {
         dl.1.contains(&ds_x.to_string()),
         "expired deny hid a dataset: {}",
         dl.1
+    );
+
+    // object guest: the group deny still redacts, the expired deny does not.
+    let tguest = session_for(&sessions, guest).await;
+    let got = call(&app, "GET", u(&format!("/charts/{ch_g}")), &tguest, None).await;
+    assert_eq!(got.0, StatusCode::OK, "{}", got.1);
+    assert!(
+        !got.1.contains("secret_group_col"),
+        "guest group leak: {}",
+        got.1
+    );
+    let got = call(&app, "GET", u(&format!("/charts/{ch_x}")), &tguest, None).await;
+    assert_eq!(got.0, StatusCode::OK, "{}", got.1);
+    assert!(
+        got.1.contains("visible_col"),
+        "guest expired deny redacted: {}",
+        got.1
     );
 
     // expired deny: no block at all
