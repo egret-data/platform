@@ -20063,3 +20063,82 @@ async fn a_catalog_update_whose_propagate_fails_after_the_commit_is_still_audite
     assert_eq!(rt, "catalog");
     assert_eq!(rid.as_deref(), Some(id.to_string().as_str()));
 }
+
+/// Same shape as the catalog case: the engine update is applied to the cluster
+/// before the workspace connections are re-materialized, so a failure there is
+/// a 4xx/5xx for a change that did happen. The audit row must survive it.
+#[tokio::test]
+async fn an_engine_update_whose_rematerialize_fails_after_the_apply_is_still_audited() {
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_full(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki134_engine_remat", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let name = format!("trino-{}", Uuid::new_v4().simple());
+    let (status, j) = create_engine_via_api(&f, &token, &name, wh_id, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let id = Uuid::parse_str(j["id"].as_str().unwrap()).unwrap();
+    let ws = seed_workspace(&f).await;
+    let (s, j) = call(
+        &f,
+        "PUT",
+        &format!("/engines/{id}/workspaces"),
+        &token,
+        Some(serde_json::json!({ "workspaceIds": [ws] })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+
+    // Fail the refresh of this engine's workspace connection only (the test
+    // database is shared with parallel tests).
+    let fun = format!("ki134_fail_{}", id.simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION public.{fun}() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'ki134 injected failure'; END $$"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .expect("create fn");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER {fun} BEFORE UPDATE ON query.databases \
+         FOR EACH ROW WHEN (NEW.engine_id = '{id}') EXECUTE FUNCTION public.{fun}()"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .expect("create trigger");
+    drain_audit();
+
+    let body = serde_json::json!({
+        "name": name, "warehouseId": wh_id,
+        "coordinatorReplicas": 1, "workerReplicas": 2,
+        "cpuMin": "1", "cpuMax": "2", "memory": "4Gi",
+    });
+    let (s, j) = call(&f, "PUT", &format!("/engines/{id}"), &token, Some(body)).await;
+    let evs = drain_audit();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {fun} ON query.databases"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP FUNCTION public.{fun}()")))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    assert!(
+        s.is_client_error() || s.is_server_error(),
+        "the re-materialize must fail for this test to mean anything: {s} {j}"
+    );
+    let (_, rt, _, rid, detail) = only_audit(evs, "engine:update");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.to_string().as_str()));
+    assert_eq!(detail["name"], name);
+}
