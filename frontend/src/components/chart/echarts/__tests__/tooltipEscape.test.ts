@@ -89,6 +89,31 @@ describe("chart tooltips escape data-derived text", () => {
     );
   });
 
+  const HOSTILE_COLOR = `red"><img src=x onerror=alert(1)>`;
+
+  it.each(["increaseColor", "decreaseColor", "totalColor"] as const)(
+    "waterfall tooltip escapes the %s swatch",
+    (field) => {
+      const cols = [{ name: "m", type: "varchar" }, { name: "delta", type: "double" }];
+      const opt = buildWaterfallOption(cols, [["A", 10], ["B", -4]], {
+        xAxis: "m",
+        metric: "delta",
+        showTotal: true,
+        [field]: HOSTILE_COLOR,
+      }) as unknown as { tooltip: { formatter: (p: unknown) => string } };
+      const index = field === "increaseColor" ? 0 : field === "decreaseColor" ? 1 : 2;
+      const html = opt.tooltip.formatter([{ seriesIndex: 1, dataIndex: index }]);
+      const el = parse(html);
+      expect(html).not.toContain("<img");
+      expect(el.querySelector("img, script, svg, iframe")).toBeNull();
+      expect([...el.querySelectorAll("*")].some((n) => n.hasAttribute("onerror"))).toBe(false);
+      const dot = [...el.querySelectorAll("span")].find((s) =>
+        (s.getAttribute("style") ?? "").includes("background:"),
+      );
+      expect(dot?.getAttribute("style")).toContain(HOSTILE_COLOR);
+    },
+  );
+
   it.each(HOSTILE)("scatterXY tooltip escapes point name, metric names and formatted values (%s)", (hostile) => {
     const xs = `${hostile}-x`;
     const ys = `${hostile}-y`;

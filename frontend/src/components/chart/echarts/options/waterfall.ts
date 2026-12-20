@@ -486,7 +486,7 @@ export function buildWaterfallOption(
         if (delta == null) return escapeHtml(String(p.name ?? ""));
         const isTotal = cfg.showTotal !== false && i === categories.length - 1;
         const swatch = bars[i]?.itemStyle.color ?? increase;
-        const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${swatch};margin-right:6px"></span>`;
+        const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${escapeHtml(swatch)};margin-right:6px"></span>`;
         // THE RAW BUCKET, not `drawLabel`'s period name — so a month-bucketed waterfall's axis
         // reads "January 2026" while this tooltip still reads "2026-01-01".
         //
