@@ -57,6 +57,10 @@ pub enum EvalError {
     /// through its chart or dashboard. Recorded as `error`; nothing is queried, rendered or sent.
     #[error("owner is Blocked on a dataset this schedule reads; nothing was run or sent")]
     DatasetBlocked,
+    /// KI-394 (S4): the schedule targets a chart, dashboard or dataset in the trash. Recorded as
+    /// `error`; nothing is queried, rendered or sent.
+    #[error("schedule targets an item in the trash; restore it first")]
+    TargetTrashed,
     /// A `dbt_alert`'s owner lost `dbt:read` or `dbt:run:read` after the alert was saved (P4.5).
     /// Recorded as `error`, and nothing is measured or sent.
     #[error("owner can no longer read this project")]

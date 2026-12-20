@@ -1249,3 +1249,116 @@ async fn ki389_a_blocked_owner_gets_neither_the_payload_nor_rows(pool: sqlx::PgP
         "the engine must never be asked"
     );
 }
+
+// ── KI-394 (S4): a render token for a trashed target serves neither payload nor rows ─────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn ki394_a_trashed_target_gets_neither_payload_nor_rows(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    // Control before trashing: payload works and yields the chart id.
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let chart_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["cards"][0]
+        ["chart_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let chart_uuid = Uuid::parse_str(&chart_id).unwrap();
+
+    // Trash the dashboard: its payload is not found (404, as elsewhere for trashed items).
+    sqlx::query("UPDATE analytics.dashboards SET deleted_at = now() WHERE id = $1")
+        .bind(fx.dashboard)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "trashed dashboard payload: {body}"
+    );
+    sqlx::query("UPDATE analytics.dashboards SET deleted_at = NULL WHERE id = $1")
+        .bind(fx.dashboard)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    // Trash the chart: the dashboard payload, the chart's own payload and the rows all 404.
+    sqlx::query("UPDATE analytics.charts SET deleted_at = now() WHERE id = $1")
+        .bind(chart_uuid)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "trashed chart in dashboard payload: {body}"
+    );
+    assert!(!body.contains("orderpriority"), "leaked a column: {body}");
+
+    let chart_token = fx
+        .render_tokens
+        .mint(
+            "chart",
+            chart_uuid,
+            fx.ws,
+            fx.owner,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    let (s, body) = get_payload(&fx, &chart_token).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "trashed chart payload: {body}");
+
+    let calls_before = fx.seen_sql.lock().unwrap().len();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = post_data(
+        &fx,
+        &token,
+        serde_json::json!([{"chart_id": chart_id, "filters": [], "temporal_units": {}}]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "trashed chart rows: {body}");
+    assert_eq!(
+        fx.seen_sql.lock().unwrap().len(),
+        calls_before,
+        "the engine must never be asked"
+    );
+    sqlx::query("UPDATE analytics.charts SET deleted_at = NULL WHERE id = $1")
+        .bind(chart_uuid)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    // Trash the dataset behind the live chart: payload and rows are refused too.
+    sqlx::query("UPDATE analytics.datasets SET deleted_at = now() WHERE id = $1")
+        .bind(fx.dataset)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = get_payload(&fx, &token).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "trashed dataset payload: {body}");
+    assert!(
+        !body.contains("orderpriority"),
+        "leaked a dataset column: {body}"
+    );
+    let calls_before = fx.seen_sql.lock().unwrap().len();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = post_data(
+        &fx,
+        &token,
+        serde_json::json!([{"chart_id": chart_id, "filters": [], "temporal_units": {}}]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "trashed dataset rows: {body}");
+    assert_eq!(
+        fx.seen_sql.lock().unwrap().len(),
+        calls_before,
+        "the engine must never be asked"
+    );
+}

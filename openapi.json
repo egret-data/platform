@@ -25693,7 +25693,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:read permission",
+            "description": "Missing chart:read permission, or chart:manage when `?trashed=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -25913,7 +25913,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26026,7 +26026,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26678,7 +26678,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27192,7 +27192,7 @@
             }
           },
           "403": {
-            "description": "Missing dashboard:read permission",
+            "description": "Missing dashboard:read permission, or dashboard:manage when `?trashed=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27944,7 +27944,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32591,7 +32591,7 @@
             }
           },
           "403": {
-            "description": "Missing dataset:read permission",
+            "description": "Missing dataset:read permission, or dataset:manage when `?trashed=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -33460,7 +33460,7 @@
             }
           },
           "422": {
-            "description": "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column",
+            "description": "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33716,7 +33716,7 @@
             }
           },
           "422": {
-            "description": "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "description": "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33953,7 +33953,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34073,7 +34073,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash",
             "content": {
               "application/json": {
                 "schema": {
@@ -34333,7 +34333,7 @@
             }
           },
           "422": {
-            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34483,7 +34483,7 @@
             }
           },
           "422": {
-            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {

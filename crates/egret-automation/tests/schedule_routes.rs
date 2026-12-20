@@ -4857,3 +4857,118 @@ async fn ki389_the_scheduled_tick_stops_a_report_for_a_blocked_owner() {
         "{runs:?}"
     );
 }
+
+// ── KI-394 (S4): an automation that targets a trashed item is refused ──────
+
+async fn trash_chart_for_test(db: &Db, id: Uuid) {
+    sqlx::query("UPDATE analytics.charts SET deleted_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+async fn trash_dashboard_for_test(db: &Db, id: Uuid) {
+    sqlx::query("UPDATE analytics.dashboards SET deleted_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+async fn trash_dataset_for_test(db: &Db, id: Uuid) {
+    sqlx::query("UPDATE analytics.datasets SET deleted_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+fn assert_trashed_run(run: &serde_json::Value) {
+    assert_eq!(run["state"], "error", "{run}");
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(
+        msg.to_lowercase().contains("trash"),
+        "the reason must name the trash: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn ki394_a_report_run_on_a_trashed_chart_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, made) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_chart_for_test(&fx.db, chart).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}
+
+#[tokio::test]
+async fn ki394_a_report_run_on_a_chart_with_a_trashed_dataset_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, made) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_dataset_for_test(&fx.db, dataset_of(&fx.db, chart).await).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}
+
+#[tokio::test]
+async fn ki394_a_dashboard_report_run_on_a_trashed_dashboard_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let dash = mk_dashboard(&fx.db, fx.ws, editor).await;
+    let (s, made) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(report_json(
+            "ki394 dash trash",
+            "png",
+            None,
+            Some(dash),
+            &[],
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_dashboard_for_test(&fx.db, dash).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(
+        !msg.contains("render") && !msg.contains("smtp") && !msg.contains("email"),
+        "must stop before rendering and delivery: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn ki394_an_alert_targeting_a_trashed_chart_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let mut body: serde_json::Value =
+        serde_json::from_str(&alert_json(&fx, "ki394 alert")).unwrap();
+    body["chart_id"] = serde_json::json!(chart);
+    let (s, made) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(body.to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_chart_for_test(&fx.db, chart).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}

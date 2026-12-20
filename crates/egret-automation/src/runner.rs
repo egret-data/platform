@@ -286,7 +286,9 @@ impl AutomationRunner {
         // fourth type fails loudly here instead of repeating this bug.
         // KI-389: a Blocked dataset stops what a schedule reads through its charts and dashboards,
         // before any query, render or delivery. `dataapi_alert` / `dbt_alert` read no dataset.
+        // KI-394 (S4): a chart, dashboard or dataset in the trash stops it the same way.
         if matches!(s.r#type.as_str(), "report" | "alert") {
+            self.ensure_targets_not_trashed(s).await?;
             self.ensure_dataset_not_blocked(s).await?;
         }
         match s.r#type.as_str() {
@@ -646,6 +648,45 @@ impl AutomationRunner {
         {
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err(EvalError::DatasetBlocked),
+            Err(e) => Err(EvalError::Query(e)),
+        }
+    }
+
+    /// KI-394 (S4): the schedule's chart, dashboard or the dataset behind them must not be in the
+    /// trash. Checked before any query, render or delivery; the run fails with this reason.
+    async fn ensure_targets_not_trashed(&self, s: &Schedule) -> Result<(), EvalError> {
+        let mut objects: Vec<(&str, uuid::Uuid)> = Vec::new();
+        objects.extend(s.chart_id.map(|id| ("chart", id)));
+        objects.extend(s.dashboard_id.map(|id| ("dashboard", id)));
+        let stored = self
+            .schedules
+            .targets_for(s.id)
+            .await
+            .map_err(|e| EvalError::Query(e.to_string()))?;
+        objects.extend(stored.iter().map(|t| {
+            (
+                if t.kind == "chart" {
+                    "chart"
+                } else {
+                    "dashboard"
+                },
+                t.object_id,
+            )
+        }));
+        if objects.is_empty() {
+            return Ok(());
+        }
+        match crate::trash::targets_trashed(
+            &self.charts,
+            &self.dashboards,
+            &self.datasets,
+            s.workspace_id,
+            &objects,
+        )
+        .await
+        {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(EvalError::TargetTrashed),
             Err(e) => Err(EvalError::Query(e)),
         }
     }
