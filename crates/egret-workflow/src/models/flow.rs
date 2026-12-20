@@ -312,14 +312,8 @@ pub enum SlaBehavior {
     None,
 }
 
-/// `check/Check.java`. Ported as a data shape only -- checks are evaluated
-/// before an execution is created, which is W3/W8.
-///
-/// **This used to read *"same as `Sla` above"* and that pointer went stale at
-/// W8 Task 6**, which evaluates one of `Sla`'s two variants. Nothing evaluates
-/// a `Check`, which is still the whole claim, and it is now stated rather than
-/// delegated -- a comparison to a neighbour is a claim that travels when the
-/// neighbour moves.
+/// `check/Check.java`. Evaluated once at execution start by [`crate::checks`]
+/// (KI-114): `when` truthy passes, otherwise `behavior` applies.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {

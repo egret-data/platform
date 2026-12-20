@@ -91,6 +91,10 @@ pub(crate) enum Started {
     /// A unique violation on [`ONE_PER_TICK`], [`ONE_PER_BACKFILL_TICK`] or
     /// [`ONE_PER_FLOW_TRIGGER_EVENT`]: this fire already has its execution.
     AlreadyFired(String),
+    /// A flow `check` with `BLOCK_EXECUTION` refused this start (KI-114). A
+    /// verdict on THIS tick/event, not a fault in the flow: the tick is
+    /// consumed and the trigger stays armed.
+    Blocked(String),
     /// Anything else. Possibly transient (a timeout, a deadlock, a
     /// serialization failure), so the caller retries on its next pass.
     Failed(String),
@@ -100,6 +104,7 @@ pub(crate) enum Started {
 pub(crate) fn classify(err: &Error) -> Started {
     let why = format!("the execution could not be started: {err}");
     match err {
+        Error::FlowCheckBlocked(_) => Started::Blocked(why),
         Error::InvalidInput(_) => Started::Refused(why),
         Error::Internal(source) => match source
             .downcast_ref::<sqlx::Error>()
@@ -124,6 +129,7 @@ pub(crate) fn classify(err: &Error) -> Started {
 
 #[cfg(test)]
 mod tests {
+    use egret_core::Error;
 
     /// The fragment names the table alias `f` and the two placeholders it
     /// was given, and nothing else a caller would have to bind.
@@ -133,6 +139,27 @@ mod tests {
         assert!(sql.contains("wf.feature = $7), $8::boolean)"), "{sql}");
         assert!(sql.contains("f.deleted_at IS NULL"), "{sql}");
         assert!(!sql.contains("$1"), "{sql}");
+    }
+
+    /// KI-114: a block is recognised as its own typed variant, not by reading
+    /// the message; an `InvalidInput` that merely starts with the same words
+    /// is still a refusal.
+    #[test]
+    fn a_flow_check_block_is_classified_by_variant_not_text() {
+        let blocked = Error::FlowCheckBlocked("n must exceed 1".into());
+        assert!(matches!(
+            super::classify(&blocked),
+            super::Started::Blocked(_)
+        ));
+        assert_eq!(
+            blocked.to_string(),
+            "invalid input: blocked by flow check: n must exceed 1"
+        );
+        let lookalike = Error::InvalidInput("blocked by flow check: n must exceed 1".into());
+        assert!(matches!(
+            super::classify(&lookalike),
+            super::Started::Refused(_)
+        ));
     }
 
     /// W5a: the default bound for `workflows` is the catalog's, and it is ON

@@ -5174,24 +5174,6 @@ async fn insert_execution_gated(
 
     let (flow, plan) = start_screen(conn, source, flow_id, started_by).await?;
 
-    // The gate comes AFTER the screen (a refused start must not queue) and
-    // BEFORE the INSERT: the advisory lock it takes is held to the end of this
-    // transaction, so the count it reads and the row written below are one
-    // atomic step per flow. A NULL `flow_id` (a deleted flow) never gates.
-    let admit = match (gated && !born_failed, flow_id, flow.concurrency.as_ref()) {
-        (
-            true,
-            Some(fid),
-            Some(Concurrency {
-                limit: Some(limit),
-                behavior,
-            }),
-        ) => concurrency_admit(conn, fid, *limit, *behavior, None).await?,
-        _ => Admit::Run,
-    };
-    let row = admit_row(&[serde_json::json!("CREATED")], admit);
-    let (row_state, row_history) = (row.state, row.history);
-
     let inputs = if inputs.is_object() {
         inputs
     } else {
@@ -5219,6 +5201,40 @@ async fn insert_execution_gated(
     } else {
         inputs
     };
+    // KI-114: the flow's `checks:`, against the checked inputs and BEFORE the
+    // gate (a blocked start must not queue) and the INSERT. Not on a replay
+    // (it re-runs an admitted execution) nor a born-FAILED start. A block is
+    // `Error::FlowCheckBlocked`, which the scheduler and Flow trigger classify
+    // by variant.
+    let verdict = if replayed_from_execution_id.is_none() && !born_failed {
+        crate::checks::evaluate(&flow, &inputs)
+    } else {
+        crate::checks::Verdict::Pass
+    };
+    if let crate::checks::Verdict::Block(why) = &verdict {
+        return Err(Error::FlowCheckBlocked(why.clone()));
+    }
+    // The gate comes AFTER the screen (a refused start must not queue) and
+    // BEFORE the INSERT: the advisory lock it takes is held to the end of this
+    // transaction, so the count it reads and the row written below are one
+    // atomic step per flow. A NULL `flow_id` (a deleted flow) never gates.
+    // KI-114: a `FAIL_EXECUTION` check is born-FAILED: it takes no slot and is
+    // never queued.
+    let admit = match (gated && !born_failed, flow_id, flow.concurrency.as_ref()) {
+        _ if matches!(verdict, crate::checks::Verdict::Fail(_)) => Admit::Fail,
+        (
+            true,
+            Some(fid),
+            Some(Concurrency {
+                limit: Some(limit),
+                behavior,
+            }),
+        ) => concurrency_admit(conn, fid, *limit, *behavior, None).await?,
+        _ => Admit::Run,
+    };
+    let row = admit_row(&[serde_json::json!("CREATED")], admit);
+    let (row_state, row_history) = (row.state, row.history);
+
     // KI-112: a SECRET input's value is masked in `inputs`, which every read
     // returns, and sealed into `secret_inputs`, which only the render opens.
     let (inputs, secret_inputs) = crate::secret_inputs::split(&flow, inputs)?;
@@ -5262,6 +5278,12 @@ async fn insert_execution_gated(
     .await
     .map_err(db_err)?;
 
+    // KI-114: surface the failing checks' messages on the new execution.
+    if let crate::checks::Verdict::Fail(v) | crate::checks::Verdict::Create(v) = &verdict {
+        for f in v {
+            super::spawn::log_line(conn, workspace_id, id, None, f.level, &f.message, &[]).await?;
+        }
+    }
     // W9a spec §7.1: a FILE input is a URI readable from THIS execution --
     // checked now that the row exists (the readable set walks from it), in
     // its transaction. A refusal is the caller's: the start route answers it,

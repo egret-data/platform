@@ -1042,6 +1042,7 @@ fn failed_start_fate(err: &Error) -> Fate {
         Started::Yes => Fate::Fired,
         Started::Refused(why) => Fate::Broken(why),
         Started::AlreadyFired(why) => Fate::AlreadyFired(why),
+        Started::Blocked(why) => Fate::Refused(why),
         Started::Failed(why) => Fate::Retry(why),
     }
 }

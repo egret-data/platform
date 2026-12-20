@@ -186,6 +186,9 @@ impl From<egret_core::Error> for CatalogHttpError {
             egret_core::Error::NotFound(_) => CatalogHttpError::NotFound,
             egret_core::Error::Conflict(s) => CatalogHttpError::Conflict(s),
             egret_core::Error::InvalidInput(s) => CatalogHttpError::BadRequest(s),
+            egret_core::Error::FlowCheckBlocked(s) => {
+                CatalogHttpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
                 CatalogHttpError::Forbidden
             }

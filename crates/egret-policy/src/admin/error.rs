@@ -61,6 +61,9 @@ impl From<egret_core::Error> for PolicyHttpError {
             egret_core::Error::NotFound(_) => PolicyHttpError::NotFound,
             egret_core::Error::Conflict(s) => PolicyHttpError::Conflict(s),
             egret_core::Error::InvalidInput(s) => PolicyHttpError::BadRequest(s),
+            egret_core::Error::FlowCheckBlocked(s) => {
+                PolicyHttpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
                 PolicyHttpError::Forbidden
             }

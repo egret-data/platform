@@ -117,6 +117,7 @@
 //! | matched trigger switched off at runtime (`workflow.disabled_triggers`) | n/a | **409**, same sentence |
 //! | trigger declares something egret cannot do | n/a | **409**, naming it |
 //! | trigger `inputs:` will not render | **422** | **400** (`InvalidInput`) |
+//! | a flow `check` with `BLOCK_EXECUTION` fails | n/a | **400** `invalid input: blocked by flow check: <messages>` |
 //!
 //! **The first three rows are one byte-identical response**, and that is the
 //! divergence. Kestra distinguishes "no such flow" from "no such webhook" on a
