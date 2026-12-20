@@ -19958,3 +19958,108 @@ async fn refused_registry_catalog_calls_emit_nothing() {
         assert!(audit_mutations(drain_audit()).is_empty(), "{m} {u}");
     }
 }
+
+/// M1 (KI-134 QA): the config change is committed by `update_catalog`, so a
+/// `propagate` that then fails (a database error while flagging an engine) must
+/// still leave the audit row: the change happened even though the call is a 5xx.
+#[tokio::test]
+async fn a_catalog_update_whose_propagate_fails_after_the_commit_is_still_audited() {
+    let Some(f) = setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki134_cat_propagate", true).await;
+    let engine_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO engine_mgmt.engines (name, type, namespace, spec) \
+         VALUES ($1,'starrocks','egret','{}'::jsonb) RETURNING id",
+    )
+    .bind(format!("ki134-eng-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("seed engine");
+    let name = unique_catalog_name("k134p");
+    let pw = seed_secret(&f, "ki134-propagate-pw").await;
+    let cfg = serde_json::json!({
+        "dialect": "postgresql", "host": "ki134-p.internal", "port": 5432, "database": "sales",
+        "user": "reader", "password_secret_id": pw, "ssl": { "mode": "require" }
+    });
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/catalogs",
+        &token,
+        Some(serde_json::json!({"name": name, "kind": "jdbc", "config": cfg})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let id = Uuid::parse_str(j["id"].as_str().unwrap()).unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) VALUES ($1,$2)",
+    )
+    .bind(engine_id)
+    .bind(id)
+    .execute(&f.db.pool)
+    .await
+    .expect("attach");
+    // Make flagging this attachment fail with a database error, for this
+    // catalog only (the test database is shared with parallel tests).
+    let fun = format!("ki134_fail_{}", id.simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION public.{fun}() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'ki134 injected failure'; END $$"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .expect("create fn");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER {fun} BEFORE UPDATE ON registry.engine_catalog_attachments \
+         FOR EACH ROW WHEN (NEW.catalog_id = '{id}') EXECUTE FUNCTION public.{fun}()"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .expect("create trigger");
+    // The engine refuses the change, so propagate flags the attachment — and
+    // that write is the one the trigger fails.
+    f.starrocks_ddl.set_fail(Some("ERROR 1064: injected FE refusal"));
+    drain_audit();
+
+    let (s, j) = call(
+        &f,
+        "PUT",
+        &format!("/catalogs/{id}"),
+        &token,
+        Some(serde_json::json!({"config": cfg, "description": "changed"})),
+    )
+    .await;
+    let evs = drain_audit();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {fun} ON registry.engine_catalog_attachments"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP FUNCTION public.{fun}()")))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    assert!(
+        s.is_server_error(),
+        "propagate must fail for this test to mean anything: {s} {j}"
+    );
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT description FROM registry.catalogs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored.as_deref(), Some("changed"), "the update committed");
+    let (_, rt, _, rid, _) = only_audit(evs, "catalog:update");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(id.to_string().as_str()));
+}
