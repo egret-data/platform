@@ -219,7 +219,7 @@ class needs `plugins::gate::check` (both features, a runner, its FQCN in
 
 | Row | honoured | warned | ignored | refused |
 |---|---|---|---|---|
-| `Flow` | 16 | `checks`, `quotas` | `deleted`, `draft`, `policyRefs`, `revision`, `updated`, `workerSelector` | — |
+| `Flow` | 17 | `quotas` | `deleted`, `draft`, `policyRefs`, `revision`, `updated`, `workerSelector` | — |
 | `io.kestra.plugin.core.debug.Return` | 13 | — | *base 4* | — |
 | `io.kestra.plugin.core.execution.Assert` | 14 | — | *base 4* | — |
 | `io.kestra.plugin.core.execution.Exit` | 13 | — | *base 4* | — |

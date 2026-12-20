@@ -42,6 +42,7 @@
 // integration test, exactly as `tests/oracle.rs` is, and an integration test
 // sees only the public API.
 pub mod bulk;
+pub mod checks;
 /// Package 7e (#1a, #1b): evaluate one Pebble expression against a stored
 /// execution or task-run context, with SECRET values sealed by construction.
 pub(crate) mod eval;

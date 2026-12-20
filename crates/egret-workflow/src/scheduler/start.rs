@@ -91,6 +91,10 @@ pub(crate) enum Started {
     /// A unique violation on [`ONE_PER_TICK`], [`ONE_PER_BACKFILL_TICK`] or
     /// [`ONE_PER_FLOW_TRIGGER_EVENT`]: this fire already has its execution.
     AlreadyFired(String),
+    /// A flow `check` with `BLOCK_EXECUTION` refused this start (KI-114). A
+    /// verdict on THIS tick/event, not a fault in the flow: the tick is
+    /// consumed and the trigger stays armed.
+    Blocked(String),
     /// Anything else. Possibly transient (a timeout, a deadlock, a
     /// serialization failure), so the caller retries on its next pass.
     Failed(String),
@@ -100,6 +104,9 @@ pub(crate) enum Started {
 pub(crate) fn classify(err: &Error) -> Started {
     let why = format!("the execution could not be started: {err}");
     match err {
+        Error::InvalidInput(m) if m.starts_with(crate::checks::BLOCKED_PREFIX) => {
+            Started::Blocked(why)
+        }
         Error::InvalidInput(_) => Started::Refused(why),
         Error::Internal(source) => match source
             .downcast_ref::<sqlx::Error>()
