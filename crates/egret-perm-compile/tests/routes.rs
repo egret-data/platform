@@ -10648,3 +10648,59 @@ async fn migration_gate_reports_a_role_principal_refusal_over_http() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// KI-402: a tag selector naming a key no tag has is a 400 invalid input that
+/// names the key (not a 500 from the `perm.rules.tag_key` foreign key), and
+/// nothing is stored. A rule on the fixture's real tag key still creates 201.
+#[tokio::test]
+async fn ki402_rule_with_unknown_tag_key_is_400_naming_the_key() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let missing = unique("no-such-tag-key");
+    let name = unique("ki402-rule");
+
+    let (status, body) = send_json(
+        &f,
+        "POST",
+        "/perm/rules",
+        &token,
+        Some(json!({
+            "name": name,
+            "kind": { "type": "row_filter", "filter_expr": "1 = 1" },
+            "selector": { "type": "tag", "key": missing },
+            "exempt": { "include": [], "exclude": [] }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an unknown tag key must be 400; body: {body}"
+    );
+    assert!(
+        body.to_string().contains(&missing),
+        "the 400 must name the missing key {missing:?}; body: {body}"
+    );
+    assert_eq!(
+        rules_named(&f, &name).await,
+        0,
+        "the refused rule must not have been stored"
+    );
+
+    // Control: the same rule on the fixture's real tag key is created.
+    let good_name = unique("ki402-rule-ok");
+    let (status, body) = send_json(
+        &f,
+        "POST",
+        "/perm/rules",
+        &token,
+        Some(json!({
+            "name": good_name,
+            "kind": { "type": "row_filter", "filter_expr": "1 = 1" },
+            "selector": { "type": "tag", "key": f.tag_key },
+            "exempt": { "include": [], "exclude": [] }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "control rule; body: {body}");
+}

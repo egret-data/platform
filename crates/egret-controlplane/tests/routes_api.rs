@@ -3968,3 +3968,188 @@ async fn an_unreferenced_group_rename_and_delete_do_not_ask_for_policy_read() {
         "nothing names the group, so policy:read must not be asked; asked: {asked:?}"
     );
 }
+
+// ---------- KI-402 / KI-404 / KI-405 ----------
+
+/// KI-402: `PUT /tags/{unknown}/access-policy` is a 404 naming the missing tag
+/// (not a 500 from the foreign key). KI-404: `DELETE /tags/{id}/access-policy`
+/// on an unknown tag id or on a tag with no policy row is 404 and records no
+/// `tag_clearance:clear` mutation. A real tag and a real policy row behave as
+/// before: PUT 200, DELETE 200 with one mutation entry.
+#[tokio::test]
+async fn ki402_ki404_tag_access_policy_invalid_targets_are_404() {
+    let Some(mut f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let manager = session_for_with_permission(&f, "ki402_manager", "tag:manage").await;
+    attach_real_pdp(&mut f).await;
+
+    let ghost = Uuid::new_v4();
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "PUT",
+            &format!("/tags/{ghost}/access-policy"),
+            &manager,
+            Some(serde_json::json!({ "required_roles": ["clearance_high"] })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "PUT access-policy for an unknown tag id must be 404; body={j}"
+    );
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "DELETE",
+            &format!("/tags/{ghost}/access-policy"),
+            &manager,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "DELETE access-policy for an unknown tag id must be 404; body={j}"
+    );
+
+    // A real tag with no policy row: DELETE is 404 and writes no mutation.
+    let key = format!("ki402-{}", Uuid::new_v4().simple());
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/tags",
+            &manager,
+            Some(serde_json::json!({ "key": key, "name": format!("KI402 {key}") })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::CREATED, "create tag; body={j}");
+    let id = j["id"].as_str().expect("tag id").to_string();
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "DELETE",
+            &format!("/tags/{id}/access-policy"),
+            &manager,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "DELETE access-policy with no policy row must be 404; body={j}"
+    );
+    let cleared: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log \
+         WHERE action = 'tag_clearance:clear' AND resource_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(cleared, 0, "a refused clear must record no mutation entry");
+
+    // Control: PUT on the real tag is 200, and DELETE of the row it creates is
+    // 200 and records exactly one clearance-clear mutation.
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "PUT",
+            &format!("/tags/{id}/access-policy"),
+            &manager,
+            Some(serde_json::json!({ "required_roles": ["clearance_high"] })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "PUT on a real tag; body={j}");
+    assert_eq!(j["ok"], true, "body={j}");
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "DELETE",
+            &format!("/tags/{id}/access-policy"),
+            &manager,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "DELETE of a real policy; body={j}");
+    let cleared: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log \
+         WHERE action = 'tag_clearance:clear' AND resource_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cleared, 1,
+        "clearing a real policy records one mutation entry"
+    );
+}
+
+/// KI-405: a malformed `cursor` is 400 invalid input rather than silently
+/// returning page 1. Includes an unencoded `+` (decoded to a space), which is
+/// the shape the audit found looping a client on page 1.
+#[tokio::test]
+async fn ki405_malformed_audit_cursor_is_400() {
+    let Some(mut f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    attach_real_pdp(&mut f).await;
+    let admin = session_for(&f, "ki405_admin", true).await;
+
+    for bad in [
+        "not-a-cursor",
+        "2026-01-01T00:00:00Z,abc",
+        "2026-01-01T00:00:00Z",
+        ",",
+        "2026-01-01T00:00:00+00:00,1",
+    ] {
+        let resp = f
+            .app
+            .clone()
+            .oneshot(req("GET", &format!("/audit?cursor={bad}"), &admin, None))
+            .await
+            .unwrap();
+        let (status, j) = into_json(resp).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "malformed cursor {bad:?} must be 400; body={j}"
+        );
+        assert!(
+            j.get("entries").is_none(),
+            "a refused cursor must not return a page; body={j}"
+        );
+        assert!(
+            j["error"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains("cursor")),
+            "the 400 should name the cursor; body={j}"
+        );
+    }
+}

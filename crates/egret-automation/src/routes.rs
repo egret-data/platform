@@ -1365,7 +1365,10 @@ async fn smtp_put(
 #[utoipa::path(
     delete, path = "/api/ws/{workspace}/notifications/smtp", summary = "Remove the email (SMTP) notification settings", tag = "alerts",
     params(WorkspacePath),
-    responses((status = 200, description = "Removed")),
+    responses(
+        (status = 200, description = "Removed"),
+        (status = 404, description = "No SMTP settings configured for this workspace", body = egret_core::http::ErrorBody),
+    ),
 )]
 async fn smtp_delete(
     State(st): State<AutomationState>,
@@ -1374,10 +1377,14 @@ async fn smtp_delete(
     egret_core::authz::require(&*st.pdp, &ctx, SMTP_MANAGE)
         .await
         .map_err(AutomationApiError::from)?;
-    st.smtp
+    let removed = st
+        .smtp
         .delete(ctx.workspace_id.0)
         .await
         .map_err(AutomationApiError::from)?;
+    if !removed {
+        return Err(AutomationError::NotFound("smtp settings".into()).into());
+    }
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ctx.workspace_id.0),
@@ -1529,7 +1536,10 @@ async fn slack_put(
 #[utoipa::path(
     delete, path = "/api/ws/{workspace}/notifications/slack", summary = "Remove the Slack notification settings", tag = "alerts",
     params(WorkspacePath),
-    responses((status = 200, description = "Removed", body = egret_core::Ack)),
+    responses(
+        (status = 200, description = "Removed", body = egret_core::Ack),
+        (status = 404, description = "No Slack app configured for this workspace", body = egret_core::http::ErrorBody),
+    ),
 )]
 async fn slack_delete(
     State(st): State<AutomationState>,
@@ -1538,10 +1548,14 @@ async fn slack_delete(
     egret_core::authz::require(&*st.pdp, &ctx, SMTP_MANAGE)
         .await
         .map_err(AutomationApiError::from)?;
-    st.slack_config
+    let removed = st
+        .slack_config
         .delete(ctx.workspace_id.0)
         .await
         .map_err(AutomationApiError::from)?;
+    if !removed {
+        return Err(AutomationError::NotFound("slack settings".into()).into());
+    }
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ctx.workspace_id.0),

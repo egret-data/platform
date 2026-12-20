@@ -1025,6 +1025,16 @@ export type workspaceMembersRemoveMemberResponse403 = {
   status: 403
 }
 
+export type workspaceMembersRemoveMemberResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type workspaceMembersRemoveMemberResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type workspaceMembersRemoveMemberResponse500 = {
   data: ErrorBody
   status: 500
@@ -1033,7 +1043,7 @@ export type workspaceMembersRemoveMemberResponse500 = {
 export type workspaceMembersRemoveMemberResponseSuccess = (workspaceMembersRemoveMemberResponse200) & {
   headers: Headers;
 };
-export type workspaceMembersRemoveMemberResponseError = (workspaceMembersRemoveMemberResponse401 | workspaceMembersRemoveMemberResponse403 | workspaceMembersRemoveMemberResponse500) & {
+export type workspaceMembersRemoveMemberResponseError = (workspaceMembersRemoveMemberResponse401 | workspaceMembersRemoveMemberResponse403 | workspaceMembersRemoveMemberResponse404 | workspaceMembersRemoveMemberResponse409 | workspaceMembersRemoveMemberResponse500) & {
   headers: Headers;
 };
 

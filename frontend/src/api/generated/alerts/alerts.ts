@@ -1763,12 +1763,19 @@ export const useAlertsSlackPut = <TError = unknown,
   status: 200
 }
 
+export type alertsSlackDeleteResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type alertsSlackDeleteResponseSuccess = (alertsSlackDeleteResponse200) & {
   headers: Headers;
 };
-;
+export type alertsSlackDeleteResponseError = (alertsSlackDeleteResponse404) & {
+  headers: Headers;
+};
 
-export type alertsSlackDeleteResponse = (alertsSlackDeleteResponseSuccess)
+export type alertsSlackDeleteResponse = (alertsSlackDeleteResponseSuccess | alertsSlackDeleteResponseError)
 
 export const getAlertsSlackDeleteUrl = (workspace: string,) => {
 
@@ -1796,7 +1803,7 @@ export const alertsSlackDelete = async (workspace: string, options?: Parameters<
 
 
 
-export const getAlertsSlackDeleteMutationOptions = <TError = unknown,
+export const getAlertsSlackDeleteMutationOptions = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSlackDelete>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
 ): UseMutationOptions<Awaited<ReturnType<typeof alertsSlackDelete>>, TError,{workspace: string}, TContext> => {
 
@@ -1825,12 +1832,12 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsSlackDeleteMutationResult = NonNullable<Awaited<ReturnType<typeof alertsSlackDelete>>>
 
-    export type AlertsSlackDeleteMutationError = unknown
+    export type AlertsSlackDeleteMutationError = ErrorBody
 
     /**
  * @summary Remove the Slack notification settings
  */
-export const useAlertsSlackDelete = <TError = unknown,
+export const useAlertsSlackDelete = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSlackDelete>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSlackDelete>>,
@@ -2045,12 +2052,19 @@ export const useAlertsSmtpPut = <TError = unknown,
   status: 200
 }
 
+export type alertsSmtpDeleteResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type alertsSmtpDeleteResponseSuccess = (alertsSmtpDeleteResponse200) & {
   headers: Headers;
 };
-;
+export type alertsSmtpDeleteResponseError = (alertsSmtpDeleteResponse404) & {
+  headers: Headers;
+};
 
-export type alertsSmtpDeleteResponse = (alertsSmtpDeleteResponseSuccess)
+export type alertsSmtpDeleteResponse = (alertsSmtpDeleteResponseSuccess | alertsSmtpDeleteResponseError)
 
 export const getAlertsSmtpDeleteUrl = (workspace: string,) => {
 
@@ -2078,7 +2092,7 @@ export const alertsSmtpDelete = async (workspace: string, options?: Parameters<t
 
 
 
-export const getAlertsSmtpDeleteMutationOptions = <TError = unknown,
+export const getAlertsSmtpDeleteMutationOptions = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSmtpDelete>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
 ): UseMutationOptions<Awaited<ReturnType<typeof alertsSmtpDelete>>, TError,{workspace: string}, TContext> => {
 
@@ -2107,12 +2121,12 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsSmtpDeleteMutationResult = NonNullable<Awaited<ReturnType<typeof alertsSmtpDelete>>>
 
-    export type AlertsSmtpDeleteMutationError = unknown
+    export type AlertsSmtpDeleteMutationError = ErrorBody
 
     /**
  * @summary Remove the email (SMTP) notification settings
  */
-export const useAlertsSmtpDelete = <TError = unknown,
+export const useAlertsSmtpDelete = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSmtpDelete>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSmtpDelete>>,
