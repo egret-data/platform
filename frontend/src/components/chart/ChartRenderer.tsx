@@ -2,10 +2,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   AnyChartParams, BoxplotConfig, CartesianConfig, FunnelConfig, GaugeConfig,
-  PieConfig, ProgressConfig, SankeyConfig, ScalarConfig, SmartScalarConfig, VizType, WaterfallConfig,
+  PieConfig, ProgressConfig, QuerySpec, SankeyConfig, ScalarConfig, SmartScalarConfig, VizType, WaterfallConfig,
 } from "@/api/charts";
 import type { PivotConfig } from "@/components/chart/viz/pivot";
-import { isCartesianViz } from "@/api/charts";
+import { EMPTY_SPEC, isCartesianViz } from "@/api/charts";
 import { vizConfig, shellSettings } from "@/components/chart/viz/renderConfig";
 import type { DrillContext, DrillDim } from "@/components/chart/drill";
 import { EChartsRenderer, type EChartsPointClick, type EChartsSize } from "@/components/chart/echarts/EChartsRenderer";
@@ -32,6 +32,11 @@ import { ProgressChart } from "@/components/chart/ProgressChart";
 import { SmartScalarChart } from "@/components/chart/SmartScalarChart";
 import { ObjectDetail } from "@/components/chart/ObjectDetail";
 import { MapChart } from "@/components/chart/MapChart";
+
+/** KI-389: a chart whose dataset is Blocked for the caller arrives with `params: {}`. */
+function specOf(params: AnyChartParams): QuerySpec {
+  return params.spec ?? EMPTY_SPEC;
+}
 
 /** `message` defaults to the empty-RESULT wording every viz shares. A caller passes its own when
  * the result was not empty — the pie's is the case that needs it: rows came back and none of them
@@ -90,9 +95,10 @@ function PieChart({ params, columns, rows, metricTypes, onValueClick, onFinished
 }) {
   const pie = vizConfig<PieConfig>("pie", params);
   const { columnSettings } = shellSettings(params);
+  const spec = specOf(params);
   // Keyed by column name, same shape as the spec map itself — each ring looks up its own
   // dimension's unit rather than ChartRenderer resolving just the first one.
-  const dimensionUnits = params.spec.temporal_units;
+  const dimensionUnits = spec.temporal_units;
 
   // A VALUE key, deliberately not an identity dep list. `params` cannot be one: every real call
   // site rebuilds it from scratch on each render (ChartExplore's `previewParams()` spreads a
@@ -232,7 +238,7 @@ function PieChart({ params, columns, rows, metricTypes, onValueClick, onFinished
         path.forEach((value, ring) => {
           const col = pie.dimensions![ring];
           if (!col) return;
-          const unit = params.spec.temporal_units?.[col];
+          const unit = spec.temporal_units?.[col];
           dims.push(unit ? { col, value, unit } : { col, value });
         });
         if (dims.length === 0) return;
@@ -574,6 +580,7 @@ export interface ChartRendererProps {
 export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO_METRIC_TYPES, onValueClick, gridCols, onFinished }: ChartRendererProps) {
   // One config, from the viz's own descriptor; each branch below reads it as its type.
   const cfg = vizConfig(vizType, params);
+  const spec = specOf(params);
   const cartesian = { yMetrics: [], ...cfg } as CartesianConfig;
   const scalar = cfg as ScalarConfig;
   const progress = cfg as ProgressConfig;
@@ -585,7 +592,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
   const sankey = cfg as SankeyConfig;
   const pivot = cfg as unknown as PivotConfig;
   const { columnSettings, conditionalFormatting, tableState } = shellSettings(params);
-  const dimensionColumns = params.spec.metrics.length > 0 ? params.spec.dimensions : [];
+  const dimensionColumns = spec.metrics.length > 0 ? spec.dimensions : [];
   /**
    * Did this chart's QUERY ask for an order? If it did, the engine has already returned the rows in
    * it and nothing downstream may sort them again — `sortCategories` would otherwise alphabetise a
@@ -599,7 +606,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
    * Optional-chained: `orderby` is required on `QuerySpec` but a spec is user data from the API, and
    * the pre-PR-#394 charts in the wild are exactly the ones that must fall through to sorting.
    */
-  const preserveCategoryOrder = (params.spec.orderby?.length ?? 0) > 0;
+  const preserveCategoryOrder = (spec.orderby?.length ?? 0) > 0;
   /**
    * The same question for the BREAKOUT BANDS, and a strictly stronger test than the line above —
    * `preserveSeriesOrder` in `echarts/options/cartesian.ts` argues why at length. In one sentence:
@@ -612,7 +619,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
    * (it is Metabase's `SortStep`, whose reorder arrows exist for exactly that), so a clause in
    * second place sorts within the first one's ties and does not decide which band appears first.
    */
-  const preserveSeriesOrder = !!cartesian.series && params.spec.orderby?.[0]?.field === cartesian.series;
+  const preserveSeriesOrder = !!cartesian.series && spec.orderby?.[0]?.field === cartesian.series;
 
   if (vizType === "object") {
     return (
@@ -651,7 +658,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
           conditionalFormatting={conditionalFormatting}
           tableState={tableState}
           dimensionColumns={dimensionColumns}
-          temporalUnits={params.spec.temporal_units ?? {}}
+          temporalUnits={spec.temporal_units ?? {}}
           onCellDrill={onValueClick}
         />
       </FinishedOnMount>
@@ -676,7 +683,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
             dimTotals: pivot.dimTotals,
           }}
           columnWidths={pivot.columnWidths}
-          temporalUnits={params.spec.temporal_units ?? {}}
+          temporalUnits={spec.temporal_units ?? {}}
           columnTypes={Object.fromEntries(columns.map((c) => [c.name, c.type]))}
           columnSettings={columnSettings}
           conditionalFormatting={conditionalFormatting}
@@ -688,7 +695,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
   }
 
   if (isCartesianViz(vizType)) {
-    const seriesUnit = cartesian.series ? params.spec.temporal_units?.[cartesian.series] : undefined;
+    const seriesUnit = cartesian.series ? spec.temporal_units?.[cartesian.series] : undefined;
     // Named rather than written inline on `CartesianChart` purely so the JSX below stays readable —
     // this object is fresh on every render either way, which is exactly why `CartesianChart` keys
     // its memos on its VALUE rather than its identity. Annotated, so a field that stops matching
@@ -703,7 +710,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
       preserveSeriesOrder,
       columnSettings,
       metricTypes,
-      xAxisUnit: params.spec.temporal_units?.[cartesian.xAxis ?? ""],
+      xAxisUnit: spec.temporal_units?.[cartesian.xAxis ?? ""],
       xAxisType: columns.find((c) => c.name === cartesian.xAxis)?.type,
       seriesUnit,
       seriesType: columns.find((c) => c.name === cartesian.series)?.type,
@@ -731,7 +738,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
               // name when one exists, `= 'Other'` can even return a fraction of the bar and pass
               // for an answer. Same refusal the pie makes for its own folded slice.
               if (meta.foldedCategory != null && p.name === meta.foldedCategory) return;
-              const unit = params.spec.temporal_units?.[cartesian.xAxis as string];
+              const unit = spec.temporal_units?.[cartesian.xAxis as string];
               // `p.name` IS THE CLICKED CATEGORY ON EVERY SCALE, and it is worth saying why that is
               // a fact rather than an assumption, because for two releases it was not one.
               //
@@ -880,7 +887,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
             // series labels and slice names already did in this codebase.
             onStepClick={onValueClick && funnel.dimension ? (step, x, y) => {
               const col = funnel.dimension as string;
-              const unit = params.spec.temporal_units?.[col];
+              const unit = spec.temporal_units?.[col];
               const dim: DrillDim = unit ? { col, value: step.name, unit } : { col, value: step.name };
               onValueClick({ dims: [dim] }, x, y);
             } : undefined}
@@ -903,7 +910,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
       // all-or-nothing — drew nothing at all on a narrow card. The drill below already reads this
       // unit for the same column; the axis now reads it too, which is what keeps what a step is
       // LABELLED as and what it FILTERS by answers to one question.
-      xAxisUnit: params.spec.temporal_units?.[waterfall.xAxis ?? ""],
+      xAxisUnit: spec.temporal_units?.[waterfall.xAxis ?? ""],
     };
     return (
       <div className="h-full w-full">
@@ -922,7 +929,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
               // `= 'Total'` would drill to nothing (or, worse, to a real category of that name).
               // Same refusal the cartesian fold makes for its "Other".
               if (waterfall.showTotal !== false && p.name === "Total") return;
-              const unit = params.spec.temporal_units?.[waterfall.xAxis as string];
+              const unit = spec.temporal_units?.[waterfall.xAxis as string];
               const dim: DrillDim = unit
                 ? { col: waterfall.xAxis as string, value: p.name, unit }
                 : { col: waterfall.xAxis as string, value: p.name };
@@ -944,7 +951,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
           metric={smart.metric}
           format={smart.metric ? columnSettings[smart.metric] : undefined}
           dimensionFormat={smart.dimension ? columnSettings[smart.dimension] : undefined}
-          unit={smart.dimension ? params.spec.temporal_units?.[smart.dimension] : undefined}
+          unit={smart.dimension ? spec.temporal_units?.[smart.dimension] : undefined}
           switchPositiveNegative={!!smart.switchPositiveNegative}
           compact={!!smart.compact}
           // Passed through unvalidated ON PURPOSE — `resolveComparisons` inside the card is the one
@@ -976,7 +983,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
           onValueClick={onValueClick && ((latest, x, y) => {
             const col = smart.dimension;
             if (!col || latest == null) return onValueClick({ dims: [] }, x, y);
-            const unit = params.spec.temporal_units?.[col];
+            const unit = spec.temporal_units?.[col];
             const dim: DrillDim = unit ? { col, value: latest, unit } : { col, value: latest };
             onValueClick({ dims: [dim] }, x, y);
           })}
@@ -990,13 +997,13 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
     // Named for the same reason `gaugeCfg` and `waterfallCfg` are, and annotated for the same one.
     const boxCfg: BoxplotBuildConfig = { ...box, preserveCategoryOrder, columnSettings, metricTypes };
     const aggregated = isAggregatedBoxplotResult(columns);
-    const limitNotice = !aggregated && rows.length > 0 && boxplotRowLimitNotice(rows.length, params.spec.row_limit) !== null;
+    const limitNotice = !aggregated && rows.length > 0 && boxplotRowLimitNotice(rows.length, spec.row_limit) !== null;
     const dropped = aggregated ? boxplotOutliersDropped(columns, rows) : null;
     const outlierNotice = aggregated && boxplotOutliersNotShownNotice(dropped) !== null;
     const notice = limitNotice || outlierNotice;
     return (
       <div className={cn("h-full w-full", notice && "flex flex-col gap-2")}>
-        {limitNotice && <BoxplotRowLimitNotice rowCount={rows.length} rowLimit={params.spec.row_limit} />}
+        {limitNotice && <BoxplotRowLimitNotice rowCount={rows.length} rowLimit={spec.row_limit} />}
         {outlierNotice && <BoxplotOutliersNotShownNotice dropped={dropped} />}
         <div className={cn("w-full", notice ? "min-h-0 flex-1" : "h-full")}>
         {rows.length === 0
@@ -1015,7 +1022,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
               const i = Array.isArray(p.data) ? Number((p.data as unknown[])[0]) : p.dataIndex;
               const value = boxCategories[i ?? -1] ?? p.name;
               if (value == null) return;
-              const unit = params.spec.temporal_units?.[box.category as string];
+              const unit = spec.temporal_units?.[box.category as string];
               const dim: DrillDim = unit
                 ? { col: box.category as string, value, unit }
                 : { col: box.category as string, value };

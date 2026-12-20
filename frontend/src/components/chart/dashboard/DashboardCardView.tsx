@@ -141,7 +141,9 @@ function ChartCardTileBody({ ws, card, chart, onValueClick, blocked, editing, au
   // descriptor. A chart saved without it would otherwise draw an empty card with no word of why
   // (KI-003).
   const descriptor = getDescriptor(eff.viz_type);
-  const missing = descriptor ? descriptor.requiredFields(descriptor.fromParams(eff.params)) : [];
+  const missing = descriptor && eff.params.spec
+    ? descriptor.requiredFields(descriptor.fromParams(eff.params))
+    : [];
   return (
     <div className="group relative flex h-full flex-col">
       {/* THE PENCIL IS A SECOND <svg> IN THE TILE, which is exactly why this cluster sits OUTSIDE

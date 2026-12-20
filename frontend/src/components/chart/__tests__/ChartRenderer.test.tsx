@@ -86,6 +86,19 @@ describe("ChartRenderer", () => {
     expect(screen.getByText("1,234.5")).toBeInTheDocument();
   });
 
+  it("renders a chart with redacted params (no spec) without throwing (KI-389)", () => {
+    render(
+      <ChartRenderer
+        vizType="table"
+        params={{} as ChartParams}
+        columns={[{ name: "region", type: "varchar" }]}
+        rows={[["EU"]]}
+      />,
+    );
+    expect(screen.getByText("region")).toBeInTheDocument();
+    expect(screen.getByText("EU")).toBeInTheDocument();
+  });
+
   it("renders a big number for scalar viz", () => {
     render(
       <ChartRenderer
