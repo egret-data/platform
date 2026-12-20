@@ -1427,6 +1427,7 @@ export * from './workflowUnqueueExecutionParams';
 export * from './workflowUnqueueExecutionsByIdsParams';
 export * from './workflowUnqueueExecutionsByQueryParams';
 export * from './workflowUploadNamespaceFileParams';
+export * from './workspaceAccess';
 export * from './workspaceDto';
 export * from './workspaceEngineDto';
 export * from './workspaceMembership';

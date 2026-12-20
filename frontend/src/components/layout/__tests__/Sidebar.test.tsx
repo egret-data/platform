@@ -282,6 +282,41 @@ describe("Sidebar – workspace permissions", () => {
   });
 });
 
+// KI-181: a workspace reached only through a shared app opens Apps and nothing else.
+describe("Sidebar – share-only workspace", () => {
+  const ALL = ["sql_lab", "datasets", "charts", "dashboards", "apps", "alerts", "data_api", "workflows"];
+  const GUEST: Me = { user_id: "3", email: "guest@example.com", platform_roles: [], permissions: [] };
+  const workspaces = (body: unknown) => () =>
+    Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
+
+  test("shows Apps only: no other module, Data API, Workflows or Workspace settings", async () => {
+    renderSidebar(
+      "/explore/partner/apps",
+      GUEST,
+      workspaces([{ id: "1", slug: "partner", name: "Partner", features: ALL, permissions: [], access: "shared" }]),
+    );
+    // Until the list loads every module shows (optimistic), so wait for the restriction to land.
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Apps" })).toHaveAttribute("href", "/explore/partner/apps");
+    for (const label of ["Datasets", "Dashboards", "Charts", "SQL Lab", "Endpoints", "Workspace settings"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText("Data API")).not.toBeInTheDocument();
+    expect(screen.queryByText("Workflows")).not.toBeInTheDocument();
+  });
+
+  test("a member of the same shape keeps the full nav", async () => {
+    renderSidebar(
+      "/explore/eng/apps",
+      GUEST,
+      workspaces([{ id: "1", slug: "eng", name: "Eng", features: ALL, permissions: [], access: "member" }]),
+    );
+    expect(await screen.findByRole("link", { name: "Datasets" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Apps" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Workspace settings" })).toBeInTheDocument();
+  });
+});
+
 describe("Sidebar – Infrastructure group", () => {
   test("renders the Infrastructure items (Workspaces, Engines, Catalogs, Storage, Secrets)", () => {
     renderSidebar("/control-plane/workspaces");

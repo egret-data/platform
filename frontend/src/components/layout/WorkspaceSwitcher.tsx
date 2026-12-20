@@ -3,14 +3,16 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { UserPlus } from "lucide-react";
 import { useMyWorkspaces } from "@/api/hooks";
-import { appForPath, qualifiesForPipelines } from "@/auth/appAccess";
+import { appForPath, isSharedWorkspace, qualifiesForPipelines } from "@/auth/appAccess";
 import { pipelinesPathAfterSwitch } from "@/lib/pipelinesRoutes";
 import { cn } from "@/lib/utils";
 import RequestAccessDialog from "@/components/access/RequestAccessDialog";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectSeparator,
   SelectTrigger,
   SelectValue,
@@ -29,7 +31,12 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
   const { pathname } = useLocation();
   const inPipelines = appForPath(pathname) === "pipelines";
   // Pipelines lists only the workspaces it can open (dbt feature + dbt:read).
-  const choices = (workspaces ?? []).filter((w) => !inPipelines || qualifiesForPipelines(w) || w.slug === workspace);
+  // A share-only workspace has no Pipelines to open, so it is listed in Explore only.
+  const choices = (workspaces ?? []).filter(
+    (w) => !inPipelines || (!isSharedWorkspace(w) && qualifiesForPipelines(w)) || w.slug === workspace,
+  );
+  const own = choices.filter((w) => !isSharedWorkspace(w));
+  const shared = choices.filter(isSharedWorkspace);
 
   return (
     <>
@@ -61,9 +68,17 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
           <SelectValue placeholder="Select a workspace" />
         </SelectTrigger>
         <SelectContent>
-          {choices.map((w) => (
+          {own.map((w) => (
             <SelectItem key={w.id} value={w.slug}>{w.name}</SelectItem>
           ))}
+          {shared.length > 0 ? (
+            <SelectGroup>
+              <SelectLabel>Shared with you</SelectLabel>
+              {shared.map((w) => (
+                <SelectItem key={w.id} value={w.slug}>{w.name}</SelectItem>
+              ))}
+            </SelectGroup>
+          ) : null}
           <SelectSeparator />
           <SelectItem value={REQUEST_ACCESS_VALUE}>
             <span className="flex items-center gap-2 text-muted-foreground">

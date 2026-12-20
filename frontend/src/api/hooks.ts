@@ -32,6 +32,12 @@ export interface WorkspaceSummary {
    * `useWorkspacePermission`, which treats absent as "unknown, show it".
    */
   permissions?: string[];
+  /**
+   * How the caller reaches the workspace: `member` (a role, or platform admin), or `shared` (no
+   * membership, only a share of at least one data app, KI-181). A shared workspace opens Apps only.
+   * Absent from a server that predates it: read as `member`.
+   */
+  access?: "member" | "shared";
 }
 
 export function useMe() {
