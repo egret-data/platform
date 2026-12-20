@@ -86,17 +86,49 @@ describe("ChartRenderer", () => {
     expect(screen.getByText("1,234.5")).toBeInTheDocument();
   });
 
-  it("renders a chart with redacted params (no spec) without throwing (KI-389)", () => {
-    render(
+  // KI-389: a chart whose dataset is Blocked for the caller arrives with `params: {}` and HTTP
+  // 200 — no spec, no column names. Drawing it used to hand the table branch whatever rows came
+  // back, and every other viz an empty option, which on screen is indistinguishable from "the
+  // query returned nothing". The refusal has to be said, not implied.
+  it("shows a blocked state for redacted params without throwing (KI-389)", () => {
+    expect(() => render(
       <ChartRenderer
         vizType="table"
         params={{} as ChartParams}
         columns={[{ name: "region", type: "varchar" }]}
         rows={[["EU"]]}
       />,
+    )).not.toThrow();
+    expect(screen.getByText("403 — Forbidden")).toBeInTheDocument();
+    expect(screen.getByText(/don.t have access to this chart.s data/i)).toBeInTheDocument();
+    // Not the empty-RESULT wording, and not a table that would leak the redacted column name.
+    expect(screen.queryByText("No data")).not.toBeInTheDocument();
+    expect(screen.queryByText("region")).not.toBeInTheDocument();
+    expect(screen.queryByText("EU")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("echarts")).not.toBeInTheDocument();
+  });
+
+  it("shows the same refusal for a redacted cartesian with no rows (KI-389)", () => {
+    render(
+      <ChartRenderer
+        vizType="bar"
+        params={{} as ChartParams}
+        columns={[{ name: "region", type: "varchar" }]}
+        rows={[]}
+      />,
     );
-    expect(screen.getByText("region")).toBeInTheDocument();
-    expect(screen.getByText("EU")).toBeInTheDocument();
+    expect(screen.getByText("403 — Forbidden")).toBeInTheDocument();
+    // "No data" is what an empty RESULT says; this chart was never allowed to ask.
+    expect(screen.queryByText("No data")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("echarts")).not.toBeInTheDocument();
+  });
+
+  it("still fires onFinished for a redacted chart, so the print page can finish (KI-389)", () => {
+    const onFinished = vi.fn();
+    render(
+      <ChartRenderer vizType="bar" params={{} as ChartParams} columns={[]} rows={[]} onFinished={onFinished} />,
+    );
+    expect(onFinished).toHaveBeenCalledTimes(1);
   });
 
   it("renders a big number for scalar viz", () => {

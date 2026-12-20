@@ -45,6 +45,20 @@ const EmptyState = ({ message = "No data" }: { message?: string }) => (
   <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{message}</div>
 );
 
+/** KI-389 (S3): what a chart whose dataset is Blocked for the caller draws. The server keeps the
+ *  chart listed but answers HTTP 200 with `params: {}` — no spec, no column names — so there is
+ *  nothing to query and nothing to draw. Saying the refusal out loud is the point: an empty
+ *  canvas is indistinguishable from "this query returned no rows", which is the wrong answer. */
+const BlockedState = () => (
+  <div
+    role="status"
+    className="flex h-full flex-col items-center justify-center gap-1 px-3 text-center text-sm text-muted-foreground"
+  >
+    <p className="font-medium text-foreground">403 — Forbidden</p>
+    <p>{"You don't have access to this chart's data."}</p>
+  </div>
+);
+
 /** Stable stand-in for an omitted `metricTypes` prop. A `= {}` default parameter allocates a
  * fresh object on every render, which would defeat any memo downstream that depends on it. */
 const NO_METRIC_TYPES: Record<string, string> = {};
@@ -578,6 +592,17 @@ export interface ChartRendererProps {
 }
 
 export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO_METRIC_TYPES, onValueClick, gridCols, onFinished }: ChartRendererProps) {
+  // KI-389 (S3): a chart whose dataset is Blocked for the caller arrives with `params: {}` — no
+  // spec, no column names — and the chart read is a 200, so there is no error to render below.
+  // Every branch past this line would guess a chart out of nothing and draw an empty one; say the
+  // refusal instead. `onFinished` still fires so the print page's readiness gate opens.
+  if (!params.spec) {
+    return (
+      <FinishedOnMount onFinished={onFinished}>
+        <BlockedState />
+      </FinishedOnMount>
+    );
+  }
   // One config, from the viz's own descriptor; each branch below reads it as its type.
   const cfg = vizConfig(vizType, params);
   const spec = specOf(params);
