@@ -2325,6 +2325,12 @@ async fn ch_duplicate(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    if src.deleted_at.is_some() {
+        return Err(Error::NotFound("chart".into()).into());
+    }
+    if crate::trash::object_trashed(&st, "dataset", src.dataset_id, ctx.workspace_id.0).await? {
+        return Err(Error::NotFound("dataset".into()).into());
+    }
     crate::blocked::require_dataset_not_blocked(&st, &ctx, src.dataset_id).await?;
     let copy = st
         .charts
@@ -3934,6 +3940,15 @@ async fn db_duplicate(
     egret_core::authz::require_object(&*st.pdp, &ctx, DB_MANAGE, obj)
         .await
         .map_err(BiApiError::from)?;
+    let src = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    if src.deleted_at.is_some() {
+        return Err(Error::NotFound("dashboard".into()).into());
+    }
     let copy = st
         .dashboards
         .duplicate(id, ctx.workspace_id.0, Some(ctx.principal.user_id.0))

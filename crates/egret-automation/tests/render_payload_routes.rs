@@ -1266,7 +1266,9 @@ async fn ki394_a_trashed_target_gets_neither_payload_nor_rows(pool: sqlx::PgPool
         .to_string();
     let chart_uuid = Uuid::parse_str(&chart_id).unwrap();
 
-    // Trash the dashboard: its payload is not found (404, as elsewhere for trashed items).
+    // Trash the dashboard: its payload AND its card rows are not found (404, as elsewhere for
+    // trashed items); the engine is never asked. The rows check is what covers `allowed_charts`'
+    // dashboard-trashed guard, since the payload check stops earlier in `build_dashboard`.
     sqlx::query("UPDATE analytics.dashboards SET deleted_at = now() WHERE id = $1")
         .bind(fx.dashboard)
         .execute(&fx.db.pool)
@@ -1278,6 +1280,20 @@ async fn ki394_a_trashed_target_gets_neither_payload_nor_rows(pool: sqlx::PgPool
         s,
         StatusCode::NOT_FOUND,
         "trashed dashboard payload: {body}"
+    );
+    let calls_before = fx.seen_sql.lock().unwrap().len();
+    let token = fx.mint_for_dashboard().await;
+    let (s, body) = post_data(
+        &fx,
+        &token,
+        serde_json::json!([{"chart_id": chart_id, "filters": [], "temporal_units": {}}]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "trashed dashboard rows: {body}");
+    assert_eq!(
+        fx.seen_sql.lock().unwrap().len(),
+        calls_before,
+        "the engine must never be asked"
     );
     sqlx::query("UPDATE analytics.dashboards SET deleted_at = NULL WHERE id = $1")
         .bind(fx.dashboard)

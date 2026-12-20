@@ -587,6 +587,7 @@ struct TrashListFx {
     ds_trashed: Uuid,
     ch_live: Uuid,
     ch_trashed: Uuid,
+    ch_on_trashed_ds: Uuid,
     dash_live: Uuid,
     dash_trashed: Uuid,
 }
@@ -686,6 +687,7 @@ async fn trash_list_fx() -> Option<TrashListFx> {
     };
     let ch_live = mk_chart(ds_live, "live_chart").await;
     let ch_trashed = mk_chart(ds_live, "trashed_chart").await;
+    let ch_on_trashed_ds = mk_chart(ds_trashed, "chart_on_trashed_ds").await;
     let dash_live = st
         .dashboards
         .create(ws, "live_dash", "", Some(owner))
@@ -720,6 +722,7 @@ async fn trash_list_fx() -> Option<TrashListFx> {
         ds_trashed,
         ch_live,
         ch_trashed,
+        ch_on_trashed_ds,
         dash_live,
         dash_trashed,
     })
@@ -875,4 +878,114 @@ async fn ki394_duplicate_refuses_trashed_dataset() {
         "duplicating a live dataset must still work; body={body}"
     );
     assert_eq!(count().await, before + 1, "the live copy was written");
+}
+
+/// KI-394 (S4): duplicating a trashed chart or dashboard is refused with the same 404 used
+/// elsewhere for trashed items, and so is duplicating a live chart whose dataset is trashed.
+/// No copy is written; live sources still duplicate for the same Editor.
+#[tokio::test]
+async fn ki394_duplicate_refuses_trashed_chart_and_dashboard() {
+    let Some(fx) = trash_list_fx().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let count_charts = || {
+        let db = fx.db.clone();
+        let ws = fx.ws;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM analytics.charts WHERE workspace_id = $1",
+            )
+            .bind(ws)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        }
+    };
+    let count_dashboards = || {
+        let db = fx.db.clone();
+        let ws = fx.ws;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM analytics.dashboards WHERE workspace_id = $1",
+            )
+            .bind(ws)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        }
+    };
+    let charts_before = count_charts().await;
+    let dashes_before = count_dashboards().await;
+
+    for (what, uri) in [
+        (
+            "trashed chart",
+            format!("/ws/{}/charts/{}/duplicate", fx.slug, fx.ch_trashed),
+        ),
+        (
+            "chart on a trashed dataset",
+            format!("/ws/{}/charts/{}/duplicate", fx.slug, fx.ch_on_trashed_ds),
+        ),
+        (
+            "trashed dashboard",
+            format!("/ws/{}/dashboards/{}/duplicate", fx.slug, fx.dash_trashed),
+        ),
+    ] {
+        let (status, body) = call(&fx.app, "POST", uri, &fx.editor, None).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "duplicating a {what} must be refused with 404; body={body}"
+        );
+    }
+    assert_eq!(
+        count_charts().await,
+        charts_before,
+        "a refused duplicate must write no chart"
+    );
+    assert_eq!(
+        count_dashboards().await,
+        dashes_before,
+        "a refused duplicate must write no dashboard"
+    );
+
+    // Controls: live sources still duplicate for the same Editor.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        format!("/ws/{}/charts/{}/duplicate", fx.slug, fx.ch_live),
+        &fx.editor,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "duplicating a live chart must still work; body={body}"
+    );
+    assert_eq!(
+        count_charts().await,
+        charts_before + 1,
+        "the live chart copy was written"
+    );
+
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        format!("/ws/{}/dashboards/{}/duplicate", fx.slug, fx.dash_live),
+        &fx.editor,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "duplicating a live dashboard must still work; body={body}"
+    );
+    assert_eq!(
+        count_dashboards().await,
+        dashes_before + 1,
+        "the live dashboard copy was written"
+    );
 }
