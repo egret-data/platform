@@ -19649,6 +19649,14 @@ fn audit_mutations(evs: Vec<egret_audit::AuditEvent>) -> Vec<AuditMut> {
         .collect()
 }
 
+/// The keys of an audit `detail` object, sorted. Asserting the whole set makes
+/// an extra field (a leaked value) fail, not only a known canary.
+fn audit_keys(v: &serde_json::Value) -> Vec<&str> {
+    let mut k: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    k.sort();
+    k
+}
+
 fn only_audit(evs: Vec<egret_audit::AuditEvent>, action: &str) -> AuditMut {
     let hits: Vec<AuditMut> = audit_mutations(evs)
         .into_iter()
@@ -19690,6 +19698,11 @@ async fn engine_lifecycle_is_audited_without_credentials() {
     assert_eq!(rid.as_deref(), Some(id.as_str()));
     assert_eq!(detail["name"], name);
     assert_eq!(detail["kind"], "trino");
+    assert_eq!(
+        audit_keys(&detail),
+        ["catalog_ids", "kind", "name", "origin"],
+        "{detail}"
+    );
 
     let body = serde_json::json!({
         "name": name, "warehouseId": wh_id,
@@ -19713,6 +19726,7 @@ async fn engine_lifecycle_is_audited_without_credentials() {
         !fields.contains(&serde_json::json!("starrocks")),
         "{detail}"
     );
+    assert_eq!(audit_keys(&detail), ["fields", "kind", "name"], "{detail}");
 
     let (status, _) = call(&f, "POST", &format!("/engines/{id}/restart"), &token, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -19721,6 +19735,7 @@ async fn engine_lifecycle_is_audited_without_credentials() {
     assert_eq!(rt, "engine");
     assert_eq!(rid.as_deref(), Some(id.as_str()));
     assert_eq!(detail["name"], name);
+    assert_eq!(audit_keys(&detail), ["kind", "name"], "{detail}");
 
     let (status, _) = call(&f, "DELETE", &format!("/engines/{id}"), &token, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -19730,6 +19745,11 @@ async fn engine_lifecycle_is_audited_without_credentials() {
     assert_eq!(rid.as_deref(), Some(id.as_str()));
     assert_eq!(detail["name"], name, "the name is read before the row goes");
     assert_eq!(detail["kind"], "trino");
+    assert_eq!(
+        audit_keys(&detail),
+        ["external", "kind", "name"],
+        "{detail}"
+    );
 
     for evs in [create_evs, update_evs, restart_evs, delete_evs] {
         assert!(
@@ -19867,6 +19887,11 @@ async fn registry_catalog_lifecycle_is_audited_without_config_values() {
             .contains(&serde_json::json!("host")),
         "{detail}"
     );
+    assert_eq!(
+        audit_keys(&detail),
+        ["advanced_keys", "config_keys", "kind", "name"],
+        "{detail}"
+    );
 
     let mut cfg2 = cfg.clone();
     cfg2["host"] = serde_json::json!("ki134-db-2.internal");
@@ -19885,6 +19910,17 @@ async fn registry_catalog_lifecycle_is_audited_without_config_values() {
     assert_eq!(rid.as_deref(), Some(id.as_str()));
     assert_eq!(detail["name"], name);
     assert_eq!(detail["description_changed"], true);
+    assert_eq!(
+        audit_keys(&detail),
+        [
+            "advanced_keys",
+            "config_keys",
+            "description_changed",
+            "kind",
+            "name"
+        ],
+        "{detail}"
+    );
 
     let (s, _) = call(&f, "DELETE", &format!("/catalogs/{id}"), &token, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
@@ -19893,6 +19929,7 @@ async fn registry_catalog_lifecycle_is_audited_without_config_values() {
     assert_eq!(rt, "catalog");
     assert_eq!(rid.as_deref(), Some(id.as_str()));
     assert_eq!(detail["name"], name);
+    assert_eq!(audit_keys(&detail), ["kind", "name"], "{detail}");
 
     for evs in [create_evs, update_evs, delete_evs] {
         let dump = format!("{evs:?}");
@@ -20025,7 +20062,8 @@ async fn a_catalog_update_whose_propagate_fails_after_the_commit_is_still_audite
     .expect("create trigger");
     // The engine refuses the change, so propagate flags the attachment — and
     // that write is the one the trigger fails.
-    f.starrocks_ddl.set_fail(Some("ERROR 1064: injected FE refusal"));
+    f.starrocks_ddl
+        .set_fail(Some("ERROR 1064: injected FE refusal"));
     drain_audit();
 
     let (s, j) = call(

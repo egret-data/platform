@@ -1174,6 +1174,13 @@ async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
     assert_eq!(rid.as_deref(), Some(id.as_str()));
     assert_eq!(detail["name"], name);
     assert_eq!(detail["storage_connection_id"], sc.to_string());
+    // The exact key set: an added field (a leaked secret) fails here, not only
+    // a canary value.
+    assert_eq!(
+        sorted_keys(&detail),
+        ["name", "storage_connection_id", "workspace_id"],
+        "{detail}"
+    );
 
     // a duplicate name is refused (409) and writes nothing
     let (s, _) = into_json(
@@ -1212,6 +1219,7 @@ async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
             assert_eq!(resource_type, "warehouse");
             assert_eq!(resource_id.as_deref(), Some(id.as_str()));
             assert_eq!(detail["name"], name, "read before the row goes");
+            assert_eq!(sorted_keys(detail), ["name", "workspace_id"], "{detail}");
         }
         _ => unreachable!(),
     }
@@ -1268,4 +1276,11 @@ async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(drain_audit().is_empty());
+}
+
+/// The keys of a JSON object, sorted.
+fn sorted_keys(v: &serde_json::Value) -> Vec<&str> {
+    let mut k: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    k.sort();
+    k
 }

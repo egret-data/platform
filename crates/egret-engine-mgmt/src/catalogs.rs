@@ -443,7 +443,8 @@ async fn update_registry_catalog(
         .update_catalog(id, &def, b.description.as_deref())
         .await?
         .ok_or(CpError::NotFound)?;
-    let outcomes = propagate(&st, &updated).await?;
+    // KI-134: the config is committed; audit it before the fallible propagate,
+    // so a propagate error cannot drop the row of a change that happened.
     st.audit.emit(egret_audit::mutation_for(
         &p,
         None,
@@ -458,6 +459,7 @@ async fn update_registry_catalog(
             "description_changed": b.description != row.description,
         }),
     ));
+    let outcomes = propagate(&st, &updated).await?;
     Ok(Json(CatalogUpdateResultDto {
         catalog: to_dto(&st, updated).await?,
         outcomes: outcomes.into_iter().map(Into::into).collect(),
