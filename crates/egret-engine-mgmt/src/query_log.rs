@@ -1492,6 +1492,15 @@ async fn setup_query_log(
         QueryLogSetup::PluginNotShipped => QueryLogState::PluginNotShipped,
         QueryLogSetup::Failed(why) => return Err(CpError::FeFailed(why)),
     };
+    // KI-401: engine ids and names only.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_QUERY_LOG_SETUP,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": &engine.name, "kind": &engine.r#type }),
+    ));
     Ok(Json(QueryLogStatusDto {
         state,
         message: None,

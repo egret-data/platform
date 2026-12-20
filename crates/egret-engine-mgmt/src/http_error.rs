@@ -98,6 +98,10 @@ pub enum EngineHttpError {
     /// (`notSetUp`, `pluginNotShipped`, …) as `state`.
     #[error("the query log is not set up on this engine")]
     QueryLogNotReady(&'static str),
+    /// An engine update was applied, then the follow-up read of the engine
+    /// failed (KI-401). 500, but the committed change must still be audited.
+    #[error("engine updated but the follow-up read failed: {0}")]
+    UpdateApplied(String),
     #[error("internal error")]
     Internal,
 }
@@ -392,7 +396,9 @@ impl IntoResponse for EngineHttpError {
             }
             EngineHttpError::BadRequest(_) => error_json(StatusCode::BAD_REQUEST, msg),
             EngineHttpError::BadGateway => error_json(StatusCode::BAD_GATEWAY, msg),
-            EngineHttpError::Internal => error_json(StatusCode::INTERNAL_SERVER_ERROR, msg),
+            EngineHttpError::Internal | EngineHttpError::UpdateApplied(_) => {
+                error_json(StatusCode::INTERNAL_SERVER_ERROR, msg)
+            }
         }
     }
 }

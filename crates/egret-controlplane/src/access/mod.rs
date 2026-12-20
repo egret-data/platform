@@ -357,6 +357,7 @@ async fn update_user(
         .await?
         .ok_or(CpError::NotFound)?;
 
+    let mut fields: Vec<&str> = Vec::new();
     if let Some(name) = &body.name {
         // Only the profile edit is refused for a service account — see
         // `refuse_service_account_profile`. `status` below stays reachable
@@ -365,6 +366,7 @@ async fn update_user(
         st.users
             .update_profile(user_id, &existing.email, name)
             .await?;
+        fields.push("name");
     }
     if let Some(status) = &body.status {
         if status != "active" && status != "disabled" {
@@ -387,6 +389,7 @@ async fn update_user(
                 .await
                 .map_err(CpError::from)?;
         }
+        fields.push("status");
     }
 
     let updated = st
@@ -394,6 +397,21 @@ async fn update_user(
         .find_by_id(user_id)
         .await?
         .ok_or(CpError::NotFound)?;
+    if !fields.is_empty() {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            None,
+            egret_audit::platform::action::USER_UPDATE,
+            egret_audit::platform::resource::USER,
+            Some(id.to_string()),
+            serde_json::json!({
+                "email": updated.email,
+                "name": updated.name,
+                "status": updated.status,
+                "fields": fields,
+            }),
+        ));
+    }
     let roles = st
         .roles
         .roles_of("user", id)
@@ -513,6 +531,15 @@ async fn reset_password(
     let hash = egret_auth::password::hash_password(&body.password)?;
     st.users.set_password(user_id, &hash).await?;
     st.sessions.revoke_all_for_user(user_id).await?;
+    // KI-401: target user id only; never the password or its hash.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::USER_RESET_PASSWORD,
+        egret_audit::platform::resource::USER,
+        Some(id.to_string()),
+        serde_json::json!({ "user_id": id.to_string() }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

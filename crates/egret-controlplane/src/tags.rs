@@ -187,6 +187,15 @@ async fn create_tag(
             Some(p.user_id.0),
         )
         .await?;
+    // KI-401: tag metadata only; no secret can be carried here.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::TAG_CREATE,
+        egret_audit::platform::resource::TAG,
+        Some(tag.id.to_string()),
+        serde_json::json!({ "key": tag.key, "name": tag.name }),
+    ));
     Ok((StatusCode::CREATED, Json(TagDto::from(tag))))
 }
 
@@ -232,6 +241,14 @@ async fn update_tag(
         )
         .await?
         .ok_or(CpError::NotFound)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::TAG_UPDATE,
+        egret_audit::platform::resource::TAG,
+        Some(id.to_string()),
+        serde_json::json!({ "key": tag.key, "name": tag.name }),
+    ));
     Ok(Json(TagDto::from(tag)))
 }
 
@@ -255,7 +272,20 @@ async fn delete_tag(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "tag:manage").await?;
+    // Read before the row goes so the entry names it; a delete that matched
+    // no tag changed nothing and records nothing.
+    let before = st.tags.get(id).await?;
     st.tags.delete(id).await?;
+    if let Some(tag) = before {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            None,
+            egret_audit::platform::action::TAG_DELETE,
+            egret_audit::platform::resource::TAG,
+            Some(id.to_string()),
+            serde_json::json!({ "key": tag.key, "name": tag.name }),
+        ));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -38,6 +38,9 @@ pub struct DatabaseState {
     /// resolve a `new_secret`/`secret_id` to a `workspace_secrets` id before
     /// handing a plain `Option<Uuid>` to the repo.
     pub workspace_secrets: WorkspaceSecretStore,
+    /// Audit trail for workspace database mutations (KI-401). Best-effort;
+    /// `detail` never carries a connection secret.
+    pub audit: egret_audit::AuditSink,
 }
 
 // The WsContext extractor needs SessionService, WorkspaceRepo and Authorizer
@@ -241,6 +244,19 @@ async fn create(
             Some(ctx.principal.user_id),
         )
         .await?;
+    // KI-401: id, name and workspace only; host/options/credentials never reach
+    // `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::DATABASE_CREATE,
+        egret_audit::platform::resource::DATABASE,
+        Some(db.id.to_string()),
+        serde_json::json!({
+            "name": db.name,
+            "workspace_id": ctx.workspace_id.0.to_string(),
+        }),
+    ));
     Ok(Json(db.into()))
 }
 
@@ -306,18 +322,28 @@ async fn update(
     // Keep-current default: the row's existing secret id (404 if not owned).
     let existing = st.repo.current_secret_id(ctx.workspace_id.0, id).await?;
     let secret_id = resolve_secret_id(&st, ctx.workspace_id.0, &body, existing).await?;
-    Ok(Json(
-        st.repo
-            .update_in_workspace(
-                ctx.workspace_id.0,
-                id,
-                &body,
-                secret_id,
-                Some(ctx.principal.user_id),
-            )
-            .await?
-            .into(),
-    ))
+    let db = st
+        .repo
+        .update_in_workspace(
+            ctx.workspace_id.0,
+            id,
+            &body,
+            secret_id,
+            Some(ctx.principal.user_id),
+        )
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::DATABASE_UPDATE,
+        egret_audit::platform::resource::DATABASE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": db.name,
+            "workspace_id": ctx.workspace_id.0.to_string(),
+        }),
+    ));
+    Ok(Json(db.into()))
 }
 
 #[utoipa::path(
@@ -344,8 +370,20 @@ async fn remove(
 ) -> Result<Json<serde_json::Value>, DbApiError> {
     egret_core::authz::require(&*st.pdp, &ctx, PERM_MANAGE).await?;
     // Provisioned (engine-assigned) rows are read-only (404 if not owned first).
-    ensure_not_provisioned(&st.repo.get_in_workspace(ctx.workspace_id.0, id).await?)?;
+    let db = st.repo.get_in_workspace(ctx.workspace_id.0, id).await?;
+    ensure_not_provisioned(&db)?;
     st.repo.delete_in_workspace(ctx.workspace_id.0, id).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::DATABASE_DELETE,
+        egret_audit::platform::resource::DATABASE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": db.name,
+            "workspace_id": ctx.workspace_id.0.to_string(),
+        }),
+    ));
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

@@ -29,6 +29,8 @@ pub mod action {
     pub const ROLE_DELETE: &str = "role:delete";
     pub const ROLE_SET_PERMISSIONS: &str = "role:set_permissions";
     pub const USER_CREATE: &str = "user:create";
+    pub const USER_UPDATE: &str = "user:update";
+    pub const USER_RESET_PASSWORD: &str = "user:reset_password";
     pub const SMTP_SAVE: &str = "smtp:save";
     pub const SMTP_DELETE: &str = "smtp:delete";
     pub const SMTP_TEST: &str = "smtp:test";
@@ -36,15 +38,35 @@ pub mod action {
     pub const SLACK_DELETE: &str = "slack:delete";
     pub const GROUP_ADD_MEMBER: &str = "group:add_member";
     pub const GROUP_REMOVE_MEMBER: &str = "group:remove_member";
+    pub const TAG_CREATE: &str = "tag:create";
+    pub const TAG_UPDATE: &str = "tag:update";
+    pub const TAG_DELETE: &str = "tag:delete";
     pub const ENGINE_CREATE: &str = "engine:create";
     pub const ENGINE_UPDATE: &str = "engine:update";
     pub const ENGINE_DELETE: &str = "engine:delete";
     pub const ENGINE_RESTART: &str = "engine:restart";
+    pub const ENGINE_SET_WORKSPACES: &str = "engine:set_workspaces";
+    pub const ENGINE_ASSIGN_WORKSPACE: &str = "engine:assign_workspace";
+    pub const ENGINE_UNASSIGN_WORKSPACE: &str = "engine:unassign_workspace";
+    pub const ENGINE_ROTATE_SECRETS: &str = "engine:rotate_secrets";
+    pub const ENGINE_ROTATE_RANGER_CREDENTIAL: &str = "engine:rotate_ranger_credential";
+    pub const ENGINE_RETIRE_RANGER_CREDENTIAL: &str = "engine:retire_ranger_credential";
+    pub const ENGINE_SECURITY_UPGRADE: &str = "engine:security_upgrade";
+    pub const ENGINE_QUERY_LOG_SETUP: &str = "engine:query_log_setup";
+    pub const ENGINE_KILL_QUERY: &str = "engine:kill_query";
     pub const CATALOG_CREATE: &str = "catalog:create";
     pub const CATALOG_UPDATE: &str = "catalog:update";
     pub const CATALOG_DELETE: &str = "catalog:delete";
+    pub const CATALOG_ATTACH: &str = "catalog:attach";
+    pub const CATALOG_DETACH: &str = "catalog:detach";
+    pub const CATALOG_SET_WORKSPACES: &str = "catalog:set_workspaces";
+    pub const CATALOG_REAPPLY: &str = "catalog:reapply";
+    pub const CATALOG_APPLY: &str = "catalog:apply";
     pub const WAREHOUSE_CREATE: &str = "warehouse:create";
     pub const WAREHOUSE_DELETE: &str = "warehouse:delete";
+    pub const DATABASE_CREATE: &str = "database:create";
+    pub const DATABASE_UPDATE: &str = "database:update";
+    pub const DATABASE_DELETE: &str = "database:delete";
 }
 
 pub mod resource {
@@ -55,9 +77,11 @@ pub mod resource {
     pub const ROLE: &str = "role";
     pub const USER: &str = "user";
     pub const NOTIFICATION_SETTINGS: &str = "notification_settings";
+    pub const TAG: &str = "tag";
     pub const ENGINE: &str = "engine";
     pub const CATALOG: &str = "catalog";
     pub const WAREHOUSE: &str = "warehouse";
+    pub const DATABASE: &str = "database";
 }
 
 /// Every action [`action`] defines, once. The Action filter offers these (with
@@ -81,6 +105,8 @@ pub const PLATFORM_ACTIONS: &[&str] = &[
     action::ROLE_DELETE,
     action::ROLE_SET_PERMISSIONS,
     action::USER_CREATE,
+    action::USER_UPDATE,
+    action::USER_RESET_PASSWORD,
     action::SMTP_SAVE,
     action::SMTP_DELETE,
     action::SMTP_TEST,
@@ -88,15 +114,35 @@ pub const PLATFORM_ACTIONS: &[&str] = &[
     action::SLACK_DELETE,
     action::GROUP_ADD_MEMBER,
     action::GROUP_REMOVE_MEMBER,
+    action::TAG_CREATE,
+    action::TAG_UPDATE,
+    action::TAG_DELETE,
     action::ENGINE_CREATE,
     action::ENGINE_UPDATE,
     action::ENGINE_DELETE,
     action::ENGINE_RESTART,
+    action::ENGINE_SET_WORKSPACES,
+    action::ENGINE_ASSIGN_WORKSPACE,
+    action::ENGINE_UNASSIGN_WORKSPACE,
+    action::ENGINE_ROTATE_SECRETS,
+    action::ENGINE_ROTATE_RANGER_CREDENTIAL,
+    action::ENGINE_RETIRE_RANGER_CREDENTIAL,
+    action::ENGINE_SECURITY_UPGRADE,
+    action::ENGINE_QUERY_LOG_SETUP,
+    action::ENGINE_KILL_QUERY,
     action::CATALOG_CREATE,
     action::CATALOG_UPDATE,
     action::CATALOG_DELETE,
+    action::CATALOG_ATTACH,
+    action::CATALOG_DETACH,
+    action::CATALOG_SET_WORKSPACES,
+    action::CATALOG_REAPPLY,
+    action::CATALOG_APPLY,
     action::WAREHOUSE_CREATE,
     action::WAREHOUSE_DELETE,
+    action::DATABASE_CREATE,
+    action::DATABASE_UPDATE,
+    action::DATABASE_DELETE,
 ];
 
 #[cfg(test)]
