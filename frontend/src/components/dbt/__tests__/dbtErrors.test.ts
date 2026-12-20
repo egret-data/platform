@@ -42,6 +42,11 @@ describe("dbtErrorMessage", () => {
     expect(dbtErrorMessage(new ApiError(422, "x", "repo_host_blocked"), "f")).toMatch(/internal network/);
     expect(dbtErrorMessage(new ApiError(409, "x", "session_not_ready"), "f")).toMatch(/try again/);
   });
+  it("keeps the server's subdirectory words, naming the path and branch, and falls back without them", () => {
+    const msg = "the project subdirectory is not in the repository (subdirectory 'nope/dir', branch 'trunk')";
+    expect(dbtErrorMessage(new ApiError(422, msg, "subdirectory_not_found"), "f")).toBe(msg);
+    expect(dbtErrorMessage(new ApiError(422, "", "subdirectory_not_found"), "f")).toMatch(/Subdirectory does not exist/);
+  });
   it("uses the server's words for an uncoded error, then the fallback", () => {
     expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe("disk full");
     expect(dbtErrorMessage("nope", "fallback")).toBe("fallback");

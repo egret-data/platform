@@ -115,20 +115,14 @@ pub(crate) async fn resolve(
         let v = match t.send(Method::POST, "/init", &[], Some(body), false).await {
             Ok(v) => v,
             Err(ApiError::Domain(
-                e @ (DbtHttpError::SubdirectoryNotFound
+                e @ (DbtHttpError::SubdirectoryNotFound { .. }
                 | DbtHttpError::DefaultBranchNotFound
                 | DbtHttpError::CloneFailed(_)),
             )) => {
                 // The project cannot be opened as configured: say so on the session instead
-                // of leaving a `ready` one whose every call fails.
-                let mut why = format!("{}: {}", e.code(), e.message());
-                if matches!(e, DbtHttpError::SubdirectoryNotFound) {
-                    // Which path and which branch were looked for: the first thing to check.
-                    why.push_str(&format!(
-                        " (subdirectory '{}', branch '{}')",
-                        t.project.subdirectory, t.project.default_branch
-                    ));
-                }
+                // of leaving a `ready` one whose every call fails. The subdirectory error names
+                // the path and branch it looked for.
+                let why = format!("{}: {}", e.code(), e.message());
                 let _ = mgr.fail_ready(t.session.id, &why).await;
                 return Err(ApiError::Domain(e));
             }
@@ -166,7 +160,7 @@ pub(crate) async fn init_when_ready(st: DbtState, ctx: WorkspaceContext, project
                         // The project cannot be opened: `resolve` already failed the session
                         // with the reason, which is what the user sees.
                         Err(ApiError::Domain(
-                            DbtHttpError::SubdirectoryNotFound
+                            DbtHttpError::SubdirectoryNotFound { .. }
                             | DbtHttpError::DefaultBranchNotFound
                             | DbtHttpError::CloneFailed(_),
                         )) => {}
@@ -386,6 +380,7 @@ impl Target {
             v.get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("request failed"),
+            &self.project,
         ))
     }
 }
@@ -423,7 +418,13 @@ fn clone_failure_reason(git: &str) -> &'static str {
 }
 
 /// A session-server failure as the API error the route contract documents.
-fn map_error(path: &str, status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
+fn map_error(
+    path: &str,
+    status: u16,
+    code: &str,
+    msg: &str,
+    project: &DbtProjectDto,
+) -> ApiError<DbtHttpError> {
     let msg = msg.to_string();
     match (status, code) {
         // The first clone failed (bad or missing credential, no such repository, unreachable
@@ -435,7 +436,10 @@ fn map_error(path: &str, status: u16, code: &str, msg: &str) -> ApiError<DbtHttp
         (409, "session_busy") => ApiError::Domain(DbtHttpError::SessionBusy),
         (409, "not_initialised") => not_ready(),
         (422, "default_branch_not_found") => ApiError::Domain(DbtHttpError::DefaultBranchNotFound),
-        (422, "subdirectory_not_found") => ApiError::Domain(DbtHttpError::SubdirectoryNotFound),
+        (422, "subdirectory_not_found") => ApiError::Domain(DbtHttpError::SubdirectoryNotFound {
+            subdirectory: project.subdirectory.clone(),
+            branch: project.default_branch.clone(),
+        }),
         (409, _) => Error::Conflict(msg).into(),
         (422, "protected_branch") => ApiError::Domain(DbtHttpError::ProtectedBranch),
         (404, _) => Error::NotFound(msg).into(),

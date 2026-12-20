@@ -100,6 +100,51 @@ async fn check_branch(
     }
 }
 
+/// The subdirectory must exist at the tip of the configured branch (422 `subdirectory_not_found`
+/// naming both). A remote that cannot be asked (down, no network, credential unreadable) does not
+/// block the save: the first session reports it.
+async fn check_subdirectory(
+    st: &DbtState,
+    ws: Uuid,
+    url: &str,
+    branch: &str,
+    subdirectory: &str,
+    secret: Option<Uuid>,
+) -> DbtResult<()> {
+    if subdirectory.is_empty() {
+        return Ok(());
+    }
+    let cred = match secret {
+        Some(sid) => match credential(st, ws, sid).await {
+            Ok(c) => c,
+            Err(_) => return Ok(()),
+        },
+        None => None,
+    };
+    match st
+        .subdirectories
+        .exists(
+            url,
+            branch,
+            subdirectory,
+            cred.as_ref(),
+            &st.egress_policy,
+            &*st.resolver,
+        )
+        .await
+    {
+        Ok(false) => Err(ApiError::Domain(DbtHttpError::SubdirectoryNotFound {
+            subdirectory: subdirectory.to_string(),
+            branch: branch.to_string(),
+        })),
+        Ok(true) => Ok(()),
+        Err(e) => {
+            tracing::warn!(error = %e, "project subdirectory not checked: the remote could not be asked");
+            Ok(())
+        }
+    }
+}
+
 const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: serde_json::Value) {
@@ -243,6 +288,15 @@ pub async fn create(
     }
     check_engine(st, ws, p.engine_database_id).await?;
     check_branch(st, ws, &p.repo_url, &p.default_branch, p.git_secret_id).await?;
+    check_subdirectory(
+        st,
+        ws,
+        &p.repo_url,
+        &p.default_branch,
+        &p.subdirectory,
+        p.git_secret_id,
+    )
+    .await?;
     let created = st.projects.insert(ws, ctx.principal.user_id.0, &p).await?;
     audit(
         st,
@@ -347,6 +401,21 @@ pub async fn update(
             ws,
             &next.repo_url,
             &next.default_branch,
+            next.git_secret_id,
+        )
+        .await?;
+    }
+    if next.repo_url != cur.repo_url
+        || next.default_branch != cur.default_branch
+        || next.git_secret_id != cur.git_secret_id
+        || next.subdirectory != cur.subdirectory
+    {
+        check_subdirectory(
+            st,
+            ws,
+            &next.repo_url,
+            &next.default_branch,
+            &next.subdirectory,
             next.git_secret_id,
         )
         .await?;

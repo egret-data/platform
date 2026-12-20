@@ -1099,3 +1099,94 @@ async fn a_default_branch_missing_on_the_remote_is_refused() {
         .await;
     assert_eq!(s, StatusCode::OK, "{r}");
 }
+
+/// KI-420: a subdirectory that is not in the repository on the configured branch is refused
+/// at save with 422 naming the path and the branch; a valid subdirectory is still accepted,
+/// `../x` stays a 400, and a remote that cannot be asked does not block the save.
+#[tokio::test]
+async fn a_subdirectory_missing_on_the_branch_is_refused_at_save() {
+    let (fx, admin, eng) = setup().await;
+    let mut b = body(eng, "Shop");
+    b["default_branch"] = json!("trunk");
+    b["subdirectory"] = json!("nope/dir");
+    let (s, r) = create(&fx, &admin, &b).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(r["code"], "subdirectory_not_found", "{r}");
+    let msg = r["error"].as_str().unwrap_or("");
+    assert!(msg.contains("nope/dir"), "names the subdirectory: {r}");
+    assert!(msg.contains("trunk"), "names the branch: {r}");
+    let (_, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert!(list.as_array().unwrap().is_empty(), "nothing was saved");
+
+    // Control: a valid subdirectory still creates.
+    let mut ok = body(eng, "Shop");
+    ok["default_branch"] = json!("trunk");
+    ok["subdirectory"] = json!("analytics/shop");
+    let (s, p) = create(&fx, &admin, &ok).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap().to_string();
+
+    // PATCH to a missing subdirectory: 422 naming the path and the configured branch; the
+    // stored subdirectory is unchanged.
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"subdirectory": "nope/dir"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(r["code"], "subdirectory_not_found", "{r}");
+    let msg = r["error"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("nope/dir") && msg.contains("trunk"),
+        "names both the subdirectory and the branch: {r}"
+    );
+    let (_, got) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&admin), false)
+        .await;
+    assert_eq!(
+        got["subdirectory"], "analytics/shop",
+        "the bad save changed nothing"
+    );
+
+    // Control: a valid subdirectory PATCH is accepted.
+    let (s, up) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"subdirectory": "analytics/other"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{up}");
+    assert_eq!(up["subdirectory"], "analytics/other");
+
+    // `../x` stays a 400, not a 422.
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"subdirectory": "../x"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{r}");
+
+    // The remote cannot be asked at save time: the save goes through (the first session reports).
+    let (s, up) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"subdirectory": "unreachable/dir"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{up}");
+    assert_eq!(up["subdirectory"], "unreachable/dir");
+}
