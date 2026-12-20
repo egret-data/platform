@@ -107,7 +107,7 @@ const ENGINE_LABEL: Record<string, string> = { trino: "Trino", starrocks: "StarR
 
 export default function Endpoints() {
   const ws = useParams().workspace!;
-  const canCreate = useWorkspacePermission()(["data_api_endpoint:manage", "data_api_endpoint:read"]);
+  const canCreate = useWorkspacePermission()("data_api_endpoint:manage");
 
   /**
    * Which of the TWO lists this page is showing. Not a filter over one list:

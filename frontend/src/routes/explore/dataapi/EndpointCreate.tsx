@@ -41,11 +41,9 @@ export default function EndpointCreate() {
   const nav = useNavigate();
   const { data: databases } = useDatabases(ws);
   const create = useCreateEndpoint();
-  // `/me/workspaces` currently reports `data_api_endpoint:read` (the same page
-  // gate the list uses); accepting either keeps the create page open for a
-  // holder of the page permission and closed for a caller with neither. The
-  // server still answers the write with data_api_endpoint:manage.
-  const canCreate = useWorkspacePermission()(["data_api_endpoint:manage", "data_api_endpoint:read"]);
+  // The same permission the server's create route checks; `data_api_endpoint:read`
+  // (the page gate) is not enough to create an endpoint.
+  const canCreate = useWorkspacePermission()("data_api_endpoint:manage");
 
   const [name, setName] = useState("");
   const [path, setPath] = useState("");

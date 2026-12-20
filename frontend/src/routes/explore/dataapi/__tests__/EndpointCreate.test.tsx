@@ -356,9 +356,20 @@ describe("EndpointCreate — permission gate (KI-413)", () => {
     expect(screen.queryByRole("button", { name: /create endpoint/i })).not.toBeInTheDocument();
   });
 
-  it("shows the form to a caller holding the endpoint permission", async () => {
+  it("shows the 403 panel to a caller holding only data_api_endpoint:read (KI-413)", async () => {
     myWorkspacesMock.mockReturnValue({
       data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: ["data_api_endpoint:read"] }],
+    });
+    renderCreate();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "You don't have access to this page." }),
+    ).toBeInTheDocument();
+    expect(form()).not.toBeInTheDocument();
+  });
+
+  it("shows the form to a caller holding the manage permission", async () => {
+    myWorkspacesMock.mockReturnValue({
+      data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: ["data_api_endpoint:manage"] }],
     });
     renderCreate();
     expect(await screen.findByLabelText("Name")).toBeInTheDocument();

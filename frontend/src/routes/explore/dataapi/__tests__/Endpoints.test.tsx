@@ -16,6 +16,11 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 vi.mock("@/api/generated/data-api/data-api");
 vi.mock("@/api/generated/folders/folders");
 vi.mock("@/api/databases");
+const myWorkspacesMock = vi.fn();
+vi.mock("@/api/hooks", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useMyWorkspaces: (...a: unknown[]) => myWorkspacesMock(...a),
+}));
 // The bulk-delete run REPORTS what it did; "Deleted 0 endpoints" over a run
 // that deleted nothing is a defect only a toast assertion can see.
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -150,6 +155,7 @@ beforeEach(() => {
   // this, a test that collapses a folder leaks that into every later test.
   localStorage.clear();
 
+  myWorkspacesMock.mockReturnValue({ data: undefined });
   mockList({ data: { status: 200, data: [] } });
   mockFolders([]);
 
@@ -261,6 +267,16 @@ describe("Endpoints", () => {
     expect(screen.queryByText("forbidden")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "+ Endpoint" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Download OpenAPI" })).not.toBeInTheDocument();
+  });
+
+  it("withholds + Endpoint from a caller who holds only data_api_endpoint:read (KI-413)", async () => {
+    myWorkspacesMock.mockReturnValue({
+      data: [{ id: "w1", slug: "eng", name: "Eng", features: [], permissions: ["data_api_endpoint:read"] }],
+    });
+    mockList({ data: { status: 200, data: [LOOSE_ROW] } });
+    renderEndpoints();
+    await screen.findByText("Ad hoc query");
+    expect(screen.queryByRole("link", { name: "+ Endpoint" })).not.toBeInTheDocument();
   });
 
   it("groups rows under their folder", async () => {

@@ -773,6 +773,19 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             );
         }
     }
+    // #1194: the create page and the endpoints list's + Endpoint gate on data_api_endpoint:manage.
+    for key in ["data_api_endpoint:manage"] {
+        assert!(
+            admin_perms.iter().any(|p| p == key),
+            "ws_admin must hold {key}: {admin_perms:?}"
+        );
+        for (who, id) in [("ws_viewer", viewed.id.0), ("ws_editor", edited.id.0)] {
+            assert!(
+                !perms_of(id).iter().any(|p| p == key),
+                "{who} must not hold {key}"
+            );
+        }
+    }
     // #1151: the UI gates "Alert me", the secret picker and the Workflow engine page on these.
     for key in ["alert:manage", "secret:use", "workflow:manage"] {
         assert!(
@@ -835,6 +848,7 @@ fn page_permissions_list_every_key_the_ui_gates_on() {
         "dbt:design:approve",
         "service_account:read",
         "service_account:manage",
+        "data_api_endpoint:manage",
         "pipeline:manage",
         "pipeline:backfill",
         "alert:manage",
