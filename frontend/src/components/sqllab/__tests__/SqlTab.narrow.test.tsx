@@ -14,9 +14,12 @@ vi.mock("@/components/sqllab/DataPanel", () => ({
   ),
 }));
 vi.mock("@/components/sqllab/SnippetsTab", () => ({ SnippetsTab: () => <div /> }));
+const dbState = vi.hoisted(() => ({
+  list: [{ id: "db1", name: "DB", engine: "trino" }] as { id: string; name: string; engine: string }[],
+}));
 vi.mock("@/api/sqllab", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useDatabases: () => ({ data: [{ id: "db1", name: "DB", engine: "trino" }] }),
+  useDatabases: () => ({ data: dbState.list }),
   useSubmitQuery: () => ({ mutateAsync: vi.fn() }),
   useCancelQuery: () => ({ mutate: vi.fn() }),
   useQueryStatus: () => ({ data: undefined }),
@@ -41,18 +44,21 @@ function stubWidth(width: number) {
   });
 }
 
-function mount(patch = vi.fn()) {
+function mount(patch = vi.fn(), tab: Partial<{ dbId: string | null }> = {}) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <SqlTab ws="eng" tab={{ id: "t1", title: "Q", sql: "SELECT", dbId: "db1", limit: 1000 }} patch={patch} onOpenSaved={vi.fn()} />
+        <SqlTab ws="eng" tab={{ id: "t1", title: "Q", sql: "SELECT", dbId: "db1", limit: 1000, ...tab }} patch={patch} onOpenSaved={vi.fn()} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
   return patch;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  dbState.list = [{ id: "db1", name: "DB", engine: "trino" }];
+});
 
 describe("SqlTab on a narrow viewport (< 768px)", () => {
   test("the explorer is behind a Data button, not beside the editor", async () => {
@@ -80,6 +86,25 @@ describe("SqlTab on a narrow viewport (< 768px)", () => {
     await screen.findByRole("dialog", { name: "Data" });
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Data" })).toBeNull();
+  });
+
+  // KI-442: at 390px DataPanel lives in a closed sheet, so its auto-select effect never ran.
+  test("auto-selects the only connection without opening the Data drawer (KI-442)", async () => {
+    stubWidth(390);
+    const patch = mount(vi.fn(), { dbId: null });
+    expect(screen.queryByText("insert nation")).toBeNull();
+    await vi.waitFor(() => expect(patch).toHaveBeenCalledWith({ dbId: "db1" }));
+  });
+
+  test("does not auto-select when there is more than one connection", async () => {
+    dbState.list = [
+      { id: "db1", name: "DB", engine: "trino" },
+      { id: "db2", name: "DB2", engine: "starrocks" },
+    ];
+    stubWidth(390);
+    const patch = mount(vi.fn(), { dbId: null });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(patch).not.toHaveBeenCalled();
   });
 
   test("from md up the explorer stays a panel and there is no Data button", () => {

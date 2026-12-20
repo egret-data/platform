@@ -125,7 +125,11 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                 <TableHead>Last run</TableHead>
                 <TableHead>Next run</TableHead>
                 <TableHead>Enabled</TableHead>
-                {canManage || canRun || can("dbt:run:read") ? <TableHead className="w-40" /> : null}
+                {canManage || canRun || can("dbt:run:read") ? (
+                  <TableHead className="sticky right-0 z-10 border-l bg-background">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                ) : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -164,7 +168,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                     />
                   </TableCell>
                   {canManage || canRun || can("dbt:run:read") ? (
-                    <TableCell>
+                    <TableCell className="sticky right-0 z-10 border-l bg-background">
                       <div className="flex justify-end gap-1">
                         {can("dbt:run:read") ? (
                           <Button variant="ghost" size="icon" aria-label={`Run history of ${j.name}`} title="Run history" onClick={() => navigate(`?tab=runs&job=${j.id}`)}>

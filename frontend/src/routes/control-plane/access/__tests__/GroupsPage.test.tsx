@@ -88,7 +88,7 @@ describe("GroupsPage", () => {
     const menu = await screen.findByRole("button", { name: "Actions for Engineering" });
     expect(menu.closest("td")).toHaveClass("sticky", "right-0", "bg-background");
     expect(screen.getByRole("columnheader", { name: "" })).toHaveClass("sticky", "right-0");
-    expect(screen.getByText("Engineering").closest("td")).toHaveClass("max-w-[14rem]");
+    expect(screen.getByText("Engineering").closest("td")).toHaveClass("max-w-[10rem]");
   });
 
   test("New group dialog calls createGroup with the entered name", async () => {

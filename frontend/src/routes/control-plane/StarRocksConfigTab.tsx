@@ -152,8 +152,9 @@ export function StarRocksConfigTab({ cfg }: { cfg: StarRocksConfigForm }) {
         </p>
       </div>
       <div className="space-y-4">
-          <div className="flex flex-col gap-4 md:flex-row">
-            <nav className="shrink-0 space-y-1 md:w-48">
+          {/* Below lg the nav stacks above the pane so ConfigTable's fixed columns fit (KI-440). */}
+          <div className="flex flex-col gap-4 lg:flex-row">
+            <nav className="shrink-0 space-y-1 lg:w-48">
               {NAV_ITEMS.map((item) => {
                 const count = countFor(item.key);
                 const active = section === item.key;

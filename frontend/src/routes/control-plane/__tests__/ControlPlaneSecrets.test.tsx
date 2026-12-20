@@ -55,6 +55,18 @@ describe("ControlPlaneSecrets", () => {
     );
   });
 
+  test("truncates a long system secret name and keeps the full name in the title (KI-437)", async () => {
+    const longName = "engine-ranger-bfbc120e-3f0a-4d2b-9c1e-8e1b36627fb34f10bf2ef549e060d507";
+    vi.mocked(api.listSecrets).mockResolvedValue([
+      { ...SECRET, id: "sys-long", name: longName, system_managed: true },
+    ]);
+    renderPage();
+    const link = await screen.findByRole("link", { name: longName });
+    expect(link).toHaveAttribute("title", longName);
+    expect(link.className).toMatch(/\btruncate\b/);
+    expect(link.parentElement?.className).toMatch(/\bmin-w-0\b/);
+  });
+
   test("marks a system secret and does not offer to delete it (KI-207)", async () => {
     vi.mocked(api.listSecrets).mockResolvedValue([
       SECRET,

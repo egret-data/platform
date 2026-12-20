@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ScrollCue, useHorizontalOverflow } from "@/components/ui/scroll-cue";
 import { useDbtListEnvironments, useDbtManifestLineage } from "@/api/generated/dbt/dbt";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import type { DbtInvocationDto, DbtInvocationStatus, DbtLineageNodeDto } from "@/api/generated/model";
@@ -64,25 +65,31 @@ export function ConsolePanel({
   onOpenNode: (node: DbtLineageNodeDto) => void;
 }) {
   const count = lint.status === "done" && lint.path === activePath && lint.text === activeText ? lint.diagnostics.length : 0;
+  // FE-PAGE-10: an underline strip scrolls sideways with a shade on the clipped edge, so at
+  // 390px the tabs past Lineage (Problems, Commands) are visibly reachable (KI-439).
+  const { setScroller, start, end } = useHorizontalOverflow<HTMLDivElement>();
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as ConsoleTab)} className="flex h-full min-h-0 flex-col" data-testid="dbt-console">
-      <TabsList variant="underline" aria-label="Console" className="shrink-0">
-        <TabsTrigger value="results">Results</TabsTrigger>
-        <TabsTrigger value="compiled">Compiled code</TabsTrigger>
-        <TabsTrigger value="lineage">Lineage</TabsTrigger>
-        <TabsTrigger value="problems">
-          Problems
-          {count > 0 ? (
-            <span className="ml-1.5 rounded-full bg-muted px-1.5 text-xs tabular-nums" aria-label={`${count} problem${count === 1 ? "" : "s"}`}>
-              {count}
-            </span>
-          ) : null}
-        </TabsTrigger>
-        <TabsTrigger value="commands">
-          Commands
-          {runs.anyRunning ? <span className="ml-1.5 h-2 w-2 animate-pulse rounded-full bg-primary" aria-label="A command is running" /> : null}
-        </TabsTrigger>
-      </TabsList>
+      <div className="relative shrink-0">
+        <TabsList ref={setScroller} variant="underline" aria-label="Console" className="shrink-0">
+          <TabsTrigger value="results">Results</TabsTrigger>
+          <TabsTrigger value="compiled">Compiled code</TabsTrigger>
+          <TabsTrigger value="lineage">Lineage</TabsTrigger>
+          <TabsTrigger value="problems">
+            Problems
+            {count > 0 ? (
+              <span className="ml-1.5 rounded-full bg-muted px-1.5 text-xs tabular-nums" aria-label={`${count} problem${count === 1 ? "" : "s"}`}>
+                {count}
+              </span>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger value="commands">
+            Commands
+            {runs.anyRunning ? <span className="ml-1.5 h-2 w-2 animate-pulse rounded-full bg-primary" aria-label="A command is running" /> : null}
+          </TabsTrigger>
+        </TabsList>
+        <ScrollCue start={start} end={end} />
+      </div>
       <TabsContent value="results" className="mt-0 min-h-0 flex-1 overflow-hidden">
         <ResultsTab runs={runs} />
       </TabsContent>

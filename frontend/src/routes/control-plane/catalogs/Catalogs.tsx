@@ -139,12 +139,13 @@ function catalogColumns(
       key: "name",
       label: "Name",
       sortable: true,
-      className: "font-medium",
+      className: "font-medium max-w-[14rem] sm:max-w-xs",
       value: (c) => c.name,
       cell: (c) => (
         <Link
           to={`/control-plane/catalogs/${c.id}`}
-          className={ENTITY_LINK_CLASS}
+          className={`${ENTITY_LINK_CLASS} block truncate`}
+          title={c.name}
         >
           {c.name}
         </Link>
@@ -213,6 +214,7 @@ function catalogColumns(
       key: "actions",
       label: "",
       className: "text-right w-10",
+      pinEnd: true,
       // PER ROW, because the two kinds of row are deleted through two
       // different endpoints, both gated `catalog_registry:delete` since
       // SP3c-2: an egret warehouse catalog goes to `DELETE /warehouses/{id}`

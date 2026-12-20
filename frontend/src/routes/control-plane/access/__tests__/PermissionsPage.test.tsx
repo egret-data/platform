@@ -75,6 +75,13 @@ describe("PermissionsPage", () => {
     const cell = (await screen.findByText("View policies")).closest("td")!;
     expect(cell).toHaveClass("whitespace-normal");
     expect(cell).toHaveClass("max-w-xl");
+    // The drill-in is pinned to the table's right edge so it stays reachable when the
+    // table scrolls sideways on a narrow screen.
+    const granted = screen.getByRole("button", { name: "View the 2 roles granted policies.read" }).closest("td")!;
+    expect(granted).toHaveClass("sticky");
+    expect(granted).toHaveClass("right-0");
+    const headers = within(granted.closest("table")!).getAllByRole("columnheader");
+    expect(headers[headers.length - 1]).toHaveClass("sticky");
   });
 
   test("summarises the catalog in the strip", async () => {

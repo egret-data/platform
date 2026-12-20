@@ -93,20 +93,31 @@ export default function ControlPlaneSecrets() {
       key: "name",
       label: "Name",
       sortable: true,
+      // KI-437: a system-generated name (`engine-ranger-…`) is one ~64-char token; cap the cell and
+      // truncate so it cannot widen the table and push Created/Delete off-screen.
       className: "font-medium max-w-[14rem] sm:max-w-xs",
       value: (s) => `${s.name} ${s.keys.join(" ")}`,
       cell: (s) => (
-        <div>
-          <Link to={`/control-plane/secrets/${s.id}`} className={ENTITY_LINK_CLASS}>
-            {s.name}
-          </Link>
-          {s.system_managed && (
-            <Badge variant="secondary" className="ml-2 text-xs" title={SYSTEM_SECRET_REASON}>
-              System
-            </Badge>
-          )}
+        <div className="max-w-[14rem] sm:max-w-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <Link
+              to={`/control-plane/secrets/${s.id}`}
+              title={s.name}
+              className={`${ENTITY_LINK_CLASS} min-w-0 truncate`}
+            >
+              {s.name}
+            </Link>
+            {s.system_managed && (
+              <Badge variant="secondary" className="shrink-0 text-xs" title={SYSTEM_SECRET_REASON}>
+                System
+              </Badge>
+            )}
+          </div>
           {s.keys.length > 0 && (
-            <div className="font-mono text-xs font-normal text-muted-foreground">
+            <div
+              className="truncate font-mono text-xs font-normal text-muted-foreground"
+              title={s.keys.join(", ")}
+            >
               {s.keys.join(", ")}
             </div>
           )}

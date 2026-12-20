@@ -302,6 +302,7 @@ function EngineTable({
       key: "actions",
       label: "",
       className: "text-right w-10",
+      pinEnd: true,
       cell: (e) => (
         <Button variant="ghost" size="sm" asChild>
           <Link

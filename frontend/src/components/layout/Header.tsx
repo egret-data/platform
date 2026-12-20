@@ -25,7 +25,7 @@ import {
 } from "@/auth/appAccess";
 import { useLogout, useMyWorkspaces } from "@/api/hooks";
 import { pipelinesPath } from "@/lib/pipelinesRoutes";
-import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
+import { useIsNarrowViewport, SIDEBAR_RAIL_BELOW_PX } from "@/lib/useIsNarrowViewport";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 function initials(email?: string) {
@@ -46,9 +46,10 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
   const { workspace } = useParams<{ workspace?: string }>();
   const app = appForPath(location.pathname);
   // Same source of truth as the sidebar rule — one viewport breakpoint for the whole shell.
-  // At 390px the row below is 441px of fixed-width children, which is what puts a horizontal
-  // scrollbar on the document no matter how narrow the dashboard grid itself gets.
-  const narrow = useIsNarrowViewport();
+  // A platform admin's four labelled switcher entries need ~800px, so at 768px the row overflowed
+  // and pushed the avatar off-screen (KI-418, KI-438); below the sidebar-rail breakpoint the
+  // switcher entries collapse to icons and the workspace switcher shrinks.
+  const narrow = useIsNarrowViewport(SIDEBAR_RAIL_BELOW_PX);
   // Governance and Control Plane each show for platform_admin OR anyone holding one of that
   // app's read permissions — the same predicates as RequireGovernanceAccess /
   // RequireControlPlaneAccess. Explorer is shown beside them so the three read as one

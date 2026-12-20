@@ -1139,8 +1139,10 @@ export function TrinoConfigEditor({
   const countFor = (key: string): number => sectionCounts[key] ?? 0;
 
   return (
-    <div className="flex flex-col gap-4 md:flex-row">
-      <nav className="shrink-0 space-y-1 md:w-48">
+    // Below lg the section nav stacks above the pane: beside it at 768 the pane is
+    // ~380px, narrower than a ConfigTable's 288+208px columns, so Image clipped (KI-440).
+    <div className="flex flex-col gap-4 lg:flex-row">
+      <nav className="shrink-0 space-y-1 lg:w-48">
         {NAV_ITEMS.map((item) => {
           const count = countFor(item.key);
           const active = section === item.key;

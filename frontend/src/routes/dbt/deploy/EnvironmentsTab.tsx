@@ -113,7 +113,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
               <TableHead>Safe publish</TableHead>
               <TableHead className={WIDE}>State</TableHead>
               {actions ? (
-                <TableHead>
+                <TableHead className="sticky right-0 z-10 border-l bg-background">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               ) : null}
@@ -174,13 +174,13 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   </TableCell>
                   <TableCell className={`${WIDE} align-top`}>{target}</TableCell>
                   <TableCell className={`${WIDE} align-top`}>{runsAs}</TableCell>
-                  <TableCell className="align-top text-sm">
+                  <TableCell className="align-top text-sm whitespace-normal">
                     {e.release_id ? (
                       <span className="font-mono text-xs">{releaseLabel(releases, e.release_id)}</span>
                     ) : (
-                      <span className="inline-flex items-center gap-1" title="No release is pinned, so jobs run on the branch head.">
+                      <span className="flex flex-wrap items-center gap-1" title="No release is pinned, so jobs run on the branch head.">
                         <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
-                                <span className="text-xs font-normal text-muted-foreground">{RUNNING_HEAD_HINT}</span>
+                        <span className="text-xs font-normal text-muted-foreground">{RUNNING_HEAD_HINT}</span>
                       </span>
                     )}
                     <span className="mt-1 block text-xs text-muted-foreground">{policySummary(e.promotion_policy, envs)}</span>
@@ -190,7 +190,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   </TableCell>
                   <TableCell className={`${WIDE} align-top`}>{state}</TableCell>
                   {actions ? (
-                    <TableCell className="align-top">
+                    <TableCell className="sticky right-0 z-10 border-l bg-background align-top">
                       <div className="flex w-20 flex-wrap justify-end gap-1 min-[1024px]:w-auto min-[1024px]:flex-nowrap">
                         <Button variant="ghost" size="icon" aria-label={`Who can deploy to ${e.name}`} onClick={() => setAccessFor(e)}>
                           <KeyRound className="h-4 w-4" />
