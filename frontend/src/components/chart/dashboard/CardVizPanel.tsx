@@ -4,7 +4,7 @@ import { SectionLabel } from "@/components/chart/settings/SectionLabel";
 import { SharedDisplaySections, styleColumnsFor, ruleColumnsFor } from "@/components/chart/settings/SharedDisplaySections";
 import { getDescriptor } from "@/components/chart/viz/registry";
 import { vizConfig, shellSettings, mergeVizSettings } from "@/components/chart/viz/renderConfig";
-import { isParamsV2 } from "@/api/charts";
+import { EMPTY_SPEC, isParamsV2 } from "@/api/charts";
 import type { Chart, ChartParams } from "@/api/charts";
 
 interface Props {
@@ -24,6 +24,7 @@ interface Props {
  */
 export function CardVizPanel({ chart, override, columns, rows = [], onChange }: Props) {
   const eff = applyVizOverride(chart, override);
+  const spec = eff.params.spec ?? EMPTY_SPEC;
   const descriptor = getDescriptor(eff.viz_type);
   const config = vizConfig(eff.viz_type, eff.params);
   const { columnSettings, conditionalFormatting, tableState } = shellSettings(eff.params);
@@ -41,7 +42,7 @@ export function CardVizPanel({ chart, override, columns, rows = [], onChange }: 
   // through to every column now filters, and filtering on a key that is not there hides the lot.
   // One omission, two symptoms, so both keys land together.
   const styleParams = {
-    spec: eff.params.spec,
+    spec,
     cartesian: config as { yMetrics: string[] },
     scalar: config as { metric?: string },
     pie: config as { dimensions?: string[]; metric?: string },
@@ -68,7 +69,7 @@ export function CardVizPanel({ chart, override, columns, rows = [], onChange }: 
     // `ChartRenderer` builds the card's chart from, so the panel keys on what was drawn. A
     // dashboard has no unit picker (see `unitRow` below), which is exactly why this cannot be
     // derived here: the answer lives in the spec the card's query ran with.
-    temporalUnits: eff.params.spec.temporal_units ?? {},
+    temporalUnits: spec.temporal_units ?? {},
     // The EFFECTIVE formats — chart settings with this card's override already applied, which is
     // the same map `SharedDisplaySections` below edits and the same one the card's chart draws
     // through. A control that lists dimension VALUES (the funnel's steps) names them with it; see

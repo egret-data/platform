@@ -337,7 +337,7 @@ export function temporalOverridesForCard(
   parameters: DashboardParameter[],
   values: Record<string, unknown>,
   mappings: Record<string, string>,
-  spec: QuerySpec,
+  spec: QuerySpec | undefined,
 ): Record<string, string> {
   const temporalOverrides: Record<string, string> = {};
   for (const param of parameters) {
@@ -346,7 +346,7 @@ export function temporalOverridesForCard(
     if (!column) continue;
     const raw = values[param.slug];
     const unit = typeof raw === "string" && raw ? raw : param.default;
-    const current = spec.temporal_units ?? {};
+    const current = spec?.temporal_units ?? {};
     if (typeof unit === "string" && unit && column in current) {
       temporalOverrides[column] = unit; // re-grid an already-grouped column
     }
@@ -361,12 +361,15 @@ export function applyParamsToChart(
   mappings: Record<string, string>,
   now: Date = new Date(),
 ): Chart {
+  // KI-389: a chart whose dataset is Blocked for the caller arrives with `params: {}`.
+  const currentSpec = chart.params.spec;
+  if (!currentSpec) return chart;
   const extra = paramFiltersForCard(parameters, values, mappings, now);
-  const temporalOverrides = temporalOverridesForCard(parameters, values, mappings, chart.params.spec);
+  const temporalOverrides = temporalOverridesForCard(parameters, values, mappings, currentSpec);
   if (extra.length === 0 && Object.keys(temporalOverrides).length === 0) return chart;
-  const spec = { ...chart.params.spec, filters: [...chart.params.spec.filters, ...extra] };
+  const spec = { ...currentSpec, filters: [...currentSpec.filters, ...extra] };
   if (Object.keys(temporalOverrides).length > 0) {
-    spec.temporal_units = { ...(chart.params.spec.temporal_units ?? {}), ...temporalOverrides };
+    spec.temporal_units = { ...(currentSpec.temporal_units ?? {}), ...temporalOverrides };
   }
   return { ...chart, params: { ...chart.params, spec } };
 }
