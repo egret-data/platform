@@ -111,9 +111,17 @@ pub fn evaluate(flow: &Flow, inputs: &Value) -> Verdict {
         };
         let rendered = match when.render(&cx) {
             Ok(r) => r,
-            Err(e) => {
+            Err(_) => {
+                // Never echo a SECRET input's value: re-render against the
+                // masked context so any value the renderer quotes is `******`.
+                // If the masked render succeeds, the failure depended on the
+                // secret itself, so only a generic reason is reported.
+                let why = match when.render(&context(flow, inputs, true)) {
+                    Err(masked) => masked.to_string(),
+                    Ok(_) => "render failed".to_string(),
+                };
                 blocks.push(format!(
-                    "check #{ix} could not be evaluated: {e} (in `{}`)",
+                    "check #{ix} could not be evaluated: {why} (in `{}`)",
                     when.source()
                 ));
                 continue;
@@ -199,6 +207,16 @@ mod tests {
         assert!(
             matches!(evaluate(&f, &json!({})), Verdict::Block(m) if m.contains("could not be evaluated"))
         );
+    }
+
+    #[test]
+    fn a_render_error_never_echoes_a_secret_input() {
+        let f = flow(&c("{{ inputs.s | number }}", "m", "BLOCK_EXECUTION"));
+        let Verdict::Block(m) = evaluate(&f, &json!({"s": "hunter2secret"})) else {
+            panic!("a render error blocks");
+        };
+        assert!(m.contains("could not be evaluated"), "{m}");
+        assert!(!m.contains("hunter2secret"), "{m}");
     }
 
     #[test]

@@ -240,6 +240,47 @@ async fn api_block_refuses_with_the_message_and_creates_nothing() {
     );
 }
 
+/// A `when` whose render error quotes the input must not put a SECRET input's
+/// value into the 400 body or the trigger's `last_error`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_render_error_never_echoes_a_secret_input() {
+    let Some(fx) = fx().await else { return };
+    let secret = "hunter2-secret-value";
+    let src = format!(
+        "id: secret-leak\nnamespace: {NS}\ninputs:\n  - id: s\n    type: SECRET\n\
+         checks:\n  - when: \"{{{{ inputs.s | number }}}}\"\n    message: m\n    \
+         behavior: BLOCK_EXECUTION\n{TASKS}"
+    );
+    let flow = fx.flow(&src).await;
+    let why = refusal(fx.start_json(flow, json!({"s": secret})).await).await;
+    assert!(why.contains("could not be evaluated"), "{why}");
+    assert!(!why.contains(secret), "{why}");
+    assert_eq!(fx.executions_of(flow).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_tick_blocked_by_a_secret_render_error_logs_no_secret() {
+    let Some(fx) = fx().await else { return };
+    let secret = "hunter2-schedule-secret";
+    let src = format!(
+        "id: secret-leak-sched\nnamespace: {NS}\ninputs:\n  - id: s\n    type: SECRET\n\
+         checks:\n  - when: \"{{{{ inputs.s | number }}}}\"\n    message: m\n    \
+         behavior: BLOCK_EXECUTION\n\
+         triggers:\n  - id: s\n    type: io.kestra.plugin.core.trigger.Schedule\n    \
+         cron: \"*/1 * * * *\"\n    inputs:\n      s: \"{secret}\"\n{TASKS}"
+    );
+    let flow = fx.flow(&src).await;
+    common::make_due(&fx.db, flow, "s", 1).await;
+    egret_workflow::scheduler::fire_due(&fx.db.pool)
+        .await
+        .expect("a pass");
+    assert_eq!(fx.executions_of(flow).await, 0);
+    let (_next, err) = fx.trigger_row(flow).await;
+    let err = err.expect("the block is recorded");
+    assert!(err.contains("could not be evaluated"), "{err}");
+    assert!(!err.contains(secret), "{err}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn api_fail_creates_the_execution_failed_with_no_run_and_logs_the_message() {
     let Some(fx) = fx().await else { return };
