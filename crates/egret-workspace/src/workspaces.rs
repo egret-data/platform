@@ -214,6 +214,37 @@ impl WorkspaceRepo {
         };
         Ok(rows.map_err(db_err)?.into_iter().map(Into::into).collect())
     }
+
+    /// Active workspaces where the user (directly or via a group) holds a live
+    /// `allow` object grant on at least one live data **app** of that workspace.
+    /// This is the share-only entry of the switcher (KI-181): the caller may not be
+    /// a member. Only `app` grants count; a share on a dashboard, chart, folder or
+    /// any other object adds nothing. The caller drops the workspaces it already
+    /// lists as a membership.
+    pub async fn list_shared_app_workspaces(&self, user_id: UserId) -> Result<Vec<Workspace>> {
+        let rows = sqlx::query_as::<_, WorkspaceRow>(concat!(
+            "SELECT DISTINCT w.id, w.slug, w.name, w.status, w.created_at, w.created_by, \
+                    NULLIF(u.name, '') AS owner_name \
+             FROM workspaces w \
+             JOIN analytics.apps a ON a.workspace_id = w.id AND a.deleted_at IS NULL \
+             JOIN access_grants ag ON ag.scope_type = 'object' AND ag.object_type = 'app' \
+                                  AND ag.scope_id = a.id \
+             LEFT JOIN users u ON u.id = w.created_by \
+             WHERE w.status = 'active' \
+               AND ",
+            egret_auth::live_allow_grant!("ag"),
+            " \
+               AND ( (ag.principal_type = 'user'  AND ag.principal_id = $1) \
+                  OR (ag.principal_type = 'group' AND ag.principal_id IN \
+                         (SELECT group_id FROM user_groups WHERE user_id = $1)) ) \
+             ORDER BY w.name",
+        ))
+        .bind(user_id.0)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
 }
 
 #[derive(sqlx::FromRow)]

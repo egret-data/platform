@@ -2,13 +2,23 @@ apiVersion: v1
 kind: ConfigMap
 metadata: { name: egret-env, namespace: {{ .Release.Namespace }} }
 data:
+{{- include "egret.validateExternal" . }}
+{{- if include "egret.bundledPostgres" . }}
   EGRET_DATABASE__URL: "postgres://{{ .Values.deps.postgres.user }}:{{ .Values.deps.postgres.password }}@postgres:5432/{{ .Values.deps.postgres.db }}"
+{{- end }}
+{{- if include "egret.bundledRustfs" . }}
   EGRET_STORAGE__ENDPOINT: "http://rustfs:9000"
   EGRET_STORAGE__BUCKET: "{{ .Values.deps.rustfs.bucket }}"
   EGRET_STORAGE__REGION: "{{ .Values.storage.region }}"
   EGRET_STORAGE__PATH_STYLE: "{{ .Values.storage.pathStyle }}"
+{{- else }}
+  EGRET_STORAGE__ENDPOINT: {{ .Values.externalS3.endpoint | quote }}
+  EGRET_STORAGE__BUCKET: {{ .Values.externalS3.bucket | quote }}
+  EGRET_STORAGE__REGION: {{ .Values.externalS3.region | default .Values.storage.region | quote }}
+  EGRET_STORAGE__PATH_STYLE: "{{ .Values.externalS3.pathStyle }}"
+{{- end }}
   EGRET_CATALOG__ENABLED: "true"
-  EGRET_CATALOG__WAREHOUSE: "s3://{{ .Values.deps.rustfs.bucket }}"
+  EGRET_CATALOG__WAREHOUSE: "s3://{{ include "egret.bucket" . }}"
   EGRET_CATALOG__PUBLIC_URL: "http://egret.{{ .Release.Namespace }}.svc.cluster.local:8080"
   # Always rendered, so the chart's value wins over the binary's default (on).
   EGRET_GOVERNANCE__OPA__ENABLED: "{{ .Values.opa.enabled }}"

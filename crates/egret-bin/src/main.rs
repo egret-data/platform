@@ -3294,6 +3294,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         pdp: pdp.clone(),
         perm_compiler: Some(profile_compiler.clone()
             as std::sync::Arc<dyn egret_catalog_registry::CatalogAssignmentCompiler>),
+        audit: audit_sink.clone(),
     });
 
     // Policy/Ranger seam admin router (E2d): the Policies console. Owns the
@@ -3614,6 +3615,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ),
         catalog_assignment_compiler: Some(profile_compiler.clone()
             as std::sync::Arc<dyn egret_catalog_registry::CatalogAssignmentCompiler>),
+        audit: audit_sink.clone(),
     });
 
     if let Some(st) = engine_mgmt.as_ref() {

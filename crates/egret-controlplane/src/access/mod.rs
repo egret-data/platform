@@ -923,6 +923,7 @@ async fn add_group_member(
     // (`egret_perm_compile::group_membership`). Design R4: an OIDC-synced
     // group answers 409 — the repo refuses it, since its membership is the
     // identity provider's.
+    let group = group_name(&st, id).await?;
     st.groups
         .add_member(
             id,
@@ -930,6 +931,15 @@ async fn add_group_member(
             &egret_perm_compile::PermGroupRecompiler,
         )
         .await?;
+    // KI-134: ids and the group's name only.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::GROUP_ADD_MEMBER,
+        egret_audit::platform::resource::GROUP,
+        Some(id.to_string()),
+        serde_json::json!({ "group_name": group, "user_id": body.user_id }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -959,6 +969,7 @@ async fn remove_group_member(
     // J-F3 Task 1b: the REMOVE direction, the one that fails OPEN when its
     // recompile is missed — the ex-member stays named in every policy the
     // group reaches.
+    let group = group_name(&st, id).await?;
     st.groups
         .remove_member(
             id,
@@ -966,6 +977,14 @@ async fn remove_group_member(
             &egret_perm_compile::PermGroupRecompiler,
         )
         .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::GROUP_REMOVE_MEMBER,
+        egret_audit::platform::resource::GROUP,
+        Some(id.to_string()),
+        serde_json::json!({ "group_name": group, "user_id": user_id }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1037,3 +1037,216 @@ async fn get_or_create_is_race_safe() {
         .collect();
     assert_eq!(ids.len(), 1, "all callers see the one workspace");
 }
+
+// ── KI-181: share-only workspaces in /api/me/workspaces ─────────────────────
+
+async fn seed_app_in(db: &Db, ws: egret_core::WorkspaceId) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.apps (workspace_id, name) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(ws.0)
+    .bind(uniq("app"))
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
+}
+
+async fn share_object(db: &Db, who: UserId, object_type: &str, object: uuid::Uuid) {
+    let n = sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect) \
+         SELECT 'user', $1, id, 'object', $2, $3, 'allow' \
+           FROM roles WHERE scope = 'workspace' AND name = 'ws_viewer'",
+    )
+    .bind(who.0)
+    .bind(object_type)
+    .bind(object)
+    .execute(&db.pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(n, 1);
+}
+
+async fn my_workspaces(db: &Db, st: &WorkspaceState, who: UserId) -> Vec<serde_json::Value> {
+    let app = axum::Router::new()
+        .nest("/api/me", me_router())
+        .with_state(st.clone());
+    let cookie = login_cookie(db, who, &st.sessions).await;
+    let resp = app
+        .oneshot(
+            HttpRequest::builder()
+                .uri("/api/me/workspaces")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn entry<'a>(list: &'a [serde_json::Value], id: &str) -> Option<&'a serde_json::Value> {
+    list.iter().find(|w| w["id"] == id)
+}
+
+#[tokio::test]
+async fn an_app_share_adds_the_workspace_as_shared_with_no_page_permissions() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let owner = seed_user(&db).await;
+    let guest = seed_user(&db).await;
+    let st = ws_state(&db).await;
+    let ws = st.workspaces.create(&uniq("ws"), "W", owner).await.unwrap();
+    let app = seed_app_in(&db, ws.id).await;
+    share_object(&db, guest, "app", app).await;
+
+    let list = my_workspaces(&db, &st, guest).await;
+    let w = entry(&list, &ws.id.to_string()).expect("shared workspace listed");
+    assert_eq!(w["access"], "shared");
+    assert_eq!(w["permissions"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn a_member_who_also_holds_a_share_is_listed_once_as_member() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let owner = seed_user(&db).await;
+    let member = seed_user(&db).await;
+    let st = ws_state(&db).await;
+    let ws = st.workspaces.create(&uniq("ws"), "W", owner).await.unwrap();
+    st.members
+        .add(ws.id, "user", member.0, "ws_viewer", owner)
+        .await
+        .unwrap();
+    let app = seed_app_in(&db, ws.id).await;
+    share_object(&db, member, "app", app).await;
+    let list = my_workspaces(&db, &st, member).await;
+    let rows: Vec<_> = list
+        .iter()
+        .filter(|w| w["id"] == ws.id.to_string())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["access"], "member");
+}
+
+#[tokio::test]
+async fn no_share_no_entry() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let owner = seed_user(&db).await;
+    let stranger = seed_user(&db).await;
+    let st = ws_state(&db).await;
+    let ws = st.workspaces.create(&uniq("ws"), "W", owner).await.unwrap();
+    seed_app_in(&db, ws.id).await;
+    let list = my_workspaces(&db, &st, stranger).await;
+    assert!(entry(&list, &ws.id.to_string()).is_none());
+}
+
+#[tokio::test]
+async fn a_share_of_a_non_app_object_adds_no_entry() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let owner = seed_user(&db).await;
+    let guest = seed_user(&db).await;
+    let st = ws_state(&db).await;
+    let ws = st.workspaces.create(&uniq("ws"), "W", owner).await.unwrap();
+    seed_app_in(&db, ws.id).await;
+    let folder: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO analytics.folders (workspace_id, entity_type, name, created_by) \
+         VALUES ($1, 'dashboard', $2, $3) RETURNING id",
+    )
+    .bind(ws.id.0)
+    .bind(uniq("f"))
+    .bind(owner.0)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    share_object(&db, guest, "folder", folder).await;
+    let list = my_workspaces(&db, &st, guest).await;
+    assert!(entry(&list, &ws.id.to_string()).is_none());
+}
+
+#[tokio::test]
+async fn a_revoked_expired_or_trashed_share_drops_the_entry() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let owner = seed_user(&db).await;
+    let guest = seed_user(&db).await;
+    let st = ws_state(&db).await;
+    let ws = st.workspaces.create(&uniq("ws"), "W", owner).await.unwrap();
+    let app = seed_app_in(&db, ws.id).await;
+    share_object(&db, guest, "app", app).await;
+    let id = ws.id.to_string();
+    assert!(entry(&my_workspaces(&db, &st, guest).await, &id).is_some());
+
+    // trashed app: nothing left to open
+    sqlx::query("UPDATE analytics.apps SET deleted_at = now() WHERE id = $1")
+        .bind(app)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(entry(&my_workspaces(&db, &st, guest).await, &id).is_none());
+    sqlx::query("UPDATE analytics.apps SET deleted_at = NULL WHERE id = $1")
+        .bind(app)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // expired
+    sqlx::query(
+        "UPDATE access_grants SET expires_at = now() - interval '1 hour' WHERE principal_id = $1",
+    )
+    .bind(guest.0)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(entry(&my_workspaces(&db, &st, guest).await, &id).is_none());
+    sqlx::query("UPDATE access_grants SET expires_at = NULL WHERE principal_id = $1")
+        .bind(guest.0)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(entry(&my_workspaces(&db, &st, guest).await, &id).is_some());
+
+    // revoked
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
+        .bind(guest.0)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(entry(&my_workspaces(&db, &st, guest).await, &id).is_none());
+}
+
+#[tokio::test]
+async fn a_workspace_with_apps_switched_off_is_not_offered_for_a_share() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let owner = seed_user(&db).await;
+    let guest = seed_user(&db).await;
+    let st = ws_state(&db).await;
+    let ws = st.workspaces.create(&uniq("ws"), "W", owner).await.unwrap();
+    let app = seed_app_in(&db, ws.id).await;
+    share_object(&db, guest, "app", app).await;
+    sqlx::query("INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1, 'apps', false)")
+        .bind(ws.id.0).execute(&db.pool).await.unwrap();
+    assert!(entry(&my_workspaces(&db, &st, guest).await, &ws.id.to_string()).is_none());
+}

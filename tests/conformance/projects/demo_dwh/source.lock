@@ -6,4 +6,5 @@
 # out/demo_dwh/source at run time.
 repository: https://github.com/viethqb/demo-dwh.git
 commit: fe9bcd7274f67f9e7d98c134c9f3d6f03367b2f1
+dag: dags/transform/transform_trading.py
 dbt_project: dbt

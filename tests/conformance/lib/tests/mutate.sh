@@ -76,7 +76,7 @@ MUTATIONS=(
   'G6 Airflow guard skipped in nightly|run.sh|set +e\nassert_no_airflow\nrc=$?\nset -e=>set +e\nrc=0\nset -e'
   'G7 poll deadline ignored|lib/golden|if remaining <= 0:=>if remaining < -999:'
   'G8 empty assets accepted without expect_assets|lib/compare|if not golden_assets and scenario["expect_assets"]:=>if False:'
-  'G9 partial tables written before publish|lib/golden|        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n\n        rc, stdout, stderr = airflow("nodes")=>        tables = collect_tables(trino_url, golden_schema, ignored, compare)\n        (golden_dir / "tables.json").write_text(json.dumps(tables))\n        rc, stdout, stderr = airflow("nodes")'
+  'G9 partial tables written before publish|lib/golden|            tables = collect_tables(trino_url, golden_schema, ignored, compare)\n\n        rc, stdout, stderr = airflow("nodes")=>            tables = collect_tables(trino_url, golden_schema, ignored, compare)\n        (golden_dir / "tables.json").write_text(json.dumps(tables))\n        rc, stdout, stderr = airflow("nodes")'
   'G10 record mode does not arm teardown|run.sh|export CONFORMANCE_GOLDEN_DIR="$golden_dir"\n  provisioned=1=>export CONFORMANCE_GOLDEN_DIR="$golden_dir"'
   'G11 assets skipped even when expect_assets true|lib/compare|if scenario["expect_assets"]:=>if False:'
   'G12 tables diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = True\n    return {'
@@ -113,6 +113,11 @@ MUTATIONS=(
   'B2 base-images lists built images|lib/stack|base_images() {\n  resolve_engine=>base_images() {\n  echo "$EGRET_IMAGE"\n  resolve_engine'
   'B3 ci-build skips compose build|ci-build-images.sh|docker compose --env-file deploy/demo/demo.env=>: docker compose --env-file deploy/demo/demo.env'
   'B4 ci-build skips image pull|ci-build-images.sh|  docker pull "$image"=>  true'
+  'F3-1 starrocks disk limits not relaxed|lib/stack|storage_usage_hard_limit_percent = 100=>storage_usage_hard_limit_percent = 95'
+  'G15 starrocks golden collects trino tables|lib/golden|        if engine == "starrocks":\n            tables = collect_starrocks_tables(stack_env, ignored, compare, load_drive())=>        if False:\n            tables = collect_starrocks_tables(stack_env, ignored, compare, load_drive())'
+  'G16 seed select step not run|lib/golden|        if selects["seed"]:\n            rc, stdout, stderr = airflow("seed")=>        if False:\n            rc, stdout, stderr = airflow("seed")'
+  'G17 run select not exported|lib/golden|    if selects["run"]:\n        env["CONFORMANCE_RECORD_SELECT"] = json.dumps(selects["run"])=>    if False:\n        env["CONFORMANCE_RECORD_SELECT"] = json.dumps(selects["run"])'
+  'G18 trino golden reads one schema only|lib/golden|"WHERE table_schema <> '\''information_schema'\'' ORDER BY table_schema, table_name"=>"WHERE table_schema = '\''conf_main'\'' ORDER BY table_schema, table_name"'
 )
 
 run_one() {

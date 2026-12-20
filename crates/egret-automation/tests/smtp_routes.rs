@@ -597,3 +597,177 @@ async fn a_refused_smtp_save_emits_nothing(pool: sqlx::PgPool) {
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(drain(&fx).await.is_empty());
 }
+
+/// A relay that accepts one message and answers 250 to everything, so the
+/// test-send can succeed without a real server.
+async fn accepting_relay() -> u16 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (r, mut w) = stream.into_split();
+        let mut r = BufReader::new(r);
+        if w.write_all(b"220 mock ESMTP\r\n").await.is_err() {
+            return;
+        }
+        let mut line = String::new();
+        let mut in_data = false;
+        loop {
+            line.clear();
+            match r.read_line(&mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            if in_data {
+                if line == ".\r\n" {
+                    in_data = false;
+                    let _ = w.write_all(b"250 queued\r\n").await;
+                }
+                continue;
+            }
+            let u = line.trim_end().to_ascii_uppercase();
+            let reply: &[u8] = if u.starts_with("DATA") {
+                in_data = true;
+                b"354 go\r\n"
+            } else if u.starts_with("QUIT") {
+                let _ = w.write_all(b"221 bye\r\n").await;
+                return;
+            } else if u.starts_with("EHLO") {
+                b"250 mock\r\n"
+            } else {
+                b"250 OK\r\n"
+            };
+            if w.write_all(reply).await.is_err() {
+                return;
+            }
+        }
+    });
+    port
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_smtp_test_send_is_audited_without_the_password(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    let port = accepting_relay().await;
+    let cfg = serde_json::json!({
+        "host": "127.0.0.1", "port": port, "from_address": "alerts@example.com",
+        "tls_mode": "none",
+    })
+    .to_string();
+    let (s, b) = req(&fx, &fx.admin_tok, "PUT", &path(&fx), Some(&cfg)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    drain(&fx).await;
+    let (s, b) = req(
+        &fx,
+        &fx.admin_tok,
+        "POST",
+        &format!("{}/test", path(&fx)),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let evs = drain(&fx).await;
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    match &evs[0] {
+        egret_audit::AuditEvent::Mutation {
+            action,
+            resource_type,
+            actor,
+            workspace_id,
+            detail,
+            ..
+        } => {
+            assert_eq!(action, "smtp:test");
+            assert_eq!(resource_type, "notification_settings");
+            assert!(actor.is_some() && workspace_id.is_some());
+            assert_eq!(detail["host"], "127.0.0.1");
+            assert_eq!(detail["to"], "alerts@example.com");
+            assert!(detail.get("password").is_none());
+        }
+        other => panic!("not a mutation: {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_forbidden_or_unconfigured_smtp_test_emits_nothing(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    drain(&fx).await;
+    let test_path = format!("{}/test", path(&fx));
+    // not configured -> 404
+    let (s, _) = req(&fx, &fx.admin_tok, "POST", &test_path, Some("{}")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // editor -> 403
+    let (s, _) = req(&fx, &fx.editor_tok, "POST", &test_path, Some("{}")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // relay refuses (nothing listens on port 1) -> 400
+    let unreachable = serde_json::json!({
+        "host": "127.0.0.1", "port": 1, "from_address": "a@example.com", "tls_mode": "none",
+    })
+    .to_string();
+    req(&fx, &fx.admin_tok, "PUT", &path(&fx), Some(&unreachable)).await;
+    drain(&fx).await; // the save row is not under test
+    let (s, _) = req(&fx, &fx.admin_tok, "POST", &test_path, Some("{}")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(drain(&fx).await.is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn slack_save_and_delete_are_audited_without_the_token(pool: sqlx::PgPool) {
+    const TOKEN: &str = "xoxb-audit-secret-token";
+    let fx = setup(pool).await;
+    drain(&fx).await;
+    let body = serde_json::json!({"token": TOKEN, "default_channel": "#ops"}).to_string();
+    let (s, _) = req(&fx, &fx.admin_tok, "PUT", &slack_path(&fx), Some(&body)).await;
+    assert_eq!(s, StatusCode::OK);
+    let evs = drain(&fx).await;
+    assert!(
+        !format!("{evs:?}").contains(TOKEN),
+        "the audit event carries the Slack token: {evs:?}"
+    );
+    assert_eq!(evs.len(), 1, "{evs:?}");
+    match &evs[0] {
+        egret_audit::AuditEvent::Mutation {
+            action,
+            resource_type,
+            actor,
+            workspace_id,
+            detail,
+            ..
+        } => {
+            assert_eq!(action, "slack:save");
+            assert_eq!(resource_type, "notification_settings");
+            assert!(actor.is_some() && workspace_id.is_some());
+            assert_eq!(detail["channel"], "slack");
+            assert_eq!(detail["default_channel"], "#ops");
+            assert_eq!(detail["token_changed"], true);
+        }
+        other => panic!("not a mutation: {other:?}"),
+    }
+    let (s, _) = req(&fx, &fx.admin_tok, "DELETE", &slack_path(&fx), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let evs = drain(&fx).await;
+    assert!(
+        matches!(&evs[..], [egret_audit::AuditEvent::Mutation { action, detail, .. }]
+            if action == "slack:delete" && detail["channel"] == "slack"),
+        "{evs:?}"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_refused_slack_save_or_delete_emits_nothing(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    drain(&fx).await;
+    let body = serde_json::json!({"token": "xoxb-x"}).to_string();
+    let (s, _) = req(&fx, &fx.editor_tok, "PUT", &slack_path(&fx), Some(&body)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // first save with no token is a 400
+    let nt = serde_json::json!({"default_channel": "#x"}).to_string();
+    let (s, _) = req(&fx, &fx.admin_tok, "PUT", &slack_path(&fx), Some(&nt)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = req(&fx, &fx.editor_tok, "DELETE", &slack_path(&fx), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(drain(&fx).await.is_empty());
+}

@@ -12,8 +12,8 @@ import { chartImageSvg, downloadCsv, downloadJson, downloadPng } from "./export-
 import { downloadXlsx } from "./export-xlsx";
 
 /** Metabase's three table formats in its own order (`common/types/export.ts:4-9`); `.png` is
- *  appended only when the card actually rendered a chart image (`chartImageSvg`), matching its
- *  `canSavePng`. */
+ *  appended only when the card can produce a chart image (`chartImageSvg` — an ECharts SVG or a
+ *  funnel's export-only image), matching its `canSavePng`. */
 const TABLE_FORMATS = ["csv", "xlsx", "json"] as const;
 type ExportFormat = (typeof TABLE_FORMATS)[number] | "png";
 

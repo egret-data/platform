@@ -1,4 +1,4 @@
-{{- if .Values.deps.enabled }}
+{{- if include "egret.bundledPostgres" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

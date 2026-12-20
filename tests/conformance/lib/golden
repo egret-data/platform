@@ -54,6 +54,58 @@ def load_compare():
     return module
 
 
+def load_drive():
+    loader = importlib.machinery.SourceFileLoader("conformance_drive", str(LIB / "drive"))
+    spec = importlib.util.spec_from_loader("conformance_drive", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def scenario_selects(path: Path) -> dict[str, list[str]]:
+    """The per-action `select` values of scenario.yaml steps (seed and run)."""
+    selects: dict[str, list[str]] = {"seed": [], "run": []}
+    if not path.is_file():
+        return selects
+    steps: list[dict] = []
+    in_steps = False
+    step_indent: int | None = None
+    current: dict | None = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip() or line.strip() == "---":
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        if indent == 0:
+            in_steps = content.split(":", 1)[0].strip() == "steps"
+            step_indent = None
+            current = None
+            continue
+        if not in_steps:
+            continue
+        if content.startswith("- "):
+            if step_indent is None:
+                step_indent = indent
+            if indent != step_indent:
+                continue
+            current = {}
+            steps.append(current)
+            content = content[2:].strip()
+        if current is None or ":" not in content:
+            continue
+        key, value = content.split(":", 1)
+        value = value.strip()
+        if value and not value.startswith(("[", "{")):
+            current[key.strip()] = value.strip("\"'")
+    for step in steps:
+        action = step.get("action", "")
+        select = step.get("select", "")
+        if select and action in selects:
+            selects[action].append(select)
+    return selects
+
+
 def slug(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "_", value).lower()
 
@@ -74,16 +126,39 @@ def resolve_golden_dir(project: str, project_dir: Path) -> Path:
     return ROOT / "tests" / "conformance" / "golden" / slug(project)
 
 
-def detect_dag_id(project: str, project_dir: Path) -> str:
+def lock_field(path: Path, key: str) -> str:
+    if not path.is_file():
+        return ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        if name.strip() == key:
+            return value.strip().strip("\"'")
+    return ""
+
+
+def detect_dag_id(project: str, project_dir: Path, out_dir: Path | None = None) -> str:
     override = os.environ.get("CONFORMANCE_DAG_ID")
     if override:
         return override
     airflow_dir = project_dir / "airflow"
-    if airflow_dir.is_dir():
-        for path in sorted(airflow_dir.glob("*.py")):
-            match = re.search(r'\bdag_id\s*=\s*["\']([^"\']+)["\']', path.read_text(encoding="utf-8"))
-            if match:
-                return match.group(1)
+    if not airflow_dir.is_dir():
+        lock = project_dir / "source.lock"
+        dag_rel = lock_field(lock, "dag")
+        if dag_rel and out_dir is not None:
+            dag_file = out_dir / "source" / dag_rel
+            if dag_file.is_file():
+                match = re.search(r'\bdag_id\s*=\s*["\']([^"\']+)["\']',
+                                  dag_file.read_text(encoding="utf-8"))
+                if match:
+                    return match.group(1)
+        return project
+    for path in sorted(airflow_dir.glob("*.py")):
+        match = re.search(r'\bdag_id\s*=\s*["\']([^"\']+)["\']', path.read_text(encoding="utf-8"))
+        if match:
+            return match.group(1)
     return project
 
 
@@ -162,16 +237,23 @@ def quote_ident(name: str) -> str:
 
 
 def collect_tables(trino_url: str, schema: str, ignored: dict[str, list[str]], compare) -> dict:
+    del schema
     _, table_rows = trino_query(
         trino_url,
-        "SELECT table_name FROM memory.information_schema.tables "
-        f"WHERE table_schema = '{schema.replace(chr(39), chr(39) * 2)}' ORDER BY table_name",
+        "SELECT table_schema, table_name FROM memory.information_schema.tables "
+        "WHERE table_schema <> 'information_schema' ORDER BY table_schema, table_name",
     )
     tables: dict = {}
-    for (name,) in table_rows:
+    owners: dict[str, str] = {}
+    for table_schema, name in table_rows:
+        if name in owners:
+            raise RuntimeError(
+                f"collect: table name {name!r} appears in schemas {owners[name]!r} and {table_schema!r}"
+            )
+        owners[name] = table_schema
         columns, data = trino_query(
             trino_url,
-            f"SELECT * FROM memory.{quote_ident(schema)}.{quote_ident(name)}",
+            f"SELECT * FROM memory.{quote_ident(table_schema)}.{quote_ident(name)}",
         )
         rows = [dict(zip(columns, row)) for row in data]
         tables[name] = {
@@ -179,6 +261,18 @@ def collect_tables(trino_url: str, schema: str, ignored: dict[str, list[str]], c
             "checksum": compare.table_checksum(rows, ignored.get(name, [])),
         }
     return tables
+
+
+def collect_starrocks_tables(stack_env: dict[str, str], ignored: dict[str, list[str]], compare,
+                             drive) -> dict:
+    rows_by_table = drive.starrocks_collect_tables(stack_env)
+    return {
+        name: {
+            "rows": len(rows),
+            "checksum": compare.table_checksum(rows, ignored.get(name, [])),
+        }
+        for name, rows in rows_by_table.items()
+    }
 
 
 def parse_json_output(stdout: str, label: str):
@@ -206,16 +300,19 @@ def main() -> int:
     ignored = scenario["ignored_columns"]
 
     golden_dir = resolve_golden_dir(project, project_dir)
-    dag_id = detect_dag_id(project, project_dir)
     golden_schema = os.environ.get("CONFORMANCE_GOLDEN_SCHEMA") or f"conf_{slug(project)}_golden"
     run_id = f"conformance_golden_{int(time.time())}_{os.getpid()}"
+    selects = scenario_selects(scenario_path)
 
     env = dict(os.environ)
     env.update({
-        "CONFORMANCE_DAG_ID": dag_id,
         "CONFORMANCE_RUN_ID": run_id,
         "CONFORMANCE_GOLDEN_SCHEMA": golden_schema,
     })
+    if selects["seed"]:
+        env["CONFORMANCE_RECORD_SEED_SELECT"] = " ".join(selects["seed"])
+    if selects["run"]:
+        env["CONFORMANCE_RECORD_SELECT"] = json.dumps(selects["run"])
 
     stack_up_cmd = os.environ.get("CONFORMANCE_STACK_UP_CMD", f"{shlex.quote(str(LIB / 'stack'))} up")
     probe = os.environ.get("CONFORMANCE_AIRFLOW_CMD", str(LIB / "airflow"))
@@ -223,7 +320,7 @@ def main() -> int:
 
     stage_dir: Path | None = None
     try:
-        note(f"provisioning the stack for {project} (DAG {dag_id})")
+        note(f"provisioning the stack for {project}")
         timeout = float(os.environ.get("CONFORMANCE_PROVISION_TIMEOUT", "1800") or "0")
         rc, _, stderr = run_command(stack_up_cmd, env, timeout if timeout > 0 else None)
         if rc != 0:
@@ -231,8 +328,15 @@ def main() -> int:
             return EXIT_FAILED
 
         stack_env = read_stack_env(out_dir)
+        dag_id = detect_dag_id(project, project_dir, out_dir)
+        env["CONFORMANCE_DAG_ID"] = dag_id
+        note(f"running DAG {dag_id} on Airflow")
+        engine = stack_env.get("CONFORMANCE_ENGINE") or os.environ.get("CONFORMANCE_ENGINE") or "trino"
+        if engine not in ("trino", "starrocks"):
+            note(f"unknown engine '{engine}' in the stack (expected trino or starrocks)")
+            return EXIT_USAGE
         trino_url = stack_env.get("TRINO_BASE_URL", "")
-        if not trino_url:
+        if engine == "trino" and not trino_url:
             note("stack.env has no TRINO_BASE_URL")
             return EXIT_FAILED
 
@@ -240,6 +344,12 @@ def main() -> int:
         if rc != 0:
             note(f"Airflow up failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
             return EXIT_FAILED
+
+        if selects["seed"]:
+            rc, stdout, stderr = airflow("seed")
+            if rc != 0:
+                note(f"seeding the subset failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+                return EXIT_FAILED
 
         rc, stdout, stderr = airflow("trigger")
         if rc != 0:
@@ -272,7 +382,10 @@ def main() -> int:
                 return EXIT_FAILED
             time.sleep(min(poll if poll > 0 else 0, remaining))
 
-        tables = collect_tables(trino_url, golden_schema, ignored, compare)
+        if engine == "starrocks":
+            tables = collect_starrocks_tables(stack_env, ignored, compare, load_drive())
+        else:
+            tables = collect_tables(trino_url, golden_schema, ignored, compare)
 
         rc, stdout, stderr = airflow("nodes")
         if rc != 0:

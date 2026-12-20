@@ -13,6 +13,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 egret-engine-mgmt-api.workspace = true
 egret-auth.workspace = true
+# KI-134: engine and catalog-registry mutations are audited.
+egret-audit.workspace = true
 # Catalog seam contract (E3b). Engine-create auto-wires a Catalog Client through
 # `CatalogPort`; the concrete `egret-catalog-engine` store impl is wired in egret-bin and only
 # needed here as a dev-dep for test state construction.

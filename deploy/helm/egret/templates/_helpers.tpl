@@ -112,3 +112,62 @@ two cannot drift. Call with the root context.
 {{- define "egret.dbtCaSecret" -}}
 {{- .Values.dbt.pod.tls.caSecret | default "egret-dbt-ca" -}}
 {{- end -}}
+{{/* Bundled vs external Postgres / S3 (KI-150). The bundled pieces render when
+     `deps.enabled` AND the per-dependency switch are on (both default true).
+     Otherwise the matching `external*` block is required: validation fails the
+     render rather than leaving the ConfigMap pointing at a Service that is not
+     there. Credentials of an external dependency are only ever `secretKeyRef`s
+     to a Secret the operator owns; they are never written into the ConfigMap or
+     into egret-secrets. */}}
+{{- define "egret.bundledPostgres" -}}
+{{- if and .Values.deps.enabled .Values.postgresql.enabled -}}true{{- end -}}
+{{- end -}}
+{{- define "egret.bundledRustfs" -}}
+{{- if and .Values.deps.enabled .Values.rustfs.enabled -}}true{{- end -}}
+{{- end -}}
+{{- define "egret.externalDbUrlMode" -}}
+{{- if .Values.externalDatabase.existingSecretUrlKey -}}true{{- end -}}
+{{- end -}}
+{{- define "egret.validateExternal" -}}
+{{- $db := .Values.externalDatabase -}}
+{{- $s3 := .Values.externalS3 -}}
+{{- if not (include "egret.bundledPostgres" .) -}}
+  {{- if not $db.existingSecret -}}{{- fail "external database: set externalDatabase.existingSecret (a Secret holding the password, or the full URL when externalDatabase.existingSecretUrlKey is set), or re-enable the bundled Postgres (deps.enabled=true, postgresql.enabled=true)" -}}{{- end -}}
+  {{- if include "egret.externalDbUrlMode" . -}}
+  {{- else -}}
+    {{- if not $db.host -}}{{- fail "external database: set externalDatabase.host (or externalDatabase.existingSecretUrlKey to take the whole URL from the Secret)" -}}{{- end -}}
+    {{- if not $db.existingSecretPasswordKey -}}{{- fail "external database: externalDatabase.existingSecretPasswordKey must name the password key in externalDatabase.existingSecret" -}}{{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if not (include "egret.bundledRustfs" .) -}}
+  {{- if not $s3.endpoint -}}{{- fail "external S3: set externalS3.endpoint, or re-enable the bundled RustFS (deps.enabled=true, rustfs.enabled=true)" -}}{{- end -}}
+  
+  {{- if not $s3.bucket -}}{{- fail "external S3: set externalS3.bucket (the chart does not create it)" -}}{{- end -}}
+  {{- if not $s3.existingSecret -}}{{- fail "external S3: set externalS3.existingSecret (a Secret holding the access and secret keys)" -}}{{- end -}}
+  {{- if not (and $s3.accessKeyKey $s3.secretKeyKey) -}}{{- fail "external S3: externalS3.accessKeyKey and externalS3.secretKeyKey must name the keys in externalS3.existingSecret" -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{/* The bucket the catalog warehouse and the storage layer use. */}}
+{{- define "egret.bucket" -}}
+{{- if include "egret.bundledRustfs" . -}}{{ .Values.deps.rustfs.bucket }}{{- else -}}{{ .Values.externalS3.bucket }}{{- end -}}
+{{- end -}}
+{{/* Env entries for storage credentials and, for an external database, the
+     connection. Rendered into the backend Deployment and the init Job. */}}
+{{- define "egret.dataEnv" -}}
+{{- if include "egret.bundledRustfs" . }}
+- { name: EGRET_STORAGE__ACCESS_KEY, valueFrom: { secretKeyRef: { name: egret-secrets, key: storage-access-key } } }
+- { name: EGRET_STORAGE__SECRET_KEY, valueFrom: { secretKeyRef: { name: egret-secrets, key: storage-secret-key } } }
+{{- else }}
+- { name: EGRET_STORAGE__ACCESS_KEY, valueFrom: { secretKeyRef: { name: {{ .Values.externalS3.existingSecret | quote }}, key: {{ .Values.externalS3.accessKeyKey | quote }} } } }
+- { name: EGRET_STORAGE__SECRET_KEY, valueFrom: { secretKeyRef: { name: {{ .Values.externalS3.existingSecret | quote }}, key: {{ .Values.externalS3.secretKeyKey | quote }} } } }
+{{- end }}
+{{- if not (include "egret.bundledPostgres" .) }}
+{{- $db := .Values.externalDatabase }}
+{{- if include "egret.externalDbUrlMode" . }}
+- { name: EGRET_DATABASE__URL, valueFrom: { secretKeyRef: { name: {{ $db.existingSecret | quote }}, key: {{ $db.existingSecretUrlKey | quote }} } } }
+{{- else }}
+- { name: EGRET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $db.existingSecret | quote }}, key: {{ $db.existingSecretPasswordKey | quote }} } } }
+- { name: EGRET_DATABASE__URL, value: {{ printf "postgres://%s:$(EGRET_DB_PASSWORD)@%s:%v/%s?sslmode=%s" (urlquery $db.user | replace "+" "%20") $db.host $db.port (urlquery $db.database | replace "+" "%20") $db.sslmode | quote }} }
+{{- end }}
+{{- end }}
+{{- end -}}

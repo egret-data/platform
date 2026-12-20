@@ -735,6 +735,7 @@ mod tests {
         let databases =
             egret_query::DatabaseRepo::new(db.clone(), secrets, workspace_secrets.clone());
         Some(CpState {
+            audit: egret_audit::AuditSink::new(8).0,
             engine_mgmt: crate::EngineMgmtStore::new(db.clone()),
             assignment: crate::EngineAssignmentService::new(
                 crate::EngineMgmtStore::new(db.clone()),

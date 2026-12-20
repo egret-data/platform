@@ -7,12 +7,14 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="${1:-$(cd "$HERE/../.." && pwd)}"
 GOLDEN="$SRC/lib/golden"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/conformance-golden-tests.XXXXXX")"
+mkdir -p "$WORK/bin"
 
 PASS=0
 FAIL=0
 ok() { printf 'PASS  %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf 'FAIL  %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
 eq() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 (wanted '$3', got '$2')"; fi; }
+has() { if grep -q -- "$2" "$1" 2>/dev/null; then ok "$1"; else bad "$1 (missing '$2')"; fi; }
 
 kill_trino() {
   if [[ -n "${TRINO_PID:-}" ]]; then
@@ -41,7 +43,13 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length", "0"))
         sql = self.rfile.read(length).decode()
         if "information_schema" in sql:
-            body = {"columns": [{"name": "table_name"}], "data": [["customers"], ["orders"]]}
+            rows = [["conf_main", "customers"], ["conf_other", "orders"]]
+            if "table_schema = 'conf_main'" in sql:
+                rows = [["conf_main", "customers"]]
+            body = {
+                "columns": [{"name": "table_schema"}, {"name": "table_name"}],
+                "data": rows,
+            }
         elif '"customers"' in sql:
             body = {
                 "columns": [{"name": "id"}, {"name": "name"}, {"name": "updated_at"}],
@@ -96,12 +104,55 @@ printf 'TRINO_BASE_URL=http://127.0.0.1:%s\n' "$(cat "$FAKE_PORT_FILE")" >"$CONF
 SH
 chmod +x "$WORK/fake_stack_up.sh"
 
+cat >"$WORK/fake_stack_up_sr.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'stack-up\n' >>"$LOG/stack.log"
+mkdir -p "$CONFORMANCE_OUT_DIR/stack"
+{
+  printf 'CONFORMANCE_STACK=%s\n' "${CONFORMANCE_STACK:-}"
+  printf 'CONFORMANCE_ENGINE=starrocks\n'
+  printf 'CONFORMANCE_COMPOSE_FILE=%s/stack/docker-compose.yml\n' "$CONFORMANCE_OUT_DIR"
+  printf 'STARROCKS_ENGINE_HOST=starrocks\n'
+  printf 'STARROCKS_ENGINE_PORT=9030\n'
+} >"$CONFORMANCE_OUT_DIR/stack/stack.env"
+SH
+chmod +x "$WORK/fake_stack_up_sr.sh"
+
+cat >"$WORK/bin/docker" <<'SH'
+#!/usr/bin/env bash
+# Fake StarRocks mysql access through compose (lib/drive.starrocks_mysql).
+if [[ "$1" == "compose" ]]; then
+  query=0
+  for arg in "$@"; do [[ "$arg" == "--skip-column-names" ]] && query=1; done
+  sql="$(cat)"
+  if [[ "$sql" == *information_schema.columns* && "$sql" == *orders* ]]; then
+    printf 'id\tint\namount\tint\nupdated_at\tvarchar\n'
+  elif [[ "$sql" == *information_schema.columns* ]]; then
+    printf 'id\tint\nname\tvarchar\nupdated_at\tvarchar\n'
+  elif [[ "$sql" == *information_schema.tables* ]]; then
+    printf 'conf_main\tcustomers\nconf_other\torders\n'
+  elif [[ "$sql" == *customers* ]]; then
+    printf '1\tAda\t2026-01-02T00:00:00Z\n2\tGrace\t2026-01-01T00:00:00Z\n'
+  elif [[ "$sql" == *orders* ]]; then
+    printf '1\t10\t2026-01-01T00:00:00Z\n2\t7\t2026-01-02T00:00:00Z\n'
+  else
+    exit 1
+  fi
+  exit 0
+fi
+exit 0
+SH
+chmod +x "$WORK/bin/docker"
+
 cat >"$WORK/fake_airflow.sh" <<'SH'
 #!/usr/bin/env bash
 cmd="${1:-}"
 printf '%s\n' "$cmd" >>"$LOG/airflow.log"
 case "$cmd" in
-  up) exit "${FAKE_AIRFLOW_UP_RC:-0}" ;;
+  up)
+    printf 'select=%s\nseed=%s\n' "${CONFORMANCE_RECORD_SELECT:-}" "${CONFORMANCE_RECORD_SEED_SELECT:-}" >>"$LOG/airflow-env.log"
+    exit "${FAKE_AIRFLOW_UP_RC:-0}" ;;
+  seed) exit "${FAKE_AIRFLOW_SEED_RC:-0}" ;;
   trigger) exit "${FAKE_AIRFLOW_TRIGGER_RC:-0}" ;;
   state) printf '%s\n' "${FAKE_AIRFLOW_STATE:-success}"; exit 0 ;;
   nodes)
@@ -153,12 +204,14 @@ YAML
   export CONFORMANCE_SCHEMA_PREFIX="conf_proj_$$"
   export CONFORMANCE_GOLDEN_DIR="$C/proj/golden"
   export CONFORMANCE_STACK_UP_CMD="$WORK/fake_stack_up.sh"
+  export CONFORMANCE_ENGINE=""
   export CONFORMANCE_AIRFLOW_CMD="$WORK/fake_airflow.sh"
   export LOG="$C/log"
   export FAKE_NODES_FILE="$C/nodes.json"
   export FAKE_PORT_FILE="${MAIN_PORT_FILE:-}"
   unset FAKE_AIRFLOW_UP_RC FAKE_AIRFLOW_TRIGGER_RC FAKE_AIRFLOW_NODES_FAIL FAKE_AIRFLOW_ASSETS_FAIL
   unset FAKE_AIRFLOW_STATE FAKE_ASSETS_JSON CONFORMANCE_DAG_TIMEOUT CONFORMANCE_DAG_POLL
+  unset FAKE_AIRFLOW_SEED_RC CONFORMANCE_RECORD_SELECT CONFORMANCE_RECORD_SEED_SELECT
 }
 
 write_old_golden() {
@@ -290,6 +343,81 @@ OUT="$(python3 "$GOLDEN" 2>&1)"; RC=$?
 if (( RC != 0 )); then ok "partial tables collect: non-zero exit ($RC)"; else bad "partial tables collect: non-zero exit"; fi
 assert_old_golden "partial tables collect"
 if has_stage_leftovers; then bad "partial tables collect: no staging leftovers"; else ok "partial tables collect: no staging leftovers"; fi
+
+# 6. a StarRocks recording collects tables through the stack's mysql port (no Trino URL) and
+# applies the scenario's ignored columns to the typed rows.
+setup_case starrocks
+cat >"$C/proj/scenario.yaml" <<'YAML'
+name: proj
+engine: starrocks
+dbt_version: "1.10"
+steps:
+  - id: run_once
+    action: run
+expect_assets: false
+ignored_columns:
+  orders:
+    - updated_at
+  customers:
+    - updated_at
+YAML
+export CONFORMANCE_STACK_UP_CMD="$WORK/fake_stack_up_sr.sh"
+OUT="$(PATH="$WORK/bin:$PATH" python3 "$GOLDEN" 2>&1)"; RC=$?
+(( RC == 0 )) || printf 'starrocks output:\n%s\n' "$OUT" >&2
+eq "starrocks: exit 0" "$RC" 0
+python3 - "$C/proj/golden/tables.json" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+def checksum(rows, ignored):
+    lines = [json.dumps({k: v for k, v in row.items() if k not in ignored},
+                        sort_keys=True, separators=(",", ":")) for row in rows]
+    lines.sort()
+    return hashlib.sha256("".join(l + "\n" for l in lines).encode()).hexdigest()
+
+expected = {
+    "customers": {"rows": 2, "checksum": checksum([
+        {"id": 1, "name": "Ada", "updated_at": "2026-01-02T00:00:00Z"},
+        {"id": 2, "name": "Grace", "updated_at": "2026-01-01T00:00:00Z"},
+    ], {"updated_at"})},
+    "orders": {"rows": 2, "checksum": checksum([
+        {"id": 1, "amount": 10, "updated_at": "2026-01-01T00:00:00Z"},
+        {"id": 2, "amount": 7, "updated_at": "2026-01-02T00:00:00Z"},
+    ], {"updated_at"})},
+}
+got = json.loads(Path(sys.argv[1]).read_text())
+if got != expected:
+    raise SystemExit(f"starrocks tables mismatch: {got!r}")
+PY
+eq "starrocks: typed table checksums match" "$?" 0
+
+# 7. scenario selects are exported to the recorder and a seed select runs the seed step.
+setup_case selects
+SELECTS_PORT_FILE="$WORK/trino-selects.port"
+start_trino "$SELECTS_PORT_FILE" 0 || { echo "fake trino (selects) did not start" >&2; exit 2; }
+export FAKE_PORT_FILE="$SELECTS_PORT_FILE"
+cat >"$C/proj/scenario.yaml" <<'YAML'
+name: proj
+engine: trino
+dbt_version: "1.10"
+steps:
+  - id: seed_step
+    action: seed
+    select: seed_market_holidays
+  - id: run_step
+    action: run
+    select: dim_date
+expect_assets: false
+ignored_columns: {}
+YAML
+OUT="$(python3 "$GOLDEN" 2>&1)"; RC=$?
+(( RC == 0 )) || printf 'selects output:\n%s\n' "$OUT" >&2
+eq "selects: exit 0" "$RC" 0
+grep -qx 'seed' "$C/log/airflow.log"; if [[ $? == 0 ]]; then ok "selects: seed step ran"; else bad "selects: seed step ran"; fi
+has "$C/log/airflow-env.log" 'select=\["dim_date"\]'
+has "$C/log/airflow-env.log" 'seed=seed_market_holidays'
 
 printf '\ngolden tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -104,6 +104,7 @@ async fn state(ddl: MysqlDdlRunner) -> EngineMgmtState {
         starrocks_ddl: Arc::new(ddl),
         perm_compiler: None,
         catalog_assignment_compiler: None,
+        audit: egret_audit::AuditSink::new(8).0,
     }
 }
 

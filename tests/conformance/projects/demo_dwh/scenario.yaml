@@ -14,3 +14,6 @@ steps:
     select: dim_date
 # The subset's only tables are the seed and dim_date; every column is deterministic.
 ignored_columns: {}
+# Cosmos 1.16 emits model-level Airflow Asset events even though the Egret pipeline has no
+# publish_assets; keep the recorded golden events but compare tables + nodes only (GUIDE_GAPS gap 7).
+expect_assets: false

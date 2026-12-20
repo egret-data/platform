@@ -45,6 +45,8 @@ const MARKERS = [
   ["src/routes/governance/data/WhoCanReadDialog.tsx", "Whether a user, or each member of a group or role, can read this"],
   // `TAGS_EGRET_ONLY`.
   ["src/routes/governance/data/AddTagDialog.tsx", "Classifications can be attached to egret-managed catalogs only"],
+  // Data Lineage (`App.tsx` lazy-loads it beside the Data area): the empty state's title.
+  ["src/routes/governance/lineage/LineagePage.tsx", "Pick an object to see its lineage"],
 ];
 
 const entry = entryChunkName(DIST);

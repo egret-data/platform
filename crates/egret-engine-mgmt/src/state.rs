@@ -132,6 +132,10 @@ pub struct EngineMgmtState {
     /// that does not wire one, same contract as `perm_compiler`.
     pub catalog_assignment_compiler:
         Option<Arc<dyn egret_catalog_registry::CatalogAssignmentCompiler>>,
+    /// Audit trail for engine and catalog-registry mutations (KI-134).
+    /// Best-effort, like every other sink: a full or closed channel drops the
+    /// event and logs a warning. `detail` never carries a credential.
+    pub audit: egret_audit::AuditSink,
 }
 
 /// What runs the engines egret provisions, as the UI needs to know it: which

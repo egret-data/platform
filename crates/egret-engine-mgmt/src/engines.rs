@@ -3869,6 +3869,32 @@ async fn create_engine(
     Auth(p): Auth,
     Json(b): Json<CreateEngineBody>,
 ) -> Result<(StatusCode, Json<CreateEngineResponse>), CpError> {
+    let catalog_ids: Vec<Uuid> = b.catalogs.iter().map(|c| c.catalog_id).collect();
+    let (code, Json(resp)) =
+        create_engine_inner(State(st.clone()), Auth(p.clone()), Json(b)).await?;
+    // KI-134: ids, names and kinds only. The body's trinoConfig / env can carry
+    // credentials, so it never reaches `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_CREATE,
+        egret_audit::platform::resource::ENGINE,
+        Some(resp.engine.id.to_string()),
+        serde_json::json!({
+            "name": resp.engine.name,
+            "kind": resp.engine.r#type,
+            "origin": resp.engine.origin,
+            "catalog_ids": catalog_ids,
+        }),
+    ));
+    Ok((code, Json(resp)))
+}
+
+async fn create_engine_inner(
+    State(st): State<CpState>,
+    Auth(p): Auth,
+    Json(b): Json<CreateEngineBody>,
+) -> Result<(StatusCode, Json<CreateEngineResponse>), CpError> {
     egret_core::authz::require(&*st.pdp, &p, "engine:create").await?;
     if egret_engine_mgmt_api::EngineKind::parse(&b.kind)
         == Some(egret_engine_mgmt_api::EngineKind::Trino)
@@ -6189,6 +6215,19 @@ async fn run_detached<T: Send + 'static>(
     })?
 }
 
+/// Prefix of the 400 that says the update itself stood: the engine was applied
+/// and only the follow-up refresh of the workspace connections failed.
+/// [`update_engine`] reads it to audit a change that happened (KI-134).
+///
+/// **Load-bearing:** the audit wrapper matches the 400's message with
+/// `starts_with` on this constant, because the failure travels as a plain
+/// `CpError::BadRequest`. Change the text only here, build the 400 only through
+/// [`rematerialize_or_400`], and keep the test
+/// `an_engine_update_whose_rematerialize_fails_after_the_apply_is_still_audited`
+/// green: a mismatch silently drops the audit row of an applied update.
+const REMATERIALIZE_FAILED: &str =
+    "engine updated but re-materializing workspace connections failed: ";
+
 /// Re-materialize every workspace assigned to `engine_id`, shared by both
 /// update paths so they can't drift on the mapping. The CR was already
 /// applied by the time this runs, so a failure here must surface loudly
@@ -6197,11 +6236,7 @@ async fn rematerialize_or_400(st: &CpState, engine_id: Uuid) -> Result<(), CpErr
     st.assignment
         .rematerialize_for_engine(engine_id)
         .await
-        .map_err(|e| {
-            CpError::BadRequest(format!(
-                "engine updated but re-materializing workspace connections failed: {e}"
-            ))
-        })
+        .map_err(|e| CpError::BadRequest(format!("{REMATERIALIZE_FAILED}{e}")))
 }
 
 /// Put `engine_id`'s policy-profile binding back to `previous` after a PUT that
@@ -6549,6 +6584,71 @@ async fn apply_authz_service_update(
     ),
 )]
 async fn update_engine(
+    State(st): State<CpState>,
+    Auth(p): Auth,
+    Path(id): Path<Uuid>,
+    Json(b): Json<CreateEngineBody>,
+) -> Result<Json<EngineDto>, CpError> {
+    let fields = sent_fields(&b);
+    let out = update_engine_inner(State(st.clone()), Auth(p.clone()), Path(id), Json(b)).await;
+    // The change stood when it succeeded, and also when only the follow-up
+    // re-materialize failed after the cluster apply: audit both. The name and
+    // kind of the second case are read back, the response being an error.
+    let (name, kind) = match &out {
+        Ok(resp) => (Some(resp.0.name.clone()), Some(resp.0.r#type.clone())),
+        Err(CpError::BadRequest(m)) if m.starts_with(REMATERIALIZE_FAILED) => {
+            let e = st.engine_mgmt.get_engine(id).await.ok().flatten();
+            (
+                e.as_ref().map(|e| e.name.clone()),
+                e.as_ref().map(|e| e.r#type.clone()),
+            )
+        }
+        Err(_) => return out,
+    };
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_UPDATE,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": name,
+            "kind": kind,
+            "fields": fields,
+        }),
+    ));
+    out
+}
+
+/// The names of the update body's fields that carry a value. Names only: the
+/// values (trinoConfig env, StarRocks config) can hold credentials.
+fn sent_fields(b: &CreateEngineBody) -> Vec<&'static str> {
+    let mut out = vec![
+        "coordinator_replicas",
+        "worker_replicas",
+        "cpu_min",
+        "cpu_max",
+        "memory",
+    ];
+    if b.image_version.is_some() {
+        out.push("image_version");
+    }
+    if b.trino_config.is_some() {
+        out.push("trino_config");
+    }
+    if b.authz_service_id.is_some() {
+        out.push("authz_service_id");
+    }
+    if b.starrocks.is_some() {
+        out.push("starrocks");
+    }
+    if b.tls_cert_secret_ref.is_some() {
+        out.push("tls_cert_secret_ref");
+    }
+    out
+}
+
+async fn update_engine_inner(
     State(st): State<CpState>,
     Auth(p): Auth,
     Path(id): Path<Uuid>,
@@ -7050,6 +7150,33 @@ async fn delete_engine(
     Auth(p): Auth,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, CpError> {
+    // Read before the row goes. A failed lookup only costs the name: the inner
+    // handler answers 404 / 500 itself.
+    // Check first: an unauthorised caller must not learn (by the lookup's cost
+    // or errors) whether the engine exists. The inner handler checks again.
+    egret_core::authz::require(&*st.pdp, &p, "engine:delete").await?;
+    let before = st.engine_mgmt.get_engine(id).await.ok().flatten();
+    let code = delete_engine_inner(State(st.clone()), Auth(p.clone()), Path(id)).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_DELETE,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": before.as_ref().map(|e| e.name.clone()),
+            "kind": before.as_ref().map(|e| e.r#type.clone()),
+            "external": before.as_ref().map(crate::external::is_external),
+        }),
+    ));
+    Ok(code)
+}
+
+async fn delete_engine_inner(
+    State(st): State<CpState>,
+    Auth(p): Auth,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "engine:delete").await?;
     let engine = st
         .engine_mgmt
@@ -7320,6 +7447,28 @@ async fn cleanup_deleted_engine(st: &CpState, engine: &Engine, attachments: &[At
     ),
 )]
 async fn restart_engine(
+    State(st): State<CpState>,
+    Auth(p): Auth,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, CpError> {
+    egret_core::authz::require(&*st.pdp, &p, "engine:provision").await?;
+    let before = st.engine_mgmt.get_engine(id).await.ok().flatten();
+    let code = restart_engine_inner(State(st.clone()), Auth(p.clone()), Path(id)).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_RESTART,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": before.as_ref().map(|e| e.name.clone()),
+            "kind": before.as_ref().map(|e| e.r#type.clone()),
+        }),
+    ));
+    Ok(code)
+}
+
+async fn restart_engine_inner(
     State(st): State<CpState>,
     Auth(p): Auth,
     Path(id): Path<Uuid>,
@@ -10064,6 +10213,7 @@ mod tests {
         let databases =
             egret_query::DatabaseRepo::new(db.clone(), secrets, workspace_secrets.clone());
         Some(CpState {
+            audit: egret_audit::AuditSink::new(8).0,
             engine_mgmt: crate::EngineMgmtStore::new(db.clone()),
             assignment: crate::EngineAssignmentService::new(
                 crate::EngineMgmtStore::new(db.clone()),
