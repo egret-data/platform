@@ -31,6 +31,8 @@ data:
   EGRET_OIDC__ISSUER_URL: "{{ include "egret.externalUrl" . }}/auth/realms/{{ .Values.oidc.realm }}"
   EGRET_OIDC__CLIENT_ID: "{{ .Values.oidc.clientId }}"
   EGRET_OIDC__REDIRECT_URL: "{{ include "egret.externalUrl" . }}/api/auth/oidc/callback"
+  # Always rendered, so the chart's value wins over the binary's default (enabled).
+  EGRET_AUTH__LOCAL_LOGIN: {{ .Values.auth.localLogin | default "enabled" | quote }}
   EGRET_RANGER__ENABLED: "{{ .Values.ranger.enabled }}"
   EGRET_RANGER__AUTH_MODE: {{ .Values.ranger.authMode | default "required" | quote }}
   # **The anonymous webhook surface, OFF by default.**

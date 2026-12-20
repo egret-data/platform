@@ -120,6 +120,9 @@ egret-catalog-engine.workspace = true
 egret-events.workspace = true
 tower.workspace = true
 http-body-util = "0.1"
+# A real WebSocket client for the pod exec route test (KI-417): the route needs
+# a real hyper connection for the upgrade to reach the handler.
+tokio-tungstenite.workspace = true
 # `kube` (a normal dep, for `EngineProvisioningPort`'s WS-bridge use of
 # `kube::api::AttachedProcess`/`TerminalSize`) pulls in `k8s-openapi` with no
 # Kubernetes-version feature enabled — by k8s-openapi's own convention,

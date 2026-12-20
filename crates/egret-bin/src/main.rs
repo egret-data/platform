@@ -4306,6 +4306,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         },
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
         branches: std::sync::Arc::new(egret_dbt::GitBranchProbe),
+        subdirectories: std::sync::Arc::new(egret_dbt::GitSubdirectoryProbe),
         commits: std::sync::Arc::new(egret_dbt::GitCommitInspector),
         studio: dbt_studio.clone(),
         supported_dbt_versions: config.dbt.supported_dbt_versions(),

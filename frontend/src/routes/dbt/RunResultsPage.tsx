@@ -6,6 +6,7 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { buildResults, isBadStatus } from "@/components/dbt/artifactModels";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { useRunArtifact } from "@/routes/dbt/useRunArtifact";
 
 const tone = (s: string): StatusTone => (isBadStatus(s) ? (s.toLowerCase() === "warn" ? "highlight" : "destructive") : s.toLowerCase() === "skipped" ? "neutral" : "success");
@@ -27,7 +28,11 @@ export default function RunResultsPage() {
         title="Run results"
         description={<span className="font-mono text-xs">Run {runId.slice(0, 8)}{seconds !== null ? ` · ${seconds.toFixed(1)}s` : ""}</span>}
       />
-      {q.isLoading ? (
+      {q.isError && isForbidden(q.error) ? (
+        <Forbidden
+          reason={refusalReason(q.error, "You need the dbt:run:read permission to see this run's results.")}
+        />
+      ) : q.isLoading ? (
         <ListSkeleton rows={6} cols={4} />
       ) : q.isError ? (
         <Alert variant="destructive">

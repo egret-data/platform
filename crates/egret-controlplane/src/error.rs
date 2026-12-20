@@ -249,4 +249,21 @@ mod tests {
             assert_eq!(got["error"], sentence);
         }
     }
+
+    /// KI-114 QA S3: a flow-check refusal stays a 400 naming the flow check,
+    /// not a 500.
+    #[tokio::test]
+    async fn flow_check_blocked_is_a_400() {
+        let resp = CpError::from(egret_core::Error::FlowCheckBlocked(
+            "warehouse review is open".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let got: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            got["error"],
+            "bad request: blocked by flow check: warehouse review is open"
+        );
+    }
 }

@@ -68,6 +68,19 @@ describe("project form git secret", () => {
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("shows the server's 422 subdirectory message on save, naming the path and branch", async () => {
+    renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    const msg = "the project subdirectory is not in the repository (subdirectory 'nope/dir', branch 'trunk')";
+    server.failNext.set("PATCH ", { status: 422, body: { error: msg, code: "subdirectory_not_found" } });
+    const subdir = screen.getByLabelText(/subdirectory/i);
+    await userEvent.clear(subdir);
+    await userEvent.type(subdir, "nope/dir");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe(msg);
+  });
+
   it("explains a 403 on save when a secret is attached (secret:use or secret:read is separate)", async () => {
     renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] });
     await screen.findByDisplayValue("shop", undefined, LONG);

@@ -33,7 +33,11 @@ export function LoginPage() {
   const navigate = useNavigate();
 
   const oidcEnabled = !!cfg.data?.oidc_enabled;
-  const localVisible = !oidcEnabled || showLocal;
+  // KI-143: `auth.local_login = "disabled"` hides local sign-in entirely,
+  // including the break-glass disclosure. Defaults to available before the
+  // config probe loads, matching the server's default.
+  const localLoginEnabled = cfg.data?.local_login !== false;
+  const localVisible = localLoginEnabled && (!oidcEnabled || showLocal);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,7 +74,7 @@ export function LoginPage() {
             <Button type="submit" variant={oidcEnabled ? "outline" : "default"} className="w-full" disabled={login.isPending}>Sign in</Button>
           </form>
         )}
-        {oidcEnabled && !showLocal && (
+        {oidcEnabled && localLoginEnabled && !showLocal && (
           <button
             type="button"
             onClick={() => setShowLocal(true)}

@@ -283,7 +283,10 @@ impl CatalogStore {
             .execute(&mut *tx)
             .await;
         match result {
-            Ok(_) => {
+            Ok(r) => {
+                if r.rows_affected() == 0 {
+                    return Err(CatalogError::NotFound(format!("warehouse {id}")));
+                }
                 // Runs AFTER the cascade above so the recompile's own "desired
                 // state" read no longer sees this catalog's (now-deleted)
                 // grants — otherwise a compiled policy that is genuinely still

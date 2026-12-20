@@ -72,6 +72,9 @@ export default function ControlPlaneStorage() {
   const [deleteTarget, setDeleteTarget] = useState<Storage | null>(null);
 
   const rows = conns.data ?? [];
+  // KI-435: on a failed list read, hide the zero-count strip and disable Add.
+  const listFailed = conns.isError;
+  const failedTitle = "The storage list could not be loaded. Reload the page to try again.";
 
   const columns: Column<Storage>[] = [
     {
@@ -162,14 +165,19 @@ export default function ControlPlaneStorage() {
           </p>
         </div>
         {canCreate && (
-          <Button className="shrink-0" onClick={() => setAddOpen(true)}>
+          <Button
+            className="shrink-0"
+            onClick={() => setAddOpen(true)}
+            disabled={listFailed}
+            title={listFailed ? failedTitle : undefined}
+          >
             <Plus className="h-4 w-4" />
             Add connection
           </Button>
         )}
       </div>
 
-      <SummaryStrip items={[{ label: "connections", value: rows.length }]} />
+      {!listFailed && <SummaryStrip items={[{ label: "connections", value: rows.length }]} />}
 
       {conns.isError ? (
         <Alert variant="destructive">

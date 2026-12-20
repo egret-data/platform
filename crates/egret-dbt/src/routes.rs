@@ -44,6 +44,8 @@ pub struct DbtState {
     pub resolver: Arc<dyn egret_egress::Resolver>,
     /// Checks a project's default branch on the remote when it is saved.
     pub branches: Arc<dyn crate::git::BranchProbe>,
+    /// Checks a project's subdirectory on the configured branch when it is saved.
+    pub subdirectories: Arc<dyn crate::git::SubdirectoryProbe>,
     /// Reads the commit a release is made from.
     pub commits: Arc<dyn crate::git::CommitInspector>,
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
@@ -433,7 +435,7 @@ async fn delete_git_secret(
         (status = 409, description = "A project with this name already exists", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
-        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
+        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), the repository host is internal address space (`repo_host_blocked`), the default branch is not on the remote (`default_branch_not_found`), or the subdirectory is not in the repository on that branch (`subdirectory_not_found`; only checked when the remote is reachable, a save is not blocked by a Git outage)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -493,7 +495,7 @@ async fn get_project(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "A project with this name already exists", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
-        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
+        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), the repository host is internal address space (`repo_host_blocked`), the default branch is not on the remote (`default_branch_not_found`), or the subdirectory is not in the repository on that branch (`subdirectory_not_found`; only checked when the remote is reachable, a save is not blocked by a Git outage)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

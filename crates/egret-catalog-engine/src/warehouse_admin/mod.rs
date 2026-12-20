@@ -563,6 +563,7 @@ async fn get_warehouse(
         (status = 204, description = "Warehouse deleted"),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing catalog_registry:delete permission", body = ErrorBody),
+        (status = 404, description = "No such warehouse", body = ErrorBody),
         (status = 409, description = "The warehouse cannot be deleted yet: its registry catalog is attached to an engine, or a concurrent engine create has just created and assigned its catalog (retry)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -580,21 +581,20 @@ async fn delete_warehouse(
     // "still its primary" arm went with `engines.warehouse_id` in SP3c-2 Task
     // 6: primacy is now a flag on an attachment, so the attachment check is
     // the whole of it.
-    let before = st.store.get_warehouse(id).await?;
+    let Some(w) = st.store.get_warehouse(id).await? else {
+        return Err(CatalogHttpError::NotFound);
+    };
     st.store
         .delete_warehouse_releasing_catalog_with_compiler(id, st.perm_compiler.as_deref())
         .await?;
-    // A delete that matched no warehouse changed nothing: no row.
-    if let Some(w) = before {
-        st.audit.emit(egret_audit::mutation_for(
-            &p,
-            Some(w.workspace_id),
-            egret_audit::platform::action::WAREHOUSE_DELETE,
-            egret_audit::platform::resource::WAREHOUSE,
-            Some(id.to_string()),
-            serde_json::json!({ "name": w.name, "workspace_id": w.workspace_id }),
-        ));
-    }
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        Some(w.workspace_id),
+        egret_audit::platform::action::WAREHOUSE_DELETE,
+        egret_audit::platform::resource::WAREHOUSE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": w.name, "workspace_id": w.workspace_id }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

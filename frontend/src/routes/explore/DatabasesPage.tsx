@@ -403,7 +403,10 @@ function SectionHeader({ onAdd }: { onAdd?: () => void }) {
  */
 function ProvisionedEngineCard({ ws, conn }: { ws: string; conn: DatabaseConn }) {
   const [expanded, setExpanded] = useState(false);
-  const view = useWsEngineView(ws, conn.engine_id!);
+  // KI-424: the engine view is only needed when the card is expanded. The page
+  // used to request it for every provisioned row on mount, which 404s for an
+  // engine the workspace is not assigned to (and produced a console error).
+  const view = useWsEngineView(ws, conn.engine_id!, { enabled: expanded });
   const catalogs = view.data?.catalogs ?? [];
 
   return (
@@ -466,6 +469,10 @@ function ProvisionedEngineCard({ ws, conn }: { ws: string; conn: DatabaseConn })
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               Loading catalogs…
             </div>
+          ) : view.isError ? (
+            <p className="p-3 text-xs text-destructive">
+              Could not load this engine&apos;s catalogs. Try again.
+            </p>
           ) : catalogs.length === 0 ? (
             <p className="p-3 text-xs text-muted-foreground">No catalogs.</p>
           ) : (

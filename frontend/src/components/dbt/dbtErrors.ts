@@ -250,7 +250,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "session_tls_failed":
       return SESSION_TLS_FAILED_MESSAGE;
     case "subdirectory_not_found":
-      return SESSION_FAILURES.subdirectory_not_found.what;
+      return serverText(error) ?? SESSION_FAILURES.subdirectory_not_found.what;
     case "default_branch_not_found":
       return SESSION_FAILURES.default_branch_not_found.what;
     case "secret_name_taken":

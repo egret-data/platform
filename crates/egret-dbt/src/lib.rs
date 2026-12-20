@@ -187,7 +187,7 @@ pub use engine::{
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use git::{
     BranchProbe, CommitInspector, CommitMeta, CommitReport, GitBranchProbe, GitCommitInspector,
-    GitCredential, InspectError, PipelineFile,
+    GitCredential, GitSubdirectoryProbe, InspectError, PipelineFile, SubdirectoryProbe,
 };
 pub use git_grants::{GitGrants, RepoGrants};
 pub use invocation_store::{Finish, InvocationRepo};

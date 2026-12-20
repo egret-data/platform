@@ -13,6 +13,8 @@ import {
   useStarRocksConfigForm,
 } from "@/routes/control-plane/useStarRocksConfigForm";
 import { fill } from "@/test/fill";
+import { AsUser, meWith, READER_ME } from "@/test/asUser";
+import type { Me } from "@/api/hooks";
 
 vi.mock("@/api/controlPlane");
 
@@ -43,23 +45,28 @@ function Harness({ engine }: { engine: Omit<Engine, "status"> }) {
   return <StarRocksConfigTab cfg={cfg} />;
 }
 
+const WRITER_ME = meWith(["engine:read", "engine:update"]);
+
 function tree(
   engine: Omit<Engine, "status">,
   qc: QueryClient,
   initialEntries: string[] = ["/"],
+  me: Me = WRITER_ME,
 ) {
   return (
-    <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <Harness engine={engine} />
-      </MemoryRouter>
-    </QueryClientProvider>
+    <AsUser me={me}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={initialEntries}>
+          <Harness engine={engine} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AsUser>
   );
 }
 
-function renderTab(engine = ENGINE, initialEntries?: string[]) {
+function renderTab(engine = ENGINE, initialEntries?: string[], me: Me = WRITER_ME) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(tree(engine, qc, initialEntries));
+  return render(tree(engine, qc, initialEntries, me));
 }
 
 /** An engine whose stored spec already carries FE resources. */
@@ -127,6 +134,26 @@ const ENGINE_WITH_POD_LISTS: Omit<Engine, "status"> = {
 };
 
 describe("StarRocksConfigTab", () => {
+  // KI-430: PUT /engines/{id} is engine:update. A reader gets no Save and a
+  // disabled form, with the missing permission named.
+  test("a reader without engine:update sees the settings read-only and no Save changes", () => {
+    renderTab(ENGINE, undefined, READER_ME);
+    expect(screen.getByTestId("engine-settings-readonly")).toHaveTextContent(/engine:update/);
+    expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("FE image")).toBeDisabled();
+    // Security & Delegation is disabled too.
+    expect(screen.getByLabelText("FE image").closest("fieldset")).toHaveProperty("disabled", true);
+  });
+
+  // A non-admin holding the key still gets the controls: the gate is the key,
+  // not the platform_admin role.
+  test("a writer holding engine:update (not platform_admin) gets Save changes", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await fill(user, screen.getByLabelText("FE image"), "starrocks/fe-ubuntu:3.5");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
   beforeEach(() => {
     vi.mocked(api.updateEngine).mockReset();
     vi.mocked(api.updateEngine).mockResolvedValue({

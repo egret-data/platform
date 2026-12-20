@@ -496,4 +496,19 @@ mod tests {
             })
         );
     }
+
+    #[tokio::test]
+    async fn flow_check_blocked_is_a_400() {
+        let resp = EngineHttpError::from(egret_core::Error::FlowCheckBlocked(
+            "warehouse review is open".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(resp).await,
+            serde_json::json!({
+                "error": "bad request: blocked by flow check: warehouse review is open",
+            })
+        );
+    }
 }

@@ -2053,17 +2053,192 @@ async fn pod_logs_known_pod_ok_unknown_pod_404() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND, "unknown pod must 404");
 }
 
-// NOTE: no `pod_exec` route test here. `axum::extract::ws::WebSocketUpgrade`'s
-// `FromRequestParts` unconditionally rejects with 426 Upgrade Required unless
-// `hyper::upgrade::OnUpgrade` is present in the request extensions — an
-// extension only a real hyper connection ever inserts. `tower::ServiceExt::
-// oneshot`-driven requests (as used throughout this file) never have it, so a
-// WS-upgrade request 426s before the handler body (and therefore the
-// ownership guard) ever runs, regardless of pod name — there is no way to
-// distinguish "unknown pod" from "known pod" through this harness. The guard
-// itself is the exact same construct as `pod_logs`'s (already covered by
-// `pod_logs_known_pod_ok_unknown_pod_404` above), so its correctness is not
-// unverified — only the WS-specific wiring around it is untested here.
+// ── KI-417: interactive pod exec sessions are audited ─────────────────────────
+
+async fn ws_connect(
+    addr: std::net::SocketAddr,
+    path: &str,
+    token: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("cookie", format!("egret_session={token}").parse().unwrap());
+    tokio_tungstenite::connect_async(req).await.map(|(s, _)| s)
+}
+
+/// KI-417: opening an interactive exec session records exactly one
+/// `engine:pod_exec` mutation naming the engine, pod and actor — never the
+/// commands typed or anything the shell prints.
+#[tokio::test]
+async fn pod_exec_session_open_is_audited_once_without_commands_or_output() {
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_full(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let email = format!("ki417_exec_{}@egret.local", Uuid::new_v4().simple());
+    let uid = f
+        .users
+        .insert_local(&email, "Test", "x")
+        .await
+        .expect("insert user");
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $1, id, 'platform', NULL FROM roles WHERE scope='platform' AND name='platform_admin'",
+    )
+    .bind(uid.0)
+    .execute(&f.db.pool)
+    .await
+    .expect("grant platform_admin");
+    let token = f
+        .sessions
+        .create(uid, "test", "127.0.0.1")
+        .await
+        .expect("create session")
+        .token;
+    let engine_id = seed_jwt_engine(&f).await;
+    let engine = egret_engine_mgmt::EngineMgmtStore::new(f.db.clone())
+        .get_engine(engine_id)
+        .await
+        .expect("get engine")
+        .expect("engine row");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = f.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    drain_audit();
+
+    let mut ws = ws_connect(
+        addr,
+        &format!("/engines/{engine_id}/pods/coordinator-0/exec"),
+        &token,
+    )
+    .await
+    .expect("websocket upgrade");
+    use futures_util::SinkExt;
+    const STDIN_CANARY: &str = "echo ki417-stdin-canary";
+    let _ = ws
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            STDIN_CANARY.into(),
+        ))
+        .await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        use futures_util::StreamExt;
+        while let Some(msg) = ws.next().await {
+            if matches!(
+                msg,
+                Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_)
+            ) {
+                break;
+            }
+        }
+    })
+    .await;
+    drop(ws);
+    server.abort();
+
+    let evs = drain_audit();
+    let (_, rt, actor, rid, detail) = only_audit(evs.clone(), "engine:pod_exec");
+    assert_eq!(rt, "engine");
+    assert_eq!(actor, Some(uid.0));
+    assert_eq!(rid, Some(engine_id.to_string()));
+    assert_eq!(detail["name"].as_str(), Some(engine.name.as_str()));
+    assert_eq!(detail["kind"], "trino");
+    assert_eq!(detail["pod"], "coordinator-0");
+    assert_eq!(detail["actor"].as_str(), Some(email.as_str()));
+    assert_eq!(
+        audit_keys(&detail),
+        ["actor", "kind", "name", "pod"],
+        "{detail}"
+    );
+    let text = detail.to_string();
+    for leaked in [STDIN_CANARY, "/bin/sh", "TERM=xterm", "bash"] {
+        assert!(
+            !text.contains(leaked),
+            "{leaked} reached the audit detail: {text}"
+        );
+    }
+    assert_eq!(
+        audit_mutations(evs).len(),
+        1,
+        "one session open wrote more than one mutation event"
+    );
+}
+
+/// KI-417: a caller without `engine:provision` is refused (403) and writes no
+/// audit row.
+#[tokio::test]
+async fn pod_exec_refused_without_permission_writes_no_audit() {
+    let Some(mut f) = setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let engine_id = seed_jwt_engine(&f).await;
+    let reader = session_for_with_permission(&f, "ki417_exec_reader", "engine:read").await;
+    attach_real_pdp(&mut f).await;
+    drain_audit();
+    let (status, j) = call(
+        &f,
+        "GET",
+        &format!("/engines/{engine_id}/pods/coordinator-0/exec"),
+        &reader,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{j}");
+    assert!(
+        audit_mutations(drain_audit()).is_empty(),
+        "a refused exec wrote an audit row"
+    );
+}
+
+/// KI-417: a failed WebSocket upgrade (no upgrade request) writes no audit row.
+#[tokio::test]
+async fn pod_exec_failed_upgrade_writes_no_audit() {
+    let Some(f) = setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let engine_id = seed_jwt_engine(&f).await;
+    let token = session_for(&f, "ki417_exec_upgrade", true).await;
+    drain_audit();
+    let (status, j) = call(
+        &f,
+        "GET",
+        &format!("/engines/{engine_id}/pods/coordinator-0/exec"),
+        &token,
+        None,
+    )
+    .await;
+    assert!(
+        status.is_client_error(),
+        "a plain GET without upgrade headers must be refused: {status} {j}"
+    );
+    assert!(
+        audit_mutations(drain_audit()).is_empty(),
+        "a failed upgrade wrote an audit row"
+    );
+}
 
 /// `POST /engines/{id}/restart` rolls the engine's pods without changing
 /// config: the route calls `EngineProvisioningPort::restart` with the engine's
