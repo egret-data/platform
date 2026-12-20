@@ -52,6 +52,28 @@ impl egret_dbt::BranchProbe for FakeBranches {
     }
 }
 
+/// Subdirectory probe stand-in: `nope/...` is not on the branch, `unreachable/...` cannot be
+/// asked, every other subdirectory exists.
+pub struct FakeSubdirectories;
+
+#[async_trait::async_trait]
+impl egret_dbt::SubdirectoryProbe for FakeSubdirectories {
+    async fn exists(
+        &self,
+        _url: &str,
+        branch: &str,
+        subdirectory: &str,
+        _cred: Option<&egret_dbt::GitCredential>,
+        _policy: &egret_egress::SsrfPolicy,
+        _resolver: &dyn egret_egress::Resolver,
+    ) -> Result<bool, String> {
+        if branch == "unreachable" || subdirectory.starts_with("unreachable") {
+            return Err("cannot reach the remote".into());
+        }
+        Ok(!subdirectory.starts_with("nope"))
+    }
+}
+
 static AUTHORS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
     std::sync::OnceLock::new();
 
@@ -564,6 +586,7 @@ fn mount(
         },
         resolver: Arc::new(FakeResolver),
         branches: Arc::new(FakeBranches),
+        subdirectories: Arc::new(FakeSubdirectories),
         commits: Arc::new(FakeCommits),
         studio: manager.clone(),
         supported_dbt_versions: vec!["1.10"],

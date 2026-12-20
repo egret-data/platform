@@ -958,3 +958,47 @@ async fn my_workspaces_reports_service_account_manage_to_a_holder_and_not_a_non_
         "ws_viewer must not hold service_account:manage: {non_holder_perms:?}"
     );
 }
+
+/// KI-422: creating a workspace returns its effective features, the same set the list shows.
+#[tokio::test]
+async fn create_workspace_returns_the_effective_features_the_list_shows() {
+    let Some(f) = Fixture::new().await else {
+        eprintln!("skip");
+        return;
+    };
+    let slug = uniq("created-feat");
+    let resp = f
+        .post(
+            "/admin/workspaces",
+            &format!(r#"{{"slug":"{slug}","name":"Created"}}"#),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let created = f.json(resp).await;
+    let features: Vec<String> = created["features"]
+        .as_array()
+        .expect("features array in the create response")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        !features.is_empty(),
+        "effective features, not []: {created}"
+    );
+    for key in egret_workspace::features::FEATURE_KEYS {
+        assert_eq!(
+            features.contains(&key.to_string()),
+            egret_workspace::features::default_enabled(key).unwrap(),
+            "{key}: {created}"
+        );
+    }
+    // Control: the list agrees with the create response for the same workspace.
+    let list = f.json(f.get("/admin/workspaces").await).await;
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["slug"] == slug.as_str())
+        .unwrap_or_else(|| panic!("created workspace missing from list: {list}"));
+    assert_eq!(created["features"], row["features"]);
+}

@@ -79,10 +79,8 @@ pub struct WorkspaceDto {
     pub created_by: Option<String>,
     pub owner_name: Option<String>,
     /// Module keys this workspace currently has switched on. Populated
-    /// wherever a caller reads a workspace's entitlements back (`list_ws`,
-    /// `get_ws`, `/api/me/workspaces`) via [`dto_with_features`]; left empty
-    /// by the create/lifecycle handlers, which echo the resource they just
-    /// mutated rather than reading entitlement state.
+    /// wherever a caller reads a workspace's entitlements back (`create_ws`,
+    /// `list_ws`, `get_ws`, `/api/me/workspaces`) via [`dto_with_features`].
     #[serde(default)]
     pub features: Vec<String>,
     /// The caller's own permissions in this workspace among
@@ -299,6 +297,11 @@ async fn create_ws(
         .create(&body.slug, &body.name, p.user_id)
         .await
         .map_err(AuthError)?;
+    let disabled = st
+        .workspaces
+        .disabled_features(ws.id)
+        .await
+        .map_err(AuthError)?;
     st.audit.emit(egret_audit::mutation_for(
         &p,
         Some(ws.id.0),
@@ -308,7 +311,8 @@ async fn create_ws(
         serde_json::json!({ "slug": ws.slug, "name": ws.name }),
     ));
 
-    Ok(Json(ws.into()))
+    let dto = dto_with_features(ws, Some(&disabled));
+    Ok(Json(dto))
 }
 
 #[utoipa::path(

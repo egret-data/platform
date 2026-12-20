@@ -20059,6 +20059,16 @@
               }
             }
           },
+          "404": {
+            "description": "No such warehouse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "The warehouse cannot be deleted yet: its registry catalog is attached to an engine, or a concurrent engine create has just created and assigned its catalog (retry)",
             "content": {
@@ -36927,7 +36937,7 @@
             }
           },
           "422": {
-            "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)",
+            "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), the repository host is internal address space (`repo_host_blocked`), the default branch is not on the remote (`default_branch_not_found`), or the subdirectory is not in the repository on that branch (`subdirectory_not_found`; only checked when the remote is reachable, a save is not blocked by a Git outage)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37255,7 +37265,7 @@
             }
           },
           "422": {
-            "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)",
+            "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), the repository host is internal address space (`repo_host_blocked`), the default branch is not on the remote (`default_branch_not_found`), or the subdirectory is not in the repository on that branch (`subdirectory_not_found`; only checked when the remote is reachable, a save is not blocked by a Git outage)",
             "content": {
               "application/json": {
                 "schema": {
@@ -115869,7 +115879,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Module keys this workspace currently has switched on. Populated\nwherever a caller reads a workspace's entitlements back (`list_ws`,\n`get_ws`, `/api/me/workspaces`) via [`dto_with_features`]; left empty\nby the create/lifecycle handlers, which echo the resource they just\nmutated rather than reading entitlement state."
+            "description": "Module keys this workspace currently has switched on. Populated\nwherever a caller reads a workspace's entitlements back (`create_ws`,\n`list_ws`, `get_ws`, `/api/me/workspaces`) via [`dto_with_features`]."
           },
           "permissions": {
             "type": [

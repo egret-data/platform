@@ -361,6 +361,48 @@ impl BranchProbe for GitBranchProbe {
     }
 }
 
+/// Asks a remote whether a subdirectory exists at the tip of a branch; a seam so a test needs no
+/// network.
+#[async_trait::async_trait]
+pub trait SubdirectoryProbe: Send + Sync {
+    /// `Ok(true)`/`Ok(false)`: the remote answered and the branch's tree has, or lacks, the
+    /// directory. `Err`: it could not be asked.
+    async fn exists(
+        &self,
+        url: &str,
+        branch: &str,
+        subdirectory: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<bool, String>;
+}
+
+/// The real probe: a shallow blobless clone of the branch through the egress guard, then
+/// `git ls-tree` for the subdirectory.
+pub struct GitSubdirectoryProbe;
+
+#[async_trait::async_trait]
+impl SubdirectoryProbe for GitSubdirectoryProbe {
+    async fn exists(
+        &self,
+        url: &str,
+        branch: &str,
+        subdirectory: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<bool, String> {
+        let pin = vet_remote(url, policy, resolver)
+            .await
+            .map_err(|e| match e {
+                VetError::Blocked => "the repository host is not allowed".to_string(),
+                VetError::Unresolvable => "the repository host does not resolve".to_string(),
+            })?;
+        subdirectory_exists_with(url, branch, subdirectory, cred, "https:ssh", Some(&pin)).await
+    }
+}
+
 // ── commit inspection (releases) ────────────────────────────────────────────
 
 /// One commit, as a release records it.
@@ -585,6 +627,60 @@ pub async fn inspect_with(
             log,
             pipelines,
         })
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// Clone `branch` of `url` shallowly without blobs and say whether `subdirectory` is a directory
+/// at the branch tip.
+pub async fn subdirectory_exists_with(
+    url: &str,
+    branch: &str,
+    subdirectory: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join(format!("egret-dbt-sub-{}", uuid::Uuid::new_v4()));
+    let out = async {
+        let args: Vec<String> = [
+            "clone",
+            "--quiet",
+            "--bare",
+            "--filter=blob:none",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--branch",
+            branch,
+            "--",
+            url,
+            &dir.display().to_string(),
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        run_net(&args, None, cred, allow_protocols, pin, CLONE_TIMEOUT).await?;
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["ls-tree", "-d", "HEAD", "--", subdirectory])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", std::env::temp_dir())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if !o.status.success() {
+            return Err("cannot list the branch tree".to_string());
+        }
+        Ok(!o.stdout.is_empty())
     }
     .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -980,5 +1076,48 @@ mod tests {
         .await
         .expect_err("missing repo must fail");
         assert!(!err.is_empty());
+    }
+
+    /// The real subdirectory probe: a shallow blobless clone of the branch, then `git ls-tree`.
+    /// A directory is found, a missing path and a file are not, and a missing branch is an error
+    /// to ask (never "no such directory").
+    #[doc(hidden)]
+    #[tokio::test]
+    async fn finds_a_subdirectory_on_the_branch() {
+        let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("analytics/shop")).unwrap();
+        let sh = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}");
+        };
+        sh(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(dir.join("analytics/shop/dbt_project.yml"), "name: shop\n").unwrap();
+        sh(&["add", "."]);
+        sh(&["commit", "-q", "-m", "first"]);
+        let url = format!("file://{}", dir.to_str().unwrap());
+        let has = |sub: &'static str| {
+            let url = url.clone();
+            async move { subdirectory_exists_with(&url, "trunk", sub, None, "file", None).await }
+        };
+        assert!(has("analytics/shop").await.unwrap());
+        assert!(has("analytics").await.unwrap());
+        assert!(!has("nope/dir").await.unwrap());
+        assert!(
+            !has("analytics/shop/dbt_project.yml").await.unwrap(),
+            "a file is not a subdirectory"
+        );
+        assert!(
+            subdirectory_exists_with(&url, "no-such-branch", "analytics", None, "file", None)
+                .await
+                .is_err(),
+            "a missing branch is a failure to ask, not a missing subdirectory"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

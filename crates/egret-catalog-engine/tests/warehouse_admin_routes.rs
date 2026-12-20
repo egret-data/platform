@@ -1230,8 +1230,8 @@ async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
         );
     }
 
-    // deleting an unknown warehouse is not an event; a plain user is forbidden
-    let (_s, _) = into_json(
+    // deleting an unknown warehouse answers 404 and is not an event; a plain user is forbidden
+    let (s, _) = into_json(
         f.app
             .clone()
             .oneshot(req(
@@ -1244,6 +1244,7 @@ async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
             .unwrap(),
     )
     .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
     assert!(
         drain_audit().is_empty(),
         "a delete that matched no warehouse wrote a row"
@@ -1276,6 +1277,76 @@ async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(drain_audit().is_empty());
+}
+
+/// KI-421: deleting a warehouse that does not exist is 404 and writes no audit row; deleting an
+/// existing one still answers 204 and records its row.
+#[tokio::test]
+async fn deleting_an_unknown_warehouse_is_404_without_audit() {
+    let Some(f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "wh_ki421_admin", true).await;
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name) VALUES ($1, 'KI421 WS') RETURNING id",
+    )
+    .bind(format!("ki421-ws-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) VALUES ($1, 'us-east-1', 'b', 'k') RETURNING id")
+        .bind(format!("ki421-sc-{}", Uuid::new_v4().simple()))
+        .fetch_one(&f.db.pool).await.unwrap();
+    let store = egret_catalog_engine::CatalogStore::new(f.db.clone());
+    let wh = store
+        .create_warehouse(&format!("ki421-wh-{}", Uuid::new_v4().simple()), ws, sc)
+        .await
+        .unwrap();
+    drain_audit();
+
+    let unknown = Uuid::parse_str("00000000-0000-0000-0000-000000000000").unwrap();
+    let (s, j) = into_json(
+        f.app
+            .clone()
+            .oneshot(req(
+                "DELETE",
+                &format!("/warehouses/{unknown}"),
+                &token,
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{j}");
+    assert!(
+        drain_audit().is_empty(),
+        "an unknown warehouse delete must emit no audit row"
+    );
+
+    // Control: the existing warehouse still deletes with 204 and one audit row.
+    let (s, j) = into_json(
+        f.app
+            .clone()
+            .oneshot(req(
+                "DELETE",
+                &format!("/warehouses/{}", wh.id),
+                &token,
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{j}");
+    assert!(
+        drain_audit()
+            .iter()
+            .any(|e| matches!(e, egret_audit::AuditEvent::Mutation { action, .. } if action == "warehouse:delete")),
+        "the control delete must audit"
+    );
 }
 
 /// The keys of a JSON object, sorted.

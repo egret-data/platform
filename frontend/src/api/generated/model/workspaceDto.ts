@@ -19,10 +19,8 @@ export interface WorkspaceDto {
   owner_name?: string | null;
   /**
      * Module keys this workspace currently has switched on. Populated
-     * wherever a caller reads a workspace's entitlements back (`list_ws`,
-     * `get_ws`, `/api/me/workspaces`) via [`dto_with_features`]; left empty
-     * by the create/lifecycle handlers, which echo the resource they just
-     * mutated rather than reading entitlement state.
+     * wherever a caller reads a workspace's entitlements back (`create_ws`,
+     * `list_ws`, `get_ws`, `/api/me/workspaces`) via [`dto_with_features`].
      */
   features?: string[];
   /**

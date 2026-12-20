@@ -211,8 +211,12 @@ pub enum DbtHttpError {
     PersonalSchemaUnsupported,
     /// 422: the repository host resolves to a blocked (internal) address.
     RepoHostBlocked,
-    /// 422: the project's subdirectory is not in the repository (found while cloning).
-    SubdirectoryNotFound,
+    /// 422: the project's subdirectory is not in the repository on the configured branch
+    /// (checked at save when the remote is reachable, and while cloning).
+    SubdirectoryNotFound {
+        subdirectory: String,
+        branch: String,
+    },
     /// 422: the project's default branch does not exist on the remote.
     DefaultBranchNotFound,
     /// 409: the environment still has jobs that run in it or defer to it.
@@ -384,7 +388,7 @@ impl DbtHttpError {
             | Self::ProtectedBranch
             | Self::PersonalSchemaUnsupported
             | Self::RepoHostBlocked
-            | Self::SubdirectoryNotFound
+            | Self::SubdirectoryNotFound { .. }
             | Self::DefaultBranchNotFound
             | Self::CommitNotOnDefaultBranch { .. }
             | Self::RunAsNotAllowed
@@ -490,7 +494,7 @@ impl DbtHttpError {
             Self::ProtectedBranch => codes::PROTECTED_BRANCH,
             Self::PersonalSchemaUnsupported => codes::PERSONAL_SCHEMA_UNSUPPORTED,
             Self::RepoHostBlocked => codes::REPO_HOST_BLOCKED,
-            Self::SubdirectoryNotFound => codes::SUBDIRECTORY_NOT_FOUND,
+            Self::SubdirectoryNotFound { .. } => codes::SUBDIRECTORY_NOT_FOUND,
             Self::DefaultBranchNotFound => codes::DEFAULT_BRANCH_NOT_FOUND,
             Self::EnvironmentHasJobs => codes::ENVIRONMENT_HAS_JOBS,
             Self::ProductionEnvironmentExists => codes::PRODUCTION_ENVIRONMENT_EXISTS,
@@ -535,6 +539,12 @@ impl DbtHttpError {
                 format!("Commit {sha7} is not on the default branch {branch}")
             }
             Self::Validation(why) | Self::CloneFailed(why) => (*why).to_string(),
+            Self::SubdirectoryNotFound {
+                subdirectory,
+                branch,
+            } => format!(
+                "the project subdirectory is not in the repository (subdirectory '{subdirectory}', branch '{branch}')"
+            ),
             Self::MissingPermission(msg) => msg.clone(),
             Self::DbtVersionUnavailable(v) => egret_config::DbtPodConfig::unavailable_message(v),
             Self::Design { message, .. } => message.clone(),
@@ -653,7 +663,6 @@ impl DbtHttpError {
             Self::SecretNameTaken => "a secret with this name already exists",
             Self::ProtectedBranch => "the current branch is protected; create a branch first",
             Self::RepoHostBlocked => "the repository host is not allowed",
-            Self::SubdirectoryNotFound => "the project subdirectory is not in the repository",
             Self::DefaultBranchNotFound => "the project's default branch is not on the remote",
             Self::EnvironmentHasJobs => {
                 "the environment still has jobs; delete them or move them first"
@@ -697,6 +706,7 @@ impl DbtHttpError {
             Self::NotPinned => "the environment has no release pinned",
             Self::PolicyForbids => "the environment's promotion policy does not allow this",
             Self::CommitNotOnDefaultBranch { .. }
+            | Self::SubdirectoryNotFound { .. }
             | Self::Validation(_)
             | Self::MissingPermission(_)
             | Self::Design { .. }
@@ -983,7 +993,10 @@ mod tests {
             (DbtHttpError::ProtectedBranch, 422, "protected_branch"),
             (DbtHttpError::RepoHostBlocked, 422, "repo_host_blocked"),
             (
-                DbtHttpError::SubdirectoryNotFound,
+                DbtHttpError::SubdirectoryNotFound {
+                    subdirectory: "x".into(),
+                    branch: "main".into(),
+                },
                 422,
                 "subdirectory_not_found",
             ),
