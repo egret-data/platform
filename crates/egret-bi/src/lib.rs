@@ -1,5 +1,6 @@
 //! BI layer: SQL Lab (saved queries + schema introspection) and dataset persistence.
 
+mod blocked;
 mod calc;
 pub mod catalog_tags;
 pub mod chart;
