@@ -20,7 +20,7 @@ type Editing = { id?: string; name: string; body: string; description: string } 
 export function SnippetsTab({ ws, onInsert, currentSql }: {
   ws: string; onInsert: (body: string) => void; currentSql: string;
 }) {
-  const { data, isLoading, isError } = useSnippets(ws);
+  const { data, isLoading, isError, error } = useSnippets(ws);
   const create = useCreateSnippet(ws);
   const update = useUpdateSnippet(ws);
   const del = useDeleteSnippet(ws);
@@ -50,7 +50,7 @@ export function SnippetsTab({ ws, onInsert, currentSql }: {
       </div>
 
       {isLoading || (isError && !data) ? (
-        <ListLoadState what="snippets" isLoading={isLoading} isError={isError && !data} />
+        <ListLoadState what="snippets" isLoading={isLoading} isError={isError && !data} error={error} />
       ) : items.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
           <Braces className="h-7 w-7 opacity-40" />

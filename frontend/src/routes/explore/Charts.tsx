@@ -22,6 +22,7 @@ import { SortableHeader, type SortState } from "@/components/explore/SortableHea
 import { ChartActionsMenu } from "@/components/chart/ChartActionsMenu";
 import { ShareDialog } from "@/components/sharing/ShareDialog";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useFolders, useFolderMutations, useSetFolder } from "@/api/folders";
 import { folderCollapseKey, groupByFolder, showFolderSections, useCollapsed, UNCATEGORIZED_KEY } from "@/components/explore/folders";
 import { FolderHeaderRow } from "@/components/explore/FolderHeaderRow";
@@ -36,6 +37,7 @@ const vizLabel = (v: string) => vizMeta(v)?.name ?? v;
 
 export default function Charts() {
   const ws = useParams().workspace!;
+  const canManage = useWorkspacePermission()("chart:manage");
   const [showTrash, setShowTrash] = useState(false);
   const { data: charts, isLoading, isError, error } = useCharts(ws, { trashed: showTrash });
   const { remove, duplicate, trash, restore, addBookmark, removeBookmark } = useChartMutations(ws);
@@ -162,7 +164,7 @@ export default function Charts() {
     const Icon = vizMeta(c.viz_type)?.icon;
     return (
       <tr key={c.id} className="border-t hover:bg-accent"
-        draggable={!showTrash} onDragStart={!showTrash ? (e) => e.dataTransfer.setData("text/plain", c.id) : undefined}>
+        draggable={!showTrash && canManage} onDragStart={!showTrash && canManage ? (e) => e.dataTransfer.setData("text/plain", c.id) : undefined}>
         {bulk.bulkMode && !showTrash && <td className="py-1"><Checkbox checked={bulk.selected.has(c.id)} onCheckedChange={() => bulk.toggle(c.id)} aria-label={`Select ${c.name}`} /></td>}
         <td className="py-1 pl-6">
           <span className="inline-flex items-center gap-1">
@@ -181,7 +183,7 @@ export default function Charts() {
         <td className="text-muted-foreground">{vizLabel(c.viz_type)}</td>
         <td className="text-muted-foreground"><RelativeTime iso={c.updated_at} /></td>
         <td>
-          <ChartActionsMenu ws={ws} chart={c} trashed={showTrash} folders={folders}
+          <ChartActionsMenu ws={ws} chart={c} trashed={showTrash} folders={folders} canManage={canManage}
             onDuplicate={(x) => duplicate.mutateAsync(x.id).then(() => toast.success("Duplicated")).catch((e) => toast.error(errorText(e)))}
             onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errorText(e)))}
             onNewFolder={(c) => setFolderDialog({ mode: "move", chart: c })}
@@ -208,7 +210,7 @@ export default function Charts() {
               onClick={() => setOnlyBookmarked((v) => !v)}
             />
           )}
-          {!showTrash && hasData && (
+          {!showTrash && hasData && canManage && (
             <ListToolbarButton
               icon={ListChecks}
               label="Bulk select"
@@ -235,7 +237,7 @@ export default function Charts() {
               }
             }}
           />
-          {!showTrash && (
+          {!showTrash && canManage && (
             <ListToolbarButton
               icon={FolderPlus}
               label="New folder"
@@ -245,7 +247,7 @@ export default function Charts() {
         </>
       }
       // Nothing is created in the Trash (KI-291), as on Dashboards and Datasets.
-      action={showTrash ? null : <Button asChild><Link to={`/explore/${ws}/charts/new`}>+ Chart</Link></Button>}
+      action={showTrash || !canManage ? null : <Button asChild><Link to={`/explore/${ws}/charts/new`}>+ Chart</Link></Button>}
     >
       <ListStates
         isLoading={isLoading}
@@ -261,12 +263,12 @@ export default function Charts() {
             <EmptyState
               variant="dashed"
               title="No charts yet."
-              description="Build a chart from a dataset."
-              action={
+              description={canManage ? "Build a chart from a dataset." : "Charts created in this workspace appear here."}
+              action={canManage ? (
                 <Button asChild>
                   <Link to={`/explore/${ws}/charts/new`}>Create your first chart</Link>
                 </Button>
-              }
+              ) : undefined}
             />
           )
         }
@@ -338,10 +340,10 @@ export default function Charts() {
                         colSpan={bulk.bulkMode ? 5 : 4}
                         collapsed={isCollapsed}
                         onToggle={() => collapse.toggle(key)}
-                        onShare={group.folder ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
-                        onRename={group.folder ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
-                        onDelete={group.folder ? () => setPendingFolderDelete(group.folder!) : undefined}
-                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e)))}
+                        onShare={group.folder && canManage ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
+                        onRename={group.folder && canManage ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
+                        onDelete={group.folder && canManage ? () => setPendingFolderDelete(group.folder!) : undefined}
+                        onDropItem={canManage ? (id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e))) : undefined}
                       />
                       {!isCollapsed && group.rows.map(renderRow)}
                     </tbody>

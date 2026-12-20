@@ -121,6 +121,9 @@ pub struct WorkspaceDto {
 /// - `dataset:read`, `query:run`: Connections (SQL Lab entry and the dataset list).
 ///   `dataset:read` is held by `ws_viewer` (0070), `ws_editor` and `ws_admin` (0012); `query:run`
 ///   by `ws_editor` and `ws_admin` (0009).
+/// - `chart:manage`, `dataset:manage`: Explore write gating (KI-381) — the Charts and Datasets
+///   list actions, the Chart editor and the Dataset detail controls. `chart:manage` (0014) and
+///   `dataset:manage` (0012) are held by `ws_editor` and `ws_admin`, not `ws_viewer`.
 /// - `workflow:manage`: Workspace settings → Workflow engine (editor and admin, migration 0132).
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
@@ -160,6 +163,8 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "workflow:manage",
     "dataset:read",
     "query:run",
+    "chart:manage",
+    "dataset:manage",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

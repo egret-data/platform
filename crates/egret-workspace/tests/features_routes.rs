@@ -729,6 +729,8 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
         perms_of(edited.id.0),
         vec![
             "alert:manage".to_string(),
+            "chart:manage".to_string(),
+            "dataset:manage".to_string(),
             "dataset:read".to_string(),
             "dbt:ci:run".to_string(),
             "dbt:cr:create".to_string(),
@@ -782,6 +784,22 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     }
     assert!(!perms_of(viewed.id.0).iter().any(|p| p == "query:run"));
     assert!(admin_perms.iter().any(|p| p == "query:run"));
+    // KI-381: the Explore write controls read these from here; a viewer holds neither.
+    for key in ["chart:manage", "dataset:manage"] {
+        assert!(
+            perms_of(edited.id.0).iter().any(|p| p == key),
+            "ws_editor must hold {key}: {:?}",
+            perms_of(edited.id.0)
+        );
+        assert!(
+            admin_perms.iter().any(|p| p == key),
+            "ws_admin must hold {key}"
+        );
+        assert!(
+            !perms_of(viewed.id.0).iter().any(|p| p == key),
+            "ws_viewer must not hold {key}"
+        );
+    }
     // `secret:use` is an admin act (0257): an editor does not get it, and the UI must say so.
     assert!(!perms_of(edited.id.0).iter().any(|p| p == "secret:use"));
 }
@@ -842,6 +860,8 @@ fn page_permissions_list_every_key_the_ui_gates_on() {
         "workflow:manage",
         "dataset:read",
         "query:run",
+        "chart:manage",
+        "dataset:manage",
     ] {
         assert!(
             egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),

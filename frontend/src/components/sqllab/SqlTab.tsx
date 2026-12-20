@@ -40,6 +40,7 @@ import { emptySchemaIndex, type SchemaIndex } from "@/components/sqllab/schemaIn
 import { resolveTableQuery } from "@/components/sqllab/tableColumns";
 import type { TableRef } from "@/components/sqllab/sqlAliases";
 import { appendName, rowsLabel } from "@/components/sqllab/rowsLabel";
+import { isQueryRunForbidden, SQL_LAB_PERMISSION_MESSAGE } from "@/components/sqllab/permissionMessage";
 import type { SqlTabState } from "@/hooks/useTabs";
 
 const LIMITS = [10, 100, 1000, 10000, 100000];
@@ -151,7 +152,9 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
     try {
       const { id } = await submit.mutateAsync({ database_id: dbId, sql, limit: tab.limit, params });
       setQueryId(id); startedRef.current = performance.now();
-    } catch (e) { setSubmitError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) {
+      setSubmitError(isQueryRunForbidden(e) ? SQL_LAB_PERMISSION_MESSAGE : e instanceof Error ? e.message : String(e));
+    }
   }
   function doFormat() {
     const language = engine === "starrocks" ? "mysql" : "trino";

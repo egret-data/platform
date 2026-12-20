@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { ApiError } from "@/api/client";
 import { fqnOf, useCatalogs, useColumns, useDatabases, useSchemas, useSearchObjects, useTables } from "@/api/sqllab";
 import { emptySchemaIndex, type SchemaIndex, type SchemaSink } from "./schemaIndex";
+import { isQueryRunForbidden, SQL_LAB_PERMISSION_MESSAGE } from "./permissionMessage";
 
 export interface DataPanelProps {
   ws: string;
@@ -81,9 +82,15 @@ function InfoRow({ depth, children, spinning, error }: { depth: number; children
 /** Loading / error / empty state shared by every tree level. Distinguishing an
  *  error (e.g. the catalog-browse endpoint returning 403/502) from a genuinely
  *  empty level avoids the misleading "No catalogs." on an access failure. */
-function levelState(q: { isLoading: boolean; isError: boolean }, depth: number, emptyLabel: string, hasRows: boolean) {
+function levelState(q: { isLoading: boolean; isError: boolean; error?: unknown }, depth: number, emptyLabel: string, hasRows: boolean) {
   if (q.isLoading) return <InfoRow depth={depth} spinning>Loading…</InfoRow>;
-  if (q.isError) return <InfoRow depth={depth} error>Couldn’t load — no access or engine error.</InfoRow>;
+  if (q.isError) {
+    return (
+      <InfoRow depth={depth} error>
+        {isQueryRunForbidden(q.error) ? SQL_LAB_PERMISSION_MESSAGE : "Couldn’t load — no access or engine error."}
+      </InfoRow>
+    );
+  }
   if (!hasRows) return <InfoRow depth={depth}>{emptyLabel}</InfoRow>;
   return null;
 }
@@ -392,7 +399,9 @@ export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPrevi
           search.isLoading ? (
             <InfoRow depth={0} spinning>Searching…</InfoRow>
           ) : search.isError ? (
-            <InfoRow depth={0} error>Search failed — check access or engine.</InfoRow>
+            <InfoRow depth={0} error>
+              {isQueryRunForbidden(search.error) ? SQL_LAB_PERMISSION_MESSAGE : "Search failed — check access or engine."}
+            </InfoRow>
           ) : !search.data?.length ? (
             <InfoRow depth={0}>No objects match “{debounced.trim()}”.</InfoRow>
           ) : (

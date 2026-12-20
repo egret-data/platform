@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, Navigate } from "react-router-dom";
 import { toast } from "sonner";
 import { useDatasets, useDataset } from "@/api/datasets";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import {
   useBuildChartData, useChart, useChartMutations,
   type QuerySpec, type VizType, type ChartParams, type TableState, type ChartFilter, type ChartOrderBy,
@@ -51,6 +52,7 @@ import { PreviewPane } from "@/components/chart/PreviewPane";
 import { VizSwitcher } from "@/components/chart/VizSwitcher";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink, DetailHeader } from "@/components/layout/DetailHeader";
 import { errorText } from "@/lib/errorText";
 
@@ -60,6 +62,8 @@ const isValidViz = (v: string | null): v is VizType => CHART_TYPES.some((t) => t
 export default function ChartExplore() {
   const ws = useParams().workspace!;
   const { id } = useParams(); // present when editing a saved chart
+  const canManage = useWorkspacePermission()("chart:manage");
+  const readOnly = !!id && !canManage;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const typeParam = searchParams.get("type");
@@ -601,7 +605,7 @@ export default function ChartExplore() {
   // extra prompt was the safe direction; in practice it trained the author to dismiss the dialog,
   // which is strictly worse than not showing it during the second the chart is loading.
   const dirty = snapshotRef.current !== null && serializeConfig() !== snapshotRef.current;
-  useUnsavedChangesWarning(dirty);
+  useUnsavedChangesWarning(dirty && !readOnly);
 
   // Data/Display builder tab in the URL (?tab=), default "data" (preserves prior behavior).
   const builderTab = searchParams.get("tab") ?? "data";
@@ -626,6 +630,11 @@ export default function ChartExplore() {
   const isRunning = data.isLoading;
   const vizMeta = CHART_TYPES.find((t) => t.key === viz);
   const previewRef = useRef<HTMLDivElement>(null);
+
+  // ── New chart: a reader without `chart:manage` is sent back to the list (KI-381). ──
+  if (!id && !canManage) {
+    return <Navigate to={`/explore/${ws}/charts`} replace />;
+  }
 
   // ── New-chart gallery: shown when creating a chart with no type chosen yet ──
   if (!id && !typeParam) {
@@ -664,10 +673,135 @@ export default function ChartExplore() {
     );
   }
 
+  // ── Read-only view for a reader without `chart:manage` (KI-381): the builder
+  //    and Save are withheld; Run, Export and the preview stay (all read calls). ──
+  if (readOnly) {
+    return (
+      <PageContainer className="flex h-full min-h-0 flex-col gap-0 max-lg:overflow-y-auto">
+        <div className="flex flex-1 flex-col overflow-auto p-4 space-y-3 max-lg:min-h-[24rem] max-lg:shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <BackLink to={`/explore/${ws}/charts`}>Charts</BackLink>
+              <PageTitle size="compact" className="mt-1 min-w-0 break-words">{existing.data?.name || saveName || "Chart"}</PageTitle>
+              {saveDesc && <p className="mt-0.5 text-sm text-muted-foreground">{saveDesc}</p>}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button size="sm" onClick={run} disabled={isRunning}>{isRunning ? "Running…" : "Run"}</Button>
+              <ChartExportMenu title={saveName || undefined} columns={resultColumns} rows={data.rows}
+                columnSettings={effCS}
+                containerRef={previewRef} disabled={!finished || resultColumns.length === 0} />
+            </div>
+          </div>
+          <Alert>
+            <AlertDescription>Read-only — you need the chart:manage permission to edit this chart.</AlertDescription>
+          </Alert>
+          {detail.data?.deleted_at && (
+            <Alert>
+              <AlertDescription>
+                This chart's dataset “{detail.data.name}” is in the Trash. The chart keeps working until the dataset is deleted; restore the dataset from the Trash to keep it.
+              </AlertDescription>
+            </Alert>
+          )}
+          {renderPreview()}
+        </div>
+        {drillMenu && (
+          <DrillMenu
+            ctx={drillMenu.ctx} x={drillMenu.x} y={drillMenu.y} labels={fieldLabels}
+            onFilterBy={addFilter}
+            onSeeRecords={(fs) => setRecordsFilters(fs)}
+            onClose={() => setDrillMenu(null)}
+          />
+        )}
+        <DrillRecordsDialog
+          open={recordsFilters !== null}
+          onOpenChange={(o) => { if (!o) setRecordsFilters(null); }}
+          ws={ws} datasetId={datasetId}
+          columns={(detail.data?.columns ?? []).map((c) => ({ name: c.column_name, type: c.data_type ?? "varchar" }))}
+          filters={recordsFilters ?? []}
+          rowLimit={rowLimit}
+        />
+      </PageContainer>
+    );
+  }
+
   // The field pickers offer only the columns with Dimension on, plus any the chart already uses
   // (KI-096); a records view lists every column. See `pickableColumns`.
   const recordsView = viz === "object" || (viz === "table" && !((descConfig as { metrics?: string[] }).metrics?.length));
   const pickerColumns = pickableColumns(columns, { recordsView, inUse: [descConfig, specForRun()] });
+
+  function renderPreview() {
+    const pivotCfg = descConfig as unknown as PivotConfig;
+    const missing = datasetId ? missingNow() : ["a dataset"];
+    const frozenPivot = previewConfig(pivotDescriptor());
+    const frozenTable = previewConfig(tableDescriptor());
+    return (
+      <PreviewPane
+        viz={viz}
+        params={previewParams()}
+        columns={data.columns}
+        rows={data.rows}
+        metricTypes={metricTypes}
+        columnSettings={effCS}
+        conditionalFormatting={conditionalFormatting}
+        isRunning={isRunning}
+        error={data.error}
+        finished={finished}
+        onRetry={run}
+        onCellDrill={(ctx, x, y) => setDrillMenu({ ctx, x, y })}
+        emptyIcon={vizMeta?.icon}
+        emptyTitle={`Set up your ${vizMeta?.name ?? "chart"}`}
+        emptyHint={missing.length
+          ? `Add: ${missing.join(", ")}${autoRun ? "" : ", then Run"}`
+          : (autoRun ? "Ready — adjust the fields on the left." : "Ready — click Run to preview.")}
+        containerRef={previewRef}
+        pivot={viz === "pivot_table" ? {
+          rowDims: frozenPivot.rows, colDims: frozenPivot.cols, metrics: frozenPivot.metrics,
+          showRowTotals: pivotCfg.showRowTotals ?? true,
+          showColTotals: pivotCfg.showColTotals ?? true,
+          condense: pivotCfg.condense ?? true,
+          collapsed: new Set(pivotCfg.collapsedRows ?? []),
+          sortDims: pivotCfg.sort ?? {},
+          dimTotals: pivotCfg.dimTotals,
+          columnWidths: pivotCfg.columnWidths,
+          temporalUnits: temporalUnits ?? {},
+          // Stored with the chart like `collapsedRows` and `sort`, and deliberately NOT part
+          // of `buildSpec` — a column width is presentation, and putting it in the spec would
+          // re-run the query on every drag.
+          onResizeColumn: (kind, index, width) => {
+            const cur = pivotCfg.columnWidths ?? {};
+            patchDescConfig({
+              columnWidths: { ...cur, [kind]: { ...(cur[kind] ?? {}), [index]: Math.round(width) } },
+            } as never);
+          },
+          onToggleCollapse: (path) => {
+            const cur = pivotCfg.collapsedRows ?? [];
+            patchDescConfig({ collapsedRows: cur.includes(path) ? cur.filter((x) => x !== path) : [...cur, path] } as never);
+          },
+          onCycleSort: (dim) => {
+            const cur = (pivotCfg.sort ?? {})[dim];
+            const next = { ...(pivotCfg.sort ?? {}) };
+            if (cur === undefined) next[dim] = "asc";
+            else if (cur === "asc") next[dim] = "desc";
+            else delete next[dim];
+            patchDescConfig({ sort: next } as never);
+          },
+        } : undefined}
+        table={viz === "table" ? {
+          state: tableState,
+          onStateChange: setTableState,
+          dimensionColumns: frozenTable.metrics.length > 0 ? frozenTable.columns : [],
+          // From the FROZEN spec, not the live `temporalUnits` state: the rows on screen were
+          // fetched with the units in force when the query ran, so a drill has to filter by
+          // those. Reading live state would build a bucket for a grouping the cell never used.
+          temporalUnits: previewParams().spec.temporal_units ?? {},
+        } : undefined}
+      >
+        {filters.length > 0 && detail.data && (
+          <FilterChips filters={filters} columns={columns} onRemove={removeFilters} />
+        )}
+      </PreviewPane>
+    );
+  }
 
   return (
     // A tool page: full width on the shared left edge (FE-PAGE-6).
@@ -990,79 +1124,7 @@ export default function ChartExplore() {
           </Alert>
         )}
 
-        {(() => {
-          const pivotCfg = descConfig as unknown as PivotConfig;
-          const missing = datasetId ? missingNow() : ["a dataset"];
-          const frozenPivot = previewConfig(pivotDescriptor());
-          const frozenTable = previewConfig(tableDescriptor());
-          return (
-            <PreviewPane
-              viz={viz}
-              params={previewParams()}
-              columns={data.columns}
-              rows={data.rows}
-              metricTypes={metricTypes}
-              columnSettings={effCS}
-              conditionalFormatting={conditionalFormatting}
-              isRunning={isRunning}
-              error={data.error}
-              finished={finished}
-              onRetry={run}
-              onCellDrill={(ctx, x, y) => setDrillMenu({ ctx, x, y })}
-              emptyIcon={vizMeta?.icon}
-              emptyTitle={`Set up your ${vizMeta?.name ?? "chart"}`}
-              emptyHint={missing.length
-                ? `Add: ${missing.join(", ")}${autoRun ? "" : ", then Run"}`
-                : (autoRun ? "Ready — adjust the fields on the left." : "Ready — click Run to preview.")}
-              containerRef={previewRef}
-              pivot={viz === "pivot_table" ? {
-                rowDims: frozenPivot.rows, colDims: frozenPivot.cols, metrics: frozenPivot.metrics,
-                showRowTotals: pivotCfg.showRowTotals ?? true,
-                showColTotals: pivotCfg.showColTotals ?? true,
-                condense: pivotCfg.condense ?? true,
-                collapsed: new Set(pivotCfg.collapsedRows ?? []),
-                sortDims: pivotCfg.sort ?? {},
-                dimTotals: pivotCfg.dimTotals,
-                columnWidths: pivotCfg.columnWidths,
-                temporalUnits: temporalUnits ?? {},
-                // Stored with the chart like `collapsedRows` and `sort`, and deliberately NOT part
-                // of `buildSpec` — a column width is presentation, and putting it in the spec would
-                // re-run the query on every drag.
-                onResizeColumn: (kind, index, width) => {
-                  const cur = pivotCfg.columnWidths ?? {};
-                  patchDescConfig({
-                    columnWidths: { ...cur, [kind]: { ...(cur[kind] ?? {}), [index]: Math.round(width) } },
-                  } as never);
-                },
-                onToggleCollapse: (path) => {
-                  const cur = pivotCfg.collapsedRows ?? [];
-                  patchDescConfig({ collapsedRows: cur.includes(path) ? cur.filter((x) => x !== path) : [...cur, path] } as never);
-                },
-                onCycleSort: (dim) => {
-                  const cur = (pivotCfg.sort ?? {})[dim];
-                  const next = { ...(pivotCfg.sort ?? {}) };
-                  if (cur === undefined) next[dim] = "asc";
-                  else if (cur === "asc") next[dim] = "desc";
-                  else delete next[dim];
-                  patchDescConfig({ sort: next } as never);
-                },
-              } : undefined}
-              table={viz === "table" ? {
-                state: tableState,
-                onStateChange: setTableState,
-                dimensionColumns: frozenTable.metrics.length > 0 ? frozenTable.columns : [],
-                // From the FROZEN spec, not the live `temporalUnits` state: the rows on screen were
-                // fetched with the units in force when the query ran, so a drill has to filter by
-                // those. Reading live state would build a bucket for a grouping the cell never used.
-                temporalUnits: previewParams().spec.temporal_units ?? {},
-              } : undefined}
-            >
-              {filters.length > 0 && detail.data && (
-                <FilterChips filters={filters} columns={columns} onRemove={removeFilters} />
-              )}
-            </PreviewPane>
-          );
-        })()}
+        {renderPreview()}
       </div>
 
       {/* Change-visualization dialog */}

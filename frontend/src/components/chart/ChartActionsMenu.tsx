@@ -5,8 +5,10 @@ import { MoveToFolderItems } from "@/components/explore/MoveToFolderSub";
 import type { Chart } from "@/api/charts";
 import type { Folder } from "@/api/folders";
 
-export function ChartActionsMenu({ ws, chart, trashed, folders, onDuplicate, onMove, onNewFolder, onTrash, onRestore, onDeletePermanent, onShare }: {
+export function ChartActionsMenu({ ws, chart, trashed, folders, canManage = true, onDuplicate, onMove, onNewFolder, onTrash, onRestore, onDeletePermanent, onShare }: {
   ws: string; chart: Chart; trashed: boolean; folders: Folder[];
+  /** Whether to offer anything beyond Open (KI-381). Defaults to `true` for older callers. */
+  canManage?: boolean;
   onDuplicate: (c: Chart) => void;
   onMove: (c: Chart, folderId: string | null) => void;
   onNewFolder: (c: Chart) => void;
@@ -17,11 +19,19 @@ export function ChartActionsMenu({ ws, chart, trashed, folders, onDuplicate, onM
 }) {
   const nav = useNavigate();
   if (trashed) {
+    if (!canManage) return null;
     return (
       <RowActionsMenu>
         <DropdownMenuItem onClick={() => onRestore(chart)}>Restore</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => onDeletePermanent(chart)}>Delete permanently</DropdownMenuItem>
+      </RowActionsMenu>
+    );
+  }
+  if (!canManage) {
+    return (
+      <RowActionsMenu>
+        <DropdownMenuItem onClick={() => nav(`/explore/${ws}/charts/${chart.id}`)}>Open</DropdownMenuItem>
       </RowActionsMenu>
     );
   }

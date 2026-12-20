@@ -48,6 +48,8 @@ vi.mock("@/api/sqllab", () => ({
 vi.mock("@/api/datasets", () => ({ useCreateDataset: () => ({ mutateAsync: vi.fn(), isPending: false }) }));
 
 import { SqlTab } from "@/components/sqllab/SqlTab";
+import { ApiError } from "@/api/client";
+import { SQL_LAB_PERMISSION_MESSAGE } from "@/components/sqllab/permissionMessage";
 
 const view = (status: string) => ({
   id: "q1", database_id: "db1", status, columns: null, preview: null, row_count: null, truncated: false, error: null,
@@ -108,4 +110,13 @@ test("KI-086: a query refused before it starts shows the message in the Results 
   expect(panel).toBeInTheDocument();
   expect(screen.getByText("Query not started")).toBeInTheDocument();
   expect(screen.queryByText(/^Error:/)).not.toBeInTheDocument();
+});
+
+test("KI-385: a Viewer's 403 shows the query:run permission message, not the raw `forbidden`", async () => {
+  state.submit = vi.fn().mockRejectedValue(new ApiError(403, "forbidden"));
+  renderTab();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Run" })); });
+  expect(screen.getByText(SQL_LAB_PERMISSION_MESSAGE)).toBeInTheDocument();
+  expect(screen.getByText("Query not started")).toBeInTheDocument();
+  expect(screen.queryByText("forbidden")).toBeNull();
 });
