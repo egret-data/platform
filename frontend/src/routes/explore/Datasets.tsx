@@ -26,6 +26,7 @@ import { TagDialog } from "@/components/access/TagEditor";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { SortableHeader } from "@/components/explore/SortableHeader";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useFolders, useFolderMutations, useSetFolder } from "@/api/folders";
 import { folderCollapseKey, groupByFolder, showFolderSections, useCollapsed, UNCATEGORIZED_KEY } from "@/components/explore/folders";
 import { FolderHeaderRow } from "@/components/explore/FolderHeaderRow";
@@ -41,6 +42,7 @@ function sourceOf(d: DatasetSummary): string {
 
 export default function Datasets() {
   const ws = useParams().workspace!;
+  const canManage = useWorkspacePermission()("dataset:manage");
   const [showTrash, setShowTrash] = useState(false);
   const { data, isLoading, isError, error } = useDatasets(ws, { trashed: showTrash });
   const { data: databases } = useDatabases(ws);
@@ -177,7 +179,7 @@ export default function Datasets() {
 
   const renderRow = (d: DatasetSummary) => (
     <tr key={d.id} className="border-t hover:bg-accent"
-      draggable={!showTrash} onDragStart={!showTrash ? (e) => e.dataTransfer.setData("text/plain", d.id) : undefined}>
+      draggable={!showTrash && canManage} onDragStart={!showTrash && canManage ? (e) => e.dataTransfer.setData("text/plain", d.id) : undefined}>
       {bulk.bulkMode && !showTrash && <td className="py-1"><Checkbox checked={bulk.selected.has(d.id)} onCheckedChange={() => bulk.toggle(d.id)} aria-label={`Select ${d.name}`} /></td>}
       <td className="py-1 pl-6">
         <span className="inline-flex items-center gap-1">
@@ -196,7 +198,7 @@ export default function Datasets() {
       <td className="font-mono text-xs text-muted-foreground">{sourceOf(d)}</td>
       <td className="tabular-nums">{d.column_count}</td>
       <td className="text-muted-foreground"><RelativeTime iso={d.updated_at} /></td>
-      <td><DatasetActionsMenu ws={ws} ds={d} trashed={showTrash} folders={folders}
+      <td><DatasetActionsMenu ws={ws} ds={d} trashed={showTrash} folders={folders} canManage={canManage}
         onDuplicate={(x) => setDupTarget(x)}
         onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errorText(e)))}
         onNewFolder={(x) => setFolderDialog({ mode: "move", ds: x })}
@@ -222,7 +224,7 @@ export default function Datasets() {
               onClick={() => setOnlyBookmarked((v) => !v)}
             />
           )}
-          {!showTrash && hasData && (
+          {!showTrash && hasData && canManage && (
             <ListToolbarButton
               icon={ListChecks}
               label="Bulk select"
@@ -249,7 +251,7 @@ export default function Datasets() {
               }
             }}
           />
-          {!showTrash && (
+          {!showTrash && canManage && (
             <ListToolbarButton
               icon={FolderPlus}
               label="New folder"
@@ -258,7 +260,7 @@ export default function Datasets() {
           )}
         </>
       }
-      action={!showTrash ? <Button onClick={() => setCreateOpen(true)}>Create</Button> : null}
+      action={!showTrash && canManage ? <Button onClick={() => setCreateOpen(true)}>Create</Button> : null}
     >
       <ListStates
         isLoading={isLoading}
@@ -274,14 +276,14 @@ export default function Datasets() {
             <EmptyState
               variant="dashed"
               title="No datasets yet."
-              description="A dataset is a named, reusable source for charts."
-              action={<Button onClick={() => setCreateOpen(true)}>Create your first dataset</Button>}
+              description={canManage ? "A dataset is a named, reusable source for charts." : "Datasets created in this workspace appear here."}
+              action={canManage ? <Button onClick={() => setCreateOpen(true)}>Create your first dataset</Button> : undefined}
             />
           )
         }
       >
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <div className="relative max-w-xs flex-1">
+            <div className="relative w-full sm:w-auto sm:max-w-xs sm:flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input className="pl-8" placeholder="Search datasets…" value={query} onChange={(e) => setQuery(e.target.value)} />
             </div>
@@ -361,10 +363,10 @@ export default function Datasets() {
                         colSpan={bulk.bulkMode ? 8 : 7}
                         collapsed={isCollapsed}
                         onToggle={() => collapse.toggle(key)}
-                        onShare={group.folder ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
-                        onRename={group.folder ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
-                        onDelete={group.folder ? () => removeFolder.mutateAsync(group.folder!.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errorText(e))) : undefined}
-                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e)))}
+                        onShare={group.folder && canManage ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
+                        onRename={group.folder && canManage ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
+                        onDelete={group.folder && canManage ? () => removeFolder.mutateAsync(group.folder!.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errorText(e))) : undefined}
+                        onDropItem={canManage ? (id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e))) : undefined}
                       />
                       {!isCollapsed && group.rows.map(renderRow)}
                     </tbody>

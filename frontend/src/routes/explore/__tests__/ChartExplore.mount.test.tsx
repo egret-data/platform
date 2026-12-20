@@ -203,19 +203,19 @@ describe("ChartExplore mounts", () => {
     expect(screen.getByText("Dimensions")).toBeInTheDocument();
   });
 
-  // At 390px a fixed 400px settings panel beside the preview made the page 520px wide. Below
-  // `md` the panel stacks over the preview and takes the width it has. jsdom has no layout, so
-  // this pins the classes that carry it.
-  it("stacks the settings panel over the preview below md instead of overflowing sideways", async () => {
+  // At 768px (KI-383) a fixed 400px settings panel beside the preview clipped the header and
+  // squeezed the chart to 174px. Below `lg` the panel stacks over the preview and takes the width
+  // it has. jsdom has no layout, so this pins the classes that carry it.
+  it("stacks the settings panel over the preview below lg instead of overflowing sideways", async () => {
     await mountChart("c-bar");
     const input = await screen.findByDisplayValue("Bar v2");
     const row = screen.getByText("Charts").closest(".overflow-y-auto")!.parentElement!;
     const panel = row.firstElementChild as HTMLElement;
     expect(panel.classList).toContain("w-full");
-    expect(panel.classList).toContain("md:w-[400px]");
+    expect(panel.classList).toContain("lg:w-[400px]");
     expect(panel.classList).not.toContain("w-[400px]");
     expect(row.classList).toContain("flex-col");
-    expect(row.classList).toContain("md:flex-row");
+    expect(row.classList).toContain("lg:flex-row");
     expect(input).toBeInTheDocument();
   });
 

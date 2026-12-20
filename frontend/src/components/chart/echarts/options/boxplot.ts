@@ -7,6 +7,7 @@ import {
   verticalValueAxisFit, widestLabelWidth, type XLabelFit,
 } from "../axisLabelFit";
 import { ariaDescription, baseOption, tooltipSurface } from "../base";
+import { axisTitleTooltip, categoryOverhangPx, fitAxisTitle } from "../axisTitle";
 import { sortCategories } from "./cartesian";
 import {
   CHART_THEME, SERIES_PALETTE, COLOR_FALLBACK, resolveColor, resolveFontFamily, fadeColor, scaleLightness,
@@ -459,6 +460,9 @@ export function buildBoxplotOption(
   // breath, which is worse than either outcome alone and looks like the setting doing nothing.
   // Metabase's own auto-selection likewise applies only while the setting is untouched.
   const explicitRotate = cfg.xLabelRotation != null;
+  const plotWidth = measurable && size
+    ? estimatePlotWidth(size, axisWidest, (v) => fmt(v, true), Boolean(yTitle))
+    : undefined;
   const fit: XLabelFit | undefined = measurable && size && !explicitRotate
     ? fitXLabels({
         // The categories as DRAWN, which is now a different array from the ones the boxes are
@@ -473,7 +477,7 @@ export function buildBoxplotOption(
         // `grid.left` below.
         // The VALUE and the formatter, not the formatted value: `estimatePlotWidth` rounds to a tick
         // the axis would actually draw before measuring it, which a pre-formatted string cannot be.
-        plotWidth: estimatePlotWidth(size, axisWidest, (v) => fmt(v, true), Boolean(yTitle)),
+        plotWidth: plotWidth!,
         // The CONTAINER's height, not an inset one: the 70% guard is a share of the whole card
         // (Metabase's `checkHeight`), so passing a grid-adjusted height silently tightens it.
         outerHeight: size.height,
@@ -528,7 +532,7 @@ export function buildBoxplotOption(
         // (measured live at 1024px: without it the label ended 1px past the <svg>).
         labelWidth: lastLabelWidth + 4,
         distance: LABEL_DISTANCE,
-        plotWidth: estimatePlotWidth(size, axisWidest, (v) => fmt(v, true), Boolean(yTitle)),
+        plotWidth: plotWidth!,
         categories: stats.length,
         gridRight: CHART_THEME.grid.right as number,
       })
@@ -540,6 +544,16 @@ export function buildBoxplotOption(
     left: (CHART_THEME.grid.left as number) + (yTitle ? 26 : 0),
     right: (CHART_THEME.grid.right as number) + labelRoom,
   };
+  const plotHeight = size ? plotHeightLessLabels({ size, band: categoryBand, grid }) : undefined;
+  const labelOverhang = categoryGutter != null
+    ? categoryOverhangPx({
+        rotate, widestLabel: categoryGutter,
+        fitsUpright: !explicitRotate && fit?.kind === "show",
+      })
+    : 0;
+  const xTitleFit = fitAxisTitle(xTitle, plotWidth != null ? Math.max(0, plotWidth - labelOverhang) : undefined);
+  const yTitleFit = fitAxisTitle(yTitle, plotHeight);
+  const axisTitleNote = axisTitleTooltip([{ axis: "X", fit: xTitleFit }, { axis: "Y", fit: yTitleFit }]);
   /**
    * How far the value axis runs. Every value the axis has to hold — the five box numbers, the
    * outliers, the non-outlier points and the means — and ZERO, because ECharts' `scale` defaults to
@@ -665,17 +679,17 @@ export function buildBoxplotOption(
           return `<div style="font-weight:600">${drawnCategories[i]}</div>`
             + row("Max", s.box[4]) + row("Q3", s.box[3]) + row("Median", s.box[2])
             + row("Q1", s.box[1]) + row("Min", s.box[0])
-            + (showMean ? row("Mean", s.mean) : "");
+            + (showMean ? row("Mean", s.mean) : "") + axisTitleNote;
         }
         // A point series datum is `[categoryIndex, value]`.
         const d = Array.isArray(p.data) ? p.data : undefined;
         const i = d ? Number(d[0]) : 0;
-        return `<div style="font-weight:600">${drawnCategories[i] ?? ""}</div><div>${fmt(d ? d[1] : p.value)}</div>`;
+        return `<div style="font-weight:600">${drawnCategories[i] ?? ""}</div><div>${fmt(d ? d[1] : p.value)}</div>${axisTitleNote}`;
       },
     },
     xAxis: {
       type: "category", data: categories,
-      name: xTitle, nameLocation: "middle",
+      name: xTitleFit?.name, nameLocation: "middle",
       // `nameGap` is measured from the AXIS LINE, and what sits between the line and the name is the
       // column of category labels — which, once the ladder above turns them 90°, run down into
       // exactly the band 28 places the title in. Live at 166x184: `category` occupied y 106.2-119.2
@@ -706,7 +720,7 @@ export function buildBoxplotOption(
       // cartesian family: pinned is ECharts' default too, so an absence already says it and every
       // existing box plot's option stays byte-identical.
       ...(unpin ? { scale: true } : {}),
-      name: yTitle, nameLocation: "middle", nameGap: 44,
+      name: yTitleFit?.name, nameLocation: "middle", nameGap: 44,
       nameTextStyle: { color: axisLabelColor },
       // The ends the fit's interval divides, written FIRST so a range the user set outranks them —
       // see `verticalValueAxisFit` for why ECharts will not round them itself once an `interval` is

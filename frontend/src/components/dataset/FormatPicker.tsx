@@ -78,11 +78,12 @@ function numberShapeMatches(a: ColumnFormat, b: ColumnFormat): boolean {
     !!a.compact === !!b.compact;
 }
 
-export function FormatPicker({ value, onChange, type = "", className }: {
+export function FormatPicker({ value, onChange, type = "", className, disabled }: {
   value: string;
   onChange: (v: string) => void;
   type?: string;         // column data_type, to choose number/date/text sections
   className?: string;
+  disabled?: boolean;
 }) {
   const kind = isTemporalType(type) ? "date" : type && !isNumericType(type) ? "text" : "number";
   const [open, setOpen] = useState(false);
@@ -103,8 +104,8 @@ export function FormatPicker({ value, onChange, type = "", className }: {
   return (
     <Popover open={open} onOpenChange={openChange}>
       <PopoverTrigger asChild>
-        <button type="button"
-          className={cn("flex h-7 w-28 items-center justify-between gap-1 rounded border px-2 text-xs hover:bg-accent", className)}
+        <button type="button" disabled={disabled}
+          className={cn("flex h-7 w-28 items-center justify-between gap-1 rounded border px-2 text-xs hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent", className)}
           aria-label="Format">
           <span className="truncate">{formatLabel(value)}</span>
           <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />

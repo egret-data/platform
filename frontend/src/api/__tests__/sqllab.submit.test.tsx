@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { useSubmitQuery } from "@/api/sqllab";
+import { ApiError } from "@/api/client";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: new QueryClient() }, children);
@@ -34,5 +35,14 @@ describe("useSubmitQuery — a refused submit", () => {
     expect((await failure()).message).toBe("bad gateway");
     respond(500, "");
     expect((await failure()).message).toBe("The query could not be started (HTTP 500).");
+  });
+
+  it("carries the machine-readable error code from the body on the ApiError", async () => {
+    respond(403, JSON.stringify({ error: "forbidden", code: "feature_disabled" }));
+    const err = await failure();
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(403);
+    expect((err as ApiError).code).toBe("feature_disabled");
+    expect(err.message).toBe("forbidden");
   });
 });

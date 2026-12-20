@@ -13,7 +13,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { csrfToken } from "./client";
+import { ApiError, csrfToken } from "./client";
 import { databasesList } from "./generated/databases/databases";
 import {
   getQueriesResultsCsvUrl,
@@ -100,7 +100,19 @@ export function useSubmitQuery(ws: string) {
         headers: { "Content-Type": "application/json", ...csrfHeaders() },
         body: JSON.stringify(body),
       });
-      if (!r.ok) throw new Error(refusalMessage(await r.text().catch(() => ""), r.status));
+      if (!r.ok) {
+        const raw = await r.text().catch(() => "");
+        let msg: string | undefined;
+        let code: string | undefined;
+        try {
+          const parsed = JSON.parse(raw) as { error?: unknown; code?: unknown };
+          if (parsed && typeof parsed === "object") {
+            if (typeof parsed.error === "string") msg = parsed.error;
+            if (typeof parsed.code === "string") code = parsed.code;
+          }
+        } catch { /* not JSON: use the raw text */ }
+        throw new ApiError(r.status, msg ?? refusalMessage(raw, r.status), code);
+      }
       return (await r.json()) as { id: string; status: QueryStatus };
     },
   });

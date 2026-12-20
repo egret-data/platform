@@ -19,6 +19,8 @@ interface Props {
   ws: string;
   datasetId: string;
   columns: DatasetColumn[];
+  /** A reader without `dataset:manage` (KI-381): every edit control is withheld or disabled. */
+  readOnly?: boolean;
 }
 
 /** Icon hinting a column's generic class. */
@@ -51,7 +53,7 @@ function HeaderHint({ label, hint, center }: { label: string; hint: string; cent
   );
 }
 
-export function ColumnsTab({ ws, datasetId, columns }: Props) {
+export function ColumnsTab({ ws, datasetId, columns, readOnly = false }: Props) {
   const { addColumn, updateColumn, deleteColumn } = useDatasetMutations(ws, datasetId);
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -83,6 +85,11 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
 
   return (
     <TooltipProvider delayDuration={200}>
+      {readOnly && (
+        <p className="mb-2 text-xs text-muted-foreground">
+          Read-only — you need the dataset:manage permission to change columns.
+        </p>
+      )}
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <div className="relative max-w-xs flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -91,12 +98,16 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
         <span className="text-xs text-muted-foreground">
           {columns.length} column{columns.length === 1 ? "" : "s"}{calcCount ? ` · ${calcCount} calculated` : ""}
         </span>
-        <Button size="sm" variant="outline" className="ml-auto gap-1" onClick={() => setAddOpen(true)}>
-          <Calculator className="h-3.5 w-3.5" /> + Calculated column
-        </Button>
+        {!readOnly && (
+          <Button size="sm" variant="outline" className="ml-auto gap-1" onClick={() => setAddOpen(true)}>
+            <Calculator className="h-3.5 w-3.5" /> + Calculated column
+          </Button>
+        )}
       </div>
       <p className="mb-3 text-xs text-muted-foreground">
-        Choose how each column can be used in charts, and give it a friendly name and number format. Changes save automatically.
+        {readOnly
+          ? "These are the columns charts can use on this dataset."
+          : "Choose how each column can be used in charts, and give it a friendly name and number format. Changes save automatically."}
       </p>
 
       <div className="overflow-x-auto rounded-md border">
@@ -135,7 +146,7 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
                   {/* w-28, not the w-24 this was: "Longitude" is the longest option in the list and
                       did not fit, and a select that clips its own selected value is how a reader
                       cannot tell Latitude from Longitude at a glance. */}
-                  <Select value={c.semantic_type || NO_ROLE}
+                  <Select value={c.semantic_type || NO_ROLE} disabled={readOnly}
                     onValueChange={(v) => save(c.column_name, { semantic_type: v === NO_ROLE ? "" : v })}>
                     <SelectTrigger size="sm" className="w-28 px-2 text-xs" aria-label={`Role ${c.column_name}`}><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -176,22 +187,22 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
                     </SelectContent>
                   </Select>
                 </td>
-                <td className="px-2 py-1.5 text-center"><Switch checked={c.groupby} onCheckedChange={(v) => save(c.column_name, { groupby: v })} aria-label={`Dimension ${c.column_name}`} /></td>
-                <td className="px-2 py-1.5 text-center"><Switch checked={c.filterable} onCheckedChange={(v) => save(c.column_name, { filterable: v })} aria-label={`Filterable ${c.column_name}`} /></td>
-                <td className="px-2 py-1.5 text-center"><Switch checked={c.is_temporal} onCheckedChange={(v) => save(c.column_name, { is_temporal: v })} aria-label={`Temporal ${c.column_name}`} /></td>
+                <td className="px-2 py-1.5 text-center"><Switch checked={c.groupby} disabled={readOnly} onCheckedChange={(v) => save(c.column_name, { groupby: v })} aria-label={`Dimension ${c.column_name}`} /></td>
+                <td className="px-2 py-1.5 text-center"><Switch checked={c.filterable} disabled={readOnly} onCheckedChange={(v) => save(c.column_name, { filterable: v })} aria-label={`Filterable ${c.column_name}`} /></td>
+                <td className="px-2 py-1.5 text-center"><Switch checked={c.is_temporal} disabled={readOnly} onCheckedChange={(v) => save(c.column_name, { is_temporal: v })} aria-label={`Temporal ${c.column_name}`} /></td>
                 <td className="px-2 py-1.5">
-                  <FormatPicker type={c.data_type} value={c.format} onChange={(v) => { if (v !== c.format) save(c.column_name, { format: v }); }} />
+                  <FormatPicker type={c.data_type} value={c.format} disabled={readOnly} onChange={(v) => { if (v !== c.format) save(c.column_name, { format: v }); }} />
                 </td>
                 <td className="px-2 py-1.5">
-                  <Input key={`vn-${c.verbose_name}`} defaultValue={c.verbose_name} placeholder="e.g. Country" className="h-7 w-36 text-xs"
+                  <Input key={`vn-${c.verbose_name}`} defaultValue={c.verbose_name} disabled={readOnly} placeholder="e.g. Country" className="h-7 w-36 text-xs"
                     onBlur={(e) => { if (e.target.value !== c.verbose_name) save(c.column_name, { verbose_name: e.target.value }); }} />
                 </td>
                 <td className="px-2 py-1.5">
-                  <Input key={`ds-${c.description}`} defaultValue={c.description} placeholder="Add a note…" className="h-7 w-48 text-xs"
+                  <Input key={`ds-${c.description}`} defaultValue={c.description} disabled={readOnly} placeholder="Add a note…" className="h-7 w-48 text-xs"
                     onBlur={(e) => { if (e.target.value !== c.description) save(c.column_name, { description: e.target.value }); }} />
                 </td>
                 <td className="px-2 py-1.5 text-right">
-                  {c.is_calculated && (
+                  {!readOnly && c.is_calculated && (
                     <div className="flex justify-end gap-1">
                       <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => { setExprFor(c); setExprVal(c.expression ?? ""); }}>Edit</Button>
                       <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive hover:text-destructive"

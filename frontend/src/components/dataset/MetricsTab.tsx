@@ -36,11 +36,13 @@ interface Props {
   ws: string;
   datasetId: string;
   metrics: DatasetMetric[];
+  /** A reader without `dataset:manage` (KI-381): every edit control is withheld or disabled. */
+  readOnly?: boolean;
 }
 
 type Editing = (Partial<DatasetMetric> & { id?: string; metric_name: string; expression: string }) | null;
 
-export function MetricsTab({ ws, datasetId, metrics }: Props) {
+export function MetricsTab({ ws, datasetId, metrics, readOnly = false }: Props) {
   const { addMetric, updateMetric, deleteMetric } = useDatasetMutations(ws, datasetId);
   const setCertification = useSetDatasetCertification(ws, datasetId);
   // Platform-scoped `dataset:certify` (0109) — a metric badge that an editor could set would
@@ -113,14 +115,23 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
 
   return (
     <TooltipProvider delayDuration={200}>
+      {readOnly && (
+        <p className="mb-2 text-xs text-muted-foreground">
+          Read-only — you need the dataset:manage permission to change metrics.
+        </p>
+      )}
       <div className="mb-2 flex items-center gap-2">
         <span className="text-xs text-muted-foreground">{metrics.length} metric{metrics.length === 1 ? "" : "s"}</span>
-        <Button size="sm" variant="outline" className="ml-auto gap-1" onClick={() => setEditing({ metric_name: "", expression: "" })}>
-          <Sigma className="h-3.5 w-3.5" /> + Metric
-        </Button>
+        {!readOnly && (
+          <Button size="sm" variant="outline" className="ml-auto gap-1" onClick={() => setEditing({ metric_name: "", expression: "" })}>
+            <Sigma className="h-3.5 w-3.5" /> + Metric
+          </Button>
+        )}
       </div>
       <p className="mb-3 text-xs text-muted-foreground">
-        Metrics are reusable aggregations (like total sales) that charts can measure. Changes save automatically.
+        {readOnly
+          ? "These are the reusable aggregations charts can measure on this dataset."
+          : "Metrics are reusable aggregations (like total sales) that charts can measure. Changes save automatically."}
       </p>
 
       {metrics.length === 0 ? (
@@ -161,7 +172,7 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
                   </td>
                   <td className="px-2 py-1.5 font-mono text-xs text-muted-foreground">{m.expression}</td>
                   <td className="px-2 py-1.5">
-                    <FormatPicker type={m.data_type} value={m.format} onChange={(v) => { if (v !== m.format) patchMetric(m, { format: v }); }} />
+                    <FormatPicker type={m.data_type} value={m.format} disabled={readOnly} onChange={(v) => { if (v !== m.format) patchMetric(m, { format: v }); }} />
                   </td>
                   <td className="px-2 py-1.5 text-center">{canCertify ? (
                     <Button size="sm" variant="outline" className="h-7 px-2 text-xs"
@@ -176,11 +187,13 @@ export function MetricsTab({ ws, datasetId, metrics }: Props) {
                   )}</td>
                   <td className="px-2 py-1.5 text-muted-foreground">{m.verbose_name || "—"}</td>
                   <td className="px-2 py-1.5 text-right">
-                    <div className="flex justify-end gap-1">
-                      <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setEditing({ ...m })}>Edit</Button>
-                      <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                        onClick={() => setPendingDelete({ metric: m, charts: null })}>Delete</Button>
-                    </div>
+                    {!readOnly && (
+                      <div className="flex justify-end gap-1">
+                        <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setEditing({ ...m })}>Edit</Button>
+                        <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                          onClick={() => setPendingDelete({ metric: m, charts: null })}>Delete</Button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

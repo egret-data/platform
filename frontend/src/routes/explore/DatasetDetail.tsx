@@ -14,6 +14,7 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { SqlEditor } from "@/components/sqllab/SqlEditor";
 import { useAuth } from "@/auth/useAuth";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useDataset, useRefreshDataset, useUpdateDataset, useSetDatasetCertification } from "@/api/datasets";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { ColumnsTab } from "@/components/dataset/ColumnsTab";
@@ -41,6 +42,9 @@ export default function DatasetDetail() {
   const { workspace: ws = "", id = "" } = useParams();
   const nav = useNavigate();
   const listHref = `/explore/${ws}/datasets`;
+  const holds = useWorkspacePermission();
+  const canManageDataset = holds("dataset:manage");
+  const canManageCharts = holds("chart:manage");
   const { data: ds, isLoading, isError, error } = useDataset(ws, id || null);
   const refresh = useRefreshDataset(ws, id);
   const update = useUpdateDataset(ws, id);
@@ -78,7 +82,7 @@ export default function DatasetDetail() {
 
   // Arriving from the list's "Edit" row action (…?edit=1) opens edit mode directly.
   useEffect(() => {
-    if (ds && searchParams.get("edit") === "1") {
+    if (ds && canManageDataset && searchParams.get("edit") === "1") {
       setName(ds.name);
       setDescription(ds.description);
       setSql(ds.sql ?? "");
@@ -86,7 +90,7 @@ export default function DatasetDetail() {
       searchParams.delete("edit");
       setSearchParams(searchParams, { replace: true });
     }
-  }, [ds, searchParams]);
+  }, [ds, canManageDataset, searchParams]);
 
   if (isLoading) return <PageContainer><ListSkeleton cols={3} /></PageContainer>;
   if (isError)
@@ -111,7 +115,7 @@ export default function DatasetDetail() {
   const source = ds.kind === "virtual" ? (ds.sql ?? "") : [ds.catalog, ds.schema, ds.table].filter(Boolean).join(".");
 
   function startEdit() {
-    if (!ds) return;
+    if (!ds || !canManageDataset) return;
     setName(ds.name);
     setDescription(ds.description);
     setSql(ds.sql ?? "");
@@ -183,10 +187,10 @@ export default function DatasetDetail() {
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <PageTitle className="truncate">{ds.name}</PageTitle>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <PageTitle className="min-w-0 max-w-full break-words">{ds.name}</PageTitle>
                 <Badge variant="secondary" className="gap-1">
                   {ds.kind === "virtual" ? <Sigma className="h-3 w-3" /> : <Table2 className="h-3 w-3" />}
                   {ds.kind}
@@ -208,10 +212,12 @@ export default function DatasetDetail() {
                 <code title={source} className="min-w-0 max-w-2xl truncate rounded bg-muted px-1.5 py-0.5 font-mono">{source || "—"}</code>
               </div>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <Button asChild className="gap-1.5">
-                <Link to={`/explore/${ws}/charts/new?dataset=${ds.id}`}><BarChart3 className="h-4 w-4" /> Create chart</Link>
-              </Button>
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+              {canManageCharts && (
+                <Button asChild className="gap-1.5">
+                  <Link to={`/explore/${ws}/charts/new?dataset=${ds.id}`}><BarChart3 className="h-4 w-4" /> Create chart</Link>
+                </Button>
+              )}
               {/* Withheld, not disabled, exactly as on a dashboard: a greyed control advertises
                   a capability the reader does not have. The BADGE itself stays visible below —
                   reading who vouched for the data is not a stewardship act. */}
@@ -220,14 +226,18 @@ export default function DatasetDetail() {
                   <BadgeCheck className={`h-4 w-4 ${ds.certified ? "text-primary" : ""}`} />
                 </Button>
               )}
-              <Button variant="outline" size="icon" title="Edit" onClick={startEdit}><Pencil className="h-4 w-4" /></Button>
-              <Button variant="outline" size="icon" title="Refresh columns" disabled={refresh.isPending}
-                onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(errorText(e)))}>
-                <RefreshCw className={`h-4 w-4 ${refresh.isPending ? "animate-spin" : ""}`} />
-              </Button>
-              <Button variant="outline" size="icon" title="Delete" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>
-                <Trash2 className="h-4 w-4" />
-              </Button>
+              {canManageDataset && (
+                <>
+                  <Button variant="outline" size="icon" title="Edit" onClick={startEdit}><Pencil className="h-4 w-4" /></Button>
+                  <Button variant="outline" size="icon" title="Refresh columns" disabled={refresh.isPending}
+                    onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(errorText(e)))}>
+                    <RefreshCw className={`h-4 w-4 ${refresh.isPending ? "animate-spin" : ""}`} />
+                  </Button>
+                  <Button variant="outline" size="icon" title="Delete" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -241,13 +251,13 @@ export default function DatasetDetail() {
           <TabsTrigger value="preview">Preview</TabsTrigger>
         </TabsList>
         <TabsContent value="columns">
-          <ColumnsTab ws={ws} datasetId={id} columns={ds.columns} />
+          <ColumnsTab ws={ws} datasetId={id} columns={ds.columns} readOnly={!canManageDataset} />
         </TabsContent>
         <TabsContent value="metrics">
-          <MetricsTab ws={ws} datasetId={id} metrics={ds.metrics} />
+          <MetricsTab ws={ws} datasetId={id} metrics={ds.metrics} readOnly={!canManageDataset} />
         </TabsContent>
         <TabsContent value="usage">
-          <UsageTab ws={ws} datasetId={id} />
+          <UsageTab ws={ws} datasetId={id} canCreateChart={canManageCharts} />
         </TabsContent>
         <TabsContent value="preview">
           <PreviewTab ws={ws} datasetId={id} columns={ds.columns} />

@@ -211,8 +211,8 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
 
   return (
     <div className="flex h-full flex-col">
-      {/* Result toolbar: filter + export. */}
-      <div className="flex items-center gap-2 border-b px-2 py-1.5">
+      {/* Result toolbar: filter + export. Wraps at narrow widths so Copy and Export stay on screen. */}
+      <div className="flex flex-wrap items-center gap-2 border-b px-2 py-1.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter rows…"
@@ -230,7 +230,7 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
         {!loadedAll && !truncated && (
           <span className="text-[11px] text-muted-foreground">interactive over first {page.rows.length.toLocaleString()} rows</span>
         )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button variant="outline" size="sm" className="h-7 gap-1" aria-label={`Copy ${gridRows}`} title={`Copy ${gridRows} as TSV`}
             onClick={() => copyText(tsv(), "Copied to clipboard")}>
             <Copy className="h-3.5 w-3.5" /> Copy
