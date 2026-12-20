@@ -331,6 +331,38 @@ ranger:
   # URL can download every profile's policies; throwaway local stacks only.
   # See docs/en/guides/ranger-surface.md.
   authMode: required
+# Bundled vs external Postgres / S3 (KI-150). The bundled ones render when `deps.enabled`
+# AND the per-dependency switch below are true (the defaults). Turn one off and fill in the
+# matching `external*` block: the render FAILS if a required value is missing. Credentials
+# of an external dependency are read from a Secret you own (`existingSecret`) through
+# `secretKeyRef`; they are never written into the ConfigMap or into egret-secrets.
+postgresql:
+  enabled: true            # false = no bundled Postgres; use externalDatabase
+rustfs:
+  enabled: true            # false = no bundled RustFS and no bucket Job; use externalS3
+externalDatabase:
+  host: ""
+  port: 5432
+  database: egret
+  user: egret
+  sslmode: require         # disable | prefer | require | verify-ca | verify-full
+  existingSecret: ""       # Secret in the release namespace
+  existingSecretPasswordKey: password   # key holding the password (URL-safe characters only)
+  # Alternative: a key holding the WHOLE postgres:// URL (host/port/user/database/sslmode
+  # above are then ignored). Use this for a password with characters that need URL-encoding.
+  existingSecretUrlKey: ""
+  # CIDRs of the database. Added to the `except` list of the script-task NetworkPolicy so
+  # task pods cannot reach egret's metadata Postgres by its (public/VPC) address.
+  networkPolicy:
+    cidrs: []
+externalS3:
+  endpoint: ""             # e.g. https://s3.eu-west-1.amazonaws.com
+  region: ""               # empty = storage.region
+  bucket: ""               # must already exist; the chart does not create it
+  pathStyle: false
+  existingSecret: ""
+  accessKeyKey: access-key
+  secretKeyKey: secret-key
 deps:
   enabled: true
   postgres:

@@ -83,4 +83,13 @@ spec:
               {{- range $np.deniedCidrs }}
               - {{ . }}
               {{- end }}
+              {{- if not (include "egret.bundledPostgres" $) }}
+              {{- /* KI-150: an external metadata Postgres is "outside the cluster", so rule 3 would
+                     otherwise let task pods reach it. */}}
+              {{- range (uniq $.Values.externalDatabase.networkPolicy.cidrs) }}
+              {{- if not (has . $np.deniedCidrs) }}
+              - {{ . }}
+              {{- end }}
+              {{- end }}
+              {{- end }}
 {{- end }}

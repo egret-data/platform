@@ -85,9 +85,38 @@ Everything is driven by `EGRET_*` environment variables, sourced from the
 ConfigMap `egret-env` and the Secret `egret-secrets`. Edit the values in
 [`values.yaml`](./values.yaml).
 
-To use an **external Postgres/S3 store** instead of the bundled ones, set
-`deps.enabled=false` and point the `EGRET_*` connection values at your
-services.
+### External Postgres and S3
+
+The bundled Postgres and RustFS are for evaluation. For a real deployment turn them off and point
+egret at your own services. Credentials come from a Secret you create in the release namespace
+(`existingSecret`); they are never written into the ConfigMap or the chart's `egret-secrets`.
+
+```bash
+kubectl -n egret create secret generic egret-pg --from-literal=password='<db password>'
+kubectl -n egret create secret generic egret-s3 \
+  --from-literal=access-key='<key id>' --from-literal=secret-key='<secret>'
+
+helm upgrade --install egret deploy/helm/egret -n egret \
+  --set postgresql.enabled=false \
+  --set externalDatabase.host=db.internal.example.com \
+  --set externalDatabase.existingSecret=egret-pg \
+  --set rustfs.enabled=false \
+  --set externalS3.endpoint=https://s3.eu-west-1.amazonaws.com \
+  --set externalS3.region=eu-west-1 \
+  --set externalS3.bucket=my-warehouse \
+  --set externalS3.existingSecret=egret-s3
+```
+
+- Either one can be external on its own. With a bundled one off, no Deployment, Service, PVC or
+  bucket Job is rendered for it, and the render **fails** if a required `external*` value is missing.
+- The database password goes into the connection URL, so use URL-safe characters, or put the whole
+  `postgres://` URL in the Secret and set `externalDatabase.existingSecretUrlKey`.
+- The chart does not create the external bucket. The catalog vends credentials through STS
+  `AssumeRole`; check your S3 provider supports it.
+- Script-task pods are denied the bundled Postgres by a NetworkPolicy. List your external database's
+  addresses in `externalDatabase.networkPolicy.cidrs` so task pods cannot reach it either. The backend
+  itself has no egress policy, so it needs no extra rule to reach an external DB or S3.
+- `deps.enabled=false` alone no longer renders: it must be paired with the `external*` values.
 
 ## Upgrade notes
 
