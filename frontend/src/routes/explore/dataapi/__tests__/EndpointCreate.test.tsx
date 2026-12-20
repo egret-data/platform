@@ -104,6 +104,11 @@ vi.mock("@/components/monaco/MonacoEditor", () => ({
 
 vi.mock("@/api/dataApi");
 vi.mock("@/api/databases");
+const myWorkspacesMock = vi.fn();
+vi.mock("@/api/hooks", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useMyWorkspaces: (...a: unknown[]) => myWorkspacesMock(...a),
+}));
 
 import * as dataApi from "@/api/dataApi";
 import * as databasesApi from "@/api/databases";
@@ -134,6 +139,7 @@ describe("EndpointCreate", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     monacoStub.reset();
+    myWorkspacesMock.mockReturnValue({ data: undefined });
     vi.mocked(databasesApi.useDatabases).mockReturnValue({
       data: [{ id: "db-1", name: "warehouse" }, { id: "db-2", name: "lake" }],
     } as never);
@@ -324,5 +330,49 @@ describe("EndpointCreate", () => {
     const actionGroup = container.querySelector("header")!.lastElementChild as HTMLElement;
     expect(actionGroup).toContainElement(submit);
     expect(actionGroup).not.toContainElement(back);
+  });
+});
+
+describe("EndpointCreate — permission gate (KI-413)", () => {
+  const form = () => screen.queryByLabelText("Name");
+  beforeEach(() => {
+    myWorkspacesMock.mockReturnValue({ data: undefined });
+    vi.mocked(databasesApi.useDatabases).mockReturnValue({
+      data: [{ id: "db-1", name: "warehouse" }],
+    } as never);
+    vi.mocked(dataApi.useCreateEndpoint).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as never);
+  });
+
+  it("shows the shared 403 panel, not the form, when the caller lacks the create permission", async () => {
+    myWorkspacesMock.mockReturnValue({ data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: [] }] });
+    renderCreate();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "You don't have access to this page." }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Creating an endpoint needs the data_api_endpoint:manage permission in this workspace."),
+    ).toBeInTheDocument();
+    expect(form()).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /create endpoint/i })).not.toBeInTheDocument();
+  });
+
+  it("shows the 403 panel to a caller holding only data_api_endpoint:read (KI-413)", async () => {
+    myWorkspacesMock.mockReturnValue({
+      data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: ["data_api_endpoint:read"] }],
+    });
+    renderCreate();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "You don't have access to this page." }),
+    ).toBeInTheDocument();
+    expect(form()).not.toBeInTheDocument();
+  });
+
+  it("shows the form to a caller holding the manage permission", async () => {
+    myWorkspacesMock.mockReturnValue({
+      data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: ["data_api_endpoint:manage"] }],
+    });
+    renderCreate();
+    expect(await screen.findByLabelText("Name")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /create endpoint/i }).length).toBeGreaterThan(0);
   });
 });

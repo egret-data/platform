@@ -172,12 +172,12 @@ pub struct ValidationReport {
 /// **2026-10-26 (no-silent-drops Task 8, spec D4):** the second column is no
 /// longer a package name but the closing clause of the warning, taken from the
 /// roadmap (`docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md`): `concurrency`
-/// is package #8, `sla` and `checks` #16, `quotas` is Kestra Enterprise only,
+/// is package #8, `sla` #16 (and `checks` too, until KI-114 enforced it at start: see
+/// `crate::checks`), `quotas` is Kestra Enterprise only,
 /// and the `triggers` row names #11 and #18. The old "W8" and "a later package"
 /// named a package that no longer exists, or none. The prose above is history
 /// and still speaks of W-numbers.
 const NOT_YET_ENFORCED: &[(&str, &str)] = &[
-    ("checks", "roadmap package #16 lifts it"),
     (
         "quotas",
         "it is Kestra Enterprise only, and Kestra OSS ignores it too (roadmap \u{a7}3.3)",
@@ -329,7 +329,6 @@ fn is_runnable_child(task: &Task) -> bool {
 /// through and no longer reading.
 #[derive(Debug, Default)]
 struct FeaturePresence {
-    checks: bool,
     quotas: bool,
     triggers: bool,
 }
@@ -911,7 +910,6 @@ pub fn validate_for_run(flow: &Flow) -> ValidationReport {
     validate_flow_level_fields(flow, &mut report);
 
     let features = FeaturePresence {
-        checks: !flow.checks.is_empty(),
         quotas: !flow.quotas.is_empty(),
         // Narrowed at W7a's final review: Schedule, Webhook and Flow fire;
         // only a trigger of another type (`Leaf`) is declared and unenforced.
@@ -3028,11 +3026,8 @@ fn validate_trigger(trigger: &Trigger, report: &mut ValidationReport) {
 }
 
 fn emit_not_yet_enforced(features: &FeaturePresence, report: &mut ValidationReport) {
-    let present: [(&str, bool); NOT_YET_ENFORCED.len()] = [
-        ("checks", features.checks),
-        ("quotas", features.quotas),
-        ("triggers", features.triggers),
-    ];
+    let present: [(&str, bool); NOT_YET_ENFORCED.len()] =
+        [("quotas", features.quotas), ("triggers", features.triggers)];
     for (name, is_present) in present {
         if !is_present {
             continue;
@@ -4040,9 +4035,9 @@ mod tests {
     /// `concurrency: {limit: 1}`, sees a green publish, and reasonably concludes
     /// it is enforced.
     #[test]
-    fn declared_but_unimplemented_features_warn_and_name_their_package() {
+    fn declared_but_unimplemented_features_warn_and_name_their_reason() {
         let f = parse(
-            "id: f\nnamespace: a.b\nchecks:\n  - when: \"{{ outputs.t.value == true }}\"\ntasks:\n  - id: t\n    type: core.log\n",
+            "id: f\nnamespace: a.b\nquotas:\n  - duration: PT1H\n    limit: 1\n    behavior: FAIL\ntasks:\n  - id: t\n    type: core.log\n",
         )
         .unwrap();
         let r = validate(&f);
@@ -4051,16 +4046,27 @@ mod tests {
             .iter()
             .find(|w| w.code == "not_yet_enforced")
             .unwrap_or_else(|| panic!("no not_yet_enforced warning: {r:?}"));
-        assert!(w.message.contains("checks"), "{}", w.message);
-        assert_eq!(
-            w.message,
-            "`checks` is declared in this flow but egret does not enforce it yet; \
-             roadmap package #16 lifts it",
-            "the warning must name the roadmap package"
-        );
+        assert!(w.message.contains("quotas"), "{}", w.message);
         assert!(
             r.errors.is_empty(),
             "a declared-but-unimplemented feature is not an error"
+        );
+    }
+
+    /// KI-114: `checks:` is evaluated at every start (`crate::checks`), so a
+    /// flow declaring them no longer draws `not_yet_enforced`.
+    #[test]
+    fn checks_no_longer_warn_not_yet_enforced() {
+        let f = parse(
+            "id: f\nnamespace: a.b\nchecks:\n  - when: \"{{ outputs.t.value == true }}\"\ntasks:\n  - id: t\n    type: core.log\n",
+        )
+        .unwrap();
+        let r = validate(&f);
+        assert!(
+            !r.warnings
+                .iter()
+                .any(|w| w.code == "not_yet_enforced" && w.path == "checks"),
+            "{r:?}"
         );
     }
 
@@ -4079,7 +4085,6 @@ mod tests {
         assert_eq!(
             NOT_YET_ENFORCED,
             &[
-                ("checks", "roadmap package #16 lifts it"),
                 (
                     "quotas",
                     "it is Kestra Enterprise only, and Kestra OSS ignores it too (roadmap \u{a7}3.3)"
@@ -4122,7 +4127,7 @@ mod tests {
         // POSITIVE CONTROL: a feature that really is unenforced still warns,
         // through the same code path, on a flow of the same shape.
         let unenforced = parse(
-            "id: f\nnamespace: a.b\nchecks:\n  - when: \"{{ outputs.t.value == true }}\"\ntasks:\n\
+            "id: f\nnamespace: a.b\nquotas:\n  - duration: PT1H\n    limit: 1\n    behavior: FAIL\ntasks:\n\
              \x20 - id: t\n    type: core.log\n    timeout: PT1S\n",
         )
         .unwrap();
@@ -4150,7 +4155,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["checks"],
+            vec!["quotas"],
             "exactly the unenforced feature warns, and the enforced `timeout:` \
              beside it does not: {:?}",
             r.warnings

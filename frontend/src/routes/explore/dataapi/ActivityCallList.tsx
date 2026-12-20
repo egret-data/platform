@@ -351,6 +351,7 @@ export default function ActivityCallList({
                 <TableHead>Cache</TableHead>
                 <TableHead>Client</TableHead>
                 <TableHead>Request ID</TableHead>
+                <TableHead className="sticky right-0 z-10 border-l bg-background">Copy</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -436,20 +437,17 @@ function CallRow({ call }: { call: ActivityCallDto }) {
         ) : (
           <span className="inline-flex items-center gap-1">
             <span className="font-mono text-xs text-muted-foreground">{call.client_id ?? "—"}</span>
-            {/* No button when there is no id: a "Copy" over `—` copies nothing.
-                A trial row does not reach here at all — its `client_id` is the
-                reserved `trial:<service_account_id>` marker, not a client
-                identity, and handing that to someone as if it were one is how
-                a support thread goes wrong. */}
-            {call.client_id && (
-              <CopyIdButton value={call.client_id} label={`Copy client id ${call.client_id}`} />
-            )}
           </span>
         )}
       </TableCell>
       <TableCell className="font-mono text-xs">
+        <span>{call.request_id}</span>
+      </TableCell>
+      <TableCell className="sticky right-0 z-10 border-l bg-background">
         <span className="inline-flex items-center gap-1">
-          <span>{call.request_id}</span>
+          {!isTrial && call.client_id && (
+            <CopyIdButton value={call.client_id} label={`Copy client id ${call.client_id}`} />
+          )}
           <CopyIdButton value={call.request_id} label={`Copy request id ${call.request_id}`} />
         </span>
       </TableCell>

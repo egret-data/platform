@@ -258,6 +258,9 @@ impl From<egret_core::Error> for EngineHttpError {
             egret_core::Error::NotFound(_) => EngineHttpError::NotFound,
             egret_core::Error::Conflict(s) => EngineHttpError::Conflict(s),
             egret_core::Error::InvalidInput(s) => EngineHttpError::BadRequest(s),
+            egret_core::Error::FlowCheckBlocked(s) => {
+                EngineHttpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
                 EngineHttpError::Forbidden
             }

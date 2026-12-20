@@ -1143,3 +1143,15 @@ describe("TryIt — the prose sits beside the control it describes", () => {
     expect(note.closest("details")).toBeNull();
   });
 });
+
+describe("TryIt — trial consequences copy (KI-415)", () => {
+  it("puts the rate-limit and shared-cache line under the Run button", () => {
+    renderTryIt();
+    const run = screen.getByRole("button", { name: /^Run$/ });
+    const copy = screen.getByText(
+      "A trial counts toward this endpoint's rate limit and, with a shared cache, can fill the cache consumers read.",
+    );
+    expect(run.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(copy).toBeVisible();
+  });
+});

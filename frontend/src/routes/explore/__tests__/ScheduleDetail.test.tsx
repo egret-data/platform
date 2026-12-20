@@ -16,10 +16,15 @@ async function pick(user: ReturnType<typeof userEvent.setup>, label: RegExp, opt
 
 // `vi.hoisted`: the mock factory is lifted above every `const`, so a plain
 // top-level spy is not initialised yet when the factory runs.
-const { toastSuccess, toastWarning, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastWarning: vi.fn(), databasesMock: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn(), warning: toastWarning } }));
+const { toastSuccess, toastError, toastWarning, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastError: vi.fn(), toastWarning: vi.fn(), databasesMock: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError, warning: toastWarning } }));
 
 const schedulesMock = vi.fn();
+const myWorkspacesMock = vi.fn();
+vi.mock("@/api/hooks", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useMyWorkspaces: (...a: unknown[]) => myWorkspacesMock(...a),
+}));
 const scheduleMock = vi.fn(
   (): { data: unknown; isLoading: boolean } => ({ data: undefined, isLoading: false }),
 );
@@ -198,6 +203,7 @@ function renderEditor(path = "/explore/eng/alerts/new") {
       <TooltipProvider>
         <MemoryRouter initialEntries={[path]}>
           <Routes>
+            <Route path="/explore/:workspace/alerts" element={<div data-testid="alerts-list">Alerts list</div>} />
             <Route path="/explore/:workspace/alerts/new" element={<ScheduleDetail />} />
             <Route path="/explore/:workspace/alerts/:id" element={<ScheduleDetail />} />
           </Routes>
@@ -255,6 +261,7 @@ async function saveExisting(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  myWorkspacesMock.mockReturnValue({ data: undefined });
   databasesMock.mockReturnValue({ data: [{ id: "db1", name: "Trino" }] });
   schedulesMock.mockReturnValue({ data: [row()], isLoading: false, isError: false });
   runsMock.mockReturnValue({ data: [], isLoading: false });
@@ -1716,5 +1723,77 @@ describe("dbt alert in the editor (P4.5)", () => {
     await user.click(screen.getByRole("button", { name: /^save$/i }));
     expect(await screen.findByText("The limit is a whole number from 10 to 1000.")).toBeTruthy();
     expect(updateMutate).not.toHaveBeenCalled();
+  });
+});
+
+describe("Alerts & Reports permission gating (KI-410)", () => {
+  function permissions(list: string[]) {
+    return { data: [{ id: "w1", slug: "eng", name: "Eng", features: [], permissions: list }] };
+  }
+  function savedAlert(over: Record<string, unknown> = {}) {
+    scheduleMock.mockReturnValue({
+      data: {
+        ...row(),
+        sql: "SELECT 1",
+        database_id: "db1",
+        validator_type: "not_null",
+        validator_config: {},
+        recipients: [],
+        targets: [],
+        ...over,
+      },
+      isLoading: false,
+    });
+  }
+
+  it("sends a viewer away from /alerts/new to the list, and renders no Create control", async () => {
+    myWorkspacesMock.mockReturnValue(permissions([]));
+    renderEditor("/explore/eng/alerts/new");
+    expect(await screen.findByTestId("alerts-list")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^create$/i })).not.toBeInTheDocument();
+  });
+
+  it("shows no Save, owner-remove, active toggle or Run control to a viewer on an existing schedule", async () => {
+    myWorkspacesMock.mockReturnValue(permissions([]));
+    savedAlert();
+    renderEditor("/explore/eng/alerts/s1");
+    expect(await screen.findByLabelText(/^name$/i)).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /^save$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /remove /i })).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /active/i })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /run now/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps Save, the owner chips and the active toggle for an editor", async () => {
+    myWorkspacesMock.mockReturnValue(permissions(["alert:manage"]));
+    savedAlert();
+    renderEditor("/explore/eng/alerts/s1");
+    expect(await screen.findByRole("button", { name: /^save$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /remove .*on-call/i })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /active/i })).toBeEnabled();
+  });
+
+  it("says the permission sentence, not bare forbidden, when a save is refused", async () => {
+    myWorkspacesMock.mockReturnValue(permissions(["alert:manage"]));
+    savedAlert();
+    updateMutate.mockRejectedValueOnce(new ApiError(403, "forbidden"));
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1");
+    await user.click(await screen.findByRole("button", { name: /^save$/i }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("You don't have permission to change this alert."),
+    );
+  });
+
+  it("uses the report noun when a report save is refused", async () => {
+    myWorkspacesMock.mockReturnValue(permissions(["alert:manage"]));
+    savedAlert({ type: "report", recipients: [], targets: [] });
+    updateMutate.mockRejectedValueOnce(new ApiError(403, "forbidden"));
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1?type=report");
+    await user.click(await screen.findByRole("button", { name: /^save$/i }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("You don't have permission to change this report."),
+    );
   });
 });

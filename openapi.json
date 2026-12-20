@@ -25781,7 +25781,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the dataset is Blocked for the caller (per-object dataset:read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25893,7 +25893,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:read permission",
+            "description": "Missing chart:read permission, or the dataset is Blocked for the caller (per-object dataset:read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26006,7 +26006,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:read permission, or the charts module is disabled",
+            "description": "Missing chart:read permission, the dataset is Blocked for the caller (per-object dataset:read), or the charts module is disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -26242,7 +26242,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the new dataset is Blocked for the caller (per-object dataset:read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26658,7 +26658,7 @@
             }
           },
           "403": {
-            "description": "No chart:read grant on this chart",
+            "description": "No chart:read grant on this chart, or the chart's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -26778,7 +26778,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:manage permission",
+            "description": "Missing chart:manage permission, or the chart's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -27924,7 +27924,7 @@
             }
           },
           "403": {
-            "description": "No dashboard:read grant on this dashboard",
+            "description": "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -71031,7 +71031,7 @@
             }
           },
           "400": {
-            "description": "`inputs` is not a JSON object; the flow's stored source does not parse or plan, or uses a task type this deployment does not serve; a declared input is refused by the start check (the first one in declared order, in Kestra's words: `Missing required input:<id>` for a required input with no value and no default, or ``Invalid value for input `<id>`. Cause: <cause>`` for a value that does not parse as its `type` -- a BOOL accepts only `true`/`false` -- or breaks its `validator`, `min`/`max`, `after`/`before`, `values`, or its literal `defaults` does; an input disabled by `dependsOn` is not checked); a `FILE` input's value is not a readable `kestra://` URI or its extension is not allowed; a multipart part names no declared input, names one twice, carries a file for a non-`FILE` input, or has a file name no storage URI can hold; or egret has no internal storage (`[storage]`) for an upload. The message names the input.",
+            "description": "`inputs` is not a JSON object; the flow's stored source does not parse or plan, or uses a task type this deployment does not serve; a declared input is refused by the start check (the first one in declared order, in Kestra's words: `Missing required input:<id>` for a required input with no value and no default, or ``Invalid value for input `<id>`. Cause: <cause>`` for a value that does not parse as its `type` -- a BOOL accepts only `true`/`false` -- or breaks its `validator`, `min`/`max`, `after`/`before`, `values`, or its literal `defaults` does; an input disabled by `dependsOn` is not checked); a `FILE` input's value is not a readable `kestra://` URI or its extension is not allowed; a multipart part names no declared input, names one twice, carries a file for a non-`FILE` input, or has a file name no storage URI can hold; or egret has no internal storage (`[storage]`) for an upload. The message names the input; or a flow `check` with `BLOCK_EXECUTION` fails, in which case the message is `blocked by flow check: <messages>`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -113362,7 +113362,7 @@
             "items": {
               "type": "object"
             },
-            "description": "The flow's `checks:`; always empty until they are supported."
+            "description": "The flow's `checks:`; always empty here -- validate-inputs does not\nevaluate them (checks are enforced at execution start)."
           }
         },
         "example": {

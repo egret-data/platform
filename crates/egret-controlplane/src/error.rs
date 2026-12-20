@@ -156,6 +156,9 @@ impl From<egret_core::Error> for CpError {
             egret_core::Error::NotFound(_) => CpError::NotFound,
             egret_core::Error::Conflict(s) => CpError::Conflict(s),
             egret_core::Error::InvalidInput(s) => CpError::BadRequest(s),
+            egret_core::Error::FlowCheckBlocked(s) => {
+                CpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => CpError::Forbidden,
             // Exhaustiveness only: this seam serves `/api/control-plane/*`
             // routes, none of which go through `WsContext`, so the gate that

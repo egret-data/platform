@@ -15,6 +15,8 @@ import { isFullConnection, useDatabases } from "@/api/databases";
 import { useCreateEndpoint } from "@/api/dataApi";
 import { GOVERNED_BLOCKED_MESSAGE, governedWithoutPerPrincipal } from "./governance";
 import { BackLink } from "@/components/layout/DetailHeader";
+import { Forbidden } from "@/routes/Forbidden";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 /**
  * Create an endpoint on a page with a URL (`/explore/:ws/data-api/endpoints/new`)
@@ -39,6 +41,9 @@ export default function EndpointCreate() {
   const nav = useNavigate();
   const { data: databases } = useDatabases(ws);
   const create = useCreateEndpoint();
+  // The same permission the server's create route checks; `data_api_endpoint:read`
+  // (the page gate) is not enough to create an endpoint.
+  const canCreate = useWorkspacePermission()("data_api_endpoint:manage");
 
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
@@ -99,6 +104,15 @@ export default function EndpointCreate() {
       // author already filled in, and every field keeps its value.
       setError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  if (!canCreate) {
+    return (
+      <Forbidden
+        reason="Creating an endpoint needs the data_api_endpoint:manage permission in this workspace."
+        back={{ to: `/explore/${ws}/data-api/endpoints`, label: "Endpoints" }}
+      />
+    );
   }
 
   return (

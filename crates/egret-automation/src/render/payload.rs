@@ -272,6 +272,35 @@ async fn build_dashboard(
     })
 }
 
+/// KI-389 (S2): the token's owner must not be Blocked on the chart's dataset. Checked where the
+/// payload names a chart's spec (column names) and where a card's rows are run, so a block placed
+/// after the render was minted still stops the data.
+async fn ensure_dataset_not_blocked(
+    st: &AutomationState,
+    grant: &RenderGrant,
+    chart: &egret_bi::Chart,
+) -> Result<(), AutomationError> {
+    match crate::blocked::blocked_dataset(
+        &st.db,
+        &*st.pdp,
+        &st.charts,
+        &st.dashboards,
+        grant.workspace_id,
+        grant.owner_id,
+        &[("chart", chart.id)],
+    )
+    .await
+    {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(AutomationError::Coded {
+            status: 403,
+            code: "dataset_blocked",
+            message: "owner is Blocked on this chart's dataset".into(),
+        }),
+        Err(e) => Err(AutomationError::Internal(e)),
+    }
+}
+
 async fn chart_card_spec(
     st: &AutomationState,
     grant: &RenderGrant,
@@ -281,6 +310,7 @@ async fn chart_card_spec(
     tab_id: Option<String>,
     options: serde_json::Value,
 ) -> Result<RenderCard, AutomationError> {
+    ensure_dataset_not_blocked(st, grant, chart).await?;
     let param_mappings = options
         .get("paramMappings")
         .cloned()
@@ -459,6 +489,7 @@ async fn run_card(
     chart: &egret_bi::Chart,
     req: &RenderCardRequest,
 ) -> Result<RenderCardData, AutomationError> {
+    ensure_dataset_not_blocked(st, grant, chart).await?;
     let mut spec: egret_bi::chartquery::QuerySpec =
         serde_json::from_value(chart.params.get("spec").cloned().ok_or_else(|| {
             AutomationError::BadRequest(format!("chart {} has no runnable query", chart.id))

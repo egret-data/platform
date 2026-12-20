@@ -252,6 +252,21 @@ describe("AppEditPage", () => {
     expect(useAppMock).toHaveBeenCalledWith("acme", "a1", { refetchMs: 5000 });
   });
 
+  it("wraps the header and its actions so Publish and Reload stay on screen on narrow viewports (KI-411)", async () => {
+    requestAppTicket.mockResolvedValue("https://apps.egret.test/_ticket?t=egt_abc");
+    renderPage();
+    const reload = await screen.findByRole("button", { name: /Reload editor/ });
+    const publish = screen.getByRole("button", { name: "Publish draft rev 7" });
+    const actions = publish.parentElement!;
+    expect(actions.className).toMatch(/\bflex-wrap\b/);
+    expect(actions.className).toMatch(/\bw-full\b/);
+    expect(actions.className).toMatch(/\blg:w-auto\b/);
+    expect(actions).toContainElement(reload);
+    const header = actions.parentElement!;
+    expect(header.className).toMatch(/\bflex-wrap\b/);
+    expect(header).toContainElement(reload);
+  });
+
   it("Versions opens the versions dialog", async () => {
     requestAppTicket.mockResolvedValue("https://apps.egret.test/_ticket?t=egt_abc");
     renderPage();

@@ -115,6 +115,9 @@ pub enum WorkspaceAccess {
 ///
 /// - `data_api_endpoint:read`: Data API → Endpoints and Activity
 ///   (`egret-dataapi`'s `EP_READ`).
+/// - `data_api_endpoint:manage`: creating an endpoint, and the **+ Endpoint**
+///   action on the endpoints list (`egret-dataapi`'s `EP_MANAGE`; `ws_admin`
+///   only, migration 0122).
 /// - `service_account:read`: Data API → Clients (`SA_READ`).
 /// - `service_account:manage`: issuing and rotating a Data API credential on a
 ///   workspace-scoped service account (`egret-dataapi`'s `SA_MANAGE`; the control-plane
@@ -147,6 +150,7 @@ pub enum WorkspaceAccess {
 /// the caller holds; adding a key here is all a new gated page needs.
 pub const PAGE_PERMISSIONS: &[&str] = &[
     "data_api_endpoint:read",
+    "data_api_endpoint:manage",
     "service_account:read",
     "service_account:manage",
     "workflow:read",

@@ -124,7 +124,8 @@ export function CardSettingsPanel({ card, chart, parameters, tabs, onUpdateOptio
     );
   }
 
-  const cols = chart ? [...chart.params.spec.dimensions, ...chart.params.spec.columns] : [];
+  const spec = chart?.params.spec;
+  const cols = spec ? [...spec.dimensions, ...spec.columns] : [];
   const cb = (card.options.clickBehavior as ClickBehavior | undefined) ?? { type: "menu" };
   return (
     <div className="flex flex-col gap-3 p-3">

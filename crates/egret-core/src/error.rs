@@ -11,6 +11,12 @@ pub enum Error {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// A flow `check` with `BLOCK_EXECUTION` refused the start (KI-114). Kept
+    /// apart from `InvalidInput` so the scheduler and Flow-trigger processor
+    /// classify a block by variant rather than by reading the message.
+    #[error("invalid input: blocked by flow check: {0}")]
+    FlowCheckBlocked(String),
+
     #[error("unauthorized")]
     Unauthorized,
 

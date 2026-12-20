@@ -21,6 +21,9 @@ export interface ValidateInputsDto {
      * declaration), disabled ones included.
      */
   inputs: InputValidationDto[];
-  /** The flow's `checks:`; always empty until they are supported. */
+  /**
+     * The flow's `checks:`; always empty here -- validate-inputs does not
+     * evaluate them (checks are enforced at execution start).
+     */
   checks: ValidateInputsDtoChecksItem[];
 }
