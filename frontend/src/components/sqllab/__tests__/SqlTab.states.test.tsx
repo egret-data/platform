@@ -7,6 +7,13 @@ import { beforeEach, expect, test, vi } from "vitest";
 const state = vi.hoisted(() => ({
   status: undefined as unknown,
   submit: vi.fn(),
+  permissions: ["dataset:read"] as string[],
+}));
+vi.mock("@/api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/hooks")>()),
+  useMyWorkspaces: () => ({
+    data: [{ id: "w1", slug: "eng", name: "Eng", features: ["sql_lab"], permissions: state.permissions }],
+  }),
 }));
 
 // Monaco handles ⌘K itself, as the first key of a chord, on its own DOM node,
@@ -69,6 +76,7 @@ function renderTab(sql = "SELECT 1") {
 beforeEach(() => {
   state.status = undefined;
   state.submit = vi.fn().mockResolvedValue({ id: "q1" });
+  state.permissions = ["dataset:read"];
 });
 
 test("KI-079: ⌘K opens the command palette while the cursor is in the editor", () => {
@@ -119,4 +127,13 @@ test("KI-385: a Viewer's 403 shows the query:run permission message, not the raw
   expect(screen.getByText(SQL_LAB_PERMISSION_MESSAGE)).toBeInTheDocument();
   expect(screen.getByText("Query not started")).toBeInTheDocument();
   expect(screen.queryByText("forbidden")).toBeNull();
+});
+
+test("QA: feature_disabled on submit keeps its own message, not the query:run text", async () => {
+  state.submit = vi.fn().mockRejectedValue(new ApiError(403, "feature disabled: SQL Lab", "feature_disabled"));
+  renderTab();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Run" })); });
+  expect(screen.getByText("feature disabled: SQL Lab")).toBeInTheDocument();
+  expect(screen.getByText("Query not started")).toBeInTheDocument();
+  expect(screen.queryByText(SQL_LAB_PERMISSION_MESSAGE)).toBeNull();
 });

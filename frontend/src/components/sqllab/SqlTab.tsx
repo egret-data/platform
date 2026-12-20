@@ -22,6 +22,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { useQueryClient } from "@tanstack/react-query";
+import { useMyWorkspaces } from "@/api/hooks";
 import {
   csvUrl, fetchColumnsCached, useCancelQuery, useDatabases, useQueryStatus, useResults,
   useSaveQuery, useSavedQueries, useUpdateSavedQuery, useSubmitQuery,
@@ -40,7 +41,7 @@ import { emptySchemaIndex, type SchemaIndex } from "@/components/sqllab/schemaIn
 import { resolveTableQuery } from "@/components/sqllab/tableColumns";
 import type { TableRef } from "@/components/sqllab/sqlAliases";
 import { appendName, rowsLabel } from "@/components/sqllab/rowsLabel";
-import { isQueryRunForbidden, SQL_LAB_PERMISSION_MESSAGE } from "@/components/sqllab/permissionMessage";
+import { sqlLabRefusalMessage } from "@/components/sqllab/permissionMessage";
 import type { SqlTabState } from "@/hooks/useTabs";
 
 const LIMITS = [10, 100, 1000, 10000, 100000];
@@ -69,6 +70,13 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   onOpenPreview?: (init: { title: string; sql: string; dbId: string | null }) => void;
 }) {
   const { data: databases } = useDatabases(ws);
+  const { data: myWorkspaces } = useMyWorkspaces(true);
+  const held = Array.isArray(myWorkspaces)
+    ? myWorkspaces.find((w) => w.slug === ws)?.permissions
+    : undefined;
+  // Like `useWorkspacePermission`: unknown (still loading, or a server without
+  // `permissions`) counts as held; a real list without `query:run` does not.
+  const canRunQueries = held === undefined || held.includes("query:run");
   const db = databases?.find((d) => d.id === tab.dbId) ?? null;
   const engine = db?.engine ?? null;
   const [queryId, setQueryId] = useState<string | null>(null);
@@ -153,7 +161,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       const { id } = await submit.mutateAsync({ database_id: dbId, sql, limit: tab.limit, params });
       setQueryId(id); startedRef.current = performance.now();
     } catch (e) {
-      setSubmitError(isQueryRunForbidden(e) ? SQL_LAB_PERMISSION_MESSAGE : e instanceof Error ? e.message : String(e));
+      setSubmitError(sqlLabRefusalMessage(e, e instanceof Error ? e.message : String(e), canRunQueries));
     }
   }
   function doFormat() {
@@ -404,13 +412,13 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
             )}
           </TabsContent>
           <TabsContent value="history" className="min-h-0 flex-1 overflow-auto">
-            <HistoryTab ws={ws} databases={databases} onLoad={(s) => patch({ sql: s })} onRun={(sql, dbId) => { patch({ dbId, sql }); run(sql, dbId); }} />
+            <HistoryTab ws={ws} databases={databases} canRunQueries={canRunQueries} onLoad={(s) => patch({ sql: s })} onRun={(sql, dbId) => { patch({ dbId, sql }); run(sql, dbId); }} />
           </TabsContent>
           <TabsContent value="saved" className="min-h-0 flex-1 overflow-auto">
-            <SavedTab ws={ws} databases={databases} onOpen={onOpenSaved} />
+            <SavedTab ws={ws} databases={databases} canRunQueries={canRunQueries} onOpen={onOpenSaved} />
           </TabsContent>
           <TabsContent value="snippets" className="min-h-0 flex-1 overflow-hidden">
-            <SnippetsTab ws={ws} currentSql={tab.sql}
+            <SnippetsTab ws={ws} currentSql={tab.sql} canRunQueries={canRunQueries}
               onInsert={(body) => patch({ sql: tab.sql.trim() ? `${tab.sql}\n${body}` : body })} />
           </TabsContent>
         </Tabs>
@@ -472,7 +480,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
           <SheetContent side="left" className="max-w-[22rem] gap-0 p-0" aria-describedby="sqllab-data-desc">
             <SheetTitle className="sr-only">Data</SheetTitle>
             <SheetDescription id="sqllab-data-desc" className="sr-only">Browse databases, schemas and tables.</SheetDescription>
-            <DataPanel ws={ws} dbId={tab.dbId} onDb={(id) => patch({ dbId: id })} onInsert={(t) => { insert(t); setDataOpen(false); }} onWords={setWords} onSchema={setSchema}
+            <DataPanel ws={ws} dbId={tab.dbId} canRunQueries={canRunQueries} onDb={(id) => patch({ dbId: id })} onInsert={(t) => { insert(t); setDataOpen(false); }} onWords={setWords} onSchema={setSchema}
               onPreview={(fqn) => { setDataOpen(false); onOpenPreview?.({ title: fqn.split(".").pop() ?? fqn, sql: `SELECT * FROM ${fqn} LIMIT 100`, dbId: tab.dbId }); }}
               />
           </SheetContent>
@@ -500,7 +508,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   return (
     <Group orientation="horizontal" className="h-full">
       <Panel defaultSize="22%" minSize="12%" maxSize="40%">
-        <DataPanel ws={ws} dbId={tab.dbId} onDb={(id) => patch({ dbId: id })} onInsert={insert} onWords={setWords} onSchema={setSchema}
+        <DataPanel ws={ws} dbId={tab.dbId} canRunQueries={canRunQueries} onDb={(id) => patch({ dbId: id })} onInsert={insert} onWords={setWords} onSchema={setSchema}
           onPreview={(fqn) => onOpenPreview?.({ title: fqn.split(".").pop() ?? fqn, sql: `SELECT * FROM ${fqn} LIMIT 100`, dbId: tab.dbId })}
           onCollapse={() => setPanelCollapsed(true)} />
       </Panel>

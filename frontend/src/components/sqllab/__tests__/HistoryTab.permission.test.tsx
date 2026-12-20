@@ -12,6 +12,6 @@ vi.mock("@/api/sqllab", () => ({
 import { HistoryTab } from "@/components/sqllab/HistoryTab";
 
 test("KI-385: a Viewer's History list explains the missing query:run permission", () => {
-  render(<HistoryTab ws="eng" databases={[]} onLoad={vi.fn()} onRun={vi.fn()} />);
+  render(<HistoryTab ws="eng" databases={[]} canRunQueries={false} onLoad={vi.fn()} onRun={vi.fn()} />);
   expect(screen.getByRole("alert")).toHaveTextContent(SQL_LAB_PERMISSION_MESSAGE);
 });

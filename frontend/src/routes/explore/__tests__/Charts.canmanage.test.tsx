@@ -69,7 +69,7 @@ describe("KI-381: Charts list write controls follow chart:manage", () => {
   it("withholds + Chart, New folder and Bulk select from a Viewer", () => {
     renderList();
     expect(screen.getByText("Revenue bar")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "+ Chart" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "+ Chart" })).toBeNull();
     expect(screen.queryByRole("button", { name: "New folder" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Bulk select" })).toBeNull();
   });

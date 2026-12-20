@@ -1,15 +1,13 @@
 import { Skeleton } from "@/components/ui/skeleton";
-import { isQueryRunForbidden, SQL_LAB_PERMISSION_MESSAGE } from "./permissionMessage";
+import { sqlLabRefusalMessage } from "./permissionMessage";
 
 /** What a sidebar list shows while its query is loading or has failed, so the
  *  empty-list text ("No queries run yet.") never stands in for "we don't know". */
-export function ListLoadState({ what, isLoading, isError, error }: { what: string; isLoading?: boolean; isError?: boolean; error?: unknown }) {
+export function ListLoadState({ what, isLoading, isError, error, canRunQueries = true }: { what: string; isLoading?: boolean; isError?: boolean; error?: unknown; canRunQueries?: boolean }) {
   if (isError) {
     return (
       <div role="alert" className="p-4 text-center text-sm text-destructive">
-        {isQueryRunForbidden(error)
-          ? SQL_LAB_PERMISSION_MESSAGE
-          : `Couldn’t load ${what}. You may not have access, or the server had a problem. Reload to try again.`}
+        {sqlLabRefusalMessage(error, `Couldn’t load ${what}. You may not have access, or the server had a problem. Reload to try again.`, canRunQueries)}
       </div>
     );
   }

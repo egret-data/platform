@@ -69,11 +69,12 @@ function FolderHeader({ name, count, collapsed, onToggle, onShare, onRename, onD
   );
 }
 
-export function SavedTab({ ws, databases, onOpen }: {
+export function SavedTab({ ws, databases, onOpen, canRunQueries = true }: {
   ws: string;
   databases: DatabaseListItem[] | undefined;
   /** Open the query in a new SQL Lab tab, titled with its name (KI-083). */
   onOpen: (sql: string, dbId: string | null, name: string, savedId: string) => void;
+  canRunQueries?: boolean;
 }) {
   const { data, isLoading, isError, error } = useSavedQueries(ws);
   const update = useUpdateSavedQuery(ws);
@@ -140,7 +141,7 @@ export function SavedTab({ ws, databases, onOpen }: {
           <FolderPlus className="h-3.5 w-3.5" /> New folder
         </Button>
       </div>
-      <ListLoadState what="saved queries" isLoading={isLoading} isError={isError && !data} error={error} />
+      <ListLoadState what="saved queries" isLoading={isLoading} isError={isError && !data} error={error} canRunQueries={canRunQueries} />
       {!isLoading && !(isError && !data) && items.length === 0 && !showFolderSections(folders) && (
         <div className="p-4 text-center text-sm text-muted-foreground">No saved queries.</div>
       )}
