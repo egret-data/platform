@@ -128,6 +128,13 @@ oidc:
   keycloakImage: quay.io/keycloak/keycloak:26.0
   keycloakAdmin: admin
   keycloakAdminPassword: admin
+auth:
+  # Local email/password sign-in (`auth.local_login`, rendered as
+  # EGRET_AUTH__LOCAL_LOGIN; KI-143). `enabled` (default): the local admin
+  # login keeps working. `disabled`: the sign-in form hides local login and
+  # refuses it; the backend refuses to start unless `oidc.enabled` is true.
+  # A backend built before KI-143 ignores this variable.
+  localLogin: enabled
 # The workflow engine's deployment switches.
 workflow:
   # The ANONYMOUS webhook surface. Off by default, and it should stay off unless

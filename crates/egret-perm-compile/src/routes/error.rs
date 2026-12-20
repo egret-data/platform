@@ -191,3 +191,24 @@ impl IntoResponse for PermHttpError {
         (status, Json(body)).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn flow_check_blocked_is_a_400() {
+        let resp = PermHttpError::from(egret_core::Error::FlowCheckBlocked(
+            "warehouse review is open".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["error"],
+            "bad request: blocked by flow check: warehouse review is open"
+        );
+    }
+}
