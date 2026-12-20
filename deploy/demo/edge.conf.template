@@ -26,6 +26,21 @@ server {
         proxy_pass http://keycloak:8080;
     }
 
+    # Health checks answer from the backend, not from the SPA catch-all: the web app would
+    # answer them with its HTML page and 200 whatever the backend state. Resolved per
+    # request like `/` below, because egret is not up yet when the edge starts.
+    location = /healthz {
+        resolver 127.0.0.11 valid=5s;
+        set $egret_upstream http://egret:8080;
+        proxy_pass $egret_upstream;
+    }
+
+    location = /readyz {
+        resolver 127.0.0.11 valid=5s;
+        set $egret_upstream http://egret:8080;
+        proxy_pass $egret_upstream;
+    }
+
     # Resolved per request, not at start-up: egret fetches OIDC discovery through this edge
     # before it is healthy, and the frontend only starts after egret is healthy.
     location / {
