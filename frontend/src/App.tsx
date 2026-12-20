@@ -51,6 +51,7 @@ import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
  * `npm run test:bundle:governance-data` checks it.
  */
 const DataRoutes = lazy(() => import("@/routes/governance/data/DataRoutes"));
+const LineagePage = lazy(() => import("@/routes/governance/lineage/LineagePage"));
 /**
  * dbt Studio, code-split like Workflows (FE-ROUTE-2): the project list, the
  * Studio and everything they bring (the file explorer, the lineage graph, the
@@ -157,6 +158,15 @@ function DataFallback() {
   );
 }
 
+/** What the Data Lineage page shows while its chunk loads: a skeleton in the page frame. */
+function LineageFallback() {
+  return (
+    <div className="p-4" data-testid="governance-lineage-loading">
+      <ListSkeleton cols={1} />
+    </div>
+  );
+}
+
 /** What the Workflows area shows while its chunk loads: a list skeleton in the page frame. */
 function WorkflowsFallback() {
   return (
@@ -214,7 +224,6 @@ import ResponseSection from "@/routes/explore/dataapi/detail/ResponseSection";
 import AccessSection from "@/routes/explore/dataapi/detail/AccessSection";
 import VersionsSection from "@/routes/explore/dataapi/detail/Versions";
 import TryIt from "@/routes/explore/dataapi/detail/TryIt";
-import { Placeholder } from "@/routes/Placeholder";
 import { StandaloneLoading, StatePage } from "@/components/layout/StatePage";
 import Workspaces from "@/routes/control-plane/Workspaces";
 import WorkspaceDetail from "@/routes/control-plane/WorkspaceDetail";
@@ -799,8 +808,17 @@ function GovernanceRoutes() {
               </RequirePermission>
             }
           />
-          {/* Platform-wide (cross-workspace) placeholder; admin-only until the real feature and its permission land. */}
-          <Route path="data-lineage" element={<RequireGlobalAdmin><Placeholder title="Data Lineage" link={{ to: "/governance", label: "Open the Governance overview" }} /></RequireGlobalAdmin>} />
+          {/* Data Lineage: the same gate as Governance Data, either read permission (no permission of its own). */}
+          <Route
+            path="data-lineage"
+            element={
+              <RequirePermission perm={["policy:read", "tag:read"]}>
+                <LazyRouteArea area="Data Lineage" fallback={<LineageFallback />}>
+                  <LineagePage />
+                </LazyRouteArea>
+              </RequirePermission>
+            }
+          />
           <Route path="*" element={<Navigate to="/governance" replace />} />
         </Routes>
       </AppShell>
