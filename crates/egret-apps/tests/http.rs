@@ -1215,7 +1215,7 @@ async fn a_share_only_caller_lists_only_the_shared_apps() {
 /// A member with the workspace read still sees every app (today's behaviour).
 #[tokio::test]
 async fn a_member_with_the_workspace_read_still_lists_every_app() {
-    let mut fx = Fixture::new().await;
+    let fx = Fixture::new().await;
     let a = fx.create_app("a").await;
     let b = fx.create_app("b").await;
     let mut want = vec![a, b];
