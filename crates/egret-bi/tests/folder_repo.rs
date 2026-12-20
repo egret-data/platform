@@ -167,6 +167,80 @@ async fn unicode_case_matches_the_databases_lower() {
 }
 
 #[tokio::test]
+async fn unicode_names_are_nfc_normalised_and_casefolded_for_uniqueness() {
+    let Some((db, ws, uid)) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let repo = egret_bi::folder::FolderRepo::new(db.clone());
+    // Precomposed vs decomposed `é`, ß vs `ss`, and Vietnamese Đ/đ are one name.
+    for (first, second) in [
+        ("Café", "Cafe\u{301}"),
+        ("Straße", "STRASSE"),
+        ("Đà Nẵng", "đà nẵng"),
+    ] {
+        repo.create(ws, "dashboard", first, Some(uid))
+            .await
+            .unwrap_or_else(|e| panic!("create {first:?}: {e}"));
+        for other_type in ["chart", "dataset"] {
+            // Same pair in a fresh scope proves each pair independently.
+            repo.create(ws, other_type, first, Some(uid))
+                .await
+                .unwrap_or_else(|e| panic!("create {first:?} ({other_type}): {e}"));
+            let err = repo
+                .create(ws, other_type, second, Some(uid))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code(),
+                Some("folder_name_taken"),
+                "{first:?} vs {second:?}: {err}"
+            );
+        }
+        let err = repo
+            .create(ws, "dashboard", second, Some(uid))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            Some("folder_name_taken"),
+            "{first:?} vs {second:?}: {err}"
+        );
+        // The stored name is NFC-normalised.
+        let stored = repo
+            .list(ws, "dashboard")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name.starts_with(first.chars().next().unwrap()))
+            .unwrap();
+        assert_eq!(stored.name, first);
+    }
+}
+
+#[tokio::test]
+async fn folder_name_length_is_capped_at_255_characters() {
+    let Some((db, ws, uid)) = setup().await else {
+        eprintln!("skip");
+        return;
+    };
+    let repo = egret_bi::folder::FolderRepo::new(db.clone());
+    let max = "y".repeat(255);
+    let f = repo
+        .create(ws, "dashboard", &max, Some(uid))
+        .await
+        .unwrap_or_else(|e| panic!("255 characters must be accepted: {e}"));
+    assert_eq!(f.name, max);
+    let err = repo
+        .create(ws, "chart", &"y".repeat(256), Some(uid))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("folder_name_too_long"));
+    let resp = axum::response::IntoResponse::into_response(err);
+    assert_eq!(resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn concurrent_create_of_the_same_name_is_one_ok_one_conflict() {
     let Some((db, ws, uid)) = setup().await else {
         eprintln!("skip");

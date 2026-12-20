@@ -38,6 +38,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 async-trait.workspace = true
 sqlparser.workspace = true
+unicode-normalization = "0.1"
 # OpenAPI emit (E0·P4b-6): `#[utoipa::path]` on the dataset/chart/folder routers'
 # handlers + per-router `#[derive(utoipa::OpenApi)]` doc structs merged into
 # `egret_bi::openapi()`, plus `ToSchema` on the crate-local `ChartDataBody` /

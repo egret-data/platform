@@ -55,6 +55,7 @@ fn describe_error(e: EngineError) -> Error {
         EngineError::BadRequest(s) | EngineError::Engine(s) | EngineError::Limit(s) => {
             Error::InvalidInput(s)
         }
+        EngineError::EngineCode { message, .. } => Error::InvalidInput(message),
         // For a `LIMIT 0` describe this means the query is too expensive to
         // PLAN — the query, not the server, is what has to change. Deliberately
         // NOT what `execute_error` does with the same variant.
@@ -117,6 +118,7 @@ fn execute_error(e: EngineError) -> Error {
         EngineError::BadRequest(s) | EngineError::Engine(s) | EngineError::Limit(s) => {
             Error::InvalidInput(s)
         }
+        EngineError::EngineCode { message, .. } => Error::InvalidInput(message),
         EngineError::Timeout => {
             egret_query_api::ExecFailure::new(egret_query_api::ExecFailureKind::Timeout, detail)
                 .into_error()

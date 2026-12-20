@@ -220,6 +220,11 @@ export type dashboardsDbCreateResponse403 = {
   status: 403
 }
 
+export type dashboardsDbCreateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type dashboardsDbCreateResponse500 = {
   data: ErrorBody
   status: 500
@@ -228,7 +233,7 @@ export type dashboardsDbCreateResponse500 = {
 export type dashboardsDbCreateResponseSuccess = (dashboardsDbCreateResponse200) & {
   headers: Headers;
 };
-export type dashboardsDbCreateResponseError = (dashboardsDbCreateResponse401 | dashboardsDbCreateResponse403 | dashboardsDbCreateResponse500) & {
+export type dashboardsDbCreateResponseError = (dashboardsDbCreateResponse401 | dashboardsDbCreateResponse403 | dashboardsDbCreateResponse422 | dashboardsDbCreateResponse500) & {
   headers: Headers;
 };
 
@@ -472,6 +477,11 @@ export type dashboardsDbUpdateResponse404 = {
   status: 404
 }
 
+export type dashboardsDbUpdateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type dashboardsDbUpdateResponse500 = {
   data: ErrorBody
   status: 500
@@ -480,7 +490,7 @@ export type dashboardsDbUpdateResponse500 = {
 export type dashboardsDbUpdateResponseSuccess = (dashboardsDbUpdateResponse200) & {
   headers: Headers;
 };
-export type dashboardsDbUpdateResponseError = (dashboardsDbUpdateResponse400 | dashboardsDbUpdateResponse401 | dashboardsDbUpdateResponse403 | dashboardsDbUpdateResponse404 | dashboardsDbUpdateResponse500) & {
+export type dashboardsDbUpdateResponseError = (dashboardsDbUpdateResponse400 | dashboardsDbUpdateResponse401 | dashboardsDbUpdateResponse403 | dashboardsDbUpdateResponse404 | dashboardsDbUpdateResponse422 | dashboardsDbUpdateResponse500) & {
   headers: Headers;
 };
 

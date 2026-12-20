@@ -39,13 +39,15 @@ impl SavedQueryRepo {
         description: &str,
         user: Option<UserId>,
     ) -> Result<SavedQuery, BiError> {
+        let name = crate::validation::validate_name("saved_query", "saved query", name)?;
+        crate::validation::validate_saved_query_sql(sql)?;
         let row = sqlx::query_as::<_, SavedQuery>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO analytics.saved_queries (workspace_id, database_id, name, sql, description, created_by) \
              VALUES ($1,$2,$3,$4,$5,$6) RETURNING {COLS}"
         )))
         .bind(ws)
         .bind(db_id)
-        .bind(name)
+        .bind(&name)
         .bind(sql)
         .bind(description)
         .bind(user.map(|u| u.0))
@@ -82,9 +84,18 @@ impl SavedQueryRepo {
         description: &str,
         db_id: Option<Uuid>,
     ) -> Result<SavedQuery, BiError> {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.saved_queries WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let stored = stored.ok_or_else(|| BiError::NotFound(id.to_string()))?;
+        let name =
+            crate::validation::validate_name_change("saved_query", "saved query", &stored, name)?;
+        crate::validation::validate_saved_query_sql(sql)?;
         let row = sqlx::query_as::<_, SavedQuery>(sqlx::AssertSqlSafe(format!(
             "UPDATE analytics.saved_queries SET name=$2, sql=$3, description=$4, database_id=$5, updated_at=now() WHERE id=$1 RETURNING {COLS}")))
-            .bind(id).bind(name).bind(sql).bind(description).bind(db_id)
+            .bind(id).bind(&name).bind(sql).bind(description).bind(db_id)
             .fetch_optional(&self.db.pool).await?
             .ok_or_else(|| BiError::NotFound(id.to_string()))?;
         Ok(row)

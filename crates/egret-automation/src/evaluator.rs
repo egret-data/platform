@@ -106,7 +106,8 @@ pub struct EngineRunner {
 /// it the same way `egret_bi` does (the `"engine: "` Display prefix would hide it).
 fn engine_error_text(e: egret_query::execution::EngineError) -> String {
     match e {
-        egret_query::execution::EngineError::Engine(msg) => msg,
+        egret_query::execution::EngineError::Engine(msg)
+        | egret_query::execution::EngineError::EngineCode { message: msg, .. } => msg,
         other => other.to_string(),
     }
 }

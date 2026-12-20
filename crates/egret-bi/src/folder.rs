@@ -23,17 +23,8 @@ pub struct Folder {
 
 const COLS: &str = "id, workspace_id, entity_type, name, created_by, created_at";
 
-fn normalize_name(name: &str) -> Result<&str, BiError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(BiError::coded(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "folder_name_blank",
-            "folder name cannot be blank",
-            serde_json::json!({}),
-        ));
-    }
-    Ok(trimmed)
+fn normalize_name(name: &str) -> Result<String, BiError> {
+    crate::validation::validate_name("folder", "folder", name)
 }
 
 fn map_conflict_err(e: sqlx::Error) -> BiError {
@@ -70,6 +61,37 @@ impl FolderRepo {
             .await?)
     }
 
+    /// Refuse a name that matches another folder in the same scope under
+    /// Unicode NFC + case-folding (beyond the DB `lower(name)` index's reach).
+    async fn ensure_unique(
+        &self,
+        workspace_id: Uuid,
+        entity_type: &str,
+        name: &str,
+        exclude: Option<Uuid>,
+    ) -> Result<(), BiError> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, name FROM analytics.folders WHERE workspace_id=$1 AND entity_type=$2",
+        )
+        .bind(workspace_id)
+        .bind(entity_type)
+        .fetch_all(&self.db.pool)
+        .await?;
+        let key = crate::validation::casefold_key(name);
+        if rows
+            .iter()
+            .any(|(id, n)| Some(*id) != exclude && crate::validation::casefold_key(n) == key)
+        {
+            return Err(BiError::coded(
+                StatusCode::CONFLICT,
+                "folder_name_taken",
+                "a folder with that name already exists",
+                serde_json::json!({}),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn create(
         &self,
         workspace_id: Uuid,
@@ -78,6 +100,8 @@ impl FolderRepo {
         created_by: Option<Uuid>,
     ) -> Result<Folder, BiError> {
         let name = normalize_name(name)?;
+        self.ensure_unique(workspace_id, entity_type, &name, None)
+            .await?;
         let sql = format!(
             "INSERT INTO analytics.folders (workspace_id, entity_type, name, created_by) \
              VALUES ($1,$2,$3,$4) RETURNING {COLS}"
@@ -93,7 +117,24 @@ impl FolderRepo {
     }
 
     pub async fn rename(&self, id: Uuid, name: &str) -> Result<Option<Folder>, BiError> {
-        let name = normalize_name(name)?;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let name = if name == stored {
+            stored
+        } else {
+            let name = normalize_name(name)?;
+            if let Some((workspace_id, entity_type)) = self.meta(id).await? {
+                self.ensure_unique(workspace_id, &entity_type, &name, Some(id))
+                    .await?;
+            }
+            name
+        };
         let sql = format!("UPDATE analytics.folders SET name=$2 WHERE id=$1 RETURNING {COLS}");
         sqlx::query_as::<_, Folder>(sqlx::AssertSqlSafe(sql))
             .bind(id)

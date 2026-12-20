@@ -18,6 +18,7 @@ pub mod shares;
 mod snippet;
 pub mod tags;
 mod typegen;
+mod validation;
 
 pub use catalog_tags::{resource_tags_router, CatalogTagAssignment, CatalogTagRepo};
 pub use chart::{Chart, ChartRepo};

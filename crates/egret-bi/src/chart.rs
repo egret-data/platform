@@ -62,6 +62,7 @@ impl ChartRepo {
         params: &serde_json::Value,
         created_by: Option<Uuid>,
     ) -> Result<Chart, BiError> {
+        let name = crate::validation::validate_name("chart", "chart", name)?;
         let sql = format!(
             "INSERT INTO analytics.charts (workspace_id, dataset_id, name, description, viz_type, params, created_by) \
              VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING {COLS}"
@@ -69,7 +70,7 @@ impl ChartRepo {
         sqlx::query_as::<_, Chart>(sqlx::AssertSqlSafe(sql))
             .bind(workspace_id)
             .bind(dataset_id)
-            .bind(name)
+            .bind(&name)
             .bind(description)
             .bind(viz_type)
             .bind(params)
@@ -172,12 +173,23 @@ impl ChartRepo {
         viz_type: &str,
         params: &serde_json::Value,
     ) -> Result<(), BiError> {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.charts WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let name = match stored {
+            Some(stored) => {
+                crate::validation::validate_name_change("chart", "chart", &stored, name)?
+            }
+            None => crate::validation::validate_name("chart", "chart", name)?,
+        };
         sqlx::query(
             "UPDATE analytics.charts SET dataset_id=$2, name=$3, description=$4, viz_type=$5, params=$6, updated_at=now() WHERE id=$1",
         )
         .bind(id)
         .bind(dataset_id)
-        .bind(name)
+        .bind(&name)
         .bind(description)
         .bind(viz_type)
         .bind(params)
@@ -247,6 +259,7 @@ impl ChartRepo {
         };
         let existing = self.names_in_workspace(src.workspace_id).await?;
         let name = next_copy_name(&existing, &src.name);
+        let name = crate::validation::validate_name("chart", "chart", &name)?;
         let sql = format!(
             "INSERT INTO analytics.charts (workspace_id, dataset_id, name, description, viz_type, params, created_by, folder_id) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING {COLS}"

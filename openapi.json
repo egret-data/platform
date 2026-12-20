@@ -25800,6 +25800,16 @@
               }
             }
           },
+          "422": {
+            "description": "The name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -25903,7 +25913,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26016,7 +26026,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26243,6 +26253,16 @@
           },
           "404": {
             "description": "No such chart, or referenced dataset not in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26658,7 +26678,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26769,6 +26789,16 @@
           },
           "404": {
             "description": "No such chart in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The copy's name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27249,6 +27279,16 @@
               }
             }
           },
+          "422": {
+            "description": "The name is blank or over 255 characters (`dashboard_name_blank` / `dashboard_name_too_long`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -27458,6 +27498,16 @@
           },
           "404": {
             "description": "No such dashboard, or a referenced chart not in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank or over 255 characters (`dashboard_name_blank` / `dashboard_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27894,7 +27944,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32638,6 +32688,16 @@
               }
             }
           },
+          "422": {
+            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -32836,6 +32896,16 @@
           },
           "404": {
             "description": "No such dataset in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33883,7 +33953,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33982,16 +34052,6 @@
               }
             }
           },
-          "400": {
-            "description": "Empty name",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -34024,6 +34084,16 @@
           },
           "409": {
             "description": "A dataset with this name already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34761,6 +34831,16 @@
           },
           "404": {
             "description": "No such dataset in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -57425,7 +57505,7 @@
             }
           },
           "422": {
-            "description": "The name is blank after trimming (`code: folder_name_blank`)",
+            "description": "The name is blank after trimming or over 255 characters (`code: folder_name_blank` / `folder_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -57671,7 +57751,7 @@
             }
           },
           "422": {
-            "description": "The name is blank after trimming (`code: folder_name_blank`)",
+            "description": "The name is blank after trimming or over 255 characters (`code: folder_name_blank` / `folder_name_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -60769,6 +60849,16 @@
               }
             }
           },
+          "422": {
+            "description": "The name is blank or over 255 characters (`saved_query_name_blank` / `saved_query_name_too_long`), or the SQL is empty (`saved_query_sql_empty`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -60967,6 +61057,16 @@
           },
           "404": {
             "description": "No such saved query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is blank or over 255 characters (`saved_query_name_blank` / `saved_query_name_too_long`), or the SQL is empty (`saved_query_sql_empty`)",
             "content": {
               "application/json": {
                 "schema": {

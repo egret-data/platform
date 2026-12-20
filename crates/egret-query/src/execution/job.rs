@@ -134,7 +134,11 @@ impl JobManager {
             }
             // Trino's own stop at the same limit (egret sends it as
             // `query_max_run_time`): its words, plus where the limit comes from.
-            Err(EngineError::Engine(m)) if m.contains("exceeded maximum time limit") => {
+            Err(e)
+                if e.engine_message()
+                    .is_some_and(|m| m.contains("exceeded maximum time limit")) =>
+            {
+                let m = e.engine_message().unwrap_or_default();
                 let msg = format!(
                     "engine: {m}. The limit is SQL Lab's {} s, the server setting `engine.query_timeout_secs`.{}",
                     self.limits.timeout.as_secs(),
@@ -239,6 +243,12 @@ pub async fn run_query(
     match tokio::time::timeout(effective.timeout, fut).await {
         Ok(Err(EngineError::Engine(m))) if limited.wrapped => {
             Err(EngineError::Engine(unshift_error_lines(&m)))
+        }
+        Ok(Err(EngineError::EngineCode { code, message })) if limited.wrapped => {
+            Err(EngineError::EngineCode {
+                code,
+                message: unshift_error_lines(&message),
+            })
         }
         Ok(r) => r,
         Err(_) => {
