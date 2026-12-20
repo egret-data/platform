@@ -356,6 +356,8 @@ struct TrinoColumn {
 #[derive(Deserialize)]
 struct TrinoError {
     message: String,
+    #[serde(default, rename = "errorName")]
+    error_name: Option<String>,
 }
 #[derive(Deserialize)]
 struct TrinoStats {
@@ -398,7 +400,13 @@ impl TrinoConnector {
         let mut resp: TrinoResp = send(req, retryable).await?;
         loop {
             if let Some(err) = resp.error.take() {
-                return Err(EngineError::Engine(err.message));
+                return Err(match err.error_name.filter(|n| !n.is_empty()) {
+                    Some(code) => EngineError::EngineCode {
+                        code,
+                        message: err.message,
+                    },
+                    None => EngineError::Engine(err.message),
+                });
             }
             if columns.is_empty() {
                 if let Some(cols) = resp.columns.take() {

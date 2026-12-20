@@ -95,6 +95,10 @@ pub trait Connector: Send + Sync {
                 EngineError::Engine(m) => {
                     EngineError::Engine(crate::execution::unshift_error_lines(&m))
                 }
+                EngineError::EngineCode { code, message } => EngineError::EngineCode {
+                    code,
+                    message: crate::execution::unshift_error_lines(&message),
+                },
                 other => other,
             })?;
         Ok(r.columns)

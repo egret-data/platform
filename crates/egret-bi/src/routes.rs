@@ -852,6 +852,7 @@ async fn introspect(
         (status = 400, description = "Invalid source or introspection failed", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dataset:manage permission (or the database is not granted)", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1141,6 +1142,7 @@ async fn ds_update(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 422, description = "The source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1333,7 +1335,7 @@ pub struct DatasetDataBody {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dataset:read grant on this dataset", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2420,7 +2422,7 @@ async fn ch_remove(
     responses(
         (status = 200, description = "Compiled SQL + target database id (the client submits it to the query seam)", body = ChartDataResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
@@ -2550,7 +2552,7 @@ pub async fn resolve_delegation(
     responses(
         (status = 200, description = "The chart's SAVED query, executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Chart has no runnable query, or its saved spec is invalid", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No chart:read grant on this chart", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace, or its dataset is gone", body = ErrorBody),
@@ -2630,7 +2632,7 @@ async fn ch_run(
     responses(
         (status = 200, description = "The client-supplied spec, compiled + executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, or the charts module is disabled", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
@@ -2897,7 +2899,7 @@ pub struct CardRunBody {
     responses(
         (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard", body = ErrorBody),
         (status = 404, description = "No such dashboard, or the card is not on this dashboard", body = ErrorBody),

@@ -25903,7 +25903,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26016,7 +26016,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26658,7 +26658,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27894,7 +27894,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32638,6 +32638,16 @@
               }
             }
           },
+          "422": {
+            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -33883,7 +33893,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34861,6 +34871,16 @@
           },
           "404": {
             "description": "No such dataset in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The source table does not exist (`source_table_missing`, with `table`)",
             "content": {
               "application/json": {
                 "schema": {

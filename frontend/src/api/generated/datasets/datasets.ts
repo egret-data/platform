@@ -234,6 +234,11 @@ export type datasetsDsCreateResponse403 = {
   status: 403
 }
 
+export type datasetsDsCreateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsCreateResponse500 = {
   data: ErrorBody
   status: 500
@@ -242,7 +247,7 @@ export type datasetsDsCreateResponse500 = {
 export type datasetsDsCreateResponseSuccess = (datasetsDsCreateResponse200) & {
   headers: Headers;
 };
-export type datasetsDsCreateResponseError = (datasetsDsCreateResponse400 | datasetsDsCreateResponse401 | datasetsDsCreateResponse403 | datasetsDsCreateResponse500) & {
+export type datasetsDsCreateResponseError = (datasetsDsCreateResponse400 | datasetsDsCreateResponse401 | datasetsDsCreateResponse403 | datasetsDsCreateResponse422 | datasetsDsCreateResponse500) & {
   headers: Headers;
 };
 
@@ -2309,6 +2314,11 @@ export type datasetsDsRefreshResponse404 = {
   status: 404
 }
 
+export type datasetsDsRefreshResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type datasetsDsRefreshResponse500 = {
   data: ErrorBody
   status: 500
@@ -2317,7 +2327,7 @@ export type datasetsDsRefreshResponse500 = {
 export type datasetsDsRefreshResponseSuccess = (datasetsDsRefreshResponse200) & {
   headers: Headers;
 };
-export type datasetsDsRefreshResponseError = (datasetsDsRefreshResponse401 | datasetsDsRefreshResponse403 | datasetsDsRefreshResponse404 | datasetsDsRefreshResponse500) & {
+export type datasetsDsRefreshResponseError = (datasetsDsRefreshResponse401 | datasetsDsRefreshResponse403 | datasetsDsRefreshResponse404 | datasetsDsRefreshResponse422 | datasetsDsRefreshResponse500) & {
   headers: Headers;
 };
 
