@@ -13,7 +13,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/auth/useAuth";
-import { appForPath } from "@/auth/appAccess";
+import { appForPath, isSharedWorkspace, SHARED_WORKSPACE_FEATURE } from "@/auth/appAccess";
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useMyWorkspaces } from "@/api/hooks";
 import { useDesignsAvailable } from "@/api/designs";
@@ -208,9 +208,9 @@ const GOVERNANCE_GROUPS: NavGroup[] = [
       // SA3: service accounts, the non-human principals; gated `user:read`, as its route is.
       { label: "Service accounts", icon: Bot, perm: "user:read", to: "service-accounts" },
       { label: "Classifications", icon: Tags, perm: "tag:read", to: "classifications" },
-      // Platform-wide (cross-workspace), so it lives here rather than inside a
-      // single workspace. Admin-only until the real feature + its permission land.
-      { label: "Data Lineage", icon: Share2, to: "data-lineage" },
+      // Data Lineage reads the same catalogs as Data, so it has the same gate
+      // (`policy:read` or `tag:read`), as its route does (`App.tsx`).
+      { label: "Data Lineage", icon: Share2, perm: ["policy:read", "tag:read"], to: "data-lineage" },
       // DG redesign #4a (spec §2, EP3): Engine & policy, last; it replaces
       // "Policies", whose old URLs redirect (`App.tsx`). Gated `policy:read`,
       // as its route is.
@@ -301,6 +301,10 @@ export function useNavGroups() {
   const outsideWorkspace =
     (app === "explore" || app === "pipelines") && myWorkspaces !== undefined && !myWorkspaces.some((w) => w.slug === workspace);
 
+  // A share-only workspace (KI-181) shows Apps alone: the other entries (Workspace settings has no
+  // feature key to turn off) would each be refused.
+  const sharedOnly = isSharedWorkspace(myWorkspaces?.find((w) => w.slug === workspace));
+
   // Governance and Control Plane items are permission-gated: platform_admin sees
   // everything, everyone else sees only items whose `perm` they hold. Items with
   // no `perm` are platform_admin-only. Explore items are entitlement-gated: an item
@@ -321,7 +325,12 @@ export function useNavGroups() {
       : (app === "pipelines" ? PIPELINES_GROUPS : EXPLORE_GROUPS).map((group) => ({
           ...group,
           items: group.items
-            .filter((item) => (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm))
+            .filter(
+              (item) =>
+                (!sharedOnly || item.feature === SHARED_WORKSPACE_FEATURE) &&
+                (!item.feature || enabledFeatures.includes(item.feature)) &&
+                holdsInWorkspace(item.wsPerm),
+            )
             .map((item) => (item.liveWhen === "designs" && designsLive ? { ...item, disabledReason: undefined } : item)),
         })).filter((group) => group.items.length > 0);
   return { groups, app, workspace };

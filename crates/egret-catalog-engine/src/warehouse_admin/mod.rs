@@ -70,6 +70,9 @@ pub struct CatalogAdminState {
     /// `egret_catalog_registry::CatalogAssignmentCompiler` for why it is a
     /// port and not a direct call.
     pub perm_compiler: Option<Arc<dyn egret_catalog_registry::CatalogAssignmentCompiler>>,
+    /// Audit trail for warehouse create/delete (KI-134). Best-effort; `detail`
+    /// never carries a storage credential.
+    pub audit: egret_audit::AuditSink,
 }
 
 impl FromRef<CatalogAdminState> for SessionService {
@@ -470,6 +473,20 @@ async fn create_warehouse(
         tracing::warn!(warehouse = %w.name, error = %e, "warehouse created but its registry catalog was not");
     }
 
+    // KI-134: ids and the name only. The storage connection is named by id;
+    // its endpoint and keys never reach `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        Some(w.workspace_id),
+        egret_audit::platform::action::WAREHOUSE_CREATE,
+        egret_audit::platform::resource::WAREHOUSE,
+        Some(w.id.to_string()),
+        serde_json::json!({
+            "name": w.name,
+            "workspace_id": w.workspace_id,
+            "storage_connection_id": b.storage_connection_id,
+        }),
+    ));
     Ok((StatusCode::CREATED, Json(w.into())))
 }
 
@@ -563,9 +580,21 @@ async fn delete_warehouse(
     // "still its primary" arm went with `engines.warehouse_id` in SP3c-2 Task
     // 6: primacy is now a flag on an attachment, so the attachment check is
     // the whole of it.
+    let before = st.store.get_warehouse(id).await?;
     st.store
         .delete_warehouse_releasing_catalog_with_compiler(id, st.perm_compiler.as_deref())
         .await?;
+    // A delete that matched no warehouse changed nothing: no row.
+    if let Some(w) = before {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            Some(w.workspace_id),
+            egret_audit::platform::action::WAREHOUSE_DELETE,
+            egret_audit::platform::resource::WAREHOUSE,
+            Some(id.to_string()),
+            serde_json::json!({ "name": w.name, "workspace_id": w.workspace_id }),
+        ));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -14,8 +14,11 @@ vi.mock("../export-chart", async (importOriginal) => ({
   downloadPng: (...a: unknown[]) => downloadPng(...a),
 }));
 vi.mock("../export-xlsx", () => ({ downloadXlsx: (...a: unknown[]) => downloadXlsx(...a) }));
+// Bar-mode funnel draws through ECharts; the tests below only render the default trapezoid funnel.
+vi.mock("../echarts/EChartsRenderer", () => ({ EChartsRenderer: () => <div data-testid="echarts" /> }));
 
 import { ChartExportMenu } from "../ChartExportMenu";
+import { FunnelChart } from "../FunnelChart";
 import { MAX_CHART_ROWS } from "@/api/charts";
 
 /** The note's text, derived from the one constant the chart query is capped by (KI-049, KI-072). */
@@ -146,5 +149,56 @@ describe("ChartExportMenu", () => {
   it("disabled prop disables the trigger", () => {
     render(<Harness withSvg disabled />);
     expect((screen.getByRole("button", { name: /export chart/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // KI-258: the default trapezoid funnel is HTML columns with one SVG per band, but it now builds
+  // one SVG for export from the same steps, so `.png` is offered and downloads all of the funnel.
+  it("offers .png for the default trapezoid funnel and downloads its whole chart image", async () => {
+    const user = userEvent.setup();
+    function FunnelHarness() {
+      const ref = useRef<HTMLDivElement>(null);
+      return (
+        <div>
+          <div ref={ref}>
+            <FunnelChart
+              columns={[{ name: "stage", type: "varchar" }, { name: "cnt", type: "double" }]}
+              rows={[["Visited", 100], ["Signed up", 40]]}
+              dimension="stage"
+              metric="cnt"
+            />
+          </div>
+          <ChartExportMenu title="Checkout" columns={[{ name: "stage", type: "varchar" }]} rows={[["Visited"]]} containerRef={ref} />
+        </div>
+      );
+    }
+    render(<FunnelHarness />);
+    await user.click(screen.getByRole("button", { name: /export chart/i }));
+    await screen.findByText("Download data");
+    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual([".csv", ".xlsx", ".json", ".png"]);
+    await user.click(screen.getByRole("radio", { name: ".png" }));
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    const svg = downloadPng.mock.calls[0][1] as SVGElement;
+    expect(svg.tagName.toLowerCase()).toBe("svg");
+    expect(svg.textContent).toContain("Visited");
+    expect(svg.textContent).toContain("40.00 %");
+  });
+
+  // Negative: a marker without an image (a stale funnel marker, another card type) still does not
+  // conjure `.png`, and table/object/icon cards keep the three table formats only.
+  it("does not offer .png for an unregistered funnel marker or a plain container", async () => {
+    const user = userEvent.setup();
+    function FunnelMarkerHarness() {
+      const ref = useRef<HTMLDivElement>(null);
+      return (
+        <div>
+          <div ref={ref}><div data-funnel-image-source="" /></div>
+          <ChartExportMenu title="Table" columns={columns} rows={rows} containerRef={ref} />
+        </div>
+      );
+    }
+    render(<FunnelMarkerHarness />);
+    await user.click(screen.getByRole("button", { name: /export chart/i }));
+    await screen.findByText("Download data");
+    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual([".csv", ".xlsx", ".json"]);
   });
 });

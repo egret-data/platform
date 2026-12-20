@@ -92,6 +92,22 @@ pub struct WorkspaceDto {
     /// cannot open (KI-231). The routes stay the gate. Absent everywhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Vec<String>>,
+    /// How the caller reaches this workspace, on `/api/me/workspaces`:
+    /// `member` (a role grant, or platform admin) or `shared` (no membership, only
+    /// a share of at least one data app in it, KI-181). A `shared` entry holds no
+    /// page permissions and the UI opens only Apps in it. Only app shares add such an
+    /// entry; a share of any other object does not.
+    #[serde(default)]
+    pub access: WorkspaceAccess,
+}
+
+/// See [`WorkspaceDto::access`].
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAccess {
+    #[default]
+    Member,
+    Shared,
 }
 
 /// The workspace permissions that decide whether a whole page of a workspace
@@ -174,6 +190,7 @@ impl From<crate::model::Workspace> for WorkspaceDto {
             owner_name: w.owner_name,
             features: Vec::new(),
             permissions: None,
+            access: WorkspaceAccess::Member,
         }
     }
 }
@@ -784,8 +801,46 @@ async fn list_my_workspaces(
         .await
         .map_err(AuthError)?;
 
+    // KI-181: workspaces reached only through a share of an app. Not for a platform
+    // admin (already sees all) and not for a ws-scoped impersonation (confined to
+    // its one workspace, which the `WsContext` guard enforces anyway).
+    let scoped = p
+        .impersonator
+        .as_ref()
+        .and_then(|i| i.workspace_scope)
+        .is_some();
+    let mut shared = Vec::new();
+    if !is_admin && !scoped {
+        let member_ids: std::collections::HashSet<_> = list.iter().map(|w| w.id.0).collect();
+        let candidates: Vec<_> = st
+            .workspaces
+            .list_shared_app_workspaces(p.user_id)
+            .await
+            .map_err(AuthError)?
+            .into_iter()
+            .filter(|w| !member_ids.contains(&w.id.0))
+            .collect();
+        // The share is no use where the Apps module is switched off.
+        let cids: Vec<uuid::Uuid> = candidates.iter().map(|w| w.id.0).collect();
+        let cdisabled = st
+            .workspaces
+            .disabled_features_for(&cids)
+            .await
+            .map_err(AuthError)?;
+        for w in candidates {
+            let off = cdisabled.get(&w.id.0);
+            if off.is_some_and(|o| o.contains("apps")) {
+                continue;
+            }
+            let mut dto = dto_with_features(w, off);
+            dto.permissions = Some(Vec::new());
+            dto.access = WorkspaceAccess::Shared;
+            shared.push(dto);
+        }
+    }
+
     let subject = egret_core::authz::AuthTarget::subject(&p);
-    let mut out = Vec::with_capacity(list.len());
+    let mut out = Vec::with_capacity(list.len() + shared.len());
     for w in list {
         let resource = egret_core::authz::Resource::Workspace(w.id);
         let mut held = Vec::new();
@@ -805,6 +860,8 @@ async fn list_my_workspaces(
         dto.permissions = Some(held);
         out.push(dto);
     }
+    // Shared entries follow the memberships, each group in name order.
+    out.extend(shared);
     Ok(Json(out))
 }
 

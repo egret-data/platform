@@ -1158,8 +1158,10 @@ async fn an_object_share_reaches_require_object_but_not_the_workspace() {
 
     let r = fx.get(&fx.path(&format!("/{shared}")), &guest).await;
     assert_eq!(r.status, StatusCode::OK, "shared app: {}", r.body);
+    // KI-181: the list is the shared app only (the workspace read is not theirs).
     let r = fx.get(&fx.path(""), &guest).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "list: {}", r.body);
+    assert_eq!(r.status, StatusCode::OK, "list: {}", r.body);
+    assert_eq!(app_ids(&r), vec![shared.clone()], "list: {}", r.body);
     // The other app exists in a workspace the guest is admitted to (as an
     // object guest), so it resolves and the PDP refuses: 403, as for notebooks.
     let r = fx.get(&fx.path(&format!("/{unshared}")), &guest).await;
@@ -1167,6 +1169,153 @@ async fn an_object_share_reaches_require_object_but_not_the_workspace() {
     // A viewer share grants read, not write.
     let r = fx.get(&fx.path(&format!("/{shared}/draft")), &guest).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "draft: {}", r.body);
+}
+
+fn app_ids(r: &Resp) -> Vec<String> {
+    let mut v: Vec<String> = r
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+/// KI-181: a share-only caller lists exactly the apps they can read, with the
+/// per-row flags the share allows, and the capabilities route agrees.
+#[tokio::test]
+async fn a_share_only_caller_lists_only_the_shared_apps() {
+    let mut fx = Fixture::new().await;
+    let a = fx.create_app("a").await;
+    let b = fx.create_app("b").await;
+    let _hidden = fx.create_app("hidden").await;
+    let guest = fx.user().await;
+    fx.share(&a, &guest, "ws_viewer").await;
+    fx.share(&b, &guest, "ws_editor").await;
+    fx.rebuild().await;
+
+    let r = fx.get(&fx.path(""), &guest).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut want = vec![a.clone(), b.clone()];
+    want.sort();
+    assert_eq!(app_ids(&r), want);
+    assert_eq!(
+        fx.listed_caps(&a, &guest).await,
+        (json!(false), json!(false))
+    );
+    assert_eq!(fx.listed_caps(&b, &guest).await.0, json!(true));
+    // A share is not permission to create.
+    let c = fx.get(&fx.path("/capabilities"), &guest).await;
+    assert_eq!(c.status, StatusCode::OK, "{}", c.body);
+    assert_eq!(c.body["can_create"], json!(false));
+}
+
+/// A member with the workspace read still sees every app (today's behaviour).
+#[tokio::test]
+async fn a_member_with_the_workspace_read_still_lists_every_app() {
+    let fx = Fixture::new().await;
+    let a = fx.create_app("a").await;
+    let b = fx.create_app("b").await;
+    let mut want = vec![a, b];
+    want.sort();
+    let r = fx.get(&fx.path(""), &fx.viewer).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(app_ids(&r), want);
+}
+
+/// No share at all: 403 on the list and on capabilities, as before.
+#[tokio::test]
+async fn a_caller_with_no_share_gets_403_on_the_list() {
+    let mut fx = Fixture::new().await;
+    fx.create_app("a").await;
+    let stranger = fx.user().await;
+    fx.rebuild().await;
+    let r = fx.get(&fx.path(""), &stranger).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// A share of some other object admits the caller to the workspace as a guest but
+/// gives them no app: the list is refused like a stranger's, not an empty 200.
+#[tokio::test]
+async fn a_share_of_a_non_app_object_lists_no_apps() {
+    let mut fx = Fixture::new().await;
+    fx.create_app("a").await;
+    let guest = fx.user().await;
+    let folder = fx.insert_folder(fx.ws, "app").await;
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, granted_by) \
+         SELECT 'user', $1, id, 'object', 'folder', $2, 'allow', $3 \
+           FROM roles WHERE scope = 'workspace' AND name = 'ws_viewer'",
+    )
+    .bind(guest.id.0)
+    .bind(folder)
+    .bind(fx.owner.0)
+    .execute(&fx.db.pool)
+    .await
+    .expect("share");
+    fx.rebuild().await;
+    let r = fx.get(&fx.path(""), &guest).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let c = fx.get(&fx.path("/capabilities"), &guest).await;
+    assert_eq!(c.status, StatusCode::FORBIDDEN, "{}", c.body);
+}
+
+/// Revoking the share removes the row from the list (and, with no grant left, the
+/// workspace itself is refused).
+#[tokio::test]
+async fn a_revoked_share_leaves_the_list() {
+    let mut fx = Fixture::new().await;
+    let a = fx.create_app("a").await;
+    let b = fx.create_app("b").await;
+    let guest = fx.user().await;
+    fx.share(&a, &guest, "ws_viewer").await;
+    fx.share(&b, &guest, "ws_viewer").await;
+    fx.rebuild().await;
+    assert_eq!(app_ids(&fx.get(&fx.path(""), &guest).await).len(), 2);
+
+    sqlx::query("DELETE FROM access_grants WHERE scope_id = $1 AND principal_id = $2")
+        .bind(Uuid::parse_str(&a).unwrap())
+        .bind(guest.id.0)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    fx.rebuild().await;
+    assert_eq!(
+        app_ids(&fx.get(&fx.path(""), &guest).await),
+        vec![b.clone()]
+    );
+
+    sqlx::query("DELETE FROM access_grants WHERE scope_id = $1 AND principal_id = $2")
+        .bind(Uuid::parse_str(&b).unwrap())
+        .bind(guest.id.0)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    fx.rebuild().await;
+    let r = fx.get(&fx.path(""), &guest).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// An expired share lists nothing.
+#[tokio::test]
+async fn an_expired_share_is_not_listed() {
+    let mut fx = Fixture::new().await;
+    let a = fx.create_app("a").await;
+    let guest = fx.user().await;
+    fx.share(&a, &guest, "ws_viewer").await;
+    sqlx::query(
+        "UPDATE access_grants SET expires_at = now() - interval '1 hour' WHERE principal_id = $1",
+    )
+    .bind(guest.id.0)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    fx.rebuild().await;
+    let r = fx.get(&fx.path(""), &guest).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
 }
 
 // 16

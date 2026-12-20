@@ -1,5 +1,6 @@
 import { useParams } from "react-router-dom";
 import { useMyWorkspaces } from "@/api/hooks";
+import { isSharedWorkspace, SHARED_WORKSPACE_FEATURE } from "@/auth/appAccess";
 import { EXPLORE_MODULES } from "@/lib/exploreModules";
 
 /**
@@ -38,7 +39,11 @@ export function useWorkspaceFeatures(): string[] {
   const { workspace } = useParams();
   const { data } = useMyWorkspaces(true);
   if (data === undefined) return [...ALL_FEATURE_KEYS];
-  return data.find((w) => w.slug === workspace)?.features ?? [];
+  const w = data.find((x) => x.slug === workspace);
+  const features = w?.features ?? [];
+  // A share-only workspace (KI-181) opens Apps and nothing else: every other module reads as off, so
+  // the sidebar, the landing redirect and `RequireFeature` agree and no page asks the server for a 403.
+  return isSharedWorkspace(w) ? features.filter((f) => f === SHARED_WORKSPACE_FEATURE) : features;
 }
 
 /**

@@ -443,6 +443,38 @@ impl AppStore {
         Ok(rows.into_iter().map(AppRow::from).collect())
     }
 
+    /// The apps a caller WITHOUT the workspace-level `app:read` may possibly read
+    /// (KI-181): the ones they own, the ones an `allow` object grant (their own or a
+    /// group's) names, and every app in a folder (a folder share reaches its apps;
+    /// ancestry is the PDP's to resolve). A superset: the handler still asks the PDP
+    /// per row, so a deny or an expired grant is never read from here. It keeps a
+    /// workspace of thousands of apps from costing the guest one PDP call each.
+    pub async fn list_candidates_for_guest(
+        &self,
+        ws: WorkspaceId,
+        user: UserId,
+        trashed: bool,
+    ) -> Result<Vec<AppRow>> {
+        let rows = sqlx::query_as::<_, AppRowRaw>(app_select!(
+            "WHERE a.workspace_id = $1 AND (a.deleted_at IS NOT NULL) = $3 \
+               AND (a.owner_user_id = $2 OR a.folder_id IS NOT NULL OR EXISTS ( \
+                    SELECT 1 FROM access_grants ag \
+                     WHERE ag.scope_type = 'object' AND ag.object_type = 'app' AND ag.scope_id = a.id \
+                       AND ag.effect = 'allow' AND (ag.expires_at IS NULL OR ag.expires_at > now()) \
+                       AND ( (ag.principal_type = 'user' AND ag.principal_id = $2) \
+                          OR (ag.principal_type = 'group' AND ag.principal_id IN \
+                                (SELECT group_id FROM user_groups WHERE user_id = $2)) ))) \
+             ORDER BY a.updated_at DESC"
+        ))
+        .bind(ws.0)
+        .bind(user.0)
+        .bind(trashed)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(AppRow::from).collect())
+    }
+
     /// Workspace-scoped; includes trashed apps. The handler's resolution point.
     pub async fn get(&self, ws: WorkspaceId, user: UserId, id: Uuid) -> Result<Option<AppRow>> {
         let row =

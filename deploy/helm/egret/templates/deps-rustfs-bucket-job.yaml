@@ -1,4 +1,4 @@
-{{- if .Values.deps.enabled }}
+{{- if include "egret.bundledRustfs" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:

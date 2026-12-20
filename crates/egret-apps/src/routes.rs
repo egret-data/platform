@@ -597,6 +597,38 @@ pub(crate) fn if_match(headers: &HeaderMap) -> AppsResult<i64> {
 
 // ── Handlers ────────────────────────────────────────────────────────────────
 
+/// Whether the caller holds the workspace-level `app:read` (a member's role grant:
+/// every app is theirs to list). `false` is not a refusal: a share of one app is
+/// enough to list that app (KI-181), so the caller falls to [`readable_by_share`].
+async fn reads_workspace(st: &AppsApiState, ctx: &WorkspaceContext) -> AppsResult<bool> {
+    match egret_core::authz::require(&*st.pdp, ctx, APP_READ).await {
+        Ok(()) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The apps a caller without workspace `app:read` can read through an object grant:
+/// the store's candidates, each confirmed by the same `require_object` that detail
+/// and run use, so list, detail and run cannot disagree.
+async fn readable_by_share(
+    st: &AppsApiState,
+    ctx: &WorkspaceContext,
+    trashed: bool,
+) -> AppsResult<Vec<AppRow>> {
+    let candidates = st
+        .store
+        .list_candidates_for_guest(ctx.workspace_id, ctx.principal.user_id, trashed)
+        .await?;
+    let mut out = Vec::new();
+    for r in candidates {
+        if allowed(st, ctx, APP_READ, &r).await? {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps/capabilities",
@@ -615,7 +647,10 @@ async fn capabilities(
     WsContext(ctx): WsContext,
 ) -> AppsResult<Json<AppCapabilities>> {
     // The same read the list needs: this describes the workspace to someone who may see it.
-    egret_core::authz::require(&*st.pdp, &ctx, APP_READ).await?;
+    // A share-only caller qualifies by reading at least one app (KI-181).
+    if !reads_workspace(&st, &ctx).await? && readable_by_share(&st, &ctx, false).await?.is_empty() {
+        return Err(Error::Forbidden.into());
+    }
     // The same check `create` makes, so the flag and the refusal cannot disagree.
     let can_create = match egret_core::authz::require(&*st.pdp, &ctx, APP_WRITE).await {
         Ok(()) => true,
@@ -637,7 +672,7 @@ async fn capabilities(
     responses(
         (status = 200, description = "Apps in the workspace, most recently updated first", body = Vec<AppSummary>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing app:read, or the apps feature is disabled", body = ErrorBody),
+        (status = 403, description = "Neither app:read nor a share of an app, or the apps feature is disabled", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -646,11 +681,19 @@ async fn list(
     WsContext(ctx): WsContext,
     Query(q): Query<ListQuery>,
 ) -> AppsResult<Json<Vec<AppSummary>>> {
-    egret_core::authz::require(&*st.pdp, &ctx, APP_READ).await?;
-    let rows = st
-        .store
-        .list(ctx.workspace_id, ctx.principal.user_id, q.trashed)
-        .await?;
+    let rows = if reads_workspace(&st, &ctx).await? {
+        st.store
+            .list(ctx.workspace_id, ctx.principal.user_id, q.trashed)
+            .await?
+    } else {
+        let shared = readable_by_share(&st, &ctx, q.trashed).await?;
+        // A caller holding no readable app (a share of some other object, say) is
+        // refused as before, not told the workspace has "no apps".
+        if shared.is_empty() && !q.trashed {
+            return Err(Error::Forbidden.into());
+        }
+        shared
+    };
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let caps = caps(&st, &ctx, &r).await?;

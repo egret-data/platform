@@ -142,3 +142,69 @@ test.each([
   await user.click(await screen.findByText("Globex"));
   await waitFor(() => expect(screen.getByTestId("loc").textContent).toBe(to));
 });
+
+// KI-181: a workspace reached only through a shared app is listed, apart from the caller's own.
+test("a share-only workspace is listed under 'Shared with you', apart from the memberships", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify([
+        { id: "1", slug: "sales", name: "Sales", features: ["apps"], permissions: [], access: "member" },
+        { id: "2", slug: "partner", name: "Partner", features: ["apps"], permissions: [], access: "shared" },
+      ]),
+      { status: 200 },
+    ),
+  );
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/explore/sales/apps"]}>
+        <Routes>
+          <Route path="/explore/:workspace/*" element={<WorkspaceSwitcher />} />
+        </Routes>
+        <Routes>
+          <Route path="*" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await user.click(await screen.findByLabelText("Workspace"));
+  const label = await screen.findByText("Shared with you");
+  const partner = await screen.findByRole("option", { name: "Partner" });
+  const sales = await screen.findByRole("option", { name: "Sales" });
+  // Partner sits after the label, Sales before it (label is in the shared group only).
+  expect(label.compareDocumentPosition(partner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(label.compareDocumentPosition(sales) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  await user.click(partner);
+  await waitFor(() => expect(screen.getByTestId("loc").textContent).toBe("/explore/partner"));
+});
+
+test("with only memberships there is no 'Shared with you' label", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(JSON.stringify([{ id: "1", slug: "sales", name: "Sales", access: "member" }]), { status: 200 }),
+  );
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/explore/sales"]}>
+        <Routes>
+          <Route path="/explore/:workspace/*" element={<WorkspaceSwitcher />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await user.click(await screen.findByLabelText("Workspace"));
+  expect(await screen.findByRole("option", { name: "Sales" })).toBeInTheDocument();
+  expect(screen.queryByText("Shared with you")).not.toBeInTheDocument();
+});
+
+test("in Pipelines a share-only workspace is not offered", async () => {
+  renderAt("/pipelines/acme", [
+    WS[0],
+    { id: "9", slug: "partner", name: "Partner", features: ["dbt", "apps"], permissions: ["dbt:read"], access: "shared" },
+  ]);
+  await userEvent.setup().click(await screen.findByLabelText("Workspace"));
+  await screen.findByRole("option", { name: "Acme" });
+  expect(screen.queryByRole("option", { name: "Partner" })).not.toBeInTheDocument();
+});

@@ -79,6 +79,8 @@ fn build_app(
         egret_secrets::Crypto::new(b"0123456789abcdef0123456789abcdef").expect("build test crypto");
     let secrets = egret_secrets::SecretStore::new(db.clone(), Some(crypto));
     let workspace_secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), secrets);
+    let (audit, audit_rx) = egret_audit::AuditSink::new(64);
+    AUDIT_TAP.with(|t| *t.borrow_mut() = Some(audit_rx));
 
     catalog_admin_router().with_state(CatalogAdminState {
         store: egret_catalog_engine::CatalogStore::new(db.clone()),
@@ -89,6 +91,26 @@ fn build_app(
         sessions: sessions.clone(),
         pdp,
         perm_compiler: None,
+        audit,
+    })
+}
+
+thread_local! {
+    /// Receiver of the sink the last `build_app` on this thread wired (KI-134);
+    /// `#[tokio::test]` is one thread per test.
+    static AUDIT_TAP: std::cell::RefCell<Option<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn drain_audit() -> Vec<egret_audit::AuditEvent> {
+    AUDIT_TAP.with(|t| {
+        let mut out = vec![];
+        if let Some(rx) = t.borrow_mut().as_mut() {
+            while let Ok(e) = rx.try_recv() {
+                out.push(e);
+            }
+        }
+        out
     })
 }
 
@@ -1084,4 +1106,181 @@ async fn a_client_created_through_the_route_is_owned_and_verifies() {
         verified.is_some(),
         "the fail-closed verifier must accept an owned client"
     );
+}
+
+#[tokio::test]
+async fn warehouse_create_and_delete_are_audited_without_storage_credentials() {
+    let Some(f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "wh_audit_admin", true).await;
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name) VALUES ($1, 'Aud WS') RETURNING id",
+    )
+    .bind(format!("aud-ws-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+         VALUES ($1, 'us-east-1', 'b', 'AKIA-KI134-ACCESS-KEY') RETURNING id",
+    )
+    .bind(format!("aud-sc-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let name = format!("aud-wh-{}", Uuid::new_v4().simple());
+    drain_audit();
+
+    let body = serde_json::json!({"name": name, "workspaceId": ws, "storageConnectionId": sc});
+    let (s, j) = into_json(
+        f.app
+            .clone()
+            .oneshot(req("POST", "/warehouses", &token, Some(body.clone())))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap().to_string();
+    let create_evs = drain_audit();
+    let mut hits: Vec<_> = create_evs
+        .iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation {
+                action,
+                resource_type,
+                actor,
+                workspace_id,
+                resource_id,
+                detail,
+                ..
+            } if action == "warehouse:create" => Some((
+                resource_type.clone(),
+                *actor,
+                *workspace_id,
+                resource_id.clone(),
+                detail.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits.len(), 1, "{create_evs:?}");
+    let (rt, actor, wsid, rid, detail) = hits.pop().unwrap();
+    assert_eq!(rt, "warehouse");
+    assert!(actor.is_some());
+    assert_eq!(wsid, Some(ws));
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["storage_connection_id"], sc.to_string());
+    // The exact key set: an added field (a leaked secret) fails here, not only
+    // a canary value.
+    assert_eq!(
+        sorted_keys(&detail),
+        ["name", "storage_connection_id", "workspace_id"],
+        "{detail}"
+    );
+
+    // a duplicate name is refused (409) and writes nothing
+    let (s, _) = into_json(
+        f.app
+            .clone()
+            .oneshot(req("POST", "/warehouses", &token, Some(body)))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(drain_audit().is_empty());
+
+    let (s, _) = into_json(
+        f.app
+            .clone()
+            .oneshot(req("DELETE", &format!("/warehouses/{id}"), &token, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let delete_evs = drain_audit();
+    let del: Vec<_> = delete_evs
+        .iter()
+        .filter(|e| matches!(e, egret_audit::AuditEvent::Mutation { action, .. } if action == "warehouse:delete"))
+        .collect();
+    assert_eq!(del.len(), 1, "{delete_evs:?}");
+    match del[0] {
+        egret_audit::AuditEvent::Mutation {
+            resource_id,
+            detail,
+            resource_type,
+            ..
+        } => {
+            assert_eq!(resource_type, "warehouse");
+            assert_eq!(resource_id.as_deref(), Some(id.as_str()));
+            assert_eq!(detail["name"], name, "read before the row goes");
+            assert_eq!(sorted_keys(detail), ["name", "workspace_id"], "{detail}");
+        }
+        _ => unreachable!(),
+    }
+    for evs in [create_evs, delete_evs] {
+        assert!(
+            !format!("{evs:?}").contains("AKIA-KI134-ACCESS-KEY"),
+            "a storage credential reached the audit trail: {evs:?}"
+        );
+    }
+
+    // deleting an unknown warehouse is not an event; a plain user is forbidden
+    let (_s, _) = into_json(
+        f.app
+            .clone()
+            .oneshot(req(
+                "DELETE",
+                &format!("/warehouses/{}", Uuid::new_v4()),
+                &token,
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        drain_audit().is_empty(),
+        "a delete that matched no warehouse wrote a row"
+    );
+    let mut f = f;
+    attach_real_pdp(&mut f).await;
+    let nobody = session_for(&f, "wh_audit_nobody", false).await;
+    drain_audit();
+    let (s, _) = into_json(
+        f.app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/warehouses",
+                &nobody,
+                Some(serde_json::json!({"name": "x-nobody", "workspaceId": ws, "storageConnectionId": sc})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = into_json(
+        f.app
+            .clone()
+            .oneshot(req("DELETE", &format!("/warehouses/{id}"), &nobody, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(drain_audit().is_empty());
+}
+
+/// The keys of a JSON object, sorted.
+fn sorted_keys(v: &serde_json::Value) -> Vec<&str> {
+    let mut k: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    k.sort();
+    k
 }

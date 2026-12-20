@@ -28,6 +28,14 @@ export const CONTROL_PLANE_PERMS: readonly string[] = [
   "workspace:read",
 ];
 
+/** A workspace the caller reaches only through a share of an app (KI-181): Apps is the one page of it they can open. */
+export function isSharedWorkspace(w: Pick<WorkspaceSummary, "access"> | undefined): boolean {
+  return w?.access === "shared";
+}
+
+/** The one Explore module a shared workspace opens. */
+export const SHARED_WORKSPACE_FEATURE = "apps";
+
 /** localStorage key of the last workspace the user was in, in Explore or Pipelines (one key, shared). */
 export const LAST_WORKSPACE_KEY = "egret:last-workspace";
 
