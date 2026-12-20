@@ -8,6 +8,12 @@ S3=(--set rustfs.enabled=false --set externalS3.endpoint=https://s3.example.com 
     --set externalS3.existingSecret=s3sec)
 tpl() { helm template egret . -n egret "$@"; }
 has() { grep -q -- "$1" <<<"$2"; }
+# one rendered document by kind and name (first match)
+doc() { awk -v k="$2" -v n="$3" 'BEGIN{RS="\n---\n"} $0 ~ "(^|\n)kind: " k "\n" && $0 ~ "(\n  name: |metadata: \\{ name: )" n "([,\n ]|$)" {print; exit}' <<<"$1"; }
+backend() { doc "$1" Deployment egret; }
+initjob() { doc "$1" Job egret-init; }
+# line number of the first env entry named $2 in $1
+envline() { grep -n -- "{ name: $2," <<<"$1" | head -1 | cut -d: -f1; }
 cm() { awk '/^kind: ConfigMap/{p=1} p&&/^---/{exit} p' <<<"$1"; }  # first ConfigMap (egret-env)
 
 # 1. default render: bundled, exactly as before. The three generated secrets differ per render, so mask them.
@@ -31,6 +37,23 @@ out=$(tpl "${DB[@]}")
 has 'name: rustfs$' "$out" || fail "rustfs missing in db-only"
 has 'secretKeyRef: { name: "pgsec", key: "password" }' "$out" || fail "db password not a secretKeyRef"
 has 'pg.example.com:5432/egret?sslmode=require' "$out" || fail "db url"
+# the backend and the init Job both get the full DB env, password before URL (k8s expands $(VAR) only for earlier entries)
+URL='value: "postgres://egret:$(EGRET_DB_PASSWORD)@pg.example.com:5432/egret?sslmode=require" }'
+for d in "$(backend "$out")" "$(initjob "$out")"; do
+  [ -n "$d" ] || fail "backend or init-job document not found"
+  [ "$(grep -c -- '{ name: EGRET_DB_PASSWORD,' <<<"$d")" = 1 ] || fail "EGRET_DB_PASSWORD not exactly once per document"
+  has "{ name: EGRET_DATABASE__URL, $URL" "$d" || fail "db url shape (password must be \$(EGRET_DB_PASSWORD))"
+  p=$(envline "$d" EGRET_DB_PASSWORD); u=$(envline "$d" EGRET_DATABASE__URL)
+  [ -n "$p" ] && [ -n "$u" ] && [ "$p" -lt "$u" ] || fail "EGRET_DB_PASSWORD must precede EGRET_DATABASE__URL"
+done
+! has 'postgres://[^"]*:[^$"][^"]*@' "$out" || fail "a literal password in a db url"
+# custom secret key name is honoured
+ck=$(tpl "${DB[@]}" --set externalDatabase.existingSecretPasswordKey=pw)
+has 'secretKeyRef: { name: "pgsec", key: "pw" }' "$(initjob "$ck")" || fail "custom password key (init-job)"
+has 'secretKeyRef: { name: "pgsec", key: "pw" }' "$(backend "$ck")" || fail "custom password key (backend)"
+# user and database are URL-escaped
+esc=$(tpl "${DB[@]}" --set 'externalDatabase.user=a@b:c' --set 'externalDatabase.database=my db/x')
+has 'postgres://a%40b%3Ac:$(EGRET_DB_PASSWORD)@pg.example.com:5432/my%20db%2Fx?sslmode=require' "$(initjob "$esc")" || fail "user/database not url-escaped"
 ! has 'EGRET_DATABASE__URL: "postgres' "$(cm "$out")" || fail "db url in ConfigMap"
 echo "external db OK"
 
@@ -42,7 +65,11 @@ out=$(tpl "${S3[@]}")
 has 'name: postgres$' "$out" || fail "postgres missing in s3-only"
 has 'EGRET_STORAGE__ENDPOINT: "https://s3.example.com"' "$out" || fail "s3 endpoint"
 has 'EGRET_CATALOG__WAREHOUSE: "s3://wh"' "$out" || fail "warehouse"
-has 'secretKeyRef: { name: "s3sec", key: "access-key" }' "$out" || fail "s3 access key ref"
+for d in "$(backend "$out")" "$(initjob "$out")"; do
+  [ -n "$d" ] || fail "backend or init-job document not found"
+  has '{ name: EGRET_STORAGE__ACCESS_KEY, valueFrom: { secretKeyRef: { name: "s3sec", key: "access-key" } } }' "$d" || fail "s3 access key ref"
+  has '{ name: EGRET_STORAGE__SECRET_KEY, valueFrom: { secretKeyRef: { name: "s3sec", key: "secret-key" } } }' "$d" || fail "s3 secret key must use secretKeyKey"
+done
 ! has 'storage-access-key' "$out" || fail "bundled storage creds still in egret-secrets"
 echo "external s3 OK"
 
@@ -70,9 +97,11 @@ chk 'external database' --set deps.enabled=false   # the old README path no long
 echo "validation OK"
 
 # 6. no credential value in any ConfigMap or in egret-secrets when external
-sec=$(tpl "${DB[@]}" "${S3[@]}" --set externalDatabase.existingSecret=pgsec | awk '/^kind: Secret/{p=1} p&&/^---/{p=0} p')
-! has 'rootPassword\|egretsecret' "$out" || fail "bundled root password leaked"
-! has 'egretsecret' "$(cm "$out")" || fail "secret in ConfigMap"
+full=$(tpl "${DB[@]}" "${S3[@]}")
+sec=$(doc "$full" Secret egret-secrets)
+[ -n "$sec" ] || fail "egret-secrets document not found"
+! has 'egretsecret' "$(cm "$full")" || fail "secret in ConfigMap"
+! has 'egretsecret' "$sec" || fail "bundled root password in egret-secrets"
 ! has 'storage-' "$sec" || fail "storage creds in egret-secrets"
 echo "no-secret-in-configmap OK"
 

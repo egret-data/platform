@@ -167,7 +167,7 @@ two cannot drift. Call with the root context.
 - { name: EGRET_DATABASE__URL, valueFrom: { secretKeyRef: { name: {{ $db.existingSecret | quote }}, key: {{ $db.existingSecretUrlKey | quote }} } } }
 {{- else }}
 - { name: EGRET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $db.existingSecret | quote }}, key: {{ $db.existingSecretPasswordKey | quote }} } } }
-- { name: EGRET_DATABASE__URL, value: {{ printf "postgres://%s:$(EGRET_DB_PASSWORD)@%s:%v/%s?sslmode=%s" $db.user $db.host $db.port $db.database $db.sslmode | quote }} }
+- { name: EGRET_DATABASE__URL, value: {{ printf "postgres://%s:$(EGRET_DB_PASSWORD)@%s:%v/%s?sslmode=%s" (urlquery $db.user | replace "+" "%20") $db.host $db.port (urlquery $db.database | replace "+" "%20") $db.sslmode | quote }} }
 {{- end }}
 {{- end }}
 {{- end -}}

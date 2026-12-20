@@ -116,9 +116,24 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 - Script-task pods are denied the bundled Postgres by a NetworkPolicy. List your external database's
   addresses in `externalDatabase.networkPolicy.cidrs` so task pods cannot reach it either. The backend
   itself has no egress policy, so it needs no extra rule to reach an external DB or S3.
-- `deps.enabled=false` alone no longer renders: it must be paired with the `external*` values.
+- An empty `externalDatabase.networkPolicy.cidrs` leaves script-task pods able to reach the external
+  database: the deny rule only covers the CIDRs you list. Use IPv4 CIDRs only (IPv6 is not supported).
+- A DNS-named database (RDS, Cloud SQL) can change IP on failover or maintenance; the CIDR list is
+  static, so re-check it after one, or use a range that covers the whole subnet.
+- A database that runs in-cluster in another namespace is not covered by the bundled-Postgres deny
+  rule; use `workflow.tasks.networkPolicy.deniedNamespaces` for it instead of CIDRs.
+- `user` and `database` are URL-escaped when the URL is built; the password is not part of the
+  URL text (the pod expands `$(EGRET_DB_PASSWORD)`), so use URL-safe characters or the URL-in-Secret mode.
 
 ## Upgrade notes
+
+### `deps.enabled=false` alone now fails at render
+
+Before, `--set deps.enabled=false` rendered a config that pointed at services that no longer existed.
+It now fails with a message naming the missing value. To run without the bundled dependencies, set
+`postgresql.enabled=false` with `externalDatabase.host` and `externalDatabase.existingSecret`, and
+`rustfs.enabled=false` with `externalS3.endpoint`, `externalS3.bucket` and `externalS3.existingSecret`
+(see "External Postgres and S3" above). Either dependency can be switched on its own.
 
 ### The Ranger surface moved to `/ranger` and requires a credential
 
