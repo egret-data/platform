@@ -41,11 +41,15 @@ the unvendored `packages.yml` / `package-lock.yml` are removed because the demo 
 
 ## Golden
 
-Real golden recording (Airflow 3.4.1 + Cosmos 1.16.0) is owned by the `lib/golden` task and is
-**not recorded yet**. `golden/` here holds a clearly marked sentinel only. The harness detects
-the sentinel before starting a stack and exits **7** with `golden not recorded yet` on stderr —
-distinct from exit 1 for a real mismatch — until a real golden and an asset contract exist (see
-`golden/README.md`). `demo_dwh` is kept **out of the nightly matrix** until then.
+Golden was recorded from Airflow 3.4.1 + Cosmos 1.16.0 on 2026-12-20 for the
+`seed_market_holidays` + `dim_date` subset (see `golden/README.md`). The recorder reads the
+pinned checkout under `out/demo_dwh/source/` (the `dag` field in `source.lock` names the DAG),
+narrows the DAG's `render_config` to `dim_date` and runs `seed_market_holidays` first.
+`scenario.yaml` sets `expect_assets: false` because Cosmos emits an Airflow Asset event for the
+model while the Egret pipeline publishes no assets; compare skips assets on both sides.
+
+`demo_dwh` stays **out of the nightly matrix** because cloning the private upstream repository
+needs a deploy key/token (CI checks out with `persist-credentials: false`).
 
 ## Run
 

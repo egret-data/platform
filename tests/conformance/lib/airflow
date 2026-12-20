@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import base64
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -68,7 +69,13 @@ class ConformanceAirflow:
         self.dags_dir = self.work / "dags"
         self.dbt_root = self.work / "dbt"
         self.profiles_dir = self.work / "profiles"
+        self.stack_env = self._read_stack_env()
+        self.engine = (self.stack_env.get("CONFORMANCE_ENGINE")
+                       or os.environ.get("CONFORMANCE_ENGINE") or "trino")
+        self.record_select = json.loads(os.environ.get("CONFORMANCE_RECORD_SELECT", "") or "[]")
+        self.seed_select = os.environ.get("CONFORMANCE_RECORD_SEED_SELECT", "")
         self.dbt_name = self._dbt_name()
+        self.needs_manifest = False
 
     def compose(self, *args: str, compose_files: list[Path] | None = None, input_text: str | None = None,
                 check: bool = False) -> subprocess.CompletedProcess:
@@ -81,17 +88,49 @@ class ConformanceAirflow:
         argv += list(args)
         return run(argv, input_text=input_text, check=check)
 
-    def _dbt_name(self) -> str:
+    def _read_stack_env(self) -> dict[str, str]:
+        path = self.out_dir / "stack" / "stack.env"
+        env: dict[str, str] = {}
+        if not path.is_file():
+            return env
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip()
+        return env
+
+    def _lock_field(self, key: str) -> str:
         lock = self.project_dir / "source.lock"
-        if lock.is_file():
-            for line in lock.read_text(encoding="utf-8").splitlines():
-                if line.startswith("dbt_project:"):
-                    return Path(line.split(":", 1)[1].strip()).name or self.project
-        project_yml = self.project_dir / "dbt" / "dbt_project.yml"
-        if project_yml.is_file():
-            match = re.search(r"^name:\s*['\"]?([^'\"\s]+)", project_yml.read_text(encoding="utf-8"), re.M)
-            if match:
-                return match.group(1)
+        if not lock.is_file():
+            return ""
+        for line in lock.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            name, value = line.split(":", 1)
+            if name.strip() == key:
+                return value.strip().strip("\"'")
+        return ""
+
+    def _dbt_subdir(self) -> str:
+        return self._lock_field("dbt_project") or "dbt"
+
+    def _dbt_name(self) -> str:
+        candidates = [
+            self.project_dir / "dbt" / "dbt_project.yml",
+            self.out_dir / "source" / self._dbt_subdir() / "dbt_project.yml",
+        ]
+        for project_yml in candidates:
+            if project_yml.is_file():
+                match = re.search(r"^name:\s*['\"]?([^'\"\s]+)",
+                                  project_yml.read_text(encoding="utf-8"), re.M)
+                if match:
+                    return match.group(1)
+        sub = self._lock_field("dbt_project")
+        if sub:
+            return Path(sub).name or self.project
         return self.project or "project"
 
     def _ensure_image(self) -> None:
@@ -107,8 +146,13 @@ class ConformanceAirflow:
             detail = (build.stderr or build.stdout or "").strip()[-1200:]
             raise RuntimeError(f"image build failed: {detail}")
 
-    def _adapt_dag(self, source: str, profiles_path: str) -> str:
-        """Point the Cosmos ProfileConfig at profiles.yml instead of the source's Postgres mapping."""
+    def _adapt_dag(self, source: str, profiles_path: str, select: list[str] | None = None) -> str:
+        """Point the Cosmos ProfileConfig at profiles.yml instead of the source's Postgres mapping.
+
+        When the scenario pins a `select`, narrow a Cosmos `render_config(...)` /
+        `RenderConfig(select=...)` list to that subset so a lock-only DAG can record only the
+        scenario's models.
+        """
         try:
             tree = ast.parse(source)
         except SyntaxError:
@@ -120,6 +164,9 @@ class ConformanceAirflow:
 
         def offset(lineno: int, col: int) -> int:
             return starts[lineno - 1] + col
+
+        def literal_list(node) -> bool:
+            return isinstance(node, (ast.List, ast.Tuple))
 
         replacements: list[tuple[int, int, str]] = []
         for node in ast.walk(tree):
@@ -140,12 +187,137 @@ class ConformanceAirflow:
                         start = offset(value.lineno, value.col_offset)
                         end = offset(value.end_lineno, value.end_col_offset)
                         replacements.append((start, end, "None"))
+            if select and func_name == "render_config":
+                if node.args and literal_list(node.args[0]):
+                    arg = node.args[0]
+                    replacements.append((offset(arg.lineno, arg.col_offset),
+                                         offset(arg.end_lineno, arg.end_col_offset),
+                                         json.dumps(list(select))))
+                for kw in node.keywords:
+                    if kw.arg == "select" and literal_list(kw.value):
+                        value = kw.value
+                        replacements.append((offset(value.lineno, value.col_offset),
+                                             offset(value.end_lineno, value.end_col_offset),
+                                             json.dumps(list(select))))
+            elif select and func_name == "RenderConfig":
+                for kw in node.keywords:
+                    if kw.arg == "select" and literal_list(kw.value):
+                        value = kw.value
+                        replacements.append((offset(value.lineno, value.col_offset),
+                                             offset(value.end_lineno, value.end_col_offset),
+                                             json.dumps(list(select))))
         if not replacements:
             return source
         adapted = source
         for start, end, replacement in sorted(replacements, reverse=True):
             adapted = adapted[:start] + replacement + adapted[end:]
         return adapted
+
+    def _profiles_document(self) -> str:
+        schema = self.golden_schema.replace("'", "''")
+        if self.engine == "starrocks":
+            output: dict = {
+                "type": "starrocks",
+                "host": "starrocks",
+                "port": 9030,
+                "username": "root",
+                "password": "",
+                "catalog": "default_catalog",
+                "schema": schema,
+                "threads": 4,
+                "ssl_verify_cert": True,
+            }
+            cert = self.stack_env.get("STARROCKS_TLS_CERT_FILE", "")
+            if cert and Path(cert).is_file():
+                ca = self.profiles_dir / "cert.pem"
+                shutil.copyfile(cert, ca)
+                os.chmod(ca, 0o644)
+                output["ssl_ca"] = "/opt/airflow/profiles/cert.pem"
+        else:
+            output = {
+                "type": "trino",
+                "method": "none",
+                "host": "trino-demo",
+                "port": 8080,
+                "user": "egret",
+                "database": "memory",
+                "schema": schema,
+                "threads": 4,
+            }
+        names = ["default"] if self.dbt_name == "default" else ["default", self.dbt_name]
+        doc = {name: {"target": "dev", "outputs": {"dev": output}} for name in names}
+        return json.dumps(doc, indent=2) + "\n"
+
+    def _copy_source(self) -> None:
+        """Copy the project's DAG(s) and dbt project into the recording work dir.
+
+        A project with its own airflow/ and dbt/ directories uses those; a lock-only project
+        uses the pinned checkout under out/<project>/source (never committed).
+        """
+        local_airflow = self.project_dir / "airflow"
+        local_dbt = self.project_dir / "dbt"
+        if local_airflow.is_dir():
+            shutil.copytree(local_airflow, self.dags_dir, dirs_exist_ok=True)
+        else:
+            source = self.out_dir / "source"
+            dag_rel = self._lock_field("dag")
+            if not dag_rel:
+                raise RuntimeError(
+                    f"{self.project} has no airflow/ directory and source.lock has no dag path"
+                )
+            dag_path = source / dag_rel
+            if not dag_path.is_file():
+                raise RuntimeError(f"{self.project} DAG {dag_rel} is missing from the pinned checkout")
+            dag_root = source / "dags"
+            rel = Path(dag_rel).relative_to("dags") if dag_rel.startswith("dags/") else Path(dag_path.name)
+            dest = self.dags_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(dag_path, dest)
+            if dag_root.is_dir():
+                for entry in dag_root.iterdir():
+                    if not entry.is_dir() or entry.name == "__pycache__":
+                        continue
+                    # Copy helper packages (for example `_common`), not sibling DAG folders.
+                    contains_dag = any(
+                        re.search(r"\bdag_id\s*=|DbtDag\(", path.read_text(encoding="utf-8", errors="replace"))
+                        for path in entry.rglob("*.py")
+                    )
+                    if contains_dag:
+                        continue
+                    shutil.copytree(
+                        entry, self.dags_dir / entry.name, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"),
+                    )
+
+        if local_dbt.is_dir():
+            dbt_src = local_dbt
+            overlay = False
+        else:
+            dbt_src = self.out_dir / "source" / self._dbt_subdir()
+            overlay = True
+        if not dbt_src.is_dir():
+            raise RuntimeError(f"{self.project} has no dbt project ({dbt_src})")
+        target = self.dbt_root / self.dbt_name
+        shutil.copytree(
+            dbt_src,
+            target,
+            ignore=shutil.ignore_patterns("target", "logs", "dbt_packages", "__pycache__"),
+        )
+        if overlay:
+            project_yml = target / "dbt_project.yml"
+            if project_yml.is_file():
+                text = project_yml.read_text(encoding="utf-8")
+                new = re.sub(
+                    r"^require-dbt-version:.*$",
+                    'require-dbt-version: [">=1.10.0", "<1.11.0"]',
+                    text, count=1, flags=re.M,
+                )
+                if new != text:
+                    project_yml.write_text(new, encoding="utf-8")
+            for name in ("packages.yml", "package-lock.yml"):
+                path = target / name
+                if path.is_file() and not (target / "dbt_packages").is_dir():
+                    path.unlink()
 
     def _prepare_files(self, profiles_path: str) -> None:
         if self.work.exists():
@@ -154,23 +326,16 @@ class ConformanceAirflow:
         self.dbt_root.mkdir(parents=True, exist_ok=True)
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
 
-        airflow_src = self.project_dir / "airflow"
-        if not airflow_src.is_dir():
-            raise RuntimeError(f"{self.project} has no airflow/ directory ({airflow_src})")
-        shutil.copytree(airflow_src, self.dags_dir, dirs_exist_ok=True)
+        self._copy_source()
         for dag_file in self.dags_dir.rglob("*.py"):
             dag_file.write_text(
-                self._adapt_dag(dag_file.read_text(encoding="utf-8"), profiles_path), encoding="utf-8"
+                self._adapt_dag(dag_file.read_text(encoding="utf-8"), profiles_path,
+                                self.record_select),
+                encoding="utf-8",
             )
-
-        dbt_src = self.project_dir / "dbt"
-        if not dbt_src.is_dir():
-            raise RuntimeError(f"{self.project} has no dbt/ directory ({dbt_src})")
-        target = self.dbt_root / self.dbt_name
-        shutil.copytree(
-            dbt_src,
-            target,
-            ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"),
+        self.needs_manifest = any(
+            "manifest_path" in dag_file.read_text(encoding="utf-8")
+            for dag_file in self.dags_dir.rglob("*.py")
         )
         for path in [self.work, *self.work.rglob("*")]:
             try:
@@ -181,27 +346,40 @@ class ConformanceAirflow:
             except OSError:
                 pass
 
-        schema = self.golden_schema.replace("'", "''")
-        (self.profiles_dir / "profiles.yml").write_text(
-            "default:\n"
-            "  target: dev\n"
-            "  outputs:\n"
-            "    dev:\n"
-            "      type: trino\n"
-            "      method: none\n"
-            "      host: trino-demo\n"
-            "      port: 8080\n"
-            "      user: egret\n"
-            "      database: memory\n"
-            f"      schema: {schema}\n"
-            "      threads: 4\n",
-            encoding="utf-8",
-        )
-        os.chmod(self.profiles_dir / "profiles.yml", 0o644)
+        profiles = self._profiles_document()
+        profiles_file = self.profiles_dir / "profiles.yml"
+        profiles_file.write_text(profiles, encoding="utf-8")
+        os.chmod(profiles_file, 0o644)
+        dbt_profiles = self.dbt_root / self.dbt_name / "profiles.yml"
+        if dbt_profiles.parent.is_dir():
+            dbt_profiles.write_text(profiles, encoding="utf-8")
+            os.chmod(dbt_profiles, 0o644)
 
     def _write_overlay(self) -> None:
         fernet = base64.urlsafe_b64encode(os.urandom(32)).decode()
         secret = base64.urlsafe_b64encode(os.urandom(32)).decode()
+        if self.engine == "starrocks":
+            engine_depends = "      starrocks: { condition: service_healthy }"
+        else:
+            engine_depends = "      trino-demo: { condition: service_healthy }"
+        dbt_project = f"/opt/airflow/dbt/{self.dbt_name}"
+        pre_steps = ""
+        if self.needs_manifest:
+            pre_steps += (
+                f'        (cd {dbt_project} && dbt ls --profiles-dir /opt/airflow/profiles '
+                "--profile default --target dev --no-partial-parse "
+                "--resource-type model --resource-type seed --resource-type test >/dev/null)\n"
+            )
+        dag_texts = "\n".join(
+            path.read_text(encoding="utf-8", errors="replace")
+            for path in self.dags_dir.rglob("*.py")
+        )
+        if "lake_write" in dag_texts:
+            pool_line = (
+                '        airflow pools set lake_write 1 "conformance recording" 2>/dev/null || true\n'
+            )
+        else:
+            pool_line = ""
         overlay = f"""# Generated by tests/conformance/lib/airflow for one golden recording. Do not edit.
 name: {self.stack}
 
@@ -214,15 +392,15 @@ services:
     init: true
     depends_on:
       postgres: {{ condition: service_healthy }}
-      trino-demo: {{ condition: service_healthy }}
+{engine_depends}
     entrypoint: ["/bin/bash", "-lc"]
     command:
       - |
         set -euo pipefail
         cleanup() {{ chmod -R a+rwX /opt/airflow/dbt 2>/dev/null || true; }}
         trap cleanup EXIT
-        airflow db migrate
-        airflow standalone &
+{pre_steps}        airflow db migrate
+{pool_line}        airflow standalone &
         child=$$!
         trap 'cleanup; kill "$$child" 2>/dev/null || true; wait "$$child" 2>/dev/null || true; exit 143' TERM INT
         wait "$$child"
@@ -242,8 +420,11 @@ services:
       AIRFLOW__WEBSERVER__SECRET_KEY: "{secret}"
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://egret:egret@postgres:5432/airflow
       AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
+      PYTHONPATH: /opt/airflow/dags
       DBT_ROOT_PATH: /opt/airflow/dbt
       DBT_PROJECT_NAME: {self.dbt_name}
+      DBT_PROJECT_DIR: {dbt_project}
+      DBT_TARGET: dev
 """
         self.overlay.parent.mkdir(parents=True, exist_ok=True)
         self.overlay.write_text(overlay, encoding="utf-8")
@@ -266,6 +447,20 @@ services:
             if create.returncode != 0:
                 raise RuntimeError(f"cannot create airflow metadata DB: {(create.stderr or '').strip()[-500:]}")
 
+    def _ensure_starrocks_schema(self) -> None:
+        schema = self.golden_schema
+        if not schema:
+            return
+        ident = "`" + schema.replace("`", "``") + "`"
+        result = self.compose(
+            "exec", "-T", "starrocks", "mysql", "-h127.0.0.1", "-P9030", "-uroot",
+            "--ssl-mode=DISABLED", "-e", f"CREATE DATABASE IF NOT EXISTS {ident}",
+            compose_files=[self.base_compose],
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-600:]
+            raise RuntimeError(f"cannot create the StarRocks golden schema {schema}: {detail}")
+
     def up(self) -> int:
         if not self.base_compose.is_file():
             raise RuntimeError(f"no base stack compose at {self.base_compose}")
@@ -274,6 +469,8 @@ services:
         self._prepare_files(profiles_path)
         self._write_overlay()
         self._ensure_airflow_database()
+        if self.engine == "starrocks":
+            self._ensure_starrocks_schema()
         started = self.compose("up", "-d", "airflow")
         if started.returncode != 0:
             detail = (started.stderr or started.stdout or "").strip()[-800:]
@@ -292,6 +489,22 @@ services:
         print((logs.stdout or "")[-4000:], file=sys.stderr)
         return EXIT_FAILED
 
+    def seed(self) -> int:
+        selections = self.seed_select.split()
+        if not selections:
+            return 0
+        sel = " ".join(shlex.quote(item) for item in selections)
+        cmd = (
+            f"cd /opt/airflow/dbt/{shlex.quote(self.dbt_name)} && "
+            f"dbt seed --select {sel} --profiles-dir /opt/airflow/profiles "
+            "--profile default --target dev"
+        )
+        result = self.compose("exec", "-T", "airflow", "bash", "-lc", cmd)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-800:]
+            raise RuntimeError(f"seeding the subset failed: {detail}")
+        return 0
+
     def trigger(self) -> int:
         if not self.run_id:
             raise RuntimeError("CONFORMANCE_RUN_ID is not set")
@@ -299,10 +512,16 @@ services:
         if unpause.returncode != 0:
             detail = (unpause.stderr or unpause.stdout or "").strip()[-600:]
             raise RuntimeError(f"unpausing the DAG failed: {detail}")
-        result = self.compose(
-            "exec", "-T", "airflow", "airflow", "dags", "trigger",
-            "-r", self.run_id, "-o", "json", self.dag_id,
-        )
+        trigger_args = ["exec", "-T", "airflow", "airflow", "dags", "trigger",
+                        "-r", self.run_id, "-o", "json"]
+        if self.record_select:
+            logical_date = (
+                os.environ.get("CONFORMANCE_RECORD_LOGICAL_DATE")
+                or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            )
+            trigger_args += ["-l", logical_date]
+        trigger_args.append(self.dag_id)
+        result = self.compose(*trigger_args)
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()[-600:]
             raise RuntimeError(f"triggering the DAG failed: {detail}")
@@ -420,7 +639,10 @@ services:
                 if parent is None or parent not in manifest:
                     continue
                 parent_name = manifest[parent]["name"]
-                candidates = {f"{parent_name}.test", f"{parent_name}_test"}
+                candidates = {
+                    f"{parent_name}.test", f"{parent_name}_test",
+                    f"{name}.test", f"{name}_test",
+                }
             else:
                 suffix = {"model": "run", "seed": "seed", "snapshot": "snapshot"}.get(
                     resource_type, resource_type
@@ -444,9 +666,12 @@ services:
             state = task.get("state") or ""
             for unique_id in by_task.get(task_id, []):
                 outcome[unique_id] = status_map.get(state, state)
-        missing = sorted(set(manifest) - set(outcome))
-        if missing:
-            raise RuntimeError(f"nodes: no Airflow task mapped for {', '.join(missing[:5])}")
+        if not self.record_select:
+            missing = sorted(set(manifest) - set(outcome))
+            if missing:
+                raise RuntimeError(f"nodes: no Airflow task mapped for {', '.join(missing[:5])}")
+        if not outcome:
+            raise RuntimeError("nodes: no Airflow task mapped to a dbt node")
         print(json.dumps(outcome, indent=2, sort_keys=True))
         return 0
 
@@ -469,8 +694,8 @@ services:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] not in {"up", "trigger", "state", "nodes", "assets"}:
-        print("usage: lib/airflow up|trigger|state|nodes|assets", file=sys.stderr)
+    if len(argv) != 2 or argv[1] not in {"up", "trigger", "state", "nodes", "assets", "seed"}:
+        print("usage: lib/airflow up|trigger|seed|state|nodes|assets", file=sys.stderr)
         return 2
     driver = ConformanceAirflow()
     command = argv[1]

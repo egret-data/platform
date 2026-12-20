@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-MUTATE_BATCHES ?= 4
+MUTATE_BATCHES ?= 8
 
 .PHONY: test golden mutate
 

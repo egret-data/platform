@@ -43,7 +43,7 @@ Steps (each lives in `lib/`):
    TLS front, the git host stub, Egret with `job_executor=process` and dbt 1.10) and waits for
    every health check. A project may carry its `dbt/` tree (a permissively licensed source copied
    verbatim) or be lock-only: `source.lock` names `repository`, a full 40-character `commit` SHA
-   and `dbt_project`; `lib/source` checks that pin before any container starts, clones the
+   and `dbt_project` (plus an optional `dag` path for the golden recorder); `lib/source` checks that pin before any container starts, clones the
    repository into `out/<project>/source/`, checks out that exact commit (a moved upstream HEAD
    does not change the run) and seeds the git host from it. A missing or malformed field, or a
    commit not reachable in the repository, exits 3 before any stack; a clone/checkout failure
@@ -236,7 +236,7 @@ a matching recording in golden format with ignored columns dropped, a failed or 
 leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
 staging leftovers.
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 69 places (including three G2 mutations:
+`lib/tests/mutate.sh` breaks a copy of the harness in 74 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected, three L follow-up mutations:
 system schemas listed on StarRocks, the keep-stack path skipping the final report, and StarRocks
@@ -246,7 +246,7 @@ for each one (`make -C tests/conformance mutate`). It caps itself to 4G (re-exec
 scope, or `ulimit -v`) and wraps each test script in a 120 s timeout; a test timeout is reported as
 `TIMEOUT`, never counted as a killed mutation. `mutate.sh --batch N/M` runs one slice of the list
 (for example `--batch 1/4`), so each invocation stays under a 300 s cap; `make -C tests/conformance
-mutate` runs `MUTATE_BATCHES=4` batches. `make -C tests/conformance test` runs all four test files.
+mutate` runs `MUTATE_BATCHES=8` batches. `make -C tests/conformance test` runs all four test files.
 
 ## Engines
 
@@ -275,7 +275,8 @@ are exit 2 before any stack starts; a scenario without the key is Trino.
 ## Recording golden
 
 Golden is recorded once per pin by running the project on **Airflow 3.4.1 + Cosmos 1.16.0** and
-dbt-core 1.10.23 / dbt-trino 1.10.6 against the same engine and data, in a reviewed PR:
+dbt-core 1.10.23 with dbt-trino 1.10.6 or dbt-starrocks 1.12.3 against the same engine and data,
+in a reviewed PR:
 
 ```sh
 make golden PROJECT=<project>
@@ -286,13 +287,23 @@ tests/conformance/run.sh --record-golden <project>
 Airflow) provisions the stack through `lib/stack`, then `lib/airflow` builds the pinned image
 from `lib/airflow.Dockerfile` if missing (override with `CONFORMANCE_AIRFLOW_IMAGE`) and adds an
 Airflow service in the same Docker Compose project (`out/<project>/stack/airflow-compose.yml`), so
-Cosmos runs against the same Trino service. The project's `airflow/` DAG is copied and adapted for
-recording: its Cosmos `ProfileConfig(profile_mapping=...)` uses `profiles.yml` targeting Trino, and
-the DAG's schedule is set to `None` so the scheduler does not race the single manual trigger. It
-triggers once, polls until success with `CONFORMANCE_DAG_TIMEOUT` (900 s), then collects:
+Cosmos runs against the same engine service (Trino or StarRocks; the overlay depends on the
+project's engine). The project's `airflow/` DAG is copied and adapted for recording: its Cosmos
+`ProfileConfig(profile_mapping=...)` uses `profiles.yml` targeting the stack's engine (Trino,
+or StarRocks with the FE certificate pinned), and the DAG's schedule is set to `None` so the
+scheduler does not race the single manual trigger. A lock-only project (no committed `dbt/` or
+`airflow/`) is copied from the pinned checkout under `out/<project>/source/`: `source.lock`'s
+`dag` path names the DAG, helper packages are copied alongside it, the dbt 1.10 compatibility
+overlay is applied to the clone copy, and the dbt manifest is built before Airflow starts when
+the DAG uses one. Scenario step `select` values narrow the recording to the same subset as the
+Egret run: seed selections run `dbt seed --select ...` first, run selections replace the DAG's
+Cosmos `render_config`/`RenderConfig` select list. It triggers once (with a logical date when a
+subset is pinned), polls until success with `CONFORMANCE_DAG_TIMEOUT` (900 s), then collects:
 
-- `tables.json` from Trino in a fixed recording schema `conf_<slug>_golden` (ignored columns from
-  `scenario.yaml` dropped), so checksums and asset URIs are deterministic across recordings;
+- `tables.json` in a fixed recording schema `conf_<slug>_golden` (ignored columns from
+  `scenario.yaml` dropped), so checksums and asset URIs are deterministic across recordings:
+  from Trino across every non-system schema (including custom schemas), or from StarRocks through
+  the stack's mysql port with typed rows;
 - `nodes.json` by mapping Airflow task states onto dbt unique ids from the project manifest;
 - `assets.json` from Airflow `asset_event` rows for the run (sorted; no timestamps or run ids).
 
@@ -315,8 +326,8 @@ base images and volumes are left alone.
 
 `demo_dwh` is **not** in the matrix/nightly: its upstream repository is private (`license: null`,
 anonymous clone refused) and the workflow checks out with `persist-credentials: false`, so adding
-it without a deploy key/token fails at the `source` step with exit 5; and its `golden/` is still
-the "not recorded yet" sentinel, which exits 7 before any stack starts.
+it without a deploy key/token fails at the `source` step with exit 5. Its golden is recorded
+(2026-12-20) and local runs pass on the Trino stack.
 
 ## TODO / known gaps
 
@@ -330,7 +341,8 @@ the "not recorded yet" sentinel, which exits 7 before any stack starts.
 - `basic_cosmos_dag` records 5 Airflow Asset events emitted automatically by Cosmos 1.16 for its
   models even without dbt outlets; the Egret pipeline has no `publish_assets`. The project sets
   `expect_assets: false`, so compare skips the assets section on both sides and the run passes on
-  tables + nodes (see `projects/basic_cosmos_dag/egret/GUIDE_GAPS.md` gap 7).
+  tables + nodes (see `projects/basic_cosmos_dag/egret/GUIDE_GAPS.md` gap 7). `demo_dwh` and
+  `starrocks_jaffle_shop` use the same mode for the same reason.
 
 ## Re-recording `basic_cosmos_dag`
 
