@@ -2,6 +2,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import type { EChartsSize } from "../EChartsRenderer";
 import type { ColumnFormat } from "../../format-types";
 import { formatValue, formatDimensionValue } from "../../format";
+import { escapeHtml } from "@/lib/escapeHtml";
 import {
   bottomNameGapClearOf, categoryLabelBand, estimatePlotWidth, fitXLabels, plotHeightLessLabels,
   verticalValueAxisFit, widestLabelWidth, type XLabelFit,
@@ -661,8 +662,8 @@ export function buildBoxplotOption(
           const i = p.dataIndex ?? 0;
           const s = stats[i];
           if (!s) return "";
-          const row = (k: string, v: number) => `<div>${k}: ${fmt(v)}</div>`;
-          return `<div style="font-weight:600">${drawnCategories[i]}</div>`
+          const row = (k: string, v: number) => `<div>${k}: ${escapeHtml(fmt(v))}</div>`;
+          return `<div style="font-weight:600">${escapeHtml(drawnCategories[i] ?? "")}</div>`
             + row("Max", s.box[4]) + row("Q3", s.box[3]) + row("Median", s.box[2])
             + row("Q1", s.box[1]) + row("Min", s.box[0])
             + (showMean ? row("Mean", s.mean) : "");
@@ -670,7 +671,7 @@ export function buildBoxplotOption(
         // A point series datum is `[categoryIndex, value]`.
         const d = Array.isArray(p.data) ? p.data : undefined;
         const i = d ? Number(d[0]) : 0;
-        return `<div style="font-weight:600">${drawnCategories[i] ?? ""}</div><div>${fmt(d ? d[1] : p.value)}</div>`;
+        return `<div style="font-weight:600">${escapeHtml(drawnCategories[i] ?? "")}</div><div>${escapeHtml(fmt(d ? d[1] : p.value))}</div>`;
       },
     },
     xAxis: {
