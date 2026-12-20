@@ -353,7 +353,32 @@ async fn create_registry_catalog(
         .registry()
         .create_catalog(&b.name, &def, b.description.as_deref())
         .await?;
+    // KI-134: names, kind and the config KEYS only; config values can hold
+    // connection strings, so they never reach `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_CREATE,
+        egret_audit::platform::resource::CATALOG,
+        Some(row.id.to_string()),
+        serde_json::json!({
+            "name": b.name,
+            "kind": b.kind,
+            "config_keys": json_keys(&b.config),
+            "advanced_keys": json_keys(&b.advanced),
+        }),
+    ));
     Ok((StatusCode::CREATED, Json(to_dto(&st, row).await?)))
+}
+
+/// The top-level keys of a JSON object, sorted; never its values.
+fn json_keys(v: &serde_json::Value) -> Vec<String> {
+    let mut k: Vec<String> = v
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    k.sort();
+    k
 }
 
 #[utoipa::path(
@@ -419,6 +444,20 @@ async fn update_registry_catalog(
         .await?
         .ok_or(CpError::NotFound)?;
     let outcomes = propagate(&st, &updated).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_UPDATE,
+        egret_audit::platform::resource::CATALOG,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": updated.name,
+            "kind": updated.kind,
+            "config_keys": json_keys(&b.config),
+            "advanced_keys": json_keys(&b.advanced),
+            "description_changed": b.description != row.description,
+        }),
+    ));
     Ok(Json(CatalogUpdateResultDto {
         catalog: to_dto(&st, updated).await?,
         outcomes: outcomes.into_iter().map(Into::into).collect(),
@@ -482,6 +521,14 @@ async fn delete_registry_catalog(
     registry
         .delete_catalog_with_compiler(id, st.catalog_assignment_compiler.as_deref())
         .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_DELETE,
+        egret_audit::platform::resource::CATALOG,
+        Some(id.to_string()),
+        serde_json::json!({ "name": row.name, "kind": row.kind }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

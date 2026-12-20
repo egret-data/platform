@@ -107,6 +107,7 @@ async fn env() -> Option<Env> {
         sessions,
         pdp: std::sync::Arc::new(AllowAllPdp),
         perm_compiler: None,
+        audit: egret_audit::AuditSink::new(8).0,
     });
     let mut env = Env {
         db,

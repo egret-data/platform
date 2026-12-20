@@ -1440,6 +1440,20 @@ async fn smtp_test(
     )
     .await
     .map_err(|e| AutomationApiError::from(AutomationError::BadRequest(e.to_string())))?;
+    // KI-134: only after the relay accepted the probe. Relay and recipient, never the password.
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::SMTP_TEST,
+        egret_audit::platform::resource::NOTIFICATION_SETTINGS,
+        Some(ctx.workspace_id.0.to_string()),
+        serde_json::json!({
+            "channel": "smtp",
+            "host": cfg.host,
+            "port": cfg.port,
+            "to": to.first(),
+        }),
+    ));
     Ok(Json(serde_json::json!({ "ok": true, "sent_to": to })))
 }
 
@@ -1495,6 +1509,20 @@ async fn slack_put(
         .upsert(ctx.workspace_id.0, &body, Some(ctx.principal.user_id.0))
         .await
         .map_err(AutomationApiError::from)?;
+    // KI-134. The channel and whether the token was replaced: never the token,
+    // nor the id of its vault row.
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::SLACK_SAVE,
+        egret_audit::platform::resource::NOTIFICATION_SETTINGS,
+        Some(ctx.workspace_id.0.to_string()),
+        serde_json::json!({
+            "channel": "slack",
+            "default_channel": cfg.default_channel,
+            "token_changed": body.token.is_some(),
+        }),
+    ));
     Ok(Json(crate::deliver::slack_config::to_dto(&cfg)))
 }
 
@@ -1514,6 +1542,14 @@ async fn slack_delete(
         .delete(ctx.workspace_id.0)
         .await
         .map_err(AutomationApiError::from)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        egret_audit::platform::action::SLACK_DELETE,
+        egret_audit::platform::resource::NOTIFICATION_SETTINGS,
+        Some(ctx.workspace_id.0.to_string()),
+        serde_json::json!({ "channel": "slack" }),
+    ));
     Ok(Json(egret_core::Ack { ok: true }))
 }
 

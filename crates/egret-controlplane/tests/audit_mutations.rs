@@ -652,6 +652,20 @@ async fn audit_actions_lists_the_vocabulary_for_admins_only() {
         "role:set_permissions",
         "perm_grant:create",
         "role:assign",
+        "group:add_member",
+        "group:remove_member",
+        "smtp:test",
+        "slack:save",
+        "slack:delete",
+        "engine:create",
+        "engine:update",
+        "engine:delete",
+        "engine:restart",
+        "catalog:create",
+        "catalog:update",
+        "catalog:delete",
+        "warehouse:create",
+        "warehouse:delete",
     ] {
         assert!(names.contains(&a), "{a} missing from {names:?}");
     }
@@ -661,4 +675,124 @@ async fn audit_actions_lists_the_vocabulary_for_admins_only() {
     let t = session_for(&d, "acts-no", false).await;
     let (s, _) = call(&d, "GET", "/audit/actions", &t, None).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn group_member_add_and_remove_are_audited() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "gm", true).await;
+    let name = uniq("ki134gm");
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/groups",
+        &t,
+        Some(serde_json::json!({"name": name})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let gid = j["id"].as_str().unwrap().to_string();
+    let uid = f
+        .users
+        .insert_local(&format!("{}@egret.local", uniq("gmu")), "M", "x")
+        .await
+        .unwrap()
+        .0;
+    drain(&f).await;
+
+    let (s, _) = call(
+        &f,
+        "POST",
+        &format!("/groups/{gid}/members"),
+        &t,
+        Some(serde_json::json!({"userId": uid})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let evs = drain(&f).await;
+    let actor_ok = evs.iter().any(|e| {
+        matches!(e, egret_audit::AuditEvent::Mutation { action, actor: Some(_), impersonator: None, .. } if action == "group:add_member")
+    });
+    assert!(actor_ok, "actor missing: {evs:?}");
+    let (_, rt, rid, detail) = only(evs, "group:add_member");
+    assert_eq!(rt, "group");
+    assert_eq!(rid.as_deref(), Some(gid.as_str()));
+    assert_eq!(detail["group_name"], name);
+    assert_eq!(detail["user_id"], uid.to_string());
+
+    let (s, _) = call(
+        &f,
+        "DELETE",
+        &format!("/groups/{gid}/members/{uid}"),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, rt, rid, detail) = only(drain(&f).await, "group:remove_member");
+    assert_eq!(rt, "group");
+    assert_eq!(rid.as_deref(), Some(gid.as_str()));
+    assert_eq!(detail["user_id"], uid.to_string());
+}
+
+#[tokio::test]
+async fn refused_group_member_calls_emit_nothing() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "gmn", true).await;
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/groups",
+        &t,
+        Some(serde_json::json!({"name": uniq("ki134gn")})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let gid = j["id"].as_str().unwrap().to_string();
+    drain(&f).await;
+    // unknown user, unknown group: the write fails, so no row
+    let (s, _) = call(
+        &f,
+        "POST",
+        &format!("/groups/{gid}/members"),
+        &t,
+        Some(serde_json::json!({"userId": Uuid::new_v4()})),
+    )
+    .await;
+    assert!(!s.is_success(), "{s}");
+    let (s, _) = call(
+        &f,
+        "POST",
+        &format!("/groups/{}/members", Uuid::new_v4()),
+        &t,
+        Some(serde_json::json!({"userId": Uuid::new_v4()})),
+    )
+    .await;
+    assert!(!s.is_success(), "{s}");
+    assert!(mutations(drain(&f).await).is_empty());
+
+    // a principal without group:manage_members is forbidden
+    let Some(d) = setup_with(std::sync::Arc::new(DenyAllPdp)).await else {
+        return;
+    };
+    let t = session_for(&d, "gmd", false).await;
+    let (s, _) = call(
+        &d,
+        "POST",
+        &format!("/groups/{gid}/members"),
+        &t,
+        Some(serde_json::json!({"userId": Uuid::new_v4()})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(
+        &d,
+        "DELETE",
+        &format!("/groups/{gid}/members/{}", Uuid::new_v4()),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(mutations(drain(&d).await).is_empty());
 }

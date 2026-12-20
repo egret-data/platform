@@ -386,6 +386,8 @@ fn engine_state(
     let secrets = egret_secrets::SecretStore::new(db.clone(), Some(crypto));
     let workspace_secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), secrets.clone());
     let databases = egret_query::DatabaseRepo::new(db.clone(), secrets, workspace_secrets.clone());
+    let (audit, audit_rx) = egret_audit::AuditSink::new(256);
+    AUDIT_TAP.with(|t| *t.borrow_mut() = Some(audit_rx));
 
     EngineMgmtState {
         engine_mgmt: egret_engine_mgmt::EngineMgmtStore::new(db.clone()),
@@ -419,7 +421,30 @@ fn engine_state(
         // a proven no-op there — see `RegistryStore::ensure_warehouse_catalog_with_compiler`'s
         // doc), so `None` for every fixture.
         catalog_assignment_compiler: None,
+        audit,
     }
+}
+
+thread_local! {
+    /// The receiver of the audit sink the LAST `engine_state` on this thread
+    /// built (KI-134). `#[tokio::test]` runs one test per thread on a
+    /// current-thread runtime, so this is per test; a test that rebuilds its
+    /// app reads the sink of the rebuilt one, which is the one `f.app` uses.
+    static AUDIT_TAP: std::cell::RefCell<Option<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Every audit event emitted since the last call.
+fn drain_audit() -> Vec<egret_audit::AuditEvent> {
+    AUDIT_TAP.with(|t| {
+        let mut out = vec![];
+        if let Some(rx) = t.borrow_mut().as_mut() {
+            while let Ok(e) = rx.try_recv() {
+                out.push(e);
+            }
+        }
+        out
+    })
 }
 
 /// Rebuild `f.app` with a REAL `CedarPdp`. The PDP snapshots the
@@ -19594,4 +19619,342 @@ async fn migration_0218_grants_engine_audit_to_engine_updaters_only() {
         "an engine:update role gets engine:audit"
     );
     assert!(!holds_audit(roles[1]).await, "an engine:read role does not");
+}
+
+// ── KI-134: engine and catalog-registry mutations are audited ──────────────────
+
+type AuditMut = (
+    String,
+    String,
+    Option<Uuid>,
+    Option<String>,
+    serde_json::Value,
+);
+
+/// The mutation events among `evs`, as (action, resource_type, actor,
+/// resource_id, detail).
+fn audit_mutations(evs: Vec<egret_audit::AuditEvent>) -> Vec<AuditMut> {
+    evs.into_iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation {
+                action,
+                resource_type,
+                actor,
+                resource_id,
+                detail,
+                ..
+            } => Some((action, resource_type, actor, resource_id, detail)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn only_audit(evs: Vec<egret_audit::AuditEvent>, action: &str) -> AuditMut {
+    let hits: Vec<AuditMut> = audit_mutations(evs)
+        .into_iter()
+        .filter(|m| m.0 == action)
+        .collect();
+    assert_eq!(hits.len(), 1, "expected exactly one {action}: {hits:?}");
+    hits.into_iter().next().unwrap()
+}
+
+#[tokio::test]
+async fn engine_lifecycle_is_audited_without_credentials() {
+    const SECRET: &str = "ki134-engine-env-secret-value";
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_full(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki134_engine_admin", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let name = format!("trino-{}", Uuid::new_v4().simple());
+    let trino_config = serde_json::json!({
+        "delegationMode": "impersonate", "auth": {},
+        "configProperties": { "some.connector.password": SECRET },
+    });
+    drain_audit();
+
+    let (status, j) = create_engine_via_api(&f, &token, &name, wh_id, trino_config.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap().to_string();
+    let create_evs = drain_audit();
+    let (_, rt, actor, rid, detail) = only_audit(create_evs.clone(), "engine:create");
+    assert_eq!(rt, "engine");
+    assert!(actor.is_some(), "actor missing");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["kind"], "trino");
+
+    let body = serde_json::json!({
+        "name": name, "warehouseId": wh_id,
+        "coordinatorReplicas": 1, "workerReplicas": 2,
+        "cpuMin": "1", "cpuMax": "2", "memory": "4Gi",
+        "trinoConfig": trino_config,
+    });
+    let (status, j) = call(&f, "PUT", &format!("/engines/{id}"), &token, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let update_evs = drain_audit();
+    let (_, rt, _, rid, detail) = only_audit(update_evs.clone(), "engine:update");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    let fields = detail["fields"].as_array().unwrap();
+    assert!(
+        fields.contains(&serde_json::json!("trino_config")),
+        "{detail}"
+    );
+    assert!(
+        !fields.contains(&serde_json::json!("starrocks")),
+        "{detail}"
+    );
+
+    let (status, _) = call(&f, "POST", &format!("/engines/{id}/restart"), &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let restart_evs = drain_audit();
+    let (_, rt, _, rid, detail) = only_audit(restart_evs.clone(), "engine:restart");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+
+    let (status, _) = call(&f, "DELETE", &format!("/engines/{id}"), &token, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let delete_evs = drain_audit();
+    let (_, rt, _, rid, detail) = only_audit(delete_evs.clone(), "engine:delete");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name, "the name is read before the row goes");
+    assert_eq!(detail["kind"], "trino");
+
+    for evs in [create_evs, update_evs, restart_evs, delete_evs] {
+        assert!(
+            !format!("{evs:?}").contains(SECRET),
+            "a credential from the engine config reached the audit trail: {evs:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refused_or_failed_engine_calls_emit_nothing() {
+    // No Kubernetes: delete and restart refuse with 400 and create too.
+    let Some(f) = setup_full(None, None).await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki134_engine_refused", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let engine_id = seed_jwt_engine(&f).await;
+    drain_audit();
+    let body = serde_json::json!({
+        "name": format!("trino-{}", Uuid::new_v4().simple()), "warehouseId": wh_id,
+        "coordinatorReplicas": 1, "workerReplicas": 1,
+        "cpuMin": "1", "cpuMax": "2", "memory": "4Gi",
+    });
+    for (m, u, b) in [
+        ("POST", "/engines".to_string(), Some(body.clone())),
+        ("PUT", format!("/engines/{engine_id}"), Some(body.clone())),
+        (
+            "PUT",
+            format!("/engines/{}", Uuid::new_v4()),
+            Some(body.clone()),
+        ),
+        ("POST", format!("/engines/{engine_id}/restart"), None),
+        ("POST", format!("/engines/{}/restart", Uuid::new_v4()), None),
+        ("DELETE", format!("/engines/{engine_id}"), None),
+        ("DELETE", format!("/engines/{}", Uuid::new_v4()), None),
+    ] {
+        let (s, j) = call(&f, m, &u, &token, b).await;
+        assert!(
+            s.is_client_error() || s.is_server_error(),
+            "{m} {u} -> {s} {j}"
+        );
+        assert!(
+            audit_mutations(drain_audit()).is_empty(),
+            "{m} {u} ({s}) wrote an audit row"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_forbidden_engine_or_catalog_call_emits_nothing() {
+    let mut f = match setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    {
+        Some(f) => f,
+        None => {
+            eprintln!("skip: DATABASE_URL not set");
+            return;
+        }
+    };
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let engine_id = seed_jwt_engine(&f).await;
+    attach_real_pdp(&mut f).await;
+    // a user with no grant at all
+    let token = session_for(&f, "ki134_nobody", false).await;
+    drain_audit();
+    let body = serde_json::json!({
+        "name": "trino-nobody", "warehouseId": wh_id,
+        "coordinatorReplicas": 1, "workerReplicas": 1,
+        "cpuMin": "1", "cpuMax": "2", "memory": "4Gi",
+    });
+    for (m, u, b) in [
+        ("POST", "/engines".to_string(), Some(body.clone())),
+        ("PUT", format!("/engines/{engine_id}"), Some(body)),
+        ("POST", format!("/engines/{engine_id}/restart"), None),
+        ("DELETE", format!("/engines/{engine_id}"), None),
+        (
+            "POST",
+            "/catalogs".to_string(),
+            Some(serde_json::json!({"name": "nobody_cat", "kind": "tpch", "config": {}})),
+        ),
+        ("DELETE", format!("/catalogs/{}", Uuid::new_v4()), None),
+    ] {
+        let (s, j) = call(&f, m, &u, &token, b).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{m} {u}: {j}");
+    }
+    assert!(audit_mutations(drain_audit()).is_empty());
+}
+
+#[tokio::test]
+async fn registry_catalog_lifecycle_is_audited_without_config_values() {
+    let Some(f) = setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki134_cat_admin", true).await;
+    let pw = seed_secret(&f, "ki134-catalog-plaintext-pw").await;
+    let name = unique_catalog_name("k134");
+    let cfg = serde_json::json!({
+        "dialect": "postgresql", "host": "ki134-db.internal", "port": 5432, "database": "sales",
+        "user": "reader", "password_secret_id": pw, "ssl": { "mode": "require" }
+    });
+    drain_audit();
+
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/catalogs",
+        &token,
+        Some(serde_json::json!({"name": name, "kind": "jdbc", "config": cfg, "description": "d"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap().to_string();
+    let create_evs = drain_audit();
+    let (_, rt, actor, rid, detail) = only_audit(create_evs.clone(), "catalog:create");
+    assert_eq!(rt, "catalog");
+    assert!(actor.is_some());
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["kind"], "jdbc");
+    assert!(
+        detail["config_keys"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("host")),
+        "{detail}"
+    );
+
+    let mut cfg2 = cfg.clone();
+    cfg2["host"] = serde_json::json!("ki134-db-2.internal");
+    let (s, j) = call(
+        &f,
+        "PUT",
+        &format!("/catalogs/{id}"),
+        &token,
+        Some(serde_json::json!({"config": cfg2, "description": "changed"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let update_evs = drain_audit();
+    let (_, rt, _, rid, detail) = only_audit(update_evs.clone(), "catalog:update");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["description_changed"], true);
+
+    let (s, _) = call(&f, "DELETE", &format!("/catalogs/{id}"), &token, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let delete_evs = drain_audit();
+    let (_, rt, _, rid, detail) = only_audit(delete_evs.clone(), "catalog:delete");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+
+    for evs in [create_evs, update_evs, delete_evs] {
+        let dump = format!("{evs:?}");
+        assert!(!dump.contains("ki134-catalog-plaintext-pw"), "{dump}");
+        assert!(!dump.contains("ki134-db"), "a config value leaked: {dump}");
+    }
+}
+
+#[tokio::test]
+async fn refused_registry_catalog_calls_emit_nothing() {
+    let Some(f) = setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki134_cat_refused", true).await;
+    let name = unique_catalog_name("k134r");
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/catalogs",
+        &token,
+        Some(serde_json::json!({"name": name, "kind": "tpch", "config": {}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    drain_audit();
+    // duplicate name 409, bad kind 400, unknown id on update/delete 404
+    for (m, u, b, want) in [
+        (
+            "POST",
+            "/catalogs".to_string(),
+            Some(serde_json::json!({"name": name, "kind": "tpch", "config": {}})),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "POST",
+            "/catalogs".to_string(),
+            Some(
+                serde_json::json!({"name": unique_catalog_name("x"), "kind": "mongo", "config": {}}),
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "PUT",
+            format!("/catalogs/{}", Uuid::new_v4()),
+            Some(serde_json::json!({"config": {}})),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "DELETE",
+            format!("/catalogs/{}", Uuid::new_v4()),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (s, j) = call(&f, m, &u, &token, b).await;
+        assert_eq!(s, want, "{m} {u}: {j}");
+        assert!(audit_mutations(drain_audit()).is_empty(), "{m} {u}");
+    }
 }

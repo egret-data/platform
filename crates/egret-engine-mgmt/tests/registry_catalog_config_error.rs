@@ -95,6 +95,7 @@ async fn setup() -> Option<Fixture> {
             starrocks_ddl: std::sync::Arc::new(FakeStarRocksDdl::default()),
             perm_compiler: None,
             catalog_assignment_compiler: None,
+            audit: egret_audit::AuditSink::new(8).0,
         });
 
     Some(Fixture {
