@@ -8597,11 +8597,36 @@ async fn pod_exec(
     let namespace = engine.namespace.clone();
     let engine_name = engine.name.clone();
     let user = p.email.clone();
+    audit_pod_exec_open(&st.audit, &p, &engine, &pod);
     tracing::info!(engine = %engine_name, pod = %pod, user = %user, "pod exec session opening");
     Ok(ws.on_upgrade(move |socket| async move {
         bridge_exec(kube, &namespace, &pod, socket).await;
         tracing::info!(engine = %engine_name, pod = %pod, user = %user, "pod exec session closed");
     }))
+}
+
+/// Record that an interactive exec session opened in an engine pod (KI-417).
+/// Only the engine, pod and actor are recorded: the shell command and anything
+/// typed or printed in the session never reach the audit trail.
+fn audit_pod_exec_open(
+    audit: &egret_audit::AuditSink,
+    actor: &egret_core::Principal,
+    engine: &Engine,
+    pod: &str,
+) {
+    audit.emit(egret_audit::mutation_for(
+        actor,
+        None,
+        egret_audit::platform::action::ENGINE_POD_EXEC,
+        egret_audit::platform::resource::ENGINE,
+        Some(engine.id.to_string()),
+        serde_json::json!({
+            "name": engine.name,
+            "kind": engine.r#type,
+            "pod": pod,
+            "actor": actor.email,
+        }),
+    ));
 }
 
 /// Pump bytes between the browser `WebSocket` and a `/bin/sh` session attached
