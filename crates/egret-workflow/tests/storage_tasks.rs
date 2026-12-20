@@ -198,6 +198,38 @@ async fn rows_named(pool: &sqlx::PgPool, file: &str) -> i64 {
         .unwrap()
 }
 
+/// Every task run of `execution` recorded one `task.duration` timer tagged
+/// with its outcome (KI-366).
+async fn assert_task_durations(pool: &sqlx::PgPool, execution: Uuid) {
+    let runs: Vec<(String, String)> =
+        sqlx::query_as("SELECT task_id, state FROM workflow.task_runs WHERE execution_id = $1")
+            .bind(execution)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert!(!runs.is_empty(), "no task runs to check");
+    for (task_id, state) in runs {
+        let got: Option<(String, f64, Value)> = sqlx::query_as(
+            "SELECT type, value, tags FROM workflow.metrics \
+              WHERE execution_id = $1 AND task_id = $2 AND name = 'task.duration'",
+        )
+        .bind(execution)
+        .bind(&task_id)
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        let status = if state == "SUCCESS" {
+            "success"
+        } else {
+            "failed"
+        };
+        let (ty, value, tags) = got.unwrap_or_else(|| panic!("{task_id}: no task.duration metric"));
+        assert_eq!(ty, "timer", "{task_id}");
+        assert!(value >= 0.0, "{task_id}: {value}");
+        assert_eq!(tags, json!({ "status": status }), "{task_id}");
+    }
+}
+
 async fn object_of(fs: &FileStore, ws: Uuid, file: &str) -> Option<Vec<u8>> {
     match fs.store.get(&fs.object_uri(ws, file).unwrap()).await {
         Ok(bytes) => Some(bytes),
@@ -307,6 +339,7 @@ async fn write_size_and_delete_reproduce_kestras_runs() {
     .await
     .unwrap();
     drain(&db.pool).await;
+    assert_task_durations(&db.pool, ex).await;
 
     // egret's URI for each Write, and the fixture's.
     let mut map = Vec::new();
@@ -536,6 +569,7 @@ async fn the_whole_file_tasks_reproduce_kestras_runs() {
             "{t}: Kestra's outputs"
         );
     }
+    assert_task_durations(&db.pool, ex).await;
 }
 
 /// A `filterCondition` reads through the RUN's own snapshot: `fileSize` of a

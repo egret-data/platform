@@ -1927,6 +1927,60 @@ async fn several_statements_report_their_contract_under_their_own_names() {
     assert_eq!(res.body["status"], "ok", "{}", res.body);
 }
 
+/// KI-028's keyed arm: every statement's `meta.statements.<name>.columns`
+/// follows `output.naming` exactly as the row keys do, and the raw engine name
+/// is absent.
+#[tokio::test]
+async fn several_statements_meta_columns_follow_output_naming() {
+    let Some(f) = serving_common::fixture().await else {
+        eprintln!("SKIPPED, asserted nothing — no DATABASE_URL, EGRET_ALLOW_DB_SKIP is set");
+        return;
+    };
+    // First arm wins, so the fallback goes last. Square brackets in the needle
+    // keep `order_count` from matching the count statement's fallback.
+    f.port.set_columns_per_sql(&[
+        ("count(*)", &["order_total"][..]),
+        ("", &["order_status", "order_count"][..]),
+    ]);
+
+    f.publish_statements_with_output(
+        "/meta-two-camel",
+        f.database_id,
+        serde_json::json!([
+            { "name": "rows",  "sql": "SELECT order_status, order_count FROM t" },
+            { "name": "total", "sql": "SELECT count(*) AS order_total FROM t" },
+        ]),
+        serde_json::json!({}),
+        serde_json::json!({ "shape": "objects", "naming": "camel" }),
+    )
+    .await;
+
+    let res = f.call_as(f.principal_a, "meta-two-camel").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+
+    assert_eq!(
+        column_names(&res.body["meta"]["statements"]["rows"]["columns"]),
+        vec!["orderStatus", "orderCount"],
+        "the rows statement's columns follow the endpoint's naming: {}",
+        res.body
+    );
+    assert_eq!(
+        column_names(&res.body["meta"]["statements"]["total"]["columns"]),
+        vec!["orderTotal"],
+        "and so does the total statement's: {}",
+        res.body
+    );
+    assert!(
+        !res.body["meta"]["statements"]["rows"]["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "order_status"),
+        "the raw engine name must not survive: {}",
+        res.body
+    );
+}
+
 /// **`bare` writes `data`'s VALUE**, which for several statements is the object
 /// keyed by name — not "the rows".
 ///

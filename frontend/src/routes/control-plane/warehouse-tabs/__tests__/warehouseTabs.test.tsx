@@ -10,6 +10,7 @@ import { SettingsTab } from "@/routes/control-plane/warehouse-tabs/SettingsTab";
 import * as api from "@/api/controlPlane";
 import * as hooks from "@/api/hooks";
 import { ApiError } from "@/api/client";
+import { AsUser } from "@/test/asUser";
 
 vi.mock("@/api/controlPlane");
 vi.mock("@/api/hooks");
@@ -28,7 +29,9 @@ function renderTab(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{ui}</MemoryRouter>
+      <AsUser>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </AsUser>
     </QueryClientProvider>,
   );
 }
@@ -135,10 +138,12 @@ describe("warehouse tabs", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <RolesTab warehouseId="shared-wh" />
-          <ClientsTab warehouseId="shared-wh" />
-        </MemoryRouter>
+        <AsUser>
+          <MemoryRouter>
+            <RolesTab warehouseId="shared-wh" />
+            <ClientsTab warehouseId="shared-wh" />
+          </MemoryRouter>
+        </AsUser>
       </QueryClientProvider>,
     );
 

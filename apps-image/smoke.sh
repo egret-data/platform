@@ -16,6 +16,8 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*"; for n in "${NAMES[@]}"; do docker logs "$n" 2>&1 | tail -20 || true; done; exit 1; }
 
 docker build -t "$IMG" .
+docker run --rm --entrypoint python "$IMG" -I -c 'import numpy, pandas, plotly.express' \
+  || fail "numpy, pandas or plotly.express is missing from the image"
 
 if [ ! -x .venv/bin/python ]; then
   python3.12 -m venv .venv

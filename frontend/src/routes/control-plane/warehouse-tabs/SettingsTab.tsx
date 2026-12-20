@@ -16,6 +16,7 @@ import {
 import { ApiError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -41,6 +42,8 @@ export function SettingsTab({
   warehouseId: string;
   storageConnId?: string;
 }) {
+  // The warehouse settings writes (`status`, `delete-profile`, `format-policy`) are catalog_registry:update.
+  const canUpdate = useCan("catalog_registry:update");
   const queryClient = useQueryClient();
   const config = useQuery<WarehouseConfig, ApiError>({
     queryKey: ["cp", "warehouse-config", warehouseId],
@@ -145,11 +148,11 @@ export function SettingsTab({
               Save
             </Button>
           </>
-        ) : (
+        ) : canUpdate ? (
           <Button size="sm" variant="outline" onClick={startEdit}>
             <Pencil className="mr-1 h-4 w-4" /> Edit
           </Button>
-        )}
+        ) : null}
       </div>
 
       {editing && saveError && (

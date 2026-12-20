@@ -8,6 +8,7 @@ import { ApiError } from "@/api/client";
 import type { ServiceAccountDetailDto } from "@/api/serviceAccounts";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ServiceAccountsRoutes from "@/routes/governance/service-accounts/ServiceAccountsRoutes";
+import { AsUser } from "@/test/asUser";
 
 const api = vi.hoisted(() => ({
   getServiceAccount: vi.fn(),
@@ -69,12 +70,14 @@ function open(url = "/governance/service-accounts/sa-1?tab=membership") {
   render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[url]}>
-          <Routes>
-            <Route path="/governance/service-accounts/*" element={<ServiceAccountsRoutes />} />
-          </Routes>
-          <Where />
-        </MemoryRouter>
+        <AsUser>
+          <MemoryRouter initialEntries={[url]}>
+            <Routes>
+              <Route path="/governance/service-accounts/*" element={<ServiceAccountsRoutes />} />
+            </Routes>
+            <Where />
+          </MemoryRouter>
+        </AsUser>
       </TooltipProvider>
     </QueryClientProvider>,
   );

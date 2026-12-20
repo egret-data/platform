@@ -23,6 +23,7 @@ import {
 import { ApiError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -62,6 +63,8 @@ function grantsKey(roleId: string) {
 // ── Roles & grants ────────────────────────────────────────────────────────────
 
 export function RolesTab({ warehouseId }: { warehouseId: string }) {
+  // `POST …/roles` is catalog_registry:create.
+  const canCreate = useCan("catalog_registry:create");
   const roles = useQuery<CatalogRole[], ApiError>({
     queryKey: rolesKey(warehouseId),
     queryFn: () => listRoles(warehouseId),
@@ -94,10 +97,12 @@ export function RolesTab({ warehouseId }: { warehouseId: string }) {
             — their grants gate reads/writes on the warehouse.
           </p>
         </div>
-        <Button className="shrink-0" onClick={() => setAddOpen(true)}>
-          <Plus className="h-4 w-4" />
-          Add role
-        </Button>
+        {canCreate && (
+          <Button className="shrink-0" onClick={() => setAddOpen(true)}>
+            <Plus className="h-4 w-4" />
+            Add role
+          </Button>
+        )}
       </div>
       {error && (
         <Alert variant="destructive">
@@ -202,6 +207,9 @@ function RoleRow({
     },
     onError: (e) => onError(e.message ?? "Failed to delete role."),
   });
+  // `POST /roles/{id}/grants` is catalog_registry:create; revoking a grant or deleting a role is :delete.
+  const canGrant = useCan("catalog_registry:create");
+  const canDelete = useCan("catalog_registry:delete");
   const [addOpen, setAddOpen] = useState(false);
   const [delOpen, setDelOpen] = useState(false);
   const rows = grants.data ?? [];
@@ -240,14 +248,16 @@ function RoleRow({
                 <span className="font-mono">{target(g)}</span>
                 <span className="text-muted-foreground">·</span>
                 <span className="font-medium">{g.privilege}</span>
-                <button
-                  type="button"
-                  aria-label={`Revoke ${g.privilege} on ${target(g)} from ${role.name}`}
-                  onClick={() => revoke.mutate(g.id)}
-                  className="-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:text-destructive"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    aria-label={`Revoke ${g.privilege} on ${target(g)} from ${role.name}`}
+                    onClick={() => revoke.mutate(g.id)}
+                    className="-my-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:text-destructive"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
               </span>
             ))}
           </div>
@@ -256,19 +266,23 @@ function RoleRow({
       <TableCell className="text-center text-sm tabular-nums text-muted-foreground">{clientCount}</TableCell>
       <TableCell className="text-right">
         <div className="flex items-center justify-end gap-1">
-          <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Add grant
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground hover:text-destructive"
-            onClick={() => setDelOpen(true)}
-            aria-label={`Delete role ${role.name}`}
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
+          {canGrant && (
+            <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Add grant
+            </Button>
+          )}
+          {canDelete && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive"
+              onClick={() => setDelOpen(true)}
+              aria-label={`Delete role ${role.name}`}
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          )}
         </div>
         <AddGrantDialog roleId={role.id} warehouseId={warehouseId} open={addOpen} onOpenChange={setAddOpen} />
         <ConfirmDeleteDialog

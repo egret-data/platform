@@ -6,3 +6,12 @@ export function errorStatus(err: unknown): number | undefined {
   }
   return undefined;
 }
+
+/** Narrow a react-query error into the server's machine-readable `code` when present. */
+export function errorCode(err: unknown): string | undefined {
+  if (err && typeof err === "object" && "code" in err) {
+    const c = (err as { code?: unknown }).code;
+    if (typeof c === "string") return c;
+  }
+  return undefined;
+}

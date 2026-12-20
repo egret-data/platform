@@ -9,10 +9,7 @@ export const legacy = {
     "src/components/ui/badge.tsx",
     "src/components/ui/button.tsx",
     "src/components/ui/toaster.tsx",
-    "src/routes/control-plane/EngineDetail.tsx",
     "src/routes/control-plane/PodTerminalDialog.tsx",
-    "src/routes/control-plane/catalogs/EnginesTab.tsx",
-    "src/routes/control-plane/config/ReviewChangesDialog.tsx",
     "src/routes/print/PrintObject.tsx",
   ],
   "egret/no-arbitrary-text-size": [
@@ -79,7 +76,6 @@ export const legacy = {
     "src/routes/control-plane/config/ImageSection.tsx",
     "src/routes/control-plane/config/PlacementSection.tsx",
     "src/routes/control-plane/config/PodSection.tsx",
-    "src/routes/explore/ChartExplore.tsx",
     "src/routes/explore/DatasetDetail.tsx",
     "src/routes/explore/dataapi/ClientCreate.tsx",
     "src/routes/explore/dataapi/detail/TryIt.tsx",

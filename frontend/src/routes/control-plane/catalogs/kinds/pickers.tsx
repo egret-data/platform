@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { listSecrets, listStorage } from "@/api/controlPlane";
 import { pickableSecrets } from "@/lib/systemSecrets";
 import { CATALOG_KIND_LABELS } from "@/lib/catalogKinds";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -109,25 +110,49 @@ export function StorageSelect({
     retry: false,
   });
   const items = q.data ?? [];
+  const loadFailed = q.isError && !q.data;
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} className="w-full">
-        <SelectValue placeholder="Select a storage connection" />
-      </SelectTrigger>
-      <SelectContent>
-        {items.length === 0 ? (
-          <SelectItem value={NONE} disabled>
-            No storage connections
-          </SelectItem>
-        ) : (
-          items.map((s) => (
-            <SelectItem key={s.id} value={s.id}>
-              {s.name}
+    <div className="space-y-1.5">
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue placeholder="Select a storage connection" />
+        </SelectTrigger>
+        <SelectContent>
+          {loadFailed ? (
+            <SelectItem value={NONE} disabled>
+              Couldn&apos;t load storage connections
             </SelectItem>
-          ))
-        )}
-      </SelectContent>
-    </Select>
+          ) : q.isLoading ? (
+            <SelectItem value={NONE} disabled>
+              Loading storage connections…
+            </SelectItem>
+          ) : items.length === 0 ? (
+            <SelectItem value={NONE} disabled>
+              No storage connections
+            </SelectItem>
+          ) : (
+            items.map((s) => (
+              <SelectItem key={s.id} value={s.id}>
+                {s.name}
+              </SelectItem>
+            ))
+          )}
+        </SelectContent>
+      </Select>
+      {loadFailed && (
+        <p className="text-xs text-destructive">
+          Couldn&apos;t load storage connections.{" "}
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto p-0"
+            onClick={() => void q.refetch()}
+          >
+            Retry
+          </Button>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -153,24 +178,48 @@ export function SecretSelect({
     retry: false,
   });
   const items = pickableSecrets(q.data ?? []);
+  const loadFailed = q.isError && !q.data;
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} className="w-full">
-        <SelectValue placeholder={placeholder ?? "Select a secret"} />
-      </SelectTrigger>
-      <SelectContent>
-        {items.length === 0 ? (
-          <SelectItem value={NONE} disabled>
-            No secrets
-          </SelectItem>
-        ) : (
-          items.map((s) => (
-            <SelectItem key={s.id} value={s.id}>
-              {s.name}
+    <div className="space-y-1.5">
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue placeholder={placeholder ?? "Select a secret"} />
+        </SelectTrigger>
+        <SelectContent>
+          {loadFailed ? (
+            <SelectItem value={NONE} disabled>
+              Couldn&apos;t load secrets
             </SelectItem>
-          ))
-        )}
-      </SelectContent>
-    </Select>
+          ) : q.isLoading ? (
+            <SelectItem value={NONE} disabled>
+              Loading secrets…
+            </SelectItem>
+          ) : items.length === 0 ? (
+            <SelectItem value={NONE} disabled>
+              No secrets
+            </SelectItem>
+          ) : (
+            items.map((s) => (
+              <SelectItem key={s.id} value={s.id}>
+                {s.name}
+              </SelectItem>
+            ))
+          )}
+        </SelectContent>
+      </Select>
+      {loadFailed && (
+        <p className="text-xs text-destructive">
+          Couldn&apos;t load secrets.{" "}
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto p-0"
+            onClick={() => void q.refetch()}
+          >
+            Retry
+          </Button>
+        </p>
+      )}
+    </div>
   );
 }

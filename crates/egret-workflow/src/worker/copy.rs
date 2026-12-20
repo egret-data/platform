@@ -198,7 +198,18 @@ async fn replay_locked(
             let flow = crate::spec::parse(req.source).map_err(|e| {
                 Error::InvalidInput(format!("the flow does not parse: {}", e.message))
             })?;
-            claim::checked_inputs(&flow, v).map_err(|e| Error::InvalidInput(e.message))?
+            let checked =
+                claim::checked_inputs(&flow, v).map_err(|e| Error::InvalidInput(e.message))?;
+            // KI-363: the insert skips its own check for a replay, so a
+            // `secret()` default is resolved here, in the old execution's
+            // workspace, and sealed by the insert's `split`.
+            claim::resolve_secret_defaults_for(
+                &flow,
+                &flow.inputs,
+                checked,
+                gate.prefetch(),
+                old_ctx.workspace_id,
+            )?
         }
     };
 

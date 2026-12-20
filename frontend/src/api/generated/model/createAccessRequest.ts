@@ -10,6 +10,10 @@ export interface CreateAccessRequest {
   workspace_id: string;
   /** @nullable */
   role?: string | null;
-  /** @nullable */
+  /**
+     * Why access is needed. At most 1000 characters (422 `reason_too_long`).
+     * @maxLength 1000
+     * @nullable
+     */
   reason?: string | null;
 }

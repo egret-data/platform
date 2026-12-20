@@ -1403,7 +1403,7 @@ function testLine(
 }
 
 const TEST_TONE_CLASS: Record<"ok" | "bad" | "neutral", string> = {
-  ok: "border-green-600/40 bg-green-600/5",
+  ok: "border-success/40 bg-success/5",
   bad: "border-destructive/40 bg-destructive/5",
   neutral: "border-border bg-muted/40",
 };

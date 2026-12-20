@@ -7,6 +7,7 @@ pub mod features;
 pub mod mapping;
 pub mod members;
 pub mod model;
+pub mod notify;
 pub mod rbac;
 pub mod routes;
 pub mod workspaces;

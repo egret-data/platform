@@ -350,6 +350,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
         query: Arc::new(fake_engine(seen_sql.clone(), fail_with.clone())),
         runner,
+        audit: egret_audit::AuditSink::new(8).0,
     };
 
     Fx {

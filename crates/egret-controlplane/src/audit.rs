@@ -12,6 +12,7 @@ use crate::{CpError, CpState};
 #[serde(rename_all = "camelCase")]
 pub struct AuditQueryParams {
     pub actor: Option<uuid::Uuid>,
+    /// Exact action, or a prefix when it ends in `*` (`secret:*`).
     pub action: Option<String>,
     pub kind: Option<String>,
     pub decision: Option<String>,
@@ -63,7 +64,9 @@ pub fn audit_router() -> Router<CpState> {
     // `/control-plane/…` here would double-prefix to `/api/control-plane/
     // control-plane/audit` — which 404s the FE (it calls `/api/control-plane/
     // audit`, matching the `#[utoipa::path]` below).
-    Router::new().route("/audit", get(list_audit))
+    Router::new()
+        .route("/audit", get(list_audit))
+        .route("/audit/actions", get(list_audit_actions))
 }
 
 fn parse_cursor(s: &str) -> Option<(chrono::DateTime<chrono::Utc>, i64)> {
@@ -137,10 +140,28 @@ async fn list_audit(
     }))
 }
 
+/// The actions the Action filter can suggest. The list is not exhaustive: a
+/// module's own actions still match when typed in full, or as `prefix*`.
+#[utoipa::path(
+    get, path = "/api/control-plane/audit/actions", summary = "List known audit actions", tag = "control-plane-audit",
+    responses(
+        (status = 200, description = "Known mutation actions, sorted", body = Vec<String>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Requires platform_admin", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn list_audit_actions(
+    State(st): State<CpState>,
+    Auth(p): Auth,
+) -> Result<Json<Vec<&'static str>>, CpError> {
+    egret_core::authz::require(&*st.pdp, &p, "audit:read").await?;
+    Ok(Json(egret_audit::known_actions()))
+}
+
 /// OpenAPI document for the audit query API; merged by `crate::openapi()`.
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list_audit),
+    paths(list_audit, list_audit_actions),
     components(schemas(AuditQueryParams, AuditEntryDto, AuditPage)),
     tags((name = "control-plane-audit", description = "Platform audit-log query (read-only, append-only store)")),
 )]

@@ -29,6 +29,7 @@ uuid.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
+tokio.workspace = true
 # OpenAPI emit (E0·P4b-2): `#[utoipa::path]` on the me/admin/ws-member routers'
 # handlers + the per-router doc structs merged in `openapi()`.
 utoipa.workspace = true

@@ -275,33 +275,69 @@ pub fn first_execution_changed_violation(
     })
 }
 
-/// **The first `MAX_DURATION` this flow's `elapsed` has reached**, or none.
+/// **The `MAX_DURATION` violation to act on at `elapsed`**, or none.
 ///
 /// `MaxDurationSLA.evaluate`: `elapsed >= duration` is a violation, worded
 /// `execution duration of {elapsed} exceed the maximum duration of {duration}.`
 /// with both sides as `java.time.Duration.toString`. Pure: the caller reads the
 /// clock (the DB's, so the waker's predicate and this agree).
 ///
+/// Every reached SLA is a candidate, taken **shortest duration first**
+/// (declaration order breaks a tie), and the first one that *acts*
+/// (`FAIL`/`CANCEL`) wins. A reached `behavior: NONE` SLA is returned only when
+/// no acting SLA is reached too, so a shortest `NONE` breach never shadows a
+/// longer `FAIL`/`CANCEL` one that is reached at the same wake (KI-367). A
+/// `NONE` breach that is not followed by a reached acting SLA is re-armed to
+/// the next deadline by the caller, see [`next_max_duration_limit`].
+///
 /// A `duration:` that [`parse_duration`] refuses (fractional, past `P366D`, or
-/// signed) is unevaluable and yields `None`, so the flow runs with that SLA
+/// signed) is unevaluable and is skipped, so the flow runs with that SLA
 /// left unenforced. Publish does NOT refuse it when it is still a valid
 /// `java.time.Duration` (parity with Kestra); only a duration that is not a
 /// valid `java.time.Duration` at all is refused (`sla_duration_invalid`). An
 /// absent `duration:` is `sla_duration_required`.
 pub fn max_duration_violation(slas: &[Sla], elapsed: TimeDelta) -> Option<Violation> {
-    slas.iter().find_map(|sla| match sla {
+    let mut reached: Vec<(TimeDelta, &crate::models::SlaCommon)> = max_duration_limits(slas)
+        .filter(|(limit, _)| elapsed >= *limit)
+        .collect();
+    // Stable: equal durations keep their declaration order.
+    reached.sort_by_key(|(limit, _)| *limit);
+    let (limit, common) = reached
+        .iter()
+        .find(|(_, c)| state_for(c.behavior).is_some())
+        .or_else(|| reached.first())?;
+    Some(Violation {
+        sla_id: common.id.clone(),
+        behavior: common.behavior,
+        labels: common.labels.clone(),
+        reason: format!(
+            "execution duration of {} exceed the maximum duration of {}.",
+            java_duration_string(elapsed),
+            java_duration_string(*limit)
+        ),
+    })
+}
+
+/// **The nearest `MAX_DURATION` limit still ahead of `elapsed`**, or none.
+///
+/// The single `sla_deadline` column holds ONE instant, so after a breach that
+/// does not end the execution (`behavior: NONE`) the waker re-arms it to this
+/// limit and each remaining SLA still gets its own turn (KI-367). Strictly
+/// after `elapsed`, so a re-armed deadline is never already due.
+pub fn next_max_duration_limit(slas: &[Sla], elapsed: TimeDelta) -> Option<TimeDelta> {
+    max_duration_limits(slas)
+        .map(|(limit, _)| limit)
+        .filter(|limit| *limit > elapsed)
+        .min()
+}
+
+/// Every parseable `MAX_DURATION` as `(limit, its common fields)`, declaration order.
+fn max_duration_limits(
+    slas: &[Sla],
+) -> impl Iterator<Item = (TimeDelta, &crate::models::SlaCommon)> {
+    slas.iter().filter_map(|sla| match sla {
         Sla::MaxDuration { common, duration } => {
-            let limit = parse_duration(duration.as_deref()?).ok()?;
-            (elapsed >= limit).then(|| Violation {
-                sla_id: common.id.clone(),
-                behavior: common.behavior,
-                labels: common.labels.clone(),
-                reason: format!(
-                    "execution duration of {} exceed the maximum duration of {}.",
-                    java_duration_string(elapsed),
-                    java_duration_string(limit)
-                ),
-            })
+            Some((parse_duration(duration.as_deref()?).ok()?, common))
         }
         Sla::ExecutionAssertion { .. } => None,
     })
@@ -777,6 +813,82 @@ mod tests {
         let slas = vec![max_dur("short", "PT30M"), max_dur("long", "PT1H")];
         let v = max_duration_violation(&slas, TimeDelta::minutes(45)).expect("violated");
         assert_eq!(v.sla_id, "short");
+    }
+
+    fn max_dur_b(id: &str, duration: &str, behavior: SlaBehavior) -> Sla {
+        Sla::MaxDuration {
+            common: SlaCommon {
+                id: id.to_string(),
+                behavior: Some(behavior),
+                labels: Vec::new(),
+            },
+            duration: Some(duration.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_reached_none_sla_does_not_shadow_a_reached_fail_sla() {
+        use chrono::TimeDelta;
+        let slas = vec![
+            max_dur_b("soft", "PT30M", SlaBehavior::None),
+            max_dur_b("hard", "PT1H", SlaBehavior::Fail),
+        ];
+        let v = max_duration_violation(&slas, TimeDelta::hours(2)).expect("violated");
+        assert_eq!(v.sla_id, "hard");
+        assert_eq!(v.behavior, Some(SlaBehavior::Fail));
+        assert_eq!(
+            v.reason,
+            "execution duration of PT2H exceed the maximum duration of PT1H."
+        );
+    }
+
+    #[test]
+    fn a_lone_reached_none_sla_is_still_reported() {
+        use chrono::TimeDelta;
+        let slas = vec![
+            max_dur_b("soft", "PT30M", SlaBehavior::None),
+            max_dur_b("hard", "PT1H", SlaBehavior::Fail),
+        ];
+        let v = max_duration_violation(&slas, TimeDelta::minutes(45)).expect("violated");
+        assert_eq!(v.sla_id, "soft");
+        assert_eq!(state_for(v.behavior), None);
+    }
+
+    #[test]
+    fn reached_acting_slas_are_taken_shortest_first_regardless_of_declaration_order() {
+        use chrono::TimeDelta;
+        let slas = vec![
+            max_dur_b("cancel-long", "PT2H", SlaBehavior::Cancel),
+            max_dur_b("fail-short", "PT1H", SlaBehavior::Fail),
+        ];
+        let v = max_duration_violation(&slas, TimeDelta::hours(3)).expect("violated");
+        assert_eq!(v.sla_id, "fail-short");
+        // Equal durations: declaration order.
+        let tie = vec![
+            max_dur_b("first", "PT1H", SlaBehavior::Cancel),
+            max_dur_b("second", "PT1H", SlaBehavior::Fail),
+        ];
+        let v = max_duration_violation(&tie, TimeDelta::hours(1)).expect("violated");
+        assert_eq!(v.sla_id, "first");
+    }
+
+    #[test]
+    fn next_max_duration_limit_is_the_nearest_limit_strictly_ahead() {
+        use chrono::TimeDelta;
+        let slas = vec![
+            max_dur_b("c", "PT3H", SlaBehavior::Fail),
+            max_dur_b("a", "PT30M", SlaBehavior::None),
+            max_dur_b("b", "PT1H", SlaBehavior::None),
+            max_dur("bad", "PT1.5S"),
+            assertion("x", Some(SlaBehavior::Fail), "false"),
+        ];
+        let at = |m| TimeDelta::minutes(m);
+        assert_eq!(next_max_duration_limit(&slas, at(0)), Some(at(30)));
+        // Exactly at a limit: that limit is reached, so the next one is ahead.
+        assert_eq!(next_max_duration_limit(&slas, at(30)), Some(at(60)));
+        assert_eq!(next_max_duration_limit(&slas, at(61)), Some(at(180)));
+        assert_eq!(next_max_duration_limit(&slas, at(180)), None);
+        assert_eq!(next_max_duration_limit(&[], at(0)), None);
     }
 
     #[test]

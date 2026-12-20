@@ -32,7 +32,7 @@ import {
   updateUser,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
-import { useAuth } from "@/auth/useAuth";
+import { useAuth, useCan } from "@/auth/useAuth";
 import { ImpersonateDialog } from "@/components/ImpersonateDialog";
 import { holdingSource, holdsPlatformAdmin, roleHoldings } from "@/components/access/effectiveRoles";
 import { lastActiveAdminReason } from "@/components/access/lastActiveAdmin";
@@ -129,6 +129,11 @@ export default function UsersPage() {
   // Role assignment is platform_admin-only on the backend; user create/edit
   // (name + enable/disable) stays delegatable via user:create/user:update.
   const isAdmin = me?.platform_roles.includes("platform_admin") ?? false;
+  // Write controls follow the permission the route checks; the server stays the gate.
+  const canCreate = useCan("user:create");
+  const canUpdate = useCan("user:update");
+  const canDisable = useCan("user:disable");
+  const canDelete = useCan("user:delete");
 
   const users = useQuery<AccessUser[], ApiError>({
     queryKey: usersQueryKey,
@@ -284,11 +289,13 @@ export default function UsersPage() {
                 Assign roles
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => setEditTarget(u)}>
-              <Pencil className="mr-2 h-4 w-4" />
-              Edit
-            </DropdownMenuItem>
-            {u.provider === "local" && (
+            {canUpdate && (
+              <DropdownMenuItem onClick={() => setEditTarget(u)}>
+                <Pencil className="mr-2 h-4 w-4" />
+                Edit
+              </DropdownMenuItem>
+            )}
+            {canUpdate && u.provider === "local" && (
               <DropdownMenuItem onClick={() => setResetTarget(u)}>
                 <KeyRound className="mr-2 h-4 w-4" />
                 Reset password
@@ -332,18 +339,20 @@ export default function UsersPage() {
                   Enable
                 </DropdownMenuItem>
               ))}
-            <DropdownMenuItem
-              disabled={u.id === me?.user_id}
-              title={u.id === me?.user_id ? "You cannot delete your own account" : undefined}
-              className="text-destructive focus:text-destructive"
-              onClick={() => {
-                setDeleteError(null);
-                setDeleteTarget(u);
-              }}
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              Delete
-            </DropdownMenuItem>
+            {canDelete && (
+              <DropdownMenuItem
+                disabled={u.id === me?.user_id}
+                title={u.id === me?.user_id ? "You cannot delete your own account" : undefined}
+                className="text-destructive focus:text-destructive"
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeleteTarget(u);
+                }}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Delete
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ),
@@ -404,18 +413,22 @@ export default function UsersPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant={bulk.bulkMode ? "secondary" : "outline"}
-            onClick={() => bulk.setBulkMode(!bulk.bulkMode)}
-            aria-pressed={bulk.bulkMode}
-          >
-            <ListChecks className="mr-1 h-4 w-4" /> {bulk.bulkMode ? "Done" : "Bulk select"}
-          </Button>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="mr-1 h-4 w-4" />
-            New user
-          </Button>
+          {(canUpdate || isAdmin) && (
+            <Button
+              size="sm"
+              variant={bulk.bulkMode ? "secondary" : "outline"}
+              onClick={() => bulk.setBulkMode(!bulk.bulkMode)}
+              aria-pressed={bulk.bulkMode}
+            >
+              <ListChecks className="mr-1 h-4 w-4" /> {bulk.bulkMode ? "Done" : "Bulk select"}
+            </Button>
+          )}
+          {canCreate && (
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="mr-1 h-4 w-4" />
+              New user
+            </Button>
+          )}
         </div>
       </div>
 
@@ -447,12 +460,16 @@ export default function UsersPage() {
           {bulk.bulkMode && bulk.someSelected && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 p-2 text-sm">
               <span className="font-medium">{bulk.selectedIds.length} selected</span>
-              <Button size="sm" variant="outline" onClick={() => setBulkDisableOpen(true)}>
-                Disable
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => bulkSetStatus("active")}>
-                Enable
-              </Button>
+              {canUpdate && canDisable && (
+                <Button size="sm" variant="outline" onClick={() => setBulkDisableOpen(true)}>
+                  Disable
+                </Button>
+              )}
+              {canUpdate && (
+                <Button size="sm" variant="outline" onClick={() => bulkSetStatus("active")}>
+                  Enable
+                </Button>
+              )}
               {isAdmin && (
                 <Button size="sm" variant="outline" onClick={() => setBulkRoleOpen(true)}>
                   Assign role…
@@ -484,10 +501,12 @@ export default function UsersPage() {
                     title="No users yet"
                     description="Add a local account, or invite people to sign in with SSO."
                     action={
-                      <Button size="sm" onClick={() => setCreateOpen(true)}>
-                        <Plus className="mr-1 h-4 w-4" />
-                        New user
-                      </Button>
+                      canCreate ? (
+                        <Button size="sm" onClick={() => setCreateOpen(true)}>
+                          <Plus className="mr-1 h-4 w-4" />
+                          New user
+                        </Button>
+                      ) : undefined
                     }
                   />
                 )

@@ -46,8 +46,7 @@ import jakarta.validation.Validator;
  *   <li>Every {@code render*} is Kestra's own {@link VariableRenderer} over the variable snapshot
  *       {@code task.json} ships ({@link #getVariables()}), plus per-call extra variables (#18b). The
  *       snapshot is masked and the host has no secret source, so the {@code secret()} Pebble function is
- *       unsupported in a host render: it fails as a render error
- *       ({@code IllegalVariableEvaluationException}, exit 3), never leaking a value.</li>
+ *       refused in a host render with a dedicated reason and exit code 6 (KI-371), never leaking a value.</li>
  *   <li>{@link #logger()} writes {@code LEVEL message} lines to stdout (logback.xml).</li>
  *   <li>{@link #metric} logs one DEBUG line.</li>
  *   <li>{@link #workingDir()} is Kestra's own {@link LocalWorkingDir} under the JVM's temp directory

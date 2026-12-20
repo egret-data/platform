@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 // ── Mock factories ────────────────────────────────────────────────────────────
 
@@ -17,7 +18,12 @@ vi.mock("@/api/accessRequests", () => ({
   useCancelRequest: () => ({ mutate: cancelMutate, isPending: false }),
 }));
 
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
 import RequestAccessDialog from "@/components/access/RequestAccessDialog";
+import { ApiError } from "@/api/client";
 
 // ── Render helper ─────────────────────────────────────────────────────────────
 
@@ -62,15 +68,29 @@ const approvedReq = {
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
+let createHandlers: { onError?: (e: unknown) => void; onSuccess?: () => void } | undefined;
+
 beforeEach(() => {
   joinableMock.mockReset();
   mineMock.mockReset();
   createMutate.mockReset();
   cancelMutate.mockReset();
+  vi.mocked(toast.error).mockReset();
+  vi.mocked(toast.success).mockReset();
+  createHandlers = undefined;
 
+  createMutate.mockImplementation((_body, handlers) => {
+    createHandlers = handlers;
+  });
   joinableMock.mockReturnValue({ data: [salesWs, opsWs], isLoading: false });
   mineMock.mockReturnValue({ data: [], isLoading: false });
 });
+
+async function pickWorkspaceAndSubmit(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByLabelText("Workspace"));
+  await user.click(await screen.findByRole("option", { name: "Sales" }));
+  await user.click(screen.getByRole("button", { name: /submit|request/i }));
+}
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -130,5 +150,62 @@ describe("RequestAccessDialog", () => {
     joinableMock.mockReturnValue({ data: [], isLoading: false });
     renderDialog();
     expect(screen.getByText(/member of every workspace/i)).toBeInTheDocument();
+  });
+
+  it("shows a live character counter for the reason", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    expect(screen.getByText("0 / 1000")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Reason"), "hello");
+    expect(screen.getByText("5 / 1000")).toBeInTheDocument();
+  });
+
+  it("caps the reason input at 1000 characters", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    const reason = screen.getByLabelText("Reason");
+    await user.type(reason, "a".repeat(1005));
+
+    expect(reason).toHaveValue("a".repeat(1000));
+    expect(screen.getByText("1000 / 1000")).toBeInTheDocument();
+  });
+
+  it("shows an inline message when the server rejects the reason as too long", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.type(screen.getByLabelText("Reason"), "too long");
+    await pickWorkspaceAndSubmit(user);
+    await waitFor(() => expect(createHandlers?.onError).toBeTruthy());
+
+    act(() => {
+      createHandlers!.onError!(
+        new ApiError(422, "reason is longer than 1000 characters", "reason_too_long", {
+          field: "reason",
+          max: 1000,
+        }),
+      );
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/1,000 characters or fewer/i);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Reason")).toHaveValue("too long");
+  });
+
+  it("still shows the generic error toast for other errors", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await pickWorkspaceAndSubmit(user);
+    await waitFor(() => expect(createHandlers?.onError).toBeTruthy());
+
+    act(() => {
+      createHandlers!.onError!(new ApiError(422, "role is not allowed", "role_invalid"));
+    });
+
+    expect(toast.error).toHaveBeenCalledWith("role is not allowed");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

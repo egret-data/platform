@@ -59,6 +59,9 @@ public final class EgretVariableRenderer {
             setField(renderOnce, RenderFunction.class, "variableConfiguration", configuration);
             setField(extension, Extension.class, "renderFunction", render);
             setField(extension, Extension.class, "renderOnceFunction", renderOnce);
+            // KI-371: the host has no secret source; a host render that calls secret() is refused
+            // with its own reason and exit code rather than as a missing function.
+            setField(extension, Extension.class, "secretFunction", new EgretSecretFunction());
 
             // Assumes the factory's single public constructor (context, configuration, meterRegistry);
             // the smoke test in ShimRunContextRenderTest catches a break at the next Kestra bump.

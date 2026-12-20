@@ -120,6 +120,16 @@
               }
             }
           },
+          "422": {
+            "description": "`reason` is longer than 1000 characters (code `reason_too_long`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -2851,6 +2861,7 @@
           {
             "name": "action",
             "in": "query",
+            "description": "Exact action, or a prefix when it ends in `*` (`secret:*`).",
             "required": false,
             "schema": {
               "type": [
@@ -2961,6 +2972,58 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform_admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/audit/actions": {
+      "get": {
+        "tags": [
+          "control-plane-audit"
+        ],
+        "summary": "List known audit actions",
+        "operationId": "list_audit_actions",
+        "responses": {
+          "200": {
+            "description": "Known mutation actions, sorted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -22641,6 +22704,16 @@
           },
           "409": {
             "description": "Name already used by a schedule of this type"
+          },
+          "422": {
+            "description": "`report_format_invalid`: a dashboard report can only be png or pdf, or `dbt_condition_invalid`: the dbt alert condition does not make sense",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -22776,6 +22849,16 @@
           },
           "404": {
             "description": "No such schedule in this workspace"
+          },
+          "422": {
+            "description": "`report_format_invalid`: a dashboard report can only be png or pdf, or `dbt_condition_invalid`: the dbt alert condition does not make sense",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -79034,7 +79117,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Exact action, or a prefix when it ends in `*` (`secret:*`)."
           },
           "kind": {
             "type": [
@@ -81392,7 +81476,9 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Why access is needed. At most 1000 characters (422 `reason_too_long`).",
+            "maxLength": 1000
           }
         }
       },
@@ -98547,7 +98633,7 @@
               "string",
               "null"
             ],
-            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow); on a dbt selector preview, `\"manifest_unavailable\"` (409, no\nstored manifest to read) or `\"selector_invalid\"` (422, the selector does not\nparse). Omitted otherwise, so no existing response changes shape.",
+            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow); on a dbt selector preview, `\"manifest_unavailable\"` (409, no\nstored manifest to read) or `\"selector_invalid\"` (422, the selector does not\nparse); on `POST /api/access-requests`, `\"reason_too_long\"` (422, `reason` over 1000\ncharacters). Omitted otherwise, so no existing response changes shape.",
             "example": "feature_disabled"
           },
           "details": {

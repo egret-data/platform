@@ -301,6 +301,45 @@ async fn an_egret_sql_flow_starts_and_runs_against_the_port() {
         .await
         .unwrap();
     assert_eq!(state, "SUCCESS");
+
+    // KI-366: `egret.sql` keeps its own `query.duration` and `rows`, and every
+    // attempt — including the `after` task — adds `task.duration`.
+    let q_metrics: Vec<(String, String, Value)> = sqlx::query_as(
+        "SELECT name, type, tags FROM workflow.metrics \
+          WHERE execution_id = $1 AND task_id = 'q' ORDER BY name",
+    )
+    .bind(ex)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        q_metrics,
+        vec![
+            ("query.duration".to_string(), "timer".to_string(), json!({})),
+            ("rows".to_string(), "counter".to_string(), json!({})),
+            (
+                "task.duration".to_string(),
+                "timer".to_string(),
+                json!({ "status": "success" })
+            ),
+        ]
+    );
+    let after: (String, String, Value) = sqlx::query_as(
+        "SELECT name, type, tags FROM workflow.metrics \
+          WHERE execution_id = $1 AND task_id = 'after'",
+    )
+    .bind(ex)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after,
+        (
+            "task.duration".to_string(),
+            "timer".to_string(),
+            json!({ "status": "success" })
+        )
+    );
 }
 
 /// A second member of `ws` with the flow permissions: the editor of final

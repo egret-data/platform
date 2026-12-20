@@ -27,9 +27,12 @@ public final class EgretKVStore implements KVStore {
     /** One entry of task.json's {@code kv} array. {@code value} is the JSON-decoded value. */
     public record Staged(String namespace, String key, Object value, String description, Instant expiration) {}
 
-    /** A recorded mutation, collected after run(). {@code op} is "put" or "delete". */
+    /**
+     * A recorded mutation, collected after run(). {@code op} is "put" or "delete". {@code overwrite} is
+     * the flag the plugin passed to put; egret re-checks {@code false} against its live store at write-back.
+     */
     public record Mutation(String op, String namespace, String key, Object value, String description,
-                           Instant expiration) {}
+                           Instant expiration, boolean overwrite) {}
 
     private final String namespace;
     private final Map<String, Staged> own = new LinkedHashMap<>();
@@ -97,7 +100,7 @@ public final class EgretKVStore implements KVStore {
 
     @Override
     public void put(String key, KVValueAndMetadata value, boolean overwrite) {
-        KVStore.validateKey(key);
+        validateKey(key);
         requireOwn("put");
         if (!overwrite && current(key) != null) {
             throw new KVStoreException("Cannot set value for key '" + key
@@ -107,18 +110,27 @@ public final class EgretKVStore implements KVStore {
         Object v = value.value();
         String description = meta == null ? null : meta.getDescription();
         Instant expiration = meta == null ? null : meta.getExpirationDate();
-        mutations.add(new Mutation("put", namespace, key, v, description, expiration));
+        mutations.add(new Mutation("put", namespace, key, v, description, expiration, overwrite));
         pending.put(key, new Staged(namespace, key, v, description, expiration));
     }
 
     @Override
     public boolean delete(String key) {
-        KVStore.validateKey(key);
+        validateKey(key);
         requireOwn("delete");
         boolean existed = current(key) != null;
-        mutations.add(new Mutation("delete", namespace, key, null, null, null));
+        mutations.add(new Mutation("delete", namespace, key, null, null, null, true));
         pending.put(key, null);
         return existed;
+    }
+
+    /** Kestra's key rule, refused as egret's own invalid-key failure (KI-369, exit 5). */
+    private static void validateKey(String key) {
+        try {
+            KVStore.validateKey(key);
+        } catch (IllegalArgumentException e) {
+            throw new EgretInvalidKvKey("invalid KV key: " + e.getMessage());
+        }
     }
 
     /** A flow writes only its own namespace's KV (egret's rule, enforced again on write-back). */

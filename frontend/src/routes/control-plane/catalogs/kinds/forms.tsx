@@ -855,6 +855,14 @@ export function EgretWarehouseForm({
         </div>
         <StorageField idPrefix="cc-wh" value={storageId} onChange={onStorageId} />
       </div>
+      {/* KI-208: the create route refuses a second warehouse over the same
+          storage location, including through a connection that writes the same
+          store with a different key prefix. Said here, before the submit,
+          rather than only in the 409 it produces. */}
+      <p className="text-xs text-muted-foreground" data-testid="warehouse-storage-hint">
+        Use a bucket or key prefix that no other catalog warehouse uses, even one reached
+        through a different connection.
+      </p>
     </ConfigSection>
   );
 }

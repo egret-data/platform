@@ -4,7 +4,7 @@ on:
     paths: ["apps-image/**", ".github/workflows/apps-image.yml"]
 jobs:
   apps-pytest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.52 cannot install chromium on ubuntu-latest (26.04)
     timeout-minutes: 20
     defaults: { run: { working-directory: apps-image } }
     steps:

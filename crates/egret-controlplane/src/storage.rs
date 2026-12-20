@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use egret_audit::platform::action;
 use egret_auth::principal::Auth;
 use egret_secrets::NewSecret;
 use egret_storage::{StorageConn, StorageConnInput};
@@ -376,6 +377,29 @@ async fn resolve_secret_ref(st: &CpState, body: &StorageInput) -> Result<Option<
     }
 }
 
+/// KI-134. Connection identity and location only: the access key and the secret
+/// reference's value never go into the audit trail.
+fn storage_event(
+    principal: &egret_core::Principal,
+    act: &'static str,
+    c: &StorageConn,
+) -> egret_audit::AuditEvent {
+    egret_audit::mutation_for(
+        principal,
+        None,
+        act,
+        egret_audit::platform::resource::STORAGE,
+        Some(c.id.to_string()),
+        serde_json::json!({
+            "name": c.name,
+            "provider": c.provider,
+            "bucket": c.bucket,
+            "key_prefix": c.key_prefix,
+            "secret_ref": c.secret_ref,
+        }),
+    )
+}
+
 fn to_input(body: &StorageInput, secret_ref: Option<Uuid>) -> StorageConnInput {
     StorageConnInput {
         name: body.name.clone(),
@@ -438,6 +462,8 @@ async fn create(
         .storage_registry
         .create_storage_conn(&to_input(&body, secret_ref))
         .await?;
+    st.audit
+        .emit(storage_event(&principal, action::STORAGE_CREATE, &conn));
     Ok((StatusCode::CREATED, Json(conn.into())))
 }
 
@@ -529,6 +555,8 @@ async fn update(
         }
     }
 
+    st.audit
+        .emit(storage_event(&principal, action::STORAGE_UPDATE, &conn));
     Ok(Json(conn.into()))
 }
 
@@ -552,8 +580,13 @@ async fn remove(
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, CpError> {
     egret_core::authz::require(&*st.pdp, &principal, "storage:delete").await?;
+    let before = st.storage_registry.get_storage_conn(id).await?;
     if !st.storage_registry.delete_storage_conn(id).await? {
         return Err(CpError::NotFound);
+    }
+    if let Some(c) = &before {
+        st.audit
+            .emit(storage_event(&principal, action::STORAGE_DELETE, c));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }

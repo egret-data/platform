@@ -20,6 +20,7 @@ import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { useCan } from "@/auth/useAuth";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
@@ -62,6 +63,10 @@ export default function ServiceAccountsIndex() {
   const scopeId = useId();
   const workspaceFilterId = useId();
   const [creating, setCreating] = useState(false);
+  // `POST /service-accounts` is user:create; enable/disable is user:update; delete is user:delete.
+  const canCreate = useCan("user:create");
+  const canUpdate = useCan("user:update");
+  const canDelete = useCan("user:delete");
   const [actionError, setActionError] = useState<string | null>(null);
 
   const workspaces = useAdminWorkspacesListWs(undefined, { query: { retry: false } });
@@ -118,10 +123,12 @@ export default function ServiceAccountsIndex() {
       title="Service accounts"
       description="Non-human principals that run jobs and call the API, with their own credentials."
       action={
-        <Button onClick={() => setCreating(true)}>
-          <Plus aria-hidden />
-          Create service account
-        </Button>
+        canCreate ? (
+          <Button onClick={() => setCreating(true)}>
+            <Plus aria-hidden />
+            Create service account
+          </Button>
+        ) : undefined
       }
     >
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -210,23 +217,27 @@ export default function ServiceAccountsIndex() {
                   <TableCell className="tabular-nums">{new Date(sa.created_at).toLocaleDateString()}</TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label={`${sa.status === "active" ? "Disable" : "Enable"} ${sa.name}`}
-                        disabled={toggle.isPending}
-                        onClick={() => toggle.mutate(sa)}
-                      >
-                        {sa.status === "active" ? "Disable" : "Enable"}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label={`Delete ${sa.name}`}
-                        onClick={() => setDeleting(sa)}
-                      >
-                        Delete
-                      </Button>
+                      {canUpdate && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`${sa.status === "active" ? "Disable" : "Enable"} ${sa.name}`}
+                          disabled={toggle.isPending}
+                          onClick={() => toggle.mutate(sa)}
+                        >
+                          {sa.status === "active" ? "Disable" : "Enable"}
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={`Delete ${sa.name}`}
+                          onClick={() => setDeleting(sa)}
+                        >
+                          Delete
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

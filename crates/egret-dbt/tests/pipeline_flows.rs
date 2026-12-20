@@ -24,6 +24,8 @@ struct Exec {
     release_start: tokio::sync::Notify,
     /// Woken by `cancel`: what stopping the command does to a `slow` step.
     stop: tokio::sync::Notify,
+    /// Every pod `cancel` was called with.
+    cancelled: Mutex<Vec<String>>,
     abandoned: Mutex<u32>,
 }
 
@@ -69,7 +71,8 @@ impl JobExecutor for Exec {
     async fn abandon(&self, _run: &RunPlanRow) {
         *self.abandoned.lock().unwrap() += 1;
     }
-    async fn cancel(&self, _pod: &str) {
+    async fn cancel(&self, pod: &str) {
+        self.cancelled.lock().unwrap().push(pod.to_string());
         self.stop.notify_one();
     }
     async fn stop(&self, _pod: &str) {}
@@ -4066,6 +4069,70 @@ async fn switch(w: &W, env: Uuid, on: bool) {
         .unwrap();
 }
 
+/// Makes the lookup of an engine run's execution fail, as a database outage would: a test-only
+/// `=` operator for uuids raises on that query. Only this fixture's pooled connections put
+/// `public` before `pg_catalog`, so the other tests on the same database are unaffected.
+async fn fail_engine_lookup(w: &W) {
+    let pool = &w.fx.db.pool;
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION public.test_fail_engine_lookup(a uuid, b uuid) RETURNS boolean \
+         LANGUAGE plpgsql AS $$ BEGIN \
+           IF current_query() LIKE '%SELECT p.workspace_id, r.workflow_execution_id FROM dbt.job_runs r%' THEN \
+             RAISE EXCEPTION 'injected engine lookup failure'; \
+           END IF; \
+           RETURN a OPERATOR(pg_catalog.=) b; \
+         END $$",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("DROP OPERATOR IF EXISTS public.= (uuid, uuid)")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE OPERATOR public.= (FUNCTION = public.test_fail_engine_lookup, \
+         LEFTARG = uuid, RIGHTARG = uuid)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        held.push(pool.acquire().await.unwrap());
+    }
+    for conn in &mut held {
+        sqlx::query("SET search_path = public, pg_catalog")
+            .execute(&mut **conn)
+            .await
+            .unwrap();
+    }
+    drop(held);
+}
+
+async fn restore_engine_lookup(w: &W) {
+    let pool = &w.fx.db.pool;
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        held.push(pool.acquire().await.unwrap());
+    }
+    for conn in &mut held {
+        sqlx::query("SET search_path TO DEFAULT")
+            .execute(&mut **conn)
+            .await
+            .unwrap();
+    }
+    drop(held);
+    sqlx::query("DROP OPERATOR IF EXISTS public.= (uuid, uuid)")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION IF EXISTS public.test_fail_engine_lookup(uuid, uuid)")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// `(executor, workflow_execution_id)` of a run.
 async fn driver(w: &W, run: Uuid) -> (String, Option<Uuid>) {
     sqlx::query_as("SELECT executor, workflow_execution_id FROM dbt.job_runs WHERE id = $1")
@@ -4441,6 +4508,11 @@ async fn cancelling_a_run_the_engine_drives_stops_its_step_and_ends_it_cancelled
         vec![(w.fx.ws.0, ex)],
         "the cancel asked the engine to kill the run's execution"
     );
+    assert_eq!(
+        w.exec.cancelled.lock().unwrap().clone(),
+        vec![format!("pod-{run}")],
+        "the cancel also stops the pod"
+    );
     wait_until("the execution to end killed", || async {
         matches!(
             execution_state(&w, ex).await.as_str(),
@@ -4487,6 +4559,43 @@ async fn cancelling_a_run_already_finished_does_not_kill_the_execution() {
     );
     assert_eq!(execution_state(&w, ex).await, "SUCCESS");
     assert_eq!(status(&w, run).await, "success");
+    assert!(!w.fx.state.jobs.cancel(run).await.unwrap());
+    assert!(rec.killed.lock().unwrap().is_empty());
+    assert!(w.exec.cancelled.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_an_engine_run_whose_execution_lookup_fails_still_cancels_the_pod() {
+    let (w, rec) = engine_world().await;
+    switch(&w, w.staging, true).await;
+    let run = run_now(&w, w.staging, "slowrun", "").await;
+    ran(&w, "slow").await;
+    assert_eq!(driver(&w, run).await.0, "engine");
+    fail_engine_lookup(&w).await;
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{run}/cancel"),
+        json!({}),
+    )
+    .await;
+    restore_engine_lookup(&w).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, run).await, "cancelled");
+    assert_eq!(
+        w.exec.cancelled.lock().unwrap().clone(),
+        vec![format!("pod-{run}")],
+        "the lookup error must not skip cancelling the pod"
+    );
+    assert!(
+        rec.killed.lock().unwrap().is_empty(),
+        "the lookup failed, so no execution was known to kill"
+    );
+    wait_until("the step to end cancelled", || async {
+        step_row(&w, run, "a").await.0 == "cancelled"
+    })
+    .await;
 }
 
 #[tokio::test]

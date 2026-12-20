@@ -76,6 +76,24 @@ spec:
               service:
                 name: egret
                 port: { number: 8080 }
+          {{- if .Values.workflow.webhooksEnabled }}
+          # KI-188: opt-in route for the workflow webhook surface, which egret
+          # mounts at `/workflows/v1` and serves ONLY as
+          # `/workflows/v1/{ws}/executions/webhook/{namespace}/{flow}/{key}`.
+          # Anonymous by construction: the key in the path is the only
+          # credential, and the route is bounded in the backend by a per-target
+          # attempt limiter (60 attempts / 60 s keyed on workspace, namespace
+          # and flow) and a 16-request concurrency bulkhead, both per replica.
+          # Off by default (`workflow.webhooksEnabled`); when off this path is
+          # absent and `/` keeps answering everything as before. Keep the prefix
+          # at /workflows/v1 — never widen it to /workflows.
+          - path: /workflows/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: egret
+                port: { number: 8080 }
+          {{- end }}
           # /catalog is routed by the `egret-catalog` Ingress below, which
           # reads for longer than a view-governance hold.
           # The machine-IdP's two discovery documents. EXACT paths, not the

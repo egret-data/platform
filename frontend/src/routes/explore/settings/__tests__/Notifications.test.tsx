@@ -133,19 +133,109 @@ describe("Workspace settings — Notifications", () => {
   });
 
   it("renders an unconfigured workspace as an empty form, not an error", async () => {
-    // A 404 from the API means 'not set up yet', which is the normal starting
+    // A 204 from the API means 'not set up yet', which is the normal starting
     // state for every workspace — showing it as a failure would be wrong.
-    smtpMock.mockReturnValue({ data: undefined, isLoading: false, isError: true });
+    smtpMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
     renderPage();
     expect(screen.getByLabelText(/smtp host/i)).toHaveValue("");
-    expect(screen.queryByText(/could not load/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/couldn't load/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/password is set/i)).not.toBeInTheDocument();
+    // Loaded, just empty: there is nothing to overwrite, so Save is available.
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeEnabled();
+  });
+
+  // N-4. The form used to render after a failed read exactly as it does for an
+  // unconfigured workspace, with Save enabled — so submitting it wrote blanks
+  // over a working relay. A failed read is not an empty form.
+  it("a failed load says so and keeps Save disabled until the data is there", async () => {
+    const refetch = vi.fn();
+    smtpMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch,
+    });
+    renderPage();
+
+    expect(screen.getByTestId("smtp-load-error")).toHaveTextContent(
+      /couldn't load the notification settings/i,
+    );
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: /retry/i }));
+    expect(refetch).toHaveBeenCalled();
+  });
+
+  it("Save stays disabled while the settings are still loading", () => {
+    smtpMock.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    renderPage();
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
+  });
+
+  // L1: an error on a background refetch must not throw away settings that
+  // already loaded. The cached data is still what the user sees and edits, so
+  // Save stays usable and no load-error state replaces the form.
+  it("a failed refetch keeps the loaded settings and Save usable", async () => {
+    const refetch = vi.fn();
+    smtpMock.mockReturnValue({
+      data: CONFIGURED,
+      isLoading: false,
+      isError: true,
+      refetch,
+    });
+    slackMock.mockReturnValue({
+      data: { has_token: true, default_channel: "#ops", updated_at: "2026-08-11T09:00:00Z" },
+      isLoading: false,
+      isError: true,
+      refetch,
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(screen.queryByTestId("smtp-load-error")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("slack-load-error")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/smtp host/i)).toHaveValue("smtp.example.com");
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /save slack settings/i })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(saveMutate).toHaveBeenCalled());
   });
 
   it("cannot send a test before anything is saved", () => {
-    smtpMock.mockReturnValue({ data: undefined, isLoading: false, isError: true });
+    smtpMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
     renderPage();
     expect(screen.getByRole("button", { name: /send test/i })).toBeDisabled();
+  });
+
+  it("a failed Slack load says so and keeps its Save disabled", () => {
+    slackMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: vi.fn(),
+    });
+    renderPage();
+
+    expect(screen.getByTestId("slack-load-error")).toHaveTextContent(
+      /couldn't load the slack settings/i,
+    );
+    expect(screen.getByRole("button", { name: /save slack settings/i })).toBeDisabled();
   });
 
   it("sends the slack token only when the user typed one", async () => {

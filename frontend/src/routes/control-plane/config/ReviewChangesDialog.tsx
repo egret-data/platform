@@ -17,9 +17,9 @@ const KIND_LABEL: Record<ConfigChange["kind"], string> = {
 };
 
 const KIND_CLASS: Record<ConfigChange["kind"], string> = {
-  added: "text-emerald-600",
+  added: "text-success",
   removed: "text-destructive",
-  changed: "text-amber-600",
+  changed: "text-highlight",
 };
 
 /** Compact JSON rendering of a leaf value, truncated for the diff row. */

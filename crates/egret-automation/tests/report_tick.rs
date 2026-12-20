@@ -902,6 +902,44 @@ async fn a_report_named_report_is_not_mailed_as_report_report(pool: sqlx::PgPool
     assert!(!mail.contains("report report"), "{mail}");
 }
 
+/// KI-170: the plain-text part of a report email carries the notes around the
+/// result, trimmed and in order.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_report_email_plain_text_carries_the_notes_around_the_result(pool: sqlx::PgPool) {
+    let (fx, mail) = mailed_report(pool, "Revenue by status CSV", "csv").await;
+    sqlx::query("UPDATE automation.schedules SET message = $2, message_footer = $3 WHERE id = $1")
+        .bind(fx.schedule)
+        .bind("  Opening note for the team.  ")
+        .bind("  Closing note: ask #data.  ")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    fx.runner.tick_once().await;
+    assert_eq!(run_log(&fx).await[0].0, "success");
+
+    let mail = mail.lock().unwrap().clone();
+    let (plain, _) = mail
+        .split_once("Content-Type: text/html")
+        .expect("the mail must have an HTML part");
+    let opening = plain
+        .find("Opening note for the team.")
+        .unwrap_or_else(|| panic!("plain text is missing the opening note:\n{plain}"));
+    let result = plain
+        .find("The report \"Revenue by status CSV\" is attached.")
+        .unwrap_or_else(|| panic!("plain text is missing the result line:\n{plain}"));
+    let closing = plain
+        .find("Closing note: ask #data.")
+        .unwrap_or_else(|| panic!("plain text is missing the closing note:\n{plain}"));
+    assert!(
+        opening < result && result < closing,
+        "opening note, result and closing note must be in that order:\n{plain}"
+    );
+    assert!(
+        !plain.contains("  Opening note"),
+        "the opening note must be trimmed in the plain-text part:\n{plain}"
+    );
+}
+
 /// `#[sqlx::test]` resolves `DATABASE_URL` through dotenvy, so an unexported
 /// variable does not skip these tests — it silently points them at the database
 /// `.env` names, which is the DEV one. See

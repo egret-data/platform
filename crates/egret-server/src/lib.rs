@@ -1095,6 +1095,33 @@ mod tests {
         assert!(find("post", "/oauth/token")["security"].is_null());
     }
 
+    /// The two alert/report save routes can answer 422 with a named code; the
+    /// spec must declare both codes so a client can tell them apart.
+    #[test]
+    fn alert_save_routes_declare_their_422_codes() {
+        let ops = all_operations();
+        for (method, path) in [
+            ("post", "/api/ws/{workspace}/alerts"),
+            ("put", "/api/ws/{workspace}/alerts/{id}"),
+        ] {
+            let op = ops
+                .iter()
+                .find(|(p, m, _)| p == path && m == method)
+                .unwrap_or_else(|| panic!("{method} {path}: operation missing"))
+                .2
+                .clone();
+            let desc = op["responses"]["422"]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{method} {path}: no 422 response declared"));
+            for code in ["report_format_invalid", "dbt_condition_invalid"] {
+                assert!(
+                    desc.contains(code),
+                    "{method} {path}: 422 description does not name {code}: {desc}"
+                );
+            }
+        }
+    }
+
     /// Drift gate: the committed repo-root `openapi.json` must be byte-identical
     /// to a fresh emit. `preserve_order` makes the emit deterministic, so this
     /// won't flap. It fails the moment someone changes a path/schema and forgets
@@ -1465,6 +1492,7 @@ mod tests {
             oidc: None,
             cookie_key: None,
             session_secure: false,
+            notifier: None,
         }
     }
 

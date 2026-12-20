@@ -416,6 +416,86 @@ async fn save_draft_bumps_revision_and_refuses_stale() {
 }
 
 #[tokio::test]
+async fn save_draft_with_unchanged_content_does_not_bump_the_revision() {
+    // KI-156: marimo saves the starter on first open; identical bytes must stay at rev 1.
+    let fx = Fixture::new().await;
+    let src = new_app_source(Some("lake"));
+    let app = fx.store_app(&src).await;
+    let st = fx.store();
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 1, &src, None)
+            .await
+            .unwrap(),
+        SaveOutcome::Saved { revision: 1 }
+    );
+    let d = st.draft(fx.ws(), app).await.unwrap().unwrap();
+    assert_eq!((d.source.as_str(), d.revision), (src.as_str(), 1));
+    // Repeating it stays a no-op, and the rev-1 object is still there.
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 1, &src, None)
+            .await
+            .unwrap(),
+        SaveOutcome::Saved { revision: 1 }
+    );
+    assert!(fx.mem_store().get(&fx.draft_key(app, 1)).await.is_ok());
+    assert!(fx.mem_store().get(&fx.draft_key(app, 2)).await.is_err());
+}
+
+#[tokio::test]
+async fn save_draft_with_a_changed_source_or_layout_still_bumps() {
+    let fx = Fixture::new().await;
+    let app = fx.store_app("v1").await;
+    let st = fx.store();
+    // Same source, new layout: a real change.
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 1, "v1", Some("L1"))
+            .await
+            .unwrap(),
+        SaveOutcome::Saved { revision: 2 }
+    );
+    // Same source and same layout: no-op.
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 2, "v1", Some("L1"))
+            .await
+            .unwrap(),
+        SaveOutcome::Saved { revision: 2 }
+    );
+    // Same source, layout dropped: a real change.
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 2, "v1", None)
+            .await
+            .unwrap(),
+        SaveOutcome::Saved { revision: 3 }
+    );
+    // Changed source, same (absent) layout: a real change.
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 3, "v2", None)
+            .await
+            .unwrap(),
+        SaveOutcome::Saved { revision: 4 }
+    );
+}
+
+#[tokio::test]
+async fn save_draft_with_unchanged_content_but_stale_revision_still_conflicts() {
+    let fx = Fixture::new().await;
+    let app = fx.store_app("v1").await;
+    let st = fx.store();
+    st.save_draft(fx.ws(), app, fx.uid(), 1, "v2", None)
+        .await
+        .unwrap();
+    // Content equals the current draft, but the caller's revision is old: Stale, not Saved.
+    assert_eq!(
+        st.save_draft(fx.ws(), app, fx.uid(), 1, "v2", None)
+            .await
+            .unwrap(),
+        SaveOutcome::Stale {
+            current_revision: 2
+        }
+    );
+}
+
+#[tokio::test]
 async fn draft_content_round_trips_through_the_object_store_not_postgres() {
     let fx = Fixture::new().await;
     let app = fx.store_app("hello").await;
@@ -1116,8 +1196,9 @@ async fn publishing_with_no_layout_clears_any_stale_layout_object() {
         .unwrap();
 
     // The draft has no layout (saved with `None`), so the resulting v1 must
-    // have `layout_json: None`, not the pre-seeded orphan.
-    st.save_draft(fx.ws(), app, fx.uid(), 1, "v1", None)
+    // have `layout_json: None`, not the pre-seeded orphan. (The source differs from the
+    // created draft's, since an unchanged save no longer bumps the revision -- KI-156.)
+    st.save_draft(fx.ws(), app, fx.uid(), 1, "v1 edited", None)
         .await
         .unwrap();
     let v1 = published(st.publish(fx.ws(), app, fx.uid(), Some(2)).await.unwrap());

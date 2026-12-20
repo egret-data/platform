@@ -14567,7 +14567,11 @@ async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
         5,
         "the cascade's log lines are counted: {out}"
     );
-    assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
+    assert_eq!(
+        out_u64(&out, "metricsCount"),
+        2,
+        "one task.duration per purged execution's Log task: {out}"
+    );
     assert_eq!(out_u64(&out, "executionOutputsCount"), 0, "{out}");
     assert!(!execution_exists(&pool, a1).await);
     assert!(!execution_exists(&pool, a2).await);
@@ -14619,7 +14623,11 @@ async fn purge_executions_counts_and_deletes_metrics(pool: sqlx::PgPool) {
     )
     .await;
 
-    assert_eq!(out_u64(&out, "metricsCount"), 6, "{out}");
+    assert_eq!(
+        out_u64(&out, "metricsCount"),
+        8,
+        "6 seeded + one task.duration per execution's Log task: {out}"
+    );
     assert_eq!(
         metric_rows(&pool, a1).await + metric_rows(&pool, a2).await,
         0
@@ -14643,7 +14651,11 @@ async fn purge_metric_only_keeps_execution(pool: sqlx::PgPool) {
     )
     .await;
 
-    assert_eq!(out_u64(&out, "metricsCount"), 4, "{out}");
+    assert_eq!(
+        out_u64(&out, "metricsCount"),
+        5,
+        "4 seeded + the Log task's task.duration: {out}"
+    );
     assert!(execution_exists(&pool, ex).await, "the row is kept");
     assert_eq!(metric_rows(&pool, ex).await, 0, "its metrics are gone");
 }
@@ -14666,7 +14678,11 @@ async fn purge_metric_false_keeps_metrics_on_the_row_only_path(pool: sqlx::PgPoo
     .await;
 
     assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
-    assert_eq!(metric_rows(&pool, ex).await, 2, "kept");
+    assert_eq!(
+        metric_rows(&pool, ex).await,
+        3,
+        "2 seeded + the Log task's task.duration, all kept"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -15521,8 +15537,8 @@ async fn task_metrics_persist_and_cascade(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let rows = metrics_of(&pool, ex).await;
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    // ORDER BY name: "query.duration" < "rows".
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    // ORDER BY name: "query.duration" < "rows" < "task.duration".
     let (r_run, task, flow, ty, name, value, tags) = &rows[0];
     assert_eq!(
         (*r_run, task.as_str(), flow.as_str()),
@@ -15537,6 +15553,14 @@ async fn task_metrics_persist_and_cascade(pool: sqlx::PgPool) {
         ("counter", "rows", 42.0)
     );
     assert_eq!(*tags, serde_json::json!({ "engine": "trino" }));
+    let (_, _, _, ty, name, value, tags) = &rows[2];
+    assert_eq!(
+        (ty.as_str(), name.as_str()),
+        ("timer", "task.duration"),
+        "every attempt records task.duration beside a handler's own metrics"
+    );
+    assert!(*value >= 0.0, "{value}");
+    assert_eq!(*tags, serde_json::json!({ "status": "success" }));
 
     // The execution's record: deleting it takes its metrics.
     sqlx::query("DELETE FROM workflow.executions WHERE id = $1")
@@ -15547,9 +15571,10 @@ async fn task_metrics_persist_and_cascade(pool: sqlx::PgPool) {
     assert!(metrics_of(&pool, ex).await.is_empty(), "cascade");
 }
 
-/// A handler that emits nothing writes no metric row.
+/// A handler that emits nothing of its own still writes the one metric every
+/// attempt records: `task.duration`, tagged `status=success`.
 #[sqlx::test(migrations = "../../migrations")]
-async fn no_metrics_writes_no_rows(pool: sqlx::PgPool) {
+async fn a_handler_with_no_metrics_of_its_own_still_writes_task_duration(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();
     let (_db, ws) = seed(&pool).await;
     let ex = start_execution(&pool, ws, None, &one_task("quiet"), serde_json::json!({}))
@@ -15557,7 +15582,161 @@ async fn no_metrics_writes_no_rows(pool: sqlx::PgPool) {
         .expect("start");
     let reg = Recorder::default();
     assert_eq!(drain_with(&pool, &reg).await, 1);
-    assert!(metrics_of(&pool, ex).await.is_empty());
+    let rows = metrics_of(&pool, ex).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (_, task, _, ty, name, value, tags) = &rows[0];
+    assert_eq!(
+        (task.as_str(), ty.as_str(), name.as_str()),
+        ("a", "timer", "task.duration")
+    );
+    assert!(*value >= 0.0, "{value}");
+    assert_eq!(*tags, serde_json::json!({ "status": "success" }));
+}
+
+/// Read one named metric row of one task run as `(type, value, tags)`.
+async fn task_metric(
+    pool: &sqlx::PgPool,
+    execution: Uuid,
+    task_id: &str,
+    name: &str,
+) -> Option<(String, f64, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT type, value, tags FROM workflow.metrics \
+          WHERE execution_id = $1 AND task_id = $2 AND name = $3",
+    )
+    .bind(execution)
+    .bind(task_id)
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .expect("read the metric")
+}
+
+/// Assert `task_id` recorded one `task.duration` timer tagged `status=<status>`.
+async fn assert_task_duration(pool: &sqlx::PgPool, execution: Uuid, task_id: &str, status: &str) {
+    let (ty, value, tags) = task_metric(pool, execution, task_id, "task.duration")
+        .await
+        .unwrap_or_else(|| panic!("{task_id} recorded no task.duration metric"));
+    assert_eq!(ty, "timer", "{task_id}");
+    assert!(value >= 0.0, "{task_id}: {value}");
+    assert_eq!(
+        tags,
+        serde_json::json!({ "status": status }),
+        "{task_id}: the only tag is status"
+    );
+}
+
+/// Run one single-task flow named `flow_id` through the real core registry and
+/// assert the task succeeded and recorded `task.duration` with `status=success`.
+async fn core_task_records_task_duration(pool: &sqlx::PgPool, flow_id: &str, task: &str) {
+    let (_db, ws) = seed(pool).await;
+    let source = format!("id: {flow_id}\nnamespace: t\ntasks:\n{task}");
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start");
+    assert_eq!(
+        drain(
+            pool,
+            &Handlers::with_core_tasks(egret_workflow::storage::current())
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        run_state(pool, ex, "a").await.as_deref(),
+        Some("SUCCESS"),
+        "{flow_id} must succeed"
+    );
+    assert_task_duration(pool, ex, "a", "success").await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn log_task_records_task_duration_on_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    core_task_records_task_duration(
+        &pool,
+        "m-log",
+        "  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn return_task_records_task_duration_on_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    core_task_records_task_duration(
+        &pool,
+        "m-return",
+        "  - id: a\n    type: io.kestra.plugin.core.debug.Return\n    format: hello\n",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sleep_task_records_task_duration_on_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    core_task_records_task_duration(
+        &pool,
+        "m-sleep",
+        "  - id: a\n    type: io.kestra.plugin.core.flow.Sleep\n    duration: PT0.001S\n",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn fail_task_records_task_duration_on_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    core_task_records_task_duration(
+        &pool,
+        "m-fail",
+        "  - id: a\n    type: io.kestra.plugin.core.execution.Fail\n    condition: \"false\"\n",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn output_values_task_records_task_duration_on_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    core_task_records_task_duration(
+        &pool,
+        "m-output",
+        "  - id: a\n    type: io.kestra.plugin.core.output.OutputValues\n    values:\n      k: v\n",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn assert_task_records_task_duration_on_success(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    core_task_records_task_duration(
+        &pool,
+        "m-assert",
+        "  - id: a\n    type: io.kestra.plugin.core.execution.Assert\n    conditions:\n      - \"true\"\n",
+    )
+    .await;
+}
+
+/// The negative: a task that fails records `task.duration` with
+/// `status=failed`, not `success` and not nothing.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_task_records_task_duration_with_status_failed(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let source = "id: m-failing\nnamespace: t\ntasks:\n\
+         \x20 - id: a\n    type: io.kestra.plugin.core.execution.Fail\n    condition: \"true\"\n";
+    let ex = start_execution(&pool, ws, None, source, serde_json::json!({}))
+        .await
+        .expect("start");
+    assert_eq!(
+        drain(
+            &pool,
+            &Handlers::with_core_tasks(egret_workflow::storage::current())
+        )
+        .await,
+        1
+    );
+    assert_eq!(run_state(&pool, ex, "a").await.as_deref(), Some("FAILED"));
+    assert_task_duration(&pool, ex, "a", "failed").await;
 }
 
 // --------------------------------------------------------------------------
@@ -15777,6 +15956,199 @@ async fn sla_deadline_none_behavior_clears_the_deadline_and_keeps_the_state(pool
     wake(&pool, 8).await.expect("wake");
     assert_eq!(last_state(&pool, ex).await, "RUNNING");
     assert!(sla_deadline_is_null(&pool, ex).await, "must not rescan");
+}
+
+/// Like [`max_duration_flow`], with a `behavior:` per SLA: `(id, duration, behavior)`.
+fn max_duration_flow_b(id: &str, slas: &[(&str, &str, &str)]) -> String {
+    let mut s = format!("id: {id}\nnamespace: t\nsla:\n");
+    for (sid, d, b) in slas {
+        s.push_str(&format!(
+            "  - id: {sid}\n    type: MAX_DURATION\n    behavior: {b}\n    duration: {d}\n"
+        ));
+    }
+    s.push_str("tasks:\n");
+    s.push_str(SLA_LOG_TASK);
+    s
+}
+
+async fn started_multi(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    id: &str,
+    slas: &[(&str, &str, &str)],
+) -> Uuid {
+    start_execution(
+        pool,
+        ws,
+        None,
+        &max_duration_flow_b(id, slas),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("start execution")
+}
+
+/// Move the execution `age_secs` into its life and make its deadline due now.
+async fn age_execution_to(pool: &sqlx::PgPool, ex: Uuid, age_secs: i64) {
+    sqlx::query(
+        "UPDATE workflow.executions \
+            SET created_at = now() - make_interval(secs => $2), \
+                sla_deadline = now() - interval '1 second' \
+          WHERE id = $1",
+    )
+    .bind(ex)
+    .bind(age_secs as f64)
+    .execute(pool)
+    .await
+    .expect("age the execution");
+}
+
+/// KI-367: the shortest SLA is `NONE`, a longer one is `FAIL`.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_none_breach_rearms_the_deadline_for_the_longer_fail_sla(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-none-fail",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "FAIL")],
+    )
+    .await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(1800.0));
+
+    // The shortest (NONE) is reached: state untouched, deadline moves on to PT1H.
+    age_execution_to(&pool, ex, 1801).await;
+    wake(&pool, 8).await.expect("wake");
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+    // Not due yet: another wake does nothing.
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+
+    // The longer one is reached: it fires, exactly once.
+    age_execution_to(&pool, ex, 3601).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "FAILED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+    let history = kill_history(&pool, ex).await;
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+    assert_eq!(kill_history(&pool, ex).await, history);
+}
+
+/// Both reached at the same wake (a worker that was down): the acting one fires.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_none_and_a_fail_sla_reached_together_fire_the_fail_one(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-both",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "CANCEL")],
+    )
+    .await;
+    age_execution_to(&pool, ex, 7200).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "CANCELLED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+/// A chain of `NONE` breaches walks every SLA in duration order, then stops.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_chain_of_none_breaches_walks_each_sla_then_stops(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    // Declared out of order on purpose.
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-chain",
+        &[
+            ("c", "PT3H", "NONE"),
+            ("a", "PT30M", "NONE"),
+            ("b", "PT1H", "NONE"),
+        ],
+    )
+    .await;
+    for (age, next) in [(1801, Some(3600.0)), (3601, Some(10800.0)), (10801, None)] {
+        age_execution_to(&pool, ex, age).await;
+        wake(&pool, 8).await.expect("wake");
+        assert_eq!(last_state(&pool, ex).await, "RUNNING");
+        assert_eq!(sla_deadline_offset_secs(&pool, ex).await, next, "age {age}");
+    }
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+}
+
+/// Two acting SLAs: the shorter fires and the execution ends; the longer never does.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_shorter_acting_sla_wins_and_the_longer_never_fires(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-two-acting",
+        &[("long", "PT2H", "FAIL"), ("short", "PT1H", "CANCEL")],
+    )
+    .await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+    age_execution_to(&pool, ex, 3601).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "CANCELLED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+/// Negative: a `NONE` breach on an execution that already ended re-arms nothing.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_terminal_execution_is_not_rearmed_after_a_none_breach(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-terminal",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "FAIL")],
+    )
+    .await;
+    let reg = core_handlers();
+    drain(&pool, &reg).await;
+    assert_eq!(last_state(&pool, ex).await, "SUCCESS");
+    // A stale deadline on the terminal row is only cleared, never re-armed.
+    age_execution_to(&pool, ex, 1801).await;
+    wake(&pool, 8).await.expect("wake");
+    assert_eq!(last_state(&pool, ex).await, "SUCCESS");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+/// Restart: the re-armed deadline lives in the row, so a fresh poller (a new
+/// process) still fires the longer SLA, and the claim stays exactly-once
+/// across two concurrent pollers.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_rearmed_deadline_survives_a_restart_and_fires_once(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_multi(
+        &pool,
+        ws,
+        "sla-multi-restart",
+        &[("soft", "PT30M", "NONE"), ("hard", "PT1H", "FAIL")],
+    )
+    .await;
+    age_execution_to(&pool, ex, 1801).await;
+    wake(&pool, 8).await.expect("wake");
+    // "Restart": a brand new pool over the same database sees the armed deadline.
+    let reborn = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("reconnect");
+    assert_eq!(sla_deadline_offset_secs(&reborn, ex).await, Some(3600.0));
+    age_execution_to(&reborn, ex, 3601).await;
+    let (a, b) = tokio::join!(wake(&reborn, 8), wake(&reborn, 8));
+    let fired = a.expect("wake a").len() + b.expect("wake b").len();
+    assert_eq!(fired, 1, "exactly one poller settles it");
+    assert_eq!(last_state(&reborn, ex).await, "FAILED");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

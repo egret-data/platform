@@ -302,6 +302,14 @@ async fn create_user(
         .users
         .create_local(&body.email, &body.name, &hash)
         .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::USER_CREATE,
+        egret_audit::platform::resource::USER,
+        Some(id.0.to_string()),
+        serde_json::json!({ "email": body.email, "name": body.name, "username": username }),
+    ));
     Ok((
         StatusCode::CREATED,
         Json(UserDto {
@@ -696,6 +704,14 @@ async fn create_group(
         .groups
         .create_local(&body.name, &egret_perm_compile::PermGroupRecompiler)
         .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::GROUP_CREATE,
+        egret_audit::platform::resource::GROUP,
+        Some(id.to_string()),
+        serde_json::json!({ "name": body.name }),
+    ));
     Ok((
         StatusCode::CREATED,
         Json(GroupDto {
@@ -732,6 +748,7 @@ async fn rename_group(
     egret_core::authz::require(&*st.pdp, &p, "group:update").await?;
     // Principals name a group by NAME, so the repo refuses (409, listing
     // them) while anything names the old or the new name (2026-10-18 R1).
+    let old_name = group_name(&st, id).await?;
     let rows = st
         .groups
         .rename(
@@ -746,6 +763,14 @@ async fn rename_group(
             "Cannot rename an OIDC-synced group".to_string(),
         ));
     }
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::GROUP_UPDATE,
+        egret_audit::platform::resource::GROUP,
+        Some(id.to_string()),
+        serde_json::json!({ "from": old_name, "to": body.name }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -771,6 +796,7 @@ async fn delete_group(
     egret_core::authz::require(&*st.pdp, &p, "group:delete").await?;
     // The delete cascades every membership away — recompiled. Refused (409,
     // listing them) while grants or rule exemptions name the group (R1).
+    let old_name = group_name(&st, id).await?;
     let rows = st
         .groups
         .delete_local(
@@ -784,7 +810,25 @@ async fn delete_group(
             "Cannot delete an OIDC-synced group".to_string(),
         ));
     }
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::GROUP_DELETE,
+        egret_audit::platform::resource::GROUP,
+        Some(id.to_string()),
+        serde_json::json!({ "name": old_name }),
+    ));
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The group's current name, for an audit event. `None` when it does not exist:
+/// the repo call that follows decides what that means.
+async fn group_name(st: &CpState, id: Uuid) -> Result<Option<String>, CpError> {
+    Ok(sqlx::query_scalar("SELECT name FROM groups WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&st.db.pool)
+        .await
+        .map_err(|e| egret_core::Error::Internal(e.into()))?)
 }
 
 /// How much a group delete or rename refused because grants or rule
@@ -1207,6 +1251,14 @@ async fn create_role(
             other => other.into(),
         })?;
     let role = st.roles.get(id).await?.ok_or(CpError::NotFound)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ROLE_CREATE,
+        egret_audit::platform::resource::ROLE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": body.name, "scope": body.scope, "parent_role_id": body.parent_role_id }),
+    ));
     let inherited_permissions = inherited_perms(&st, &role).await?;
     Ok((
         StatusCode::CREATED,
@@ -1251,6 +1303,14 @@ async fn update_role(
     // `InvalidInput` (→ `CpError::BadRequest`) for a bad parent.
     st.roles.set_parent(id, body.parent_role_id).await?;
     let role = st.roles.get(id).await?.ok_or(CpError::NotFound)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ROLE_UPDATE,
+        egret_audit::platform::resource::ROLE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": role.name, "parent_role_id": role.parent_role_id }),
+    ));
     let permission_count = st.roles.permissions_of(id).await?.len() as i64;
     let assignee_count = st.roles.assignees_of(id).await?.len() as i64;
     let inherited_permissions = inherited_perms(&st, &role).await?;
@@ -1306,6 +1366,14 @@ async fn delete_role(
     // The repo publishes this itself on the non-transactional path; here the
     // transaction was owned above, so it is published after the commit.
     st.roles.publish_roles_changed();
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ROLE_DELETE,
+        egret_audit::platform::resource::ROLE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": role.name, "scope": role.scope }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1337,6 +1405,17 @@ async fn set_role_permissions(
         }
     }
     st.roles.set_permissions(id, &body.permissions).await?;
+    let mut permissions = body.permissions.clone();
+    permissions.sort();
+    permissions.dedup();
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ROLE_SET_PERMISSIONS,
+        egret_audit::platform::resource::ROLE,
+        Some(id.to_string()),
+        serde_json::json!({ "permissions": permissions }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

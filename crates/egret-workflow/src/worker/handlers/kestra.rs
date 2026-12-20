@@ -77,7 +77,9 @@
 //! `0` success, the `::{"outputs": …}::` marker's map as the outputs, as it
 //! is; `2` the host refused the task (unknown type, invalid properties);
 //! `3` the plugin threw; `4` the plugin asked for something egret does not
-//! provide -- `localPath`/`decrypt`/`sdk`/`services`. A plugin's
+//! provide -- `localPath`/`decrypt`/`sdk`/`services`; `5` the host refused an
+//! invalid KV key written through `namespaceKv()`; `6` the host refused
+//! `secret()` called in a host render. A plugin's
 //! `namespaceKv()` is bridged since #18a (the handler stages the KV and applies
 //! the plugin's writes on exit 0). Internal storage is provided (W9a): a refused storage call (a write outside the prefix, a file not
 //! staged) is the plugin's own failure, exit 3. So are namespace files
@@ -101,7 +103,7 @@
 //! `cancel` was called, so no pump is attached during the grace. They are
 //! not stored in W11's log and do not change the outcome.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -125,9 +127,11 @@ use crate::runners::render_str;
 use crate::runners::secrets::{render_with_secrets, SecretSource};
 use crate::scripts::{RunnerKind, RunnerSpec};
 use crate::storage::kv::key::KvKey;
-use crate::storage::kv::store::{delete, list_live, namespaces_with_kv, read_value, set, NewValue};
+use crate::storage::kv::store::{
+    conflicting_live, delete, list_live, namespaces_with_kv, read_value, try_set, NewValue,
+};
 use crate::storage::kv::value::{KvType, KvValue};
-use crate::storage::nsfiles::access::{authorize, Access, Actor, Resource};
+use crate::storage::nsfiles::access::{authorize, Access, Actor, Grant, Resource};
 use crate::storage::nsfiles::stage::{check_task_bytes, resolve_ns_file};
 use crate::storage::nsfiles::CreatedBy;
 use crate::storage::uri::SCHEME_PREFIX;
@@ -467,8 +471,10 @@ fn trigger_commands(host: &PluginHostConfig, task_json: String) -> TaskCommands 
 /// task's; the host gets them pre-rendered with the `variables` snapshot.
 ///
 /// A non-zero exit is an error naming it: 2 "trigger refused" (including a
-/// realtime trigger), 3 "trigger threw", 4 "needs unsupported"; a run past
-/// [`EVALUATE_TIMEOUT`] is `InvalidInput` too; a runner outage is `Internal`.
+/// realtime trigger), 3 "trigger threw", 4 "needs unsupported", 5 "trigger
+/// refused an invalid KV key", 6 "trigger refused secret() in a host render";
+/// a run past [`EVALUATE_TIMEOUT`] is `InvalidInput` too; a runner outage is
+/// `Internal`.
 ///
 /// **The container is released on every path** (success, error exit, timeout,
 /// outage): `run` never deletes it and the orphan sweep ignores run ids it does
@@ -568,6 +574,8 @@ async fn evaluate_trigger_within(
             2 => "trigger refused",
             3 => "trigger threw",
             4 => "trigger needs a service egret does not provide (needs unsupported)",
+            5 => "trigger refused an invalid KV key",
+            6 => "trigger refused secret() in a host render",
             _ => "trigger host failed",
         };
         return Err(Error::InvalidInput(
@@ -784,7 +792,7 @@ pub fn outcome_of(
                 },
             }
         }
-        2 => failed(format!("the plugin host refused the task: {}", said())),
+        2 | 5 | 6 => failed(format!("the plugin host refused the task: {}", said())),
         3 => failed(format!("the plugin failed: {}", said())),
         // W9b (2026-10-06): namespace files are provided, so no longer named here.
         4 => failed(format!(
@@ -807,11 +815,19 @@ enum KvMutation {
         description: Option<String>,
         #[serde(default)]
         expiration: Option<String>,
+        /// `put(key, value, overwrite)` as the plugin called it. Absent from a
+        /// host that predates KI-368: an overwrite, as before.
+        #[serde(default = "yes")]
+        overwrite: bool,
     },
     Delete {
         namespace: String,
         key: String,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl KvMutation {
@@ -1107,19 +1123,51 @@ impl Kestra {
                 }
             }
         }
+        // KI-368: the host checked `overwrite=false` against the snapshot it
+        // was handed, so a key whose FIRST mutation here is such a put was
+        // absent from the snapshot. It must still be absent now ("guarded").
+        // A key the task deleted or wrote first is not: the host saw its own
+        // pending state, and the task's replace applies as written.
         let mut last: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut guarded: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         for (i, m) in parsed.iter().enumerate() {
-            last.insert((m.namespace().to_string(), m.key().to_string()), i);
+            let id = (m.namespace().to_string(), m.key().to_string());
+            if seen.insert(id.clone())
+                && matches!(
+                    m,
+                    KvMutation::Put {
+                        overwrite: false,
+                        ..
+                    }
+                )
+            {
+                guarded.insert(id.clone());
+            }
+            last.insert(id, i);
         }
         let by = CreatedBy::TaskRun {
             execution: task.execution_id,
             task_run: task.run_id,
         };
+        // Pass 1: validate every effective write, before any lands.
+        enum Act {
+            Put(NewValue),
+            Delete,
+        }
+        struct Planned {
+            grant: Grant,
+            key: KvKey,
+            guarded: bool,
+            act: Act,
+        }
+        let mut plan: Vec<Planned> = Vec::new();
         for (i, m) in parsed.into_iter().enumerate() {
-            if last.get(&(m.namespace().to_string(), m.key().to_string())) != Some(&i) {
+            let id = (m.namespace().to_string(), m.key().to_string());
+            if last.get(&id) != Some(&i) {
                 continue;
             }
-            let (namespace, key) = (m.namespace().to_string(), m.key().to_string());
+            let (namespace, key) = id.clone();
             let key = match KvKey::parse(&key) {
                 Ok(k) => k,
                 Err(why) => return Ok(Err(format!("key '{key}': {why}"))),
@@ -1135,7 +1183,7 @@ impl Kestra {
                 Ok(g) => g,
                 Err(why) => return Ok(Err(why)),
             };
-            match m {
+            let act = match m {
                 KvMutation::Put {
                     value,
                     description,
@@ -1150,18 +1198,53 @@ impl Kestra {
                         Ok(v) => v,
                         Err(u) => return Ok(Err(format!("key '{key}': {}", u.message()))),
                     };
-                    let new = NewValue {
+                    Act::Put(NewValue {
                         value,
                         description,
                         ttl,
-                        overwrite: true,
-                    };
-                    if let Err(e) = set(pool, files, &grant, &key, new, by).await {
-                        return Ok(Err(split(type_id, e)?));
-                    }
+                        overwrite: !guarded.contains(&id),
+                    })
                 }
-                KvMutation::Delete { .. } => {
-                    if let Err(e) = delete(pool, &grant, &key, by).await {
+                KvMutation::Delete { .. } => Act::Delete,
+            };
+            plan.push(Planned {
+                grant,
+                key,
+                guarded: guarded.contains(&id),
+                act,
+            });
+        }
+        let exists = |key: &KvKey, grant: &Grant| {
+            format!(
+                "KV key already exists: '{key}' in namespace '{}' was written by another writer \
+                 after this task started, and the plugin put it with overwrite=false",
+                grant.namespace()
+            )
+        };
+        // Pass 2: refuse the whole batch while nothing has landed.
+        for p in plan.iter().filter(|p| p.guarded) {
+            match conflicting_live(pool, &p.grant, &p.key, by).await {
+                Ok(None) => {}
+                Ok(Some(_)) => return Ok(Err(exists(&p.key, &p.grant))),
+                Err(e) => return Ok(Err(split(type_id, e)?)),
+            }
+        }
+        // Pass 3: the conditional puts first, then everything else in order.
+        // Each conditional put is checked again under the key's lock by
+        // `try_set`; a refusal there stops the batch (writes already applied
+        // stay: KI-368's residual).
+        let (conditional, rest): (Vec<_>, Vec<_>) = plan
+            .into_iter()
+            .partition(|p| p.guarded && matches!(p.act, Act::Put(_)));
+        for p in conditional.into_iter().chain(rest) {
+            match p.act {
+                Act::Put(new) => match try_set(pool, files, &p.grant, &p.key, new, by).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Ok(Err(exists(&p.key, &p.grant))),
+                    Err(e) => return Ok(Err(split(type_id, e)?)),
+                },
+                Act::Delete => {
+                    if let Err(e) = delete(pool, &p.grant, &p.key, by).await {
                         return Ok(Err(split(type_id, e)?));
                     }
                 }
@@ -1989,10 +2072,20 @@ mod tests {
         `io.kestra.plugin.core.kv` tasks and the `kv()` function, not through a plugin's \
         RunContext; use a `core.kv` task before or after this one.";
 
+    /// The host's `invalid KV key` refusal reason: Kestra's `KVStore.validateKey` message
+    /// behind the host's own prefix (KI-369).
+    const INVALID_KV_KEY_REASON: &str = "invalid KV key: Key must start with an alphanumeric \
+        character (uppercase or lowercase) and can contain alphanumeric characters (uppercase or \
+        lowercase), dots (.), underscores (_), and hyphens (-) only.";
+
+    /// The host's refusal when a host render calls `secret()` (KI-371).
+    const SECRET_HOST_RENDER_REASON: &str = "secret(): a plugin host render has no secret \
+        source; egret resolves secret() in its pre-render (plugin host \u{a7}3.1)";
+
     /// **Each host exit code is a named reason.**
     #[tokio::test]
     async fn exit_codes_map_to_named_reasons() {
-        let cases: [(i32, Option<&str>, String); 6] = [
+        let cases: [(i32, Option<&str>, String); 8] = [
             (
                 2,
                 Some("invalid io.kestra.plugin.jdbc.postgresql.Query: sql: must not be null"),
@@ -2023,6 +2116,16 @@ mod tests {
                 ),
             ),
             (
+                5,
+                Some(INVALID_KV_KEY_REASON),
+                format!("{QUERY}: the plugin host refused the task: {INVALID_KV_KEY_REASON}"),
+            ),
+            (
+                6,
+                Some(SECRET_HOST_RENDER_REASON),
+                format!("{QUERY}: the plugin host refused the task: {SECRET_HOST_RENDER_REASON}"),
+            ),
+            (
                 3,
                 None,
                 format!("{QUERY}: the plugin failed: (the host printed no reason)"),
@@ -2049,6 +2152,32 @@ mod tests {
                 out.outputs, None,
                 "exit {code}: a plugin that threw has no Output"
             );
+        }
+    }
+
+    /// **The refused KV-key and host-render reasons are masked and keep no outputs**:
+    /// the host's marker can echo a secret, as for exit 3, and nothing new leaks.
+    #[tokio::test]
+    async fn a_refused_kv_key_or_host_render_secret_is_masked() {
+        for (code, reason) in [(5, INVALID_KV_KEY_REASON), (6, SECRET_HOST_RENDER_REASON)] {
+            let spy = Spy::ok(CommandsResult {
+                exit_code: code,
+                host_failure: Some(HostFailure {
+                    code,
+                    message: format!("{reason} near {PASSWORD}"),
+                }),
+                ..CommandsResult::default()
+            });
+            let out = handler(spy).run(&task()).await.expect("no worker error");
+            assert_eq!(out.state, RunState::Failed, "exit {code}");
+            let got = message(&out);
+            assert_eq!(
+                got,
+                format!("{QUERY}: the plugin host refused the task: {reason} near ******"),
+                "exit {code}"
+            );
+            assert!(!got.contains(PASSWORD), "exit {code}: {got}");
+            assert_eq!(out.outputs, None, "exit {code}");
         }
     }
 
@@ -3156,6 +3285,263 @@ mod tests {
         assert!(live_kv(&pool, &files, ws, OWN).await.is_empty());
     }
 
+    /// A second writer's `put` of `key` in [`OWN`], as another user would
+    /// make it between a plugin task's start and its success.
+    async fn other_writer(
+        pool: &sqlx::PgPool,
+        files: &Arc<crate::storage::FileStore>,
+        ws: uuid::Uuid,
+        key: &str,
+        value: &str,
+    ) {
+        use crate::storage::kv::key::KvKey;
+        use crate::storage::kv::store::{set, NewValue};
+        use crate::storage::nsfiles::CreatedBy;
+        let g = authorize(
+            ws,
+            Actor::Flow { namespace: OWN },
+            OWN,
+            Resource::Kv,
+            Access::Write,
+        )
+        .expect("grant");
+        let nv = NewValue {
+            value: KvValue::from_json(KvType::String, &serde_json::json!(value)).expect("value"),
+            description: None,
+            ttl: None,
+            overwrite: true,
+        };
+        set(
+            pool,
+            files,
+            &g,
+            &KvKey::parse(key).expect("key"),
+            nv,
+            CreatedBy::User(uuid::Uuid::nil()),
+        )
+        .await
+        .expect("set");
+    }
+
+    fn put_op(key: &str, value: Value, overwrite: Option<bool>) -> Value {
+        let mut op = serde_json::json!({"op":"put","namespace":OWN,"key":key,"value":value});
+        if let Some(o) = overwrite {
+            op["overwrite"] = Value::Bool(o);
+        }
+        op
+    }
+
+    /// **KI-368 (a): a second writer lands the key after the host's snapshot
+    /// and before the write-back -> the `overwrite=false` put FAILS the task
+    /// ("already exists"), and the other writer's value survives.**
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_conditional_put_fails_when_a_second_writer_took_the_key() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        other_writer(&pool, &files, ws, "k", "theirs").await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            0,
+            vec![put_op("k", serde_json::json!("mine"), Some(false))],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Failed, "{:?}", out.message);
+        assert!(
+            message(&out).contains("KV key already exists"),
+            "{:?}",
+            out.message
+        );
+        assert!(message(&out).contains("'k'"), "{:?}", out.message);
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![("k".to_string(), serde_json::json!("theirs"))]
+        );
+    }
+
+    /// **(b): no second writer -> the conditional put inserts.**
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_conditional_put_inserts_when_the_key_is_still_absent() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            0,
+            vec![put_op("k", serde_json::json!("mine"), Some(false))],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![("k".to_string(), serde_json::json!("mine"))]
+        );
+    }
+
+    /// **(c): `overwrite=true`, and a put that says nothing (the pre-KI-368
+    /// host), still overwrite.**
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unconditional_put_still_overwrites_a_second_writer() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        for overwrite in [Some(true), None] {
+            other_writer(&pool, &files, ws, "k", "theirs").await;
+            let out = run_with_kv(
+                &pool,
+                &files,
+                ws,
+                0,
+                vec![put_op("k", serde_json::json!("mine"), overwrite)],
+            )
+            .await;
+            assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+            assert_eq!(
+                live_kv(&pool, &files, ws, OWN).await,
+                vec![("k".to_string(), serde_json::json!("mine"))],
+                "overwrite={overwrite:?}"
+            );
+        }
+    }
+
+    /// **(d): one refused conditional put in a batch applies nothing** -- not
+    /// the unconditional puts before it, not the delete after it, not the
+    /// conditional put on a free key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_conditional_put_applies_none_of_the_batch() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        other_writer(&pool, &files, ws, "taken", "theirs").await;
+        other_writer(&pool, &files, ws, "doomed", "keep-me").await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            0,
+            vec![
+                put_op("plain", serde_json::json!("p"), None),
+                put_op("free", serde_json::json!("f"), Some(false)),
+                put_op("taken", serde_json::json!("mine"), Some(false)),
+                serde_json::json!({"op":"delete","namespace":OWN,"key":"doomed"}),
+            ],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Failed, "{:?}", out.message);
+        assert!(
+            message(&out).contains("KV key already exists"),
+            "{:?}",
+            out.message
+        );
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![
+                ("doomed".to_string(), serde_json::json!("keep-me")),
+                ("taken".to_string(), serde_json::json!("theirs")),
+            ]
+        );
+    }
+
+    /// **(e): a key the task itself deleted first is not "absent in the
+    /// snapshot"** -- delete then `put(overwrite=false)` is the task's own
+    /// replace, and applies.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delete_then_conditional_put_of_a_snapshot_key_applies() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        other_writer(&pool, &files, ws, "k", "old").await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            0,
+            vec![
+                serde_json::json!({"op":"delete","namespace":OWN,"key":"k"}),
+                put_op("k", serde_json::json!("new"), Some(false)),
+            ],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![("k".to_string(), serde_json::json!("new"))]
+        );
+    }
+
+    /// **(f): a re-claimed task run whose first attempt already wrote the
+    /// conditional put succeeds again** (idempotent; its own row is not a
+    /// second writer's).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reclaimed_run_repeats_its_conditional_put() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        let kv = vec![put_op("k", serde_json::json!("mine"), Some(false))];
+        let t = ns_plugin_task(
+            &files,
+            &pool,
+            ws,
+            OWN,
+            QUERY,
+            query_with(serde_json::json!({})),
+        );
+        for _ in 0..2 {
+            let spy = Spy::ok(CommandsResult {
+                kv: kv.clone(),
+                ..CommandsResult::default()
+            });
+            let out = with_ns(QUERY, spy, files.clone(), Some(pool.clone()))
+                .run(&t)
+                .await
+                .expect("no worker error");
+            assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        }
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![("k".to_string(), serde_json::json!("mine"))]
+        );
+    }
+
+    /// **RESIDUAL (KI-368, pinned): the batch is not atomic.** Conditional
+    /// puts are applied first, then the rest; a later write the store refuses
+    /// at apply time (here a value over `max_read_bytes`, which only the
+    /// write path measures) fails the task AFTER the conditional put landed,
+    /// and that put stays. The same holds for a second writer that takes a
+    /// later conditional key between the pre-check and its apply. If KV
+    /// writes ever join the outcome transaction, this test must flip to
+    /// "nothing applied" and KI-368 closes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn residual_a_failure_at_apply_time_keeps_the_conditional_puts_already_applied() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps {
+            max_read_bytes: 64,
+            ..crate::storage::Caps::default()
+        });
+        let ws = ns::workspace(&pool).await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            0,
+            vec![
+                put_op("big", serde_json::json!("x".repeat(500)), None),
+                put_op("free", serde_json::json!("f"), Some(false)),
+            ],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Failed, "{:?}", out.message);
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![("free".to_string(), serde_json::json!("f"))],
+            "the conditional put applied before the failing write stays"
+        );
+    }
+
     fn query_with(parameters: Value) -> Value {
         serde_json::json!({
             "url": "jdbc:postgresql://pg:5432/w9b",
@@ -3969,6 +4355,8 @@ mod tests {
             (2, "trigger refused (exit 2)"),
             (3, "trigger threw (exit 3)"),
             (4, "(needs unsupported) (exit 4)"),
+            (5, "trigger refused an invalid KV key (exit 5)"),
+            (6, "trigger refused secret() in a host render (exit 6)"),
         ] {
             let spy = Spy::ok(exit_with(code));
             let err = eval_with(&*spy, None).await.expect_err("must fail");

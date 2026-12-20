@@ -4,6 +4,7 @@
 # Regenerate after changing requirements.txt:
 #   python3.12 -m venv /tmp/lock && /tmp/lock/bin/pip install -r requirements.txt \
 #     && /tmp/lock/bin/pip freeze
+# Added for KI-178 (2026-12-19): numpy, pandas, python-dateutil and tzdata.
 altair==6.3.0
 anyio==4.15.1
 anywidget==0.9.18
@@ -35,7 +36,9 @@ MarkupSafe==3.0.3
 matplotlib-inline==0.2.2
 msgspec==0.22.0
 narwhals==2.26.0
+numpy==2.5.5
 packaging==26.3
+pandas==3.1.2
 parso==0.8.7
 pexpect==4.9.0
 plotly==7.1.0
@@ -48,6 +51,7 @@ pure_eval==0.2.4
 pyarrow==25.0.1
 Pygments==2.21.0
 pymdown-extensions==11.0.2
+python-dateutil==4.0.0
 python-multipart==0.0.32
 PyYAML==6.0.3
 pyzmq==27.2.0
@@ -59,6 +63,7 @@ starlette==0.46.2
 tomlkit==0.15.1
 traitlets==5.16.1
 typing_extensions==4.16.0
+tzdata==2026.6
 uvicorn==0.34.2
 wcwidth==0.9.1
 websockets==17.1

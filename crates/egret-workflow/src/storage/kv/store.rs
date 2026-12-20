@@ -933,6 +933,28 @@ fn reclaimed(latest: Option<&KvEntry>, by: CreatedBy) -> Option<KvEntry> {
         .cloned()
 }
 
+/// KI-368: the LIVE latest row of `key` that an `overwrite: false` write by
+/// `by` would be refused by, or `None` when it would insert. The same
+/// judgement [`try_set`] makes under the key's lock (live at
+/// `clock_timestamp()`, the re-claim of `by` itself not a refusal), but read
+/// WITHOUT the lock and ahead of the write, so a batch can be refused before
+/// any of it lands. A second writer may still land in between; `try_set`
+/// re-checks under the lock.
+pub async fn conflicting_live(
+    pool: &PgPool,
+    grant: &Grant,
+    key: &KvKey,
+    by: CreatedBy,
+) -> Result<Option<KvEntry>, NsError> {
+    need(grant, Access::Write)?;
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    let latest = latest_row(&mut conn, grant, key).await?;
+    if reclaimed(latest.as_ref(), by).is_some() {
+        return Ok(None);
+    }
+    Ok(latest.filter(KvEntry::live))
+}
+
 /// When the new row expires: `now() + ttl` (seconds) at the commit, or an
 /// instant kept from the latest revision (`Put`), or never.
 enum Expiry {

@@ -95,6 +95,28 @@ class EgretPluginHostTest {
     }
 
     @Test
+    void a_refused_kv_key_and_host_render_secret_have_dedicated_exit_codes() {
+        var kv = new EgretKVStore("a.b", "a.b", List.of(), new java.util.ArrayList<>());
+        var key = assertThrows(EgretInvalidKvKey.class,
+            () -> kv.put("", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "v"), true));
+        assertEquals(5, EgretPluginHost.exitCodeFor(key));
+        assertEquals("invalid KV key: Key cannot be null or empty", EgretPluginHost.failureMessage(key));
+
+        var ctx = ShimRunContext.forTest(Map.of(), EgretVariableRenderer.build());
+        var secret = assertThrows(io.kestra.core.exceptions.IllegalVariableEvaluationException.class,
+            () -> ctx.render("{{ secret('top-secret-key-name') }}"));
+        assertEquals(6, EgretPluginHost.exitCodeFor(secret));
+        assertEquals(EgretSecretFunction.REASON, EgretPluginHost.failureMessage(secret));
+        assertFalse(EgretPluginHost.failureMessage(secret).contains("top-secret-key-name"));
+
+        // a generic throw and an undefined variable keep exit 3
+        assertEquals(3, EgretPluginHost.exitCodeFor(new IllegalStateException("x")));
+        var missing = assertThrows(io.kestra.core.exceptions.IllegalVariableEvaluationException.class,
+            () -> ctx.render("{{ missing.x }}"));
+        assertEquals(3, EgretPluginHost.exitCodeFor(missing));
+    }
+
+    @Test
     void egret_unsupported_anywhere_in_the_cause_chain_is_exit_4() {
         var wrapped = new RuntimeException("plugin wrapped it", new EgretUnsupported("storage()"));
         assertEquals(4, EgretPluginHost.exitCodeFor(wrapped));
@@ -202,6 +224,22 @@ class EgretPluginHostTest {
         var e = assertThrows(jakarta.validation.ConstraintViolationException.class,
             () -> foreign.put("k", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "v"), true));
         assertEquals(2, EgretPluginHost.exitCodeFor(e));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void a_put_without_overwrite_carries_the_flag_in_the_marker() throws Exception {
+        var spec = new ShimRunContext.StorageSpec(Map.of(), null, 0,
+            Map.of("namespace", "a.b", "flowId", "f", "executionId", "e", "taskId", "t", "taskRunId", "r"));
+        var shim = new ShimRunContext(tmp, tmp, spec);
+        var kv = shim.namespaceKv("a.b");
+        kv.put("k", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "v"), false);
+        kv.put("j", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "w"), true);
+        var line = EgretPluginHost.kvLine(shim.kvMutations());
+        Map<String, Object> m = MAPPER.readValue(line.substring(2, line.length() - 2), Map.class);
+        assertEquals(List.of(
+            Map.of("op", "put", "namespace", "a.b", "key", "k", "value", "v", "overwrite", false),
+            Map.of("op", "put", "namespace", "a.b", "key", "j", "value", "w")), m.get("kv"));
     }
 
     @Test

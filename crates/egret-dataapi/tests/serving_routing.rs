@@ -101,6 +101,8 @@ fn typed(name: &str, ty: &str) -> ColumnMeta {
 fn frozen_columns(sql: &str) -> Vec<ColumnMeta> {
     match first_int(sql) {
         66 => vec![col("total_revenue"), col("totalRevenue")],
+        70 => vec![col("order_status"), col("order_count")],
+        71 => vec![col("orderStatus"), col("orderCount")],
         88 => vec![col("a"), col("b")],
         _ => vec![col("n")],
     }
@@ -1017,6 +1019,99 @@ async fn the_response_carries_the_serving_version_and_the_frozen_columns() {
     assert_eq!(res.body["meta"]["row_count"], 1);
     assert_eq!(res.body["meta"]["cached"], false);
     assert_eq!(res.body["meta"]["columns"][0]["name"], "n");
+}
+
+/// KI-028: `meta.columns` names the keys the caller actually receives, so it
+/// follows `output.naming` exactly as the row keys do.
+///
+/// The control is the same columns under `as_is`: the raw engine names are
+/// asserted ABSENT under each transform, so an implementation that kept the raw
+/// list (the bug) cannot pass by accident of the input already matching.
+#[tokio::test]
+async fn meta_columns_follow_output_naming_for_camel() {
+    let f = skip_without_db!();
+    f.publish_endpoint_with_output(
+        "GET",
+        "/camel",
+        "SELECT 70 AS order_status",
+        serde_json::json!({ "naming": "camel" }),
+    )
+    .await;
+    let res = f.call("camel").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let cols = res.body["meta"]["columns"]
+        .as_array()
+        .expect("columns array");
+    let names: Vec<&str> = cols.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["orderStatus", "orderCount"], "{}", res.body);
+    assert_eq!(
+        cols[0]["ty"], "integer",
+        "the transform renames only: {}",
+        res.body
+    );
+    assert_eq!(cols[0]["required"], true, "{}", res.body);
+    assert_eq!(cols[1]["required"], true, "{}", res.body);
+    let row = res.body["data"][0].as_object().expect("object row");
+    assert_eq!(row.get("orderStatus"), Some(&serde_json::json!(70)));
+    assert_eq!(row.get("orderCount"), Some(&serde_json::json!(71)));
+    assert!(
+        row.get("order_status").is_none(),
+        "the raw engine name must not survive beside the renamed key: {}",
+        res.body
+    );
+
+    f.publish_endpoint_with_output(
+        "GET",
+        "/camel-control",
+        "SELECT 70 AS order_status",
+        serde_json::json!({ "naming": "as_is" }),
+    )
+    .await;
+    let control = f.call("camel-control").await;
+    assert_eq!(control.status, StatusCode::OK, "{}", control.body);
+    let names: Vec<&str> = control.body["meta"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["order_status", "order_count"],
+        "the control keeps the engine names: {}",
+        control.body
+    );
+}
+
+/// The snake arm: the engine's camelCase columns are served snake_case, and
+/// `meta.columns` matches the keys.
+#[tokio::test]
+async fn meta_columns_follow_output_naming_for_snake() {
+    let f = skip_without_db!();
+    f.publish_endpoint_with_output(
+        "GET",
+        "/snake",
+        "SELECT 71 AS orderStatus",
+        serde_json::json!({ "naming": "snake" }),
+    )
+    .await;
+    let res = f.call("snake").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let cols = res.body["meta"]["columns"]
+        .as_array()
+        .expect("columns array");
+    let names: Vec<&str> = cols.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["order_status", "order_count"], "{}", res.body);
+    assert_eq!(cols[0]["ty"], "integer", "{}", res.body);
+    assert_eq!(cols[0]["required"], true, "{}", res.body);
+    let row = res.body["data"][0].as_object().expect("object row");
+    assert_eq!(row.get("order_status"), Some(&serde_json::json!(71)));
+    assert_eq!(row.get("order_count"), Some(&serde_json::json!(72)));
+    assert!(
+        row.get("orderStatus").is_none(),
+        "the raw camel name must not survive beside the renamed key: {}",
+        res.body
+    );
 }
 
 #[tokio::test]

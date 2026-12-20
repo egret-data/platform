@@ -335,10 +335,15 @@ export type alertsCreateResponse409 = {
   status: 409
 }
 
+export type alertsCreateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type alertsCreateResponseSuccess = (alertsCreateResponse200) & {
   headers: Headers;
 };
-export type alertsCreateResponseError = (alertsCreateResponse400 | alertsCreateResponse409) & {
+export type alertsCreateResponseError = (alertsCreateResponse400 | alertsCreateResponse409 | alertsCreateResponse422) & {
   headers: Headers;
 };
 
@@ -371,7 +376,7 @@ export const alertsCreate = async (workspace: string,
 
 
 
-export const getAlertsCreateMutationOptions = <TError = void,
+export const getAlertsCreateMutationOptions = <TError = void | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsCreate>>, TError,{workspace: string;data: CreateSchedule}, TContext>, request?: SecondParameter<typeof customInstance>}
 ): UseMutationOptions<Awaited<ReturnType<typeof alertsCreate>>, TError,{workspace: string;data: CreateSchedule}, TContext> => {
 
@@ -400,12 +405,12 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsCreateMutationResult = NonNullable<Awaited<ReturnType<typeof alertsCreate>>>
     export type AlertsCreateMutationBody = CreateSchedule
-    export type AlertsCreateMutationError = void
+    export type AlertsCreateMutationError = void | ErrorBody
 
     /**
  * @summary Create an alert
  */
-export const useAlertsCreate = <TError = void,
+export const useAlertsCreate = <TError = void | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsCreate>>, TError,{workspace: string;data: CreateSchedule}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsCreate>>,
@@ -557,10 +562,15 @@ export type alertsUpdateResponse404 = {
   status: 404
 }
 
+export type alertsUpdateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type alertsUpdateResponseSuccess = (alertsUpdateResponse200) & {
   headers: Headers;
 };
-export type alertsUpdateResponseError = (alertsUpdateResponse400 | alertsUpdateResponse404) & {
+export type alertsUpdateResponseError = (alertsUpdateResponse400 | alertsUpdateResponse404 | alertsUpdateResponse422) & {
   headers: Headers;
 };
 
@@ -595,7 +605,7 @@ export const alertsUpdate = async (workspace: string,
 
 
 
-export const getAlertsUpdateMutationOptions = <TError = void,
+export const getAlertsUpdateMutationOptions = <TError = void | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsUpdate>>, TError,{workspace: string;id: string;data: UpdateSchedule}, TContext>, request?: SecondParameter<typeof customInstance>}
 ): UseMutationOptions<Awaited<ReturnType<typeof alertsUpdate>>, TError,{workspace: string;id: string;data: UpdateSchedule}, TContext> => {
 
@@ -624,12 +634,12 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsUpdateMutationResult = NonNullable<Awaited<ReturnType<typeof alertsUpdate>>>
     export type AlertsUpdateMutationBody = UpdateSchedule
-    export type AlertsUpdateMutationError = void
+    export type AlertsUpdateMutationError = void | ErrorBody
 
     /**
  * @summary Update an alert
  */
-export const useAlertsUpdate = <TError = void,
+export const useAlertsUpdate = <TError = void | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsUpdate>>, TError,{workspace: string;id: string;data: UpdateSchedule}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsUpdate>>,

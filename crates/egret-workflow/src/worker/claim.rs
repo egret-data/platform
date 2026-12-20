@@ -1026,8 +1026,9 @@ async fn due_sla_deadlines(exec: impl sqlx::PgExecutor<'_>, limit: i64) -> Resul
 /// sla_deadline IS NOT NULL AND sla_deadline <= now()` is the claim. It takes
 /// the row lock; a concurrent loser re-evaluates the `WHERE` against the
 /// committed row, matches nothing, and returns `false`. Clearing the deadline in
-/// the same statement also means `NONE` and "not actually violated" never
-/// rescan.
+/// the same statement means a breach never rescans; when it does not end the
+/// execution (`NONE`), the deadline is re-armed to the next SLA's limit in the
+/// same transaction, so every `MAX_DURATION` SLA keeps its own turn (KI-367).
 ///
 /// Terminal and `KILLING` executions are not settled (the deadline is already
 /// cleared), mirroring [`sla_terminal`]'s skips: a kill in progress wins, and a
@@ -1059,11 +1060,31 @@ async fn enforce_sla_deadline(pool: &PgPool, execution_id: Uuid) -> Result<bool>
         let Some(flow) = surface.flow() else {
             return Ok(false);
         };
-        let Some(violation) = crate::sla::max_duration_violation(&flow.sla, elapsed) else {
-            return Ok(false);
+        let violation = crate::sla::max_duration_violation(&flow.sla, elapsed);
+        let terminal = violation
+            .as_ref()
+            .and_then(|v| crate::sla::state_for(v.behavior));
+        let Some(terminal) = terminal else {
+            // Nothing that ends the execution is reached (a `NONE` breach, or
+            // none at all): the claim cleared the single deadline column, so
+            // hand it to the next SLA still ahead (KI-367). Strictly ahead of
+            // `elapsed`, so it is never already due and never rescans.
+            if let Some(next) = crate::sla::next_max_duration_limit(&flow.sla, elapsed) {
+                sqlx::query(
+                    "UPDATE workflow.executions \
+                        SET sla_deadline = created_at + make_interval(secs => $2) \
+                      WHERE id = $1",
+                )
+                .bind(execution_id)
+                .bind(next.num_seconds() as f64)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+            }
+            return Ok(violation.is_some());
         };
-        let Some(terminal) = crate::sla::state_for(violation.behavior) else {
-            return Ok(true);
+        let Some(violation) = violation else {
+            return Ok(false);
         };
         tracing::warn!(
             execution = %execution_id,
@@ -1745,6 +1766,9 @@ async fn run_one(
     };
     // A hit has nothing to store; a miss stores the outputs once the run succeeds.
     let store_key = if cached.is_some() { None } else { cache_key };
+    // Every attempt, whatever handler runs it and whether it succeeds or fails,
+    // records one `task.duration` timer (KI-366).
+    let task_started = std::time::Instant::now();
     let handler = async {
         if let Some(outputs) = cached {
             input
@@ -1852,6 +1876,14 @@ async fn run_one(
         (other, _) => other,
     };
     // KI-112: the stored message (`task_runs.message`) is masked as the log is.
+    let elapsed = task_started.elapsed();
+    let outcome = outcome.map(|mut o| {
+        o.metrics.push(super::metric::task_duration(
+            elapsed,
+            o.state == RunState::Success,
+        ));
+        o
+    });
     let outcome = outcome.map(|o| Outcome {
         message: o
             .message
@@ -4695,12 +4727,27 @@ fn resolve_secret_defaults(
     prefetch: &Prefetch,
     workspace: Uuid,
 ) -> Result<serde_json::Value> {
+    resolve_secret_defaults_for(flow, &flow.inputs, checked, prefetch, workspace)
+}
+
+/// [`resolve_secret_defaults`] against another declared list: a `Pause`'s
+/// `onResume`, and every start that is not a top-level one -- a `Subflow`
+/// child, a Flow-trigger fire, a Replay with replaced inputs (KI-363). Same
+/// prefetch protocol and same sealing by the caller's `split`; `workspace` is
+/// the execution's own, never a value taken from the input.
+pub(crate) fn resolve_secret_defaults_for(
+    flow: &crate::models::Flow,
+    declared: &[crate::models::Input],
+    checked: serde_json::Value,
+    prefetch: &Prefetch,
+    workspace: Uuid,
+) -> Result<serde_json::Value> {
     use crate::models::InputType;
     use crate::runners::env::RenderContext;
     let serde_json::Value::Object(mut inputs) = checked else {
         return Ok(checked);
     };
-    for input in &flow.inputs {
+    for input in declared {
         let Some(default) = &input.defaults else {
             continue;
         };
@@ -5164,6 +5211,11 @@ async fn insert_execution_gated(
     let inputs = if check {
         let checked = checked_inputs(&flow, &inputs).map_err(|e| Error::InvalidInput(e.message))?;
         resolve_secret_defaults(&flow, checked, gate.prefetch(), workspace_id)?
+    } else if flow_trigger_event_id.is_some() && !born_failed {
+        // KI-363: a Flow-trigger fire is not re-checked (see above), but a
+        // declared input it did not set still gets its `secret()` default,
+        // sealed by the `split` below. The fire's own rendered inputs win.
+        resolve_secret_defaults(&flow, inputs, gate.prefetch(), workspace_id)?
     } else {
         inputs
     };
