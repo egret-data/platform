@@ -623,6 +623,9 @@ export default function TryIt() {
             <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono">⌘↵</kbd>
             runs it
           </span>
+          <p className="w-full text-xs text-muted-foreground">
+            A trial counts toward this endpoint&apos;s rate limit and, with a shared cache, can fill the cache consumers read.
+          </p>
         </div>
 
         {/* The section's ONLY scrolling box. A JSON body has no bound, so this

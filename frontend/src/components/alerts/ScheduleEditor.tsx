@@ -84,6 +84,8 @@ import { toDestinations, toRecipients, type Destination } from "./destinations";
 import { ownerLabel, withStoredOption } from "./storedOptions";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { SUBJECT_TOKENS, renderSubject } from "@/lib/subjectTemplate";
+import { errorStatus } from "@/lib/httpStatus";
+import { scheduleForbiddenMessage } from "@/lib/schedulePermission";
 
 /** The comparison operators a condition offers, in the order the picker lists them. */
 const OPERATORS = ["<", "<=", ">", ">=", "==", "!=", "between", "not between"];
@@ -190,6 +192,7 @@ export function ScheduleEditor({
   onDirtyChange,
   onBusyChange,
   onDone,
+  readOnly = false,
 }: {
   ws: string;
   type: ScheduleType;
@@ -207,6 +210,8 @@ export function ScheduleEditor({
   /** The submit is in flight — the page's Save button disables on this. */
   onBusyChange?: (busy: boolean) => void;
   onDone: () => void;
+  /** A reader without alert:manage sees the schedule but cannot change it. */
+  readOnly?: boolean;
 }) {
   const { data: existing } = useSchedule(ws, scheduleId);
   const { create, update } = useScheduleMutations(ws);
@@ -602,6 +607,7 @@ export function ScheduleEditor({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (readOnly) return;
     setError(null);
     setConditionError(null);
     // `required` cannot be used here: a section the user is not looking at is
@@ -654,6 +660,12 @@ export function ScheduleEditor({
       }
       if (known) {
         setError(known.text);
+        return;
+      }
+      if (errorStatus(err) === 403) {
+        const forbidden = scheduleForbiddenMessage(type);
+        toast.error(forbidden);
+        setError(forbidden);
         return;
       }
       const body = (err as { body?: { error?: string } }).body;
@@ -713,6 +725,7 @@ export function ScheduleEditor({
        fights `flex` and clips. A twenty-field form reads better as one column
        anyway — the eye never has to decide which side continues the thought. */
     <form id={FORM_ID} onSubmit={submit} className="flex flex-col gap-4">
+      <fieldset disabled={readOnly} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
       {error && (
         <div ref={errorRef}>
           <Alert variant="destructive">
@@ -764,26 +777,43 @@ export function ScheduleEditor({
                 without scrolling a grey box. `creatable` is off — an owner has
                 to be a member of this workspace, so a typed string is never a
                 valid one. */}
-            <TagCombobox
-              values={owners}
-              onChange={setOwners}
-              ariaLabel="Owners"
-              placeholder={owners.length ? "Add another owner…" : "Search people…"}
-              creatable={false}
-              queryKey={["alerts", "owner-suggest", ws]}
-              labelFor={(id) => memberName(id)}
-              suggest={async (q) => {
-                const needle = q.trim().toLowerCase();
-                return userMembers
-                  .filter((m) =>
-                    needle ? (m.principal_name ?? m.principal_id).toLowerCase().includes(needle) : true,
-                  )
-                  .map((m) => ({
-                    value: m.principal_id,
-                    label: m.principal_name ?? m.principal_id,
-                  }));
-              }}
-            />
+            {readOnly ? (
+              <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-md border border-input px-2 py-1 text-sm">
+                {owners.length === 0 ? (
+                  <span className="text-muted-foreground">No owners</span>
+                ) : (
+                  owners.map((id) => (
+                    <span
+                      key={id}
+                      className="inline-flex items-center rounded bg-secondary px-1.5 py-0.5 text-xs text-secondary-foreground"
+                    >
+                      {memberName(id)}
+                    </span>
+                  ))
+                )}
+              </div>
+            ) : (
+              <TagCombobox
+                values={owners}
+                onChange={setOwners}
+                ariaLabel="Owners"
+                placeholder={owners.length ? "Add another owner…" : "Search people…"}
+                creatable={false}
+                queryKey={["alerts", "owner-suggest", ws]}
+                labelFor={(id) => memberName(id)}
+                suggest={async (q) => {
+                  const needle = q.trim().toLowerCase();
+                  return userMembers
+                    .filter((m) =>
+                      needle ? (m.principal_name ?? m.principal_id).toLowerCase().includes(needle) : true,
+                    )
+                    .map((m) => ({
+                      value: m.principal_id,
+                      label: m.principal_name ?? m.principal_id,
+                    }));
+                }}
+              />
+            )}
           </ConfigTableRow>
 
           <ConfigTableRow
@@ -794,6 +824,7 @@ export function ScheduleEditor({
             <Checkbox
               id="sched-active"
               checked={active}
+              disabled={readOnly}
               onCheckedChange={(v) => setActive(v === true)}
             />
           </ConfigTableRow>
@@ -1222,14 +1253,16 @@ export function ScheduleEditor({
                       ))}
                     </SelectContent>
                   </Select>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setExtraTargets(extraTargets.filter((_, j) => j !== i))}
-                  >
-                    Remove
-                  </Button>
+                  {!readOnly && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setExtraTargets(extraTargets.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </Button>
+                  )}
                 </div>
               </ConfigTableRow>
             ))}
@@ -1254,22 +1287,24 @@ export function ScheduleEditor({
             </ConfigTableRow>
           </ConfigTable>
 
-          <div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const pool = (targetKind === "dashboard" ? dashboards : charts) ?? [];
-                const first = pool.find(
-                  (o) => o.id !== defaultTarget && !extraTargets.includes(o.id),
-                );
-                if (first) setExtraTargets([...extraTargets, first.id]);
-              }}
-            >
-              + Add another
-            </Button>
-          </div>
+          {!readOnly && (
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const pool = (targetKind === "dashboard" ? dashboards : charts) ?? [];
+                  const first = pool.find(
+                    (o) => o.id !== defaultTarget && !extraTargets.includes(o.id),
+                  );
+                  if (first) setExtraTargets([...extraTargets, first.id]);
+                }}
+              >
+                + Add another
+              </Button>
+            </div>
+          )}
         </ConfigSection>
       ))}
 
@@ -1368,16 +1403,18 @@ export function ScheduleEditor({
         {!rawCron && (
           <p className="text-xs text-muted-foreground">
             <SchedulePreview crontab={toCron(sched)} timezone={timezone} />{" "}
-            <button
-              type="button"
-              className="underline underline-offset-2"
-              onClick={() => {
-                setCrontab(toCron(sched));
-                setRawCron(true);
-              }}
-            >
-              Write the cron expression instead
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                className="underline underline-offset-2"
+                onClick={() => {
+                  setCrontab(toCron(sched));
+                  setRawCron(true);
+                }}
+              >
+                Write the cron expression instead
+              </button>
+            )}
           </p>
         )}
       </ConfigSection>
@@ -1425,12 +1462,16 @@ export function ScheduleEditor({
                 {SUBJECT_TOKENS.map((t, i) => (
                   <span key={t.token}>
                     {i > 0 && ", "}
-                    <button
-                      type="button"
-                      className="font-mono underline hover:text-foreground"
-                      onClick={() => insertToken(t.token)}
-                      title={`Insert ${t.hint}`}
-                    >{`{{${t.token}}}`}</button>
+                    {readOnly ? (
+                      <span className="font-mono">{`{{${t.token}}}`}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="font-mono underline hover:text-foreground"
+                        onClick={() => insertToken(t.token)}
+                        title={`Insert ${t.hint}`}
+                      >{`{{${t.token}}}`}</button>
+                    )}
                   </span>
                 ))}
                 .
@@ -1655,6 +1696,7 @@ export function ScheduleEditor({
       )}
 
 
+      </fieldset>
     </form>
   );
 }

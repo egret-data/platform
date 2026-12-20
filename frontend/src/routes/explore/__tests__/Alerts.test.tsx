@@ -6,6 +6,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ScheduleRun, ScheduleSummary } from "@/api/alerts";
 import { folderCollapseKey, UNCATEGORIZED_KEY } from "@/components/explore/folders";
+import { ApiError } from "@/api/client";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const schedulesMock = vi.fn();
 const scheduleMock = vi.fn(
@@ -70,6 +73,7 @@ vi.mock("@/api/charts", () => ({
   useCharts: () => ({ data: [{ id: "c1", name: "Revenue" }] }),
 }));
 
+import { toast } from "sonner";
 import Alerts from "@/routes/explore/Alerts";
 
 function row(over: Partial<ScheduleSummary> = {}): ScheduleSummary {
@@ -274,6 +278,17 @@ describe("Alerts & Reports list", () => {
     expect(await screen.findByRole("menuitem", { name: /run log/i })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /run now/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /delete/i })).not.toBeInTheDocument();
+  });
+
+  it("explains a refused active toggle with the permission sentence, not the raw error", async () => {
+    const user = userEvent.setup();
+    setActiveMutate.mockRejectedValueOnce(new ApiError(403, "forbidden"));
+    renderPage();
+
+    await user.click(screen.getByRole("switch"));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("You don't have permission to change this alert."),
+    );
   });
 
   it("offers an active toggle to a user who can manage", async () => {
@@ -660,5 +675,18 @@ describe("Alerts asks before trashing or deleting a folder (KI-281)", () => {
     expect(dialog.textContent).toContain("Everything in it moves to Uncategorized; nothing is deleted.");
     await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
     await waitFor(() => expect(folderRemoveMock).toHaveBeenCalledWith("f1"));
+  });
+});
+
+describe("Alerts — narrow-screen row actions (KI-412)", () => {
+  it("pins the Actions column so the row menu stays reachable at 390 and 768", async () => {
+    renderPage();
+    const trigger = await screen.findByRole("button", { name: "Actions for Orders dropped" });
+    const cell = trigger.closest("td")!;
+    expect(cell.className).toMatch(/\bsticky\b/);
+    expect(cell.className).toMatch(/\bright-0\b/);
+    const table = trigger.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
   });
 });

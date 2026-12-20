@@ -38,6 +38,7 @@ import { EndpointRowStateBadge, pendingRoute } from "./endpointState";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 // Folders share the generic router (egret-bi's `kind_perms`); this is the
 // `{kind}` URL segment data-api registers there, matching
@@ -106,6 +107,7 @@ const ENGINE_LABEL: Record<string, string> = { trino: "Trino", starrocks: "StarR
 
 export default function Endpoints() {
   const ws = useParams().workspace!;
+  const canCreate = useWorkspacePermission()("data_api_endpoint:manage");
 
   /**
    * Which of the TWO lists this page is showing. Not a filter over one list:
@@ -504,7 +506,7 @@ export default function Endpoints() {
             ? (e.deleted_at ? <RelativeTime iso={e.deleted_at} className="block" /> : "—")
             : <RelativeTime iso={e.updated_at} className="block" />}
         </td>
-        <td>
+        <td className="sticky right-0 z-10 border-l bg-background">
           <EndpointActionsMenu
             ws={ws}
             endpoint={e}
@@ -585,7 +587,7 @@ export default function Endpoints() {
           {/* A link, not a dialog trigger: creating an endpoint is its own page
               (`endpoints/new`), so it can be opened in a new tab and reloaded.
               Absent in the trash: the trash is where authoring is undone. */}
-          {!showTrash && <Button asChild><Link to={`/explore/${ws}/data-api/endpoints/new`}>+ Endpoint</Link></Button>}
+          {!showTrash && canCreate && <Button asChild><Link to={`/explore/${ws}/data-api/endpoints/new`}>+ Endpoint</Link></Button>}
         </>
       }
     >
@@ -612,7 +614,7 @@ export default function Endpoints() {
               icon={Webhook}
               title="No endpoints yet"
               description="Publish a query as a REST endpoint."
-              action={<Button asChild><Link to={`/explore/${ws}/data-api/endpoints/new`}>Create your first endpoint</Link></Button>}
+              action={canCreate ? <Button asChild><Link to={`/explore/${ws}/data-api/endpoints/new`}>Create your first endpoint</Link></Button> : null}
             />
           )
         }
@@ -724,7 +726,7 @@ export default function Endpoints() {
                   ) : (
                     <SortableHeader sortKey="updated_at" label="Last edited" current={sort} onSort={onSort} />
                   )}
-                  <th className="w-8" />
+                  <th className="sticky right-0 z-10 w-8 border-l bg-background" />
                 </tr>
               </thead>
               {/* Flat wherever there is nothing to head — see

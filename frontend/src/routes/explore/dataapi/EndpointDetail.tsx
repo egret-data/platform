@@ -35,6 +35,7 @@ import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink } from "@/components/layout/DetailHeader";
 import { tabsListClass, tabsTriggerClass } from "@/components/ui/tabs";
 import { errorText } from "@/lib/errorText";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 
 /**
  * The subset of `DataApiEndpointDto` an author edits. Deliberately every
@@ -443,6 +444,17 @@ function EndpointDetailInner({ ws, id }: { ws: string; id: string }) {
         <h1 className="sr-only">{headingName}</h1>
         <ListSkeleton cols={2} />
       </PageContainer>
+    );
+  }
+  if (isForbidden(error)) {
+    return (
+      <Forbidden
+        reason={refusalReason(
+          error,
+          "Viewing this endpoint needs the data_api_endpoint:read permission in this workspace.",
+        )}
+        back={{ to: `/explore/${ws}/data-api/endpoints`, label: "Endpoints" }}
+      />
     );
   }
   if (isError || !endpoint) {

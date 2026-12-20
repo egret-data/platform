@@ -910,3 +910,17 @@ describe("Clients — every Status arm is wired to the shared chip tone", () => 
     expectNoChipTone(within(row).getByText("Revoked"), "Clients: Revoked");
   });
 });
+
+describe("Clients — revoke token-window copy (KI-416)", () => {
+  it("says in the Revoke confirmation that issued tokens stay valid for up to 10 minutes", async () => {
+    renderClients();
+    await screen.findByText("reporting-bot");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for etl" }));
+    await user.click(await screen.findByRole("menuitem", { name: /revoke/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "Tokens already issued stay valid for up to 10 minutes after revoking.",
+    );
+  });
+});
