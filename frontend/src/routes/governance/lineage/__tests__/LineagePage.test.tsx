@@ -62,7 +62,7 @@ function Where() {
 
 function open(url: string, me: Me = ME) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  return render(
     <AuthContext.Provider value={{ me, isLoading: false }}>
       <QueryClientProvider client={client}>
         <TooltipProvider>
@@ -165,6 +165,57 @@ describe("Data Lineage page: expanding", () => {
     await user.click(last);
     expect(calls.lineageCalls).not.toContain(`c-ice|sales|n${MAX_DEPTH}`);
     expect(screen.getByText(new RegExp(`Depth limit reached \\(${MAX_DEPTH} hops`))).toBeInTheDocument();
+  });
+
+  it("never starts more reads than the cap, even when every expand is clicked while the answers are pending", async () => {
+    const user = userEvent.setup();
+    const names = Array.from({ length: 30 }, (_, i) => `v${i + 1}`);
+    const lineage: NonNullable<FakeData["lineage"]> = { "c-ice|sales|orders": ok({ readers: names.map((n) => reader(n)) }) };
+    for (const n of names) lineage[`c-ice|sales|${n}`] = "never" as never;
+    const calls = serveData(fixture(lineage));
+    open(ROOT);
+    for (const n of names) {
+      await user.click(await screen.findByRole("button", { name: `Expand ${n}` }));
+    }
+    // The starting object plus 19 expands is the 20 the page may read.
+    expect(calls.lineageCalls).toHaveLength(20);
+    const blocked = screen.getByRole("button", { name: `Expand ${names[names.length - 1]}` });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getAllByText(new RegExp(`Read limit reached \\(20 objects`)).length).toBeGreaterThan(0);
+  });
+
+  it("a click on an object that is already being read does not start a second read", async () => {
+    const user = userEvent.setup();
+    const calls = serveData(fixture({
+      "c-ice|sales|orders": ok({ readers: [reader("v_orders")] }),
+      "c-ice|sales|v_orders": "never" as never,
+    }));
+    open(ROOT);
+    const btn = await screen.findByRole("button", { name: "Expand v_orders" });
+    await user.click(btn);
+    await user.click(btn);
+    expect(calls.lineageCalls.filter((k) => k.endsWith("v_orders"))).toHaveLength(1);
+  });
+
+  it("leaving the page aborts a read that is still pending", async () => {
+    const user = userEvent.setup();
+    serveData(fixture({
+      "c-ice|sales|orders": ok({ readers: [reader("v_orders")] }),
+      "c-ice|sales|v_orders": "never" as never,
+    }));
+    const signals = new Map<string, AbortSignal>();
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = new URL(String(input), "http://localhost");
+      if (init?.signal && /\/governance\/lineage\//.test(u.pathname)) signals.set(u.searchParams.get("table") ?? "", init.signal);
+      return inner(input, init);
+    });
+    const view = open(ROOT);
+    await user.click(await screen.findByRole("button", { name: "Expand v_orders" }));
+    await waitFor(() => expect(signals.has("v_orders")).toBe(true));
+    expect(signals.get("v_orders")!.aborted).toBe(false);
+    view.unmount();
+    await waitFor(() => expect(signals.get("v_orders")!.aborted).toBe(true));
   });
 
   it("a reader in a catalog the registry does not list cannot be expanded", async () => {

@@ -175,14 +175,16 @@ function Walk({ root, ids }: { root: NodeRef; ids: ReadonlyMap<string, string> }
   const actions: NodeActions = {
     selectedKey: selected.key,
     reading,
-    expandable: (n) => canExpand(n, graph, known),
+    expandable: (n) => canExpand(n, graph, known, walk.used),
     onSelect: (n: GraphNode) =>
       n.isRoot
         ? setParam({ selCatalog: null, selSchema: null, selTable: null })
         : setParam({ selCatalog: n.ref.catalog, selSchema: n.ref.schema, selTable: n.ref.name }),
     onExpand: (n) => {
       const again = walk.reads.find((r) => nodeKey(r.ref) === n.key);
-      if (again) again.refetch();
+      if (again) {
+        if (again.read.state !== "loading") again.refetch();
+      }
       else walk.expand(n.ref);
     },
   };

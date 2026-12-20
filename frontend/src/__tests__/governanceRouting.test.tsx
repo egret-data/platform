@@ -143,6 +143,8 @@ describe("Governance routing in App", () => {
     openApp("/governance/data-lineage", me(["user:read"]));
     expect(await screen.findByText("403 — Forbidden", {}, TIMEOUT)).toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 1, name: "Data Lineage" })).not.toBeInTheDocument();
+    const urls = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes("/governance/lineage/"))).toBe(false);
   }, 15_000);
 
   it.each([

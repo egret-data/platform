@@ -152,7 +152,16 @@ export function downstreamOf(graph: LineageGraph, key: string): Downstream[] {
 
 export type Expandable = { ok: true } | { ok: false; reason: string };
 
-export function canExpand(node: GraphNode, graph: LineageGraph, knownCatalogs: ReadonlySet<string>): Expandable {
+/**
+ * `used` is how many objects the page has read or is reading (the starting
+ * object included); it defaults to the loaded nodes of the graph.
+ */
+export function canExpand(
+  node: GraphNode,
+  graph: LineageGraph,
+  knownCatalogs: ReadonlySet<string>,
+  used: number = graph.nodes.filter((n) => n.loaded).length,
+): Expandable {
   if (node.loaded) return { ok: false, reason: "Already expanded" };
   if (!knownCatalogs.has(node.ref.catalog)) {
     return { ok: false, reason: "This catalog is not in the registry, so egret cannot read its lineage" };
@@ -160,7 +169,7 @@ export function canExpand(node: GraphNode, graph: LineageGraph, knownCatalogs: R
   if (node.depth >= MAX_DEPTH) {
     return { ok: false, reason: `Depth limit reached (${MAX_DEPTH} hops from the starting object)` };
   }
-  if (graph.nodes.filter((n) => n.loaded).length >= MAX_LOADED) {
+  if (used >= MAX_LOADED) {
     return { ok: false, reason: `Read limit reached (${MAX_LOADED} objects on one page)` };
   }
   return { ok: true };

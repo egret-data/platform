@@ -5,7 +5,7 @@ import {
   type controlPlaneGovernanceObjectLineage,
 } from "@/api/generated/control-plane-governance/control-plane-governance";
 import type { ErrorBody, ObjectLineage } from "@/api/generated/model";
-import { nodeKey, type NodeRef } from "@/routes/governance/lineage/lineageGraph";
+import { MAX_LOADED, nodeKey, type NodeRef } from "@/routes/governance/lineage/lineageGraph";
 
 export type NodeRead =
   | { state: "loading" }
@@ -52,11 +52,13 @@ export function useLineageWalk(root: NodeRef, catalogIds: ReadonlyMap<string, st
   const expand = useCallback(
     (ref: NodeRef) => {
       const key = nodeKey(ref);
-      if (nodeKey(root) === key) return;
-      setExpanded((cur) => (cur.some((r) => nodeKey(r) === key) ? cur : [...cur, ref]));
+      if (nodeKey(root) === key || !catalogIds.has(ref.catalog)) return;
+      // The cap counts every object read or being read, so a burst of clicks
+      // cannot start more than MAX_LOADED requests while the answers are pending.
+      setExpanded((cur) => (cur.length + 1 >= MAX_LOADED || cur.some((r) => nodeKey(r) === key) ? cur : [...cur, ref]));
     },
-    [root],
+    [root, catalogIds],
   );
 
-  return { loaded, reads, expand };
+  return { loaded, reads, expand, used: refs.length };
 }
