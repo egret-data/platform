@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EChartsRenderer } from "./echarts/EChartsRenderer";
 import { buildCartesianOption } from "./echarts/options/cartesian";
 import {
@@ -166,9 +166,12 @@ export function FunnelChart({
 }) {
   const { ref, size, isNarrow, isShort } = useMeasuredSize();
 
-  const steps = funnelSteps(columns, rows, {
-    dimension, metric, stepOrder, hiddenSteps, columnSettings, metricTypes,
-  });
+  const steps = useMemo(
+    () => funnelSteps(columns, rows, {
+      dimension, metric, stepOrder, hiddenSteps, columnSettings, metricTypes,
+    }),
+    [columns, rows, dimension, metric, stepOrder, hiddenSteps, columnSettings, metricTypes],
+  );
   const metricTitle = metric ? titleOf(metric, columnSettings) : undefined;
 
   // Declared before the early return below so the hook still runs on every render, per the rules

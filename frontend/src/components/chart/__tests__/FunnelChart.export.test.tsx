@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { FunnelChart } from "../FunnelChart";
+import { buildFunnelExportSvg } from "../FunnelExportImage";
 import { chartImageSvg, FUNNEL_IMAGE_SOURCE_ATTR } from "../export-chart";
+import { funnelSteps } from "../echarts/options/funnel";
 import { SERIES_PALETTE } from "../echarts/palette";
 
 vi.mock("../echarts/EChartsRenderer", () => ({
@@ -90,5 +92,31 @@ describe("FunnelChart — export image", () => {
     const { container } = draw({ type: "bar" });
     expect(container.querySelector(`[${FUNNEL_IMAGE_SOURCE_ATTR}]`)).toBeNull();
     expect(chartImageSvg(container)).toBeNull();
+  });
+
+  it("escapes hostile step names and metric title so the SVG parses as XML with their text preserved", () => {
+    const hostile = [
+      "</text><script>alert(1)</script>",
+      "<image href=x onerror=alert(1)>",
+      "\"'&<>",
+    ];
+    const steps = funnelSteps(cols, hostile.map((name, i) => [name, 100 - i * 30]), {
+      dimension: "stage",
+      metric: "cnt",
+    });
+    const markup = buildFunnelExportSvg(steps, {
+      width: 2400,
+      height: 400,
+      metricTitle: "</text><script>alert(2)</script>",
+    });
+    const doc = new DOMParser().parseFromString(markup, "image/svg+xml");
+    expect(doc.querySelector("parsererror")).toBeNull();
+    expect(doc.querySelectorAll("script")).toHaveLength(0);
+    expect(doc.querySelectorAll("image")).toHaveLength(0);
+    expect(doc.querySelectorAll("[onerror]")).toHaveLength(0);
+    const texts = [...doc.querySelectorAll("text")].map((t) => t.textContent);
+    for (const expected of [...hostile, "</text><script>alert(2)</script>"]) {
+      expect(texts).toContain(expected);
+    }
   });
 });
