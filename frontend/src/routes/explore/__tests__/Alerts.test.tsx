@@ -662,3 +662,16 @@ describe("Alerts asks before trashing or deleting a folder (KI-281)", () => {
     await waitFor(() => expect(folderRemoveMock).toHaveBeenCalledWith("f1"));
   });
 });
+
+describe("Alerts — narrow-screen row actions (KI-412)", () => {
+  it("pins the Actions column so the row menu stays reachable at 390 and 768", async () => {
+    renderPage();
+    const trigger = await screen.findByRole("button", { name: "Actions for Orders dropped" });
+    const cell = trigger.closest("td")!;
+    expect(cell.className).toMatch(/\bsticky\b/);
+    expect(cell.className).toMatch(/\bright-0\b/);
+    const table = trigger.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
+  });
+});

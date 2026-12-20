@@ -452,7 +452,7 @@ export default function Alerts() {
         {s.next_run_at ? <RelativeTime iso={s.next_run_at} /> : "—"}
       </td>
       <td className="text-muted-foreground">{s.owners.map((o) => o.email).join(", ")}</td>
-      <td>
+      <td className="sticky right-0 z-10 border-l bg-background">
         <ScheduleActionsMenu
           schedule={s}
           canManage={canManage}
@@ -673,7 +673,7 @@ export default function Alerts() {
                       onSort={onSort}
                     />
                     <th className="py-1 font-medium">Owners</th>
-                    <th className="w-8" />
+                    <th className="sticky right-0 z-10 w-8 border-l bg-background" />
                   </tr>
                 </thead>
                 {/* Flat wherever there is nothing to head — see

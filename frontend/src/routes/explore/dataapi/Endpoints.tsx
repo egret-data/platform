@@ -504,7 +504,7 @@ export default function Endpoints() {
             ? (e.deleted_at ? <RelativeTime iso={e.deleted_at} className="block" /> : "—")
             : <RelativeTime iso={e.updated_at} className="block" />}
         </td>
-        <td>
+        <td className="sticky right-0 z-10 border-l bg-background">
           <EndpointActionsMenu
             ws={ws}
             endpoint={e}
@@ -724,7 +724,7 @@ export default function Endpoints() {
                   ) : (
                     <SortableHeader sortKey="updated_at" label="Last edited" current={sort} onSort={onSort} />
                   )}
-                  <th className="w-8" />
+                  <th className="sticky right-0 z-10 w-8 border-l bg-background" />
                 </tr>
               </thead>
               {/* Flat wherever there is nothing to head — see

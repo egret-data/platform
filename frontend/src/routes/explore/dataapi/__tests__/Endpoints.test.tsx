@@ -2348,3 +2348,18 @@ describe("Endpoints — a draft path that has not gone live yet", () => {
     expect(within(row).queryByText(/pending publish/i)).not.toBeInTheDocument();
   });
 });
+
+describe("Endpoints — narrow-screen row actions (KI-412)", () => {
+  it("pins the Actions column so the row menu stays reachable at 390 and 768", async () => {
+    mockList({ data: { status: 200, data: [makeEndpoint()] } });
+    mockFolders([]);
+    renderEndpoints();
+    const trigger = await screen.findByRole("button", { name: "Actions for Daily report" });
+    const cell = trigger.closest("td")!;
+    expect(cell.className).toMatch(/\bsticky\b/);
+    expect(cell.className).toMatch(/\bright-0\b/);
+    const table = trigger.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
+  });
+});
