@@ -35,12 +35,6 @@ use crate::logs::LogLevel;
 use crate::models::{Check, CheckBehavior, CheckStyle, Flow, InputType};
 use crate::runners::env::{render_str, RenderContext};
 
-/// What a blocked start's error text begins with. The scheduler and the
-/// Flow-trigger processor recognise a block by this prefix
-/// (`scheduler::start::classify`): every other refusal takes a trigger off the
-/// queue, a block must not.
-pub const BLOCKED_PREFIX: &str = "blocked by flow check: ";
-
 /// One failing check, ready to log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {

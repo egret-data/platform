@@ -5203,18 +5203,16 @@ async fn insert_execution_gated(
     };
     // KI-114: the flow's `checks:`, against the checked inputs and BEFORE the
     // gate (a blocked start must not queue) and the INSERT. Not on a replay
-    // (it re-runs an admitted execution) nor a born-FAILED start. A block is an
-    // `InvalidInput` carrying `checks::BLOCKED_PREFIX`.
+    // (it re-runs an admitted execution) nor a born-FAILED start. A block is
+    // `Error::FlowCheckBlocked`, which the scheduler and Flow trigger classify
+    // by variant.
     let verdict = if replayed_from_execution_id.is_none() && !born_failed {
         crate::checks::evaluate(&flow, &inputs)
     } else {
         crate::checks::Verdict::Pass
     };
     if let crate::checks::Verdict::Block(why) = &verdict {
-        return Err(Error::InvalidInput(format!(
-            "{}{why}",
-            crate::checks::BLOCKED_PREFIX
-        )));
+        return Err(Error::FlowCheckBlocked(why.clone()));
     }
     // The gate comes AFTER the screen (a refused start must not queue) and
     // BEFORE the INSERT: the advisory lock it takes is held to the end of this

@@ -151,6 +151,9 @@ impl From<egret_core::Error> for PermHttpError {
             egret_core::Error::InvalidInput(s) | egret_core::Error::Conflict(s) => {
                 PermHttpError::BadRequest(s)
             }
+            egret_core::Error::FlowCheckBlocked(s) => {
+                PermHttpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
                 PermHttpError::Forbidden
             }
