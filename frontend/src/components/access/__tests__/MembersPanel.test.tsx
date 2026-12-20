@@ -190,4 +190,20 @@ describe("MembersPanel", () => {
       }),
     );
   });
+
+  test("keeps Type, Added by and Added visible under the member where their columns hide", async () => {
+    vi.mocked(members.useWorkspaceMembers).mockReturnValue({
+      data: [{ ...MEMBERS[0], granted_by_name: "admin@example.com" }],
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof members.useWorkspaceMembers>);
+    renderPanel();
+    const email = await screen.findByText("alice@example.com");
+    const row = email.closest("tr") as HTMLElement;
+
+    // The Type column drops below sm and Added by/Added below lg; the same facts stay
+    // inline under the identity cell at exactly those breakpoints.
+    expect(within(row).getByText("Type: User")).toHaveClass("sm:hidden");
+    expect(within(row).getByText(/Added by admin@example\.com/)).toHaveClass("lg:hidden");
+  });
 });

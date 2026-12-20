@@ -285,4 +285,18 @@ describe("GroupsPage", () => {
     await user.click(screen.getByRole("button", { name: "View members of Engineering" }));
     expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
   });
+
+  test("roles stay searchable when the Roles column is hidden below sm", async () => {
+    vi.mocked(api.listGroups).mockResolvedValue([
+      GROUPS[0],
+      { ...GROUPS[1], roles: ["Analyst"] },
+    ]);
+    renderPage();
+    await screen.findByText("Engineering");
+    expect(screen.getByRole("columnheader", { name: "Roles" })).toHaveClass("hidden", "sm:table-cell");
+
+    fireEvent.change(screen.getByPlaceholderText("Search groups…"), { target: { value: "Analyst" } });
+    expect(screen.getByText("SSO-Everyone")).toBeInTheDocument();
+    expect(screen.queryByText("Engineering")).toBeNull();
+  });
 });

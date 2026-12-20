@@ -284,3 +284,23 @@ it("disables Select all when no drawn row can be selected", () => {
   );
   expect(screen.getByRole("checkbox", { name: "Select all" })).toBeDisabled();
 });
+
+it("keeps a pinned column inside the row's hover group with the row hover fill", () => {
+  const pinnedColumns: Column<Row>[] = [
+    ...columns,
+    { key: "actions", label: "", pinEnd: true, cell: (r) => `Edit ${r.name}` },
+  ];
+  render(<FilterableTable rows={rows} columns={pinnedColumns} getId={(r) => r.id} />);
+  const cell = screen.getByText("Edit Alice").closest("td") as HTMLElement;
+  expect(cell).toHaveClass("sticky", "right-0", "bg-background");
+  expect(cell.className).toMatch(/\bgroup-hover:before:opacity-100\b/);
+  // The hover overlay keys off the row's `group`, which `ui/table`'s TableRow now carries.
+  expect(cell.closest("tr")).toHaveClass("group");
+});
+
+it("applies an opt-in tableClassName to the table element", () => {
+  const { container } = render(
+    <FilterableTable rows={rows} columns={columns} getId={(r) => r.id} tableClassName="table-fixed" />,
+  );
+  expect(container.querySelector("table")).toHaveClass("table-fixed");
+});

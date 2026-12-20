@@ -345,7 +345,7 @@ export default function Alerts() {
   const renderRow = (s: ScheduleSummary) => (
     <tr
       key={s.id}
-      className="border-t hover:bg-accent"
+      className="group border-t hover:bg-accent"
       draggable={!showTrash}
       onDragStart={!showTrash ? (e) => e.dataTransfer.setData("text/plain", s.id) : undefined}
     >
@@ -452,7 +452,7 @@ export default function Alerts() {
         {s.next_run_at ? <RelativeTime iso={s.next_run_at} /> : "—"}
       </td>
       <td className="text-muted-foreground">{s.owners.map((o) => o.email).join(", ")}</td>
-      <td className="sticky right-0 z-10 border-l bg-background">
+      <td className="sticky right-0 z-10 border-l bg-background group-hover:bg-accent">
         <ScheduleActionsMenu
           schedule={s}
           canManage={canManage}

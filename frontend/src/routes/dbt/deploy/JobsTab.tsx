@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PINNED_HOVER_CELL, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { ListStates } from "@/components/explore/ListStates";
@@ -126,7 +126,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                 <TableHead>Next run</TableHead>
                 <TableHead>Enabled</TableHead>
                 {canManage || canRun || can("dbt:run:read") ? (
-                  <TableHead className="sticky right-0 z-10 border-l bg-background">
+                  <TableHead className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
                     <span className="sr-only">Actions</span>
                   </TableHead>
                 ) : null}
@@ -168,7 +168,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                     />
                   </TableCell>
                   {canManage || canRun || can("dbt:run:read") ? (
-                    <TableCell className="sticky right-0 z-10 border-l bg-background">
+                    <TableCell className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
                       <div className="flex justify-end gap-1">
                         {can("dbt:run:read") ? (
                           <Button variant="ghost" size="icon" aria-label={`Run history of ${j.name}`} title="Run history" onClick={() => navigate(`?tab=runs&job=${j.id}`)}>
