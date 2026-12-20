@@ -6580,7 +6580,8 @@ pub struct ValidateInputsDto {
     /// Every declared input, in declared order (a repeated id keeps its first
     /// declaration), disabled ones included.
     pub inputs: Vec<InputValidationDto>,
-    /// The flow's `checks:`; always empty until they are supported.
+    /// The flow's `checks:`; always empty here -- validate-inputs does not
+    /// evaluate them (checks are enforced at execution start).
     #[schema(value_type = Vec<Object>)]
     pub checks: Vec<serde_json::Value>,
 }

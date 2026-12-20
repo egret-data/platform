@@ -543,14 +543,14 @@ async fn fire_one(at: &mut Txn, c: &Claimed, poll_out: &mut Option<PollJob>) -> 
                         );
                         (Fate::Skipped, Some(why))
                     }
+                    // A flow `check` blocked this tick (KI-114): consumed, logged to
+                    // `last_error`, the trigger stays on the queue.
+                    Started::Blocked(why) => (Fate::Skipped, Some(why)),
                     // Deterministic in the source: only the author's next save helps.
                     // A backfill tick's refusal ends the backfill instead (below): a
                     // save would re-derive the same tick with the same inputs, so
                     // taking the trigger off the queue would leave it stuck until the
                     // backfill was deleted (W7f §3.6, default decision 2026-10-15).
-                    // A flow `check` blocked this tick (KI-114): consumed, logged to
-                    // `last_error`, the trigger stays on the queue.
-                    Started::Blocked(why) => (Fate::Skipped, Some(why)),
                     Started::Refused(why) if e.from_backfill && backfill.is_some() => {
                         refused_backfill = true;
                         (Fate::Errored, Some(format!("backfill ended: {why}")))
