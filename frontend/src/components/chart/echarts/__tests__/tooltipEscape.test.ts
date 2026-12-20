@@ -3,6 +3,7 @@ import { buildCartesianOption, type CartesianBuildConfig } from "../options/cart
 import { buildBoxplotOption } from "../options/boxplot";
 import { buildWaterfallOption } from "../options/waterfall";
 import { buildSankeyOption } from "../options/sankey";
+import { buildMapOption } from "../options/map";
 import { itemTooltip } from "../base";
 
 const HOSTILE = [
@@ -84,6 +85,65 @@ describe("chart tooltips escape data-derived text", () => {
     expectInert(opt.tooltip.formatter({ dataType: "node", name: hostile }), hostile);
     expectInert(
       opt.tooltip.formatter({ dataType: "edge", data: { source: hostile, target: "X" }, value: 10 }),
+      hostile,
+    );
+  });
+
+  it.each(HOSTILE)("scatterXY tooltip escapes point name, metric names and formatted values (%s)", (hostile) => {
+    const xs = `${hostile}-x`;
+    const ys = `${hostile}-y`;
+    const bs = `${hostile}-b`;
+    const es = `${hostile}-e`;
+    const cols = [
+      { name: "d", type: "varchar" },
+      { name: xs, type: "double" },
+      { name: ys, type: "double" },
+      { name: bs, type: "double" },
+      { name: es, type: "double" },
+    ];
+    const opt = buildCartesianOption(cols, [[hostile, 1, 2, 3, 4]], {
+      kind: "scatter",
+      xAxis: "d",
+      xMetric: xs,
+      yMetrics: [ys],
+      bubbleMetric: bs,
+      tooltipMetrics: [es],
+      metricTypes: { [xs]: "varchar", [ys]: "varchar", [bs]: "varchar", [es]: "varchar" },
+      columnSettings: { [es]: { column_title: hostile } },
+    } as CartesianBuildConfig) as unknown as { tooltip: { formatter: (p: unknown) => string } };
+    const html = opt.tooltip.formatter({
+      data: { name: hostile, metric: ys, bubble: hostile, extra: [{ metric: es, value: hostile }] },
+      value: [hostile, hostile],
+    });
+    expectInert(html, hostile);
+  });
+
+  it.each(HOSTILE)("pin map tooltip escapes pin name, column label and formatted value (%s)", (hostile) => {
+    const opt = buildMapOption(
+      [
+        { name: "city", type: "varchar" },
+        { name: "lat", type: "double" },
+        { name: "lon", type: "double" },
+        { name: "note", type: "varchar" },
+      ],
+      [[hostile, 1, 2, hostile]],
+      {
+        echartsName: "us_states",
+        type: "pin",
+        latitude: "lat",
+        longitude: "lon",
+        normalize: (v: unknown) => String(v),
+        tooltipColumns: ["note"],
+        columnLabels: { note: hostile },
+        formatColumn: () => hostile,
+      },
+    ) as unknown as { tooltip: { formatter: (p: unknown) => string } };
+    expectInert(
+      opt.tooltip.formatter({ name: hostile, value: [2, 1], data: { extra: [{ col: "note", value: hostile }] } }),
+      hostile,
+    );
+    expectInert(
+      opt.tooltip.formatter({ name: hostile, value: [2, 1], data: { extra: [{ col: hostile, value: hostile }] } }),
       hostile,
     );
   });

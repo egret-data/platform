@@ -1600,17 +1600,17 @@ function scatterXY(columns: ResultColumn[], rows: unknown[][], cfg: CartesianBui
        */
       formatter: (p: { data: Pt & { metric?: string }; value: number[] }) => {
         const m = p.data.metric ?? yMetric;
-        const head = p.data.name ? `${p.data.name}<br/>` : "";
+        const head = p.data.name ? `${escapeHtml(p.data.name)}<br/>` : "";
         const bubble = cfg.bubbleMetric != null && p.data.bubble != null
-          ? `<br/>${cfg.bubbleMetric}: ${fmtM(cfg.bubbleMetric, p.data.bubble)}`
+          ? `<br/>${escapeHtml(cfg.bubbleMetric)}: ${escapeHtml(fmtM(cfg.bubbleMetric, p.data.bubble))}`
           : "";
         // The additional tooltip metrics, last and unmarked — see the same block in `baseOption`
         // for why they sit after everything drawn. They came in on the datum, so the point's own
         // row is what they describe and no lookup can slide.
         const extra = (p.data.extra ?? [])
-          .map((e) => `<br/>${displayTitle(cfg, e.metric)}: ${fmtM(e.metric, e.value)}`)
+          .map((e) => `<br/>${escapeHtml(displayTitle(cfg, e.metric) ?? "")}: ${escapeHtml(fmtM(e.metric, e.value))}`)
           .join("");
-        return `${head}${cfg.xMetric}: ${fmtM(cfg.xMetric!, p.value[0])}<br/>${m}: ${fmtM(m, p.value[1])}${bubble}${extra}`;
+        return `${head}${escapeHtml(cfg.xMetric ?? "")}: ${escapeHtml(fmtM(cfg.xMetric!, p.value[0]))}<br/>${escapeHtml(m)}: ${escapeHtml(fmtM(m, p.value[1]))}${bubble}${extra}`;
       },
     },
     ...(showLegend ? { legend: { type: "scroll", bottom: 0, textStyle: { color: axisLabelColor } } } : {}),
