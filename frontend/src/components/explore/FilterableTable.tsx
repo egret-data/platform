@@ -19,10 +19,20 @@ export interface Column<T> {
   label: string;
   sortable?: boolean;
   className?: string;
+  /**
+   * Keep this column (an actions menu) pinned to the table box's right edge
+   * while the rest scrolls sideways, so a narrow screen never hides the
+   * controls people act on (KI-397). Opt-in; other tables are unchanged.
+   */
+  pinEnd?: boolean;
   /** Value used for search + sort. Omit for non-searchable/non-sortable columns. */
   value?: (row: T) => string | number;
   cell: (row: T) => ReactNode;
 }
+
+const PIN_END = "sticky right-0 z-10 border-l bg-background";
+
+const colClass = <T,>(c: Column<T>) => cn(c.className, c.pinEnd && PIN_END);
 
 export function FilterableTable<T>({
   rows,
@@ -234,10 +244,10 @@ export function FilterableTable<T>({
                     label={c.label}
                     current={sort ?? { key: "", dir: "asc" }}
                     onSort={onSort}
-                    className={c.className}
+                    className={colClass(c)}
                   />
                 ) : (
-                  <TableHead key={c.key} className={c.className}>
+                  <TableHead key={c.key} className={colClass(c)}>
                     {c.label}
                   </TableHead>
                 ),
@@ -268,7 +278,7 @@ export function FilterableTable<T>({
                     </TableCell>
                   )}
                   {columns.map((c) => (
-                    <TableCell key={c.key} className={c.className}>
+                    <TableCell key={c.key} className={colClass(c)}>
                       {c.cell(row)}
                     </TableCell>
                   ))}

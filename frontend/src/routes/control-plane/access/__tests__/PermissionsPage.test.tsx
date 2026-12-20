@@ -67,6 +67,16 @@ describe("PermissionsPage", () => {
     expect(screen.getByText("1 role")).toBeInTheDocument();
   });
 
+  // KI-398: the Description wraps, so a long one cannot push the "Granted to" button off the table.
+  test("the description cell wraps instead of pushing the granted-to column out", async () => {
+    vi.mocked(api.listPermissions).mockResolvedValue(GROUPS);
+    vi.mocked(api.listRoles).mockResolvedValue(ROLES);
+    renderPage();
+    const cell = (await screen.findByText("View policies")).closest("td")!;
+    expect(cell).toHaveClass("whitespace-normal");
+    expect(cell).toHaveClass("max-w-xl");
+  });
+
   test("summarises the catalog in the strip", async () => {
     vi.mocked(api.listPermissions).mockResolvedValue(GROUPS);
     vi.mocked(api.listRoles).mockResolvedValue(ROLES);

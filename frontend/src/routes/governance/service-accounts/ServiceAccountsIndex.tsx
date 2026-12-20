@@ -194,7 +194,7 @@ export default function ServiceAccountsIndex() {
                 <TableHead>Workspace</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Created</TableHead>
-                <TableHead>
+                <TableHead className="sticky right-0 z-10 border-l bg-background">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
@@ -202,8 +202,8 @@ export default function ServiceAccountsIndex() {
             <TableBody>
               {rows.map((sa) => (
                 <TableRow key={sa.user_id}>
-                  <TableCell>
-                    <Link to={serviceAccountUrl(sa.user_id)} className={ENTITY_LINK_CLASS}>
+                  <TableCell className="max-w-[14rem] sm:max-w-xs">
+                    <Link to={serviceAccountUrl(sa.user_id)} className={`block truncate ${ENTITY_LINK_CLASS}`} title={sa.name}>
                       {sa.name}
                     </Link>
                   </TableCell>
@@ -215,7 +215,7 @@ export default function ServiceAccountsIndex() {
                     <StatusBadge tone={sa.status === "active" ? "success" : "inactive"}>{sa.status}</StatusBadge>
                   </TableCell>
                   <TableCell className="tabular-nums">{new Date(sa.created_at).toLocaleDateString()}</TableCell>
-                  <TableCell>
+                  <TableCell className="sticky right-0 z-10 border-l bg-background">
                     <div className="flex justify-end gap-2">
                       {canUpdate && (
                         <Button

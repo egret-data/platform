@@ -67,7 +67,7 @@ export function ClassificationChip({
 
   const name = (
     <>
-      {tag.name}
+      <span className="truncate">{tag.name}</span>
       {gated ? (
         <>
           <Lock aria-hidden className="size-3" />
@@ -78,7 +78,13 @@ export function ClassificationChip({
   );
 
   return (
-    <Badge variant="outline" title={tag.key} className="gap-1.5">
+    // KI-399: a long name truncates inside a fixed ceiling (the full name and key are
+    // in the title) so the Remove button at the end is never pushed out of view.
+    <Badge
+      variant="outline"
+      title={tag.name === tag.key ? tag.key : `${tag.name} (${tag.key})`}
+      className="max-w-[16rem] gap-1.5"
+    >
       <span
         aria-hidden="true"
         className="inline-block size-2.5 shrink-0 rounded-full border border-border"
@@ -87,12 +93,12 @@ export function ClassificationChip({
       {canRead ? (
         <Link
           to={tagUrl(tag.id)}
-          className="inline-flex items-center gap-1 rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="inline-flex min-w-0 items-center gap-1 rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           {name}
         </Link>
       ) : (
-        <span className="inline-flex items-center gap-1">{name}</span>
+        <span className="inline-flex min-w-0 items-center gap-1">{name}</span>
       )}
       {inherited ? (
         <span className="font-normal text-muted-foreground">
@@ -111,7 +117,7 @@ export function ClassificationChip({
         </span>
       ) : null}
       {onRemove && !inherited ? (
-        <IconButton aria-label={`Remove ${tag.name} from ${objectLabel}`} className="-mr-1 size-6" onClick={onRemove}>
+        <IconButton aria-label={`Remove ${tag.name} from ${objectLabel}`} className="-mr-1 size-6 shrink-0" onClick={onRemove}>
           <X aria-hidden className="size-3" />
         </IconButton>
       ) : null}
