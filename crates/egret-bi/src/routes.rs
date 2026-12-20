@@ -2181,7 +2181,7 @@ async fn ch_set_folder(
     responses(
         (status = 200, description = "Chart duplicated", body = ChartDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:manage permission, or the chart's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2198,6 +2198,15 @@ async fn ch_duplicate(
     egret_core::authz::require_object(&*st.pdp, &ctx, CH_MANAGE, obj)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: a copy is new content on the same dataset, so a Blocked dataset refuses it
+    // like chart create does.
+    let src = st
+        .charts
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("chart".into()))?;
+    crate::blocked::require_dataset_not_blocked(&st, &ctx, src.dataset_id).await?;
     let copy = st
         .charts
         .duplicate(id, ctx.workspace_id.0, Some(ctx.principal.user_id.0))
@@ -2241,11 +2250,13 @@ async fn ch_list(
         (r.0.id, r.0.folder_id)
     })
     .await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(c, bm)| crate::model::chart_dto_bm(c, bm))
-            .collect(),
-    ))
+    let mut dtos: Vec<crate::model::ChartDto> = rows
+        .into_iter()
+        .map(|(c, bm)| crate::model::chart_dto_bm(c, bm))
+        .collect();
+    // KI-389 (S3): no column names of a Blocked dataset through `params.spec`.
+    crate::blocked::redact_blocked_chart_params(&st, &ctx, &mut dtos).await?;
+    Ok(Json(dtos))
 }
 
 #[utoipa::path(
@@ -2334,7 +2345,11 @@ async fn ch_get(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
-    Ok(Json(crate::model::chart_dto(c)))
+    // KI-389 (S3): no column names of a Blocked dataset through `params.spec`.
+    let mut dto = [crate::model::chart_dto(c)];
+    crate::blocked::redact_blocked_chart_params(&st, &ctx, &mut dto).await?;
+    let [dto] = dto;
+    Ok(Json(dto))
 }
 
 #[utoipa::path(

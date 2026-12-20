@@ -53,6 +53,10 @@ pub enum EvalError {
     /// silently kept running, and never falls back to a service identity.
     #[error("owner can no longer read the watched Data API endpoint")]
     EndpointAccessRevoked,
+    /// KI-389: the owner is Blocked (an explicit deny grant) on a dataset this schedule reads
+    /// through its chart or dashboard. Recorded as `error`; nothing is queried, rendered or sent.
+    #[error("owner is Blocked on a dataset this schedule reads; nothing was run or sent")]
+    DatasetBlocked,
     /// A `dbt_alert`'s owner lost `dbt:read` or `dbt:run:read` after the alert was saved (P4.5).
     /// Recorded as `error`, and nothing is measured or sent.
     #[error("owner can no longer read this project")]

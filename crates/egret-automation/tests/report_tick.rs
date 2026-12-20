@@ -93,20 +93,23 @@ impl egret_analytics_api::engine_token::EngineTokenMinter for NoMinter {
     }
 }
 
-/// Task 4's run-time re-check only runs on the `dataapi_alert` path — every
-/// schedule in this file is `type = 'report'` — so a `panic!` here turns "the
-/// report path started calling the PDP" into a loud test failure instead of a
-/// silent one.
-struct NeverPdp;
+/// KI-389 (S2): a report now asks the PDP, at run time, whether its owner may still read the
+/// dataset behind each chart (a Blocked dataset stops the run). This file tests the report
+/// branch, not the PDP, so everything is allowed; the Blocked cases run against the real
+/// `CedarPdp` in `schedule_routes.rs`.
+struct AllowPdp;
 #[async_trait::async_trait]
-impl egret_core::authz::Pdp for NeverPdp {
+impl egret_core::authz::Pdp for AllowPdp {
     async fn authorize(
         &self,
         _subject: &egret_core::authz::Subject,
         _action: &str,
         _resource: &egret_core::authz::Resource,
     ) -> egret_core::Result<egret_core::authz::Decision> {
-        panic!("a report must never consult the PDP");
+        Ok(egret_core::authz::Decision {
+            allow: true,
+            reasons: vec![],
+        })
     }
 }
 
@@ -168,7 +171,7 @@ fn runner(
         users: egret_auth::users::UserRepo::new(db.clone()),
         minter: Arc::new(NoMinter),
         query,
-        pdp: Arc::new(NeverPdp),
+        pdp: Arc::new(AllowPdp),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
         dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
         resolver: Arc::new(PublicDns),

@@ -644,3 +644,234 @@ async fn blocked_objects_are_refused_on_every_read_path() {
         "GET /sqllab/queries hides an allowed saved query"
     );
 }
+
+/// A deny grant for any principal type, optionally already expired.
+async fn block_for(
+    db: &Db,
+    principal_type: &str,
+    principal: Uuid,
+    object_type: &str,
+    obj: Uuid,
+    expired: bool,
+) {
+    let role_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM roles WHERE scope = 'workspace' AND name = 'ws_editor'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("role id");
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, expires_at) \
+         VALUES ($1, $2, $3, 'object', $4, $5, 'deny', \
+                 CASE WHEN $6 THEN now() - interval '1 hour' ELSE NULL END)",
+    )
+    .bind(principal_type)
+    .bind(principal)
+    .bind(role_id)
+    .bind(object_type)
+    .bind(obj)
+    .bind(expired)
+    .execute(&db.pool)
+    .await
+    .expect("seed deny grant");
+}
+
+/// KI-389 (S3): duplicating a chart on a Blocked dataset is refused, `GET /charts[/{id}]`
+/// redact `params` (the column names in `params.spec`) of such a chart, and the same holds
+/// when the block comes through a GROUP; an EXPIRED deny blocks nothing.
+#[tokio::test]
+async fn blocked_dataset_charts_are_not_duplicated_and_do_not_leak_columns() {
+    let Some(url) = egret_test_db::url().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    let owner = seed_user(&db).await;
+    let slug = format!("ki389s3-{}", Uuid::new_v4().simple());
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'KI-389 S3', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let db_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+         VALUES ($1,'trino','localhost',8080,$2) RETURNING id",
+    )
+    .bind(format!("db-{}", Uuid::new_v4().simple()))
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let by_user = seed_user(&db).await;
+    let by_group = seed_user(&db).await;
+    let expired = seed_user(&db).await;
+    for u in [by_user, by_group, expired] {
+        add_member(&db, ws, u, "ws_editor").await;
+    }
+    let group: Uuid = sqlx::query_scalar("INSERT INTO groups (name) VALUES ($1) RETURNING id")
+        .bind(format!("g-{}", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_groups (user_id, group_id) VALUES ($1, $2)")
+        .bind(by_group)
+        .bind(group)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let st = build_state(db.clone(), pdp);
+    let sessions = st.sessions.clone();
+    let mk = |name: &'static str, c: &'static str| {
+        let st = st.clone();
+        async move {
+            let ds = st
+                .datasets
+                .create(
+                    ws,
+                    db_id,
+                    name,
+                    "",
+                    &SourceSpec::Virtual {
+                        sql: "SELECT 1 AS x".into(),
+                    },
+                    &[col(c)],
+                    Some(egret_core::UserId(owner)),
+                )
+                .await
+                .unwrap()
+                .id;
+            let ch = st
+                .charts
+                .create(
+                    ws,
+                    ds,
+                    name,
+                    "",
+                    "table",
+                    &serde_json::json!({"spec": {"columns":[c], "row_limit": 5}}),
+                    Some(owner),
+                )
+                .await
+                .unwrap()
+                .id;
+            (ds, ch)
+        }
+    };
+    let (ds_u, ch_u) = mk("DS_U", "secret_user_col").await;
+    let (ds_g, ch_g) = mk("DS_G", "secret_group_col").await;
+    let (ds_x, ch_x) = mk("DS_X", "visible_col").await;
+    block_for(&db, "user", by_user, "dataset", ds_u, false).await;
+    block_for(&db, "group", group, "dataset", ds_g, false).await;
+    block_for(&db, "user", expired, "dataset", ds_x, true).await;
+
+    let app = chart_router().merge(dataset_router()).with_state(st);
+    let u = |p: &str| format!("/ws/{slug}{p}");
+    let tu = session_for(&sessions, by_user).await;
+    let tg = session_for(&sessions, by_group).await;
+    let tx = session_for(&sessions, expired).await;
+
+    // user deny
+    assert_blocked(
+        &call(
+            &app,
+            "POST",
+            u(&format!("/charts/{ch_u}/duplicate")),
+            &tu,
+            None,
+        )
+        .await,
+        "duplicate (user deny)",
+    );
+    let got = call(&app, "GET", u(&format!("/charts/{ch_u}")), &tu, None).await;
+    assert_eq!(got.0, StatusCode::OK, "{}", got.1);
+    assert!(!got.1.contains("secret_user_col"), "get leaked: {}", got.1);
+    let list = call(&app, "GET", u("/charts"), &tu, None).await;
+    assert_eq!(list.0, StatusCode::OK);
+    assert!(
+        !list.1.contains("secret_user_col"),
+        "list leaked: {}",
+        list.1
+    );
+    assert!(
+        list.1.contains("secret_group_col"),
+        "an unblocked dataset's chart keeps its spec: {}",
+        list.1
+    );
+
+    // group deny
+    assert_blocked(
+        &call(
+            &app,
+            "POST",
+            u(&format!("/charts/{ch_g}/duplicate")),
+            &tg,
+            None,
+        )
+        .await,
+        "duplicate (group deny)",
+    );
+    let got = call(&app, "GET", u(&format!("/charts/{ch_g}")), &tg, None).await;
+    assert!(
+        !got.1.contains("secret_group_col"),
+        "group get leaked: {}",
+        got.1
+    );
+    let list = call(&app, "GET", u("/charts"), &tg, None).await;
+    assert!(
+        !list.1.contains("secret_group_col"),
+        "group list leaked: {}",
+        list.1
+    );
+
+    // The dataset LIST honours group deny and ignores an expired one (`deny_scopes`).
+    let dl = call(&app, "GET", u("/datasets"), &tg, None).await;
+    assert!(
+        !dl.1.contains(&ds_g.to_string()),
+        "group-blocked dataset listed: {}",
+        dl.1
+    );
+    assert!(
+        dl.1.contains(&ds_x.to_string()),
+        "unblocked dataset missing: {}",
+        dl.1
+    );
+    let dl = call(&app, "GET", u("/datasets"), &tx, None).await;
+    assert!(
+        dl.1.contains(&ds_x.to_string()),
+        "expired deny hid a dataset: {}",
+        dl.1
+    );
+
+    // expired deny: no block at all
+    let dup = call(
+        &app,
+        "POST",
+        u(&format!("/charts/{ch_x}/duplicate")),
+        &tx,
+        None,
+    )
+    .await;
+    assert_eq!(
+        dup.0,
+        StatusCode::OK,
+        "an expired deny must not block: {}",
+        dup.1
+    );
+    let got = call(&app, "GET", u(&format!("/charts/{ch_x}")), &tx, None).await;
+    assert!(
+        got.1.contains("visible_col"),
+        "expired deny redacted: {}",
+        got.1
+    );
+}

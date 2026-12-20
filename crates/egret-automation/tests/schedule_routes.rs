@@ -4259,3 +4259,269 @@ async fn ki186_create_and_update_refuse_csv_and_text_for_a_dashboard_target() {
     .await;
     assert_eq!(still["report_format"], "pdf");
 }
+
+// ── KI-389 S2: a Blocked dataset also stops scheduled reports and alerts ────
+//
+// A "Blocked" grant is an `effect = 'deny'` object grant. The interactive
+// routes refuse it (egret-bi); a schedule reads the same dataset as its OWNER
+// on a timer, so it needs the same refusal at save time and again at run time.
+
+/// The dataset behind a chart made by [`mk_chart`].
+async fn dataset_of(db: &Db, chart: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT dataset_id FROM analytics.charts WHERE id = $1")
+        .bind(chart)
+        .fetch_one(&db.pool)
+        .await
+        .expect("chart dataset")
+}
+
+/// Block `principal` (`user` | `group`) on the dataset: a deny grant, optionally
+/// already expired.
+async fn block_on_dataset(
+    db: &Db,
+    principal_type: &str,
+    principal: Uuid,
+    dataset: Uuid,
+    expired: bool,
+) {
+    let role_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM roles WHERE scope = 'workspace' AND name = 'ws_editor'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("role id");
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, expires_at) \
+         VALUES ($1, $2, $3, 'object', 'dataset', $4, 'deny', \
+                 CASE WHEN $5 THEN now() - interval '1 hour' ELSE NULL END)",
+    )
+    .bind(principal_type)
+    .bind(principal)
+    .bind(role_id)
+    .bind(dataset)
+    .bind(expired)
+    .execute(&db.pool)
+    .await
+    .expect("seed deny grant");
+}
+
+/// A group the user belongs to.
+async fn mk_group_with(db: &Db, user: Uuid) -> Uuid {
+    let g: Uuid = sqlx::query_scalar("INSERT INTO groups (name) VALUES ($1) RETURNING id")
+        .bind(format!("g-{}", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("group");
+    sqlx::query("INSERT INTO user_groups (user_id, group_id) VALUES ($1, $2)")
+        .bind(user)
+        .bind(g)
+        .execute(&db.pool)
+        .await
+        .expect("membership");
+    g
+}
+
+async fn editor_id(fx: &Fx) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT principal_id FROM access_grants WHERE scope_type = 'workspace' AND scope_id = $1 \
+         AND principal_id IN (SELECT user_id FROM sessions WHERE token_hash IS NOT NULL) LIMIT 1",
+    )
+    .bind(fx.ws)
+    .fetch_one(&fx.db.pool)
+    .await
+    .expect("editor id")
+}
+
+async fn create_report(fx: &Fx, chart: Uuid, format: &str) -> (StatusCode, serde_json::Value) {
+    req(
+        fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(report_json("ki389", format, Some(chart), None, &[])),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ki389_create_refuses_a_report_whose_chart_dataset_is_blocked_for_the_owner() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    block_on_dataset(
+        &fx.db,
+        "user",
+        editor,
+        dataset_of(&fx.db, chart).await,
+        false,
+    )
+    .await;
+
+    let (s, body) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "got {body}");
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM automation.schedules WHERE chart_id = $1")
+            .bind(chart)
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 0, "a refused create must write nothing");
+}
+
+#[tokio::test]
+async fn ki389_create_allows_a_report_when_the_dataset_is_not_blocked() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, body) = create_report(&fx, chart, "csv").await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "control: an unblocked dataset must still work: {body}"
+    );
+}
+
+#[tokio::test]
+async fn ki389_create_refuses_when_a_group_of_the_owner_is_blocked() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let group = mk_group_with(&fx.db, editor).await;
+    block_on_dataset(
+        &fx.db,
+        "group",
+        group,
+        dataset_of(&fx.db, chart).await,
+        false,
+    )
+    .await;
+    let (s, body) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "group deny must apply: {body}");
+}
+
+#[tokio::test]
+async fn ki389_create_ignores_an_expired_block() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    block_on_dataset(
+        &fx.db,
+        "user",
+        editor,
+        dataset_of(&fx.db, chart).await,
+        true,
+    )
+    .await;
+    let (s, body) = create_report(&fx, chart, "csv").await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "an expired deny no longer blocks: {body}"
+    );
+}
+
+#[tokio::test]
+async fn ki389_create_refuses_a_dashboard_report_with_a_blocked_card_dataset() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let dash = mk_dashboard(&fx.db, fx.ws, editor).await;
+    sqlx::query("INSERT INTO analytics.dashboard_cards (dashboard_id, chart_id) VALUES ($1, $2)")
+        .bind(dash)
+        .bind(chart)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    block_on_dataset(
+        &fx.db,
+        "user",
+        editor,
+        dataset_of(&fx.db, chart).await,
+        false,
+    )
+    .await;
+    let (s, body) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(report_json("ki389 dash", "pdf", None, Some(dash), &[])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "a card's dataset counts: {body}");
+}
+
+#[tokio::test]
+async fn ki389_update_refuses_once_the_dataset_is_blocked() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, made) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    block_on_dataset(
+        &fx.db,
+        "user",
+        editor,
+        dataset_of(&fx.db, chart).await,
+        false,
+    )
+    .await;
+    let (s, body) = req(
+        &fx,
+        &fx.editor_tok,
+        "PUT",
+        &format!("/ws/{}/alerts/{id}", fx.slug),
+        Some(report_json("renamed", "csv", Some(chart), None, &[])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "update must refuse: {body}");
+}
+
+/// Run time: a schedule saved BEFORE the block must not read the dataset after it.
+async fn run_blocked_report(fx: &Fx, format: &str) -> serde_json::Value {
+    let editor = editor_id(fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, made) = create_report(fx, chart, format).await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    block_on_dataset(
+        &fx.db,
+        "user",
+        editor,
+        dataset_of(&fx.db, chart).await,
+        false,
+    )
+    .await;
+    let (s, run) = req(
+        fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts/{id}/run", fx.slug),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{run}");
+    run
+}
+
+#[tokio::test]
+async fn ki389_a_csv_report_run_for_a_blocked_owner_fails_with_a_clear_reason() {
+    let fx = fixture!();
+    let run = run_blocked_report(&fx, "csv").await;
+    assert_eq!(run["state"], "error", "{run}");
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("Blocked"),
+        "the reason must name the block: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn ki389_a_png_report_run_for_a_blocked_owner_never_reaches_the_renderer() {
+    let fx = fixture!();
+    let run = run_blocked_report(&fx, "png").await;
+    assert_eq!(run["state"], "error", "{run}");
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(msg.contains("Blocked"), "must fail before rendering: {msg}");
+}

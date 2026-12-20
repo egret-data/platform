@@ -284,6 +284,11 @@ impl AutomationRunner {
         // satisfy that branch's requirements. An unrecognised type is now its
         // own error rather than silently taking the alert path, so a future
         // fourth type fails loudly here instead of repeating this bug.
+        // KI-389: a Blocked dataset stops what a schedule reads through its charts and dashboards,
+        // before any query, render or delivery. `dataapi_alert` / `dbt_alert` read no dataset.
+        if matches!(s.r#type.as_str(), "report" | "alert") {
+            self.ensure_dataset_not_blocked(s).await?;
+        }
         match s.r#type.as_str() {
             "report" => {
                 // Reports have no condition to evaluate — a report that
@@ -599,6 +604,49 @@ impl AutomationRunner {
             body,
             state: if resolved { "resolved" } else { "success" },
             incidents: serde_json::Value::Array(incidents),
+        }
+    }
+
+    /// KI-389 (S2): the run-time twin of the save-time refusal. The schedule's owner (the identity
+    /// the run reads as) must not be Blocked on any dataset behind the schedule's chart,
+    /// dashboard or targets: a block placed after the schedule was saved stops it at once.
+    async fn ensure_dataset_not_blocked(&self, s: &Schedule) -> Result<(), EvalError> {
+        let mut objects: Vec<(&str, uuid::Uuid)> = Vec::new();
+        objects.extend(s.chart_id.map(|id| ("chart", id)));
+        objects.extend(s.dashboard_id.map(|id| ("dashboard", id)));
+        let stored = self
+            .schedules
+            .targets_for(s.id)
+            .await
+            .map_err(|e| EvalError::Query(e.to_string()))?;
+        objects.extend(stored.iter().map(|t| {
+            (
+                if t.kind == "chart" {
+                    "chart"
+                } else {
+                    "dashboard"
+                },
+                t.object_id,
+            )
+        }));
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let owner = self.resolve_owner(s.id).await?;
+        match crate::blocked::blocked_dataset(
+            &self.db,
+            &*self.pdp,
+            &self.charts,
+            &self.dashboards,
+            s.workspace_id,
+            owner,
+            &objects,
+        )
+        .await
+        {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(EvalError::DatasetBlocked),
+            Err(e) => Err(EvalError::Query(e)),
         }
     }
 

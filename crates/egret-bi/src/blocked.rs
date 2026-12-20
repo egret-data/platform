@@ -30,6 +30,17 @@ const DS_READ: &str = "dataset:read";
 /// an unexpired `deny` grant.
 async fn deny_scopes(st: &BiState, ctx: &WorkspaceContext) -> Result<HashSet<Uuid>, BiApiError> {
     let groups: Vec<Uuid> = ctx.principal.group_ids.iter().map(|g| g.0).collect();
+    deny_scopes_for(&st.db, ctx.principal.user_id.0, &groups)
+        .await
+        .map_err(BiApiError::from)
+}
+
+/// [`deny_scopes`] for a user who is not the caller (a schedule's owner).
+async fn deny_scopes_for(
+    db: &egret_metastore::Db,
+    user: Uuid,
+    groups: &[Uuid],
+) -> Result<HashSet<Uuid>, Error> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT scope_id FROM access_grants \
          WHERE scope_type = 'object' AND effect = 'deny' AND scope_id IS NOT NULL \
@@ -37,12 +48,62 @@ async fn deny_scopes(st: &BiState, ctx: &WorkspaceContext) -> Result<HashSet<Uui
            AND ((principal_type = 'user' AND principal_id = $1) \
              OR (principal_type = 'group' AND principal_id = ANY($2)))",
     )
-    .bind(ctx.principal.user_id.0)
-    .bind(&groups)
-    .fetch_all(&st.db.pool)
+    .bind(user)
+    .bind(groups)
+    .fetch_all(&db.pool)
     .await
-    .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
+    .map_err(|e| Error::Internal(e.into()))?;
     Ok(ids.into_iter().collect())
+}
+
+/// Is `dataset_id` Blocked for `user` (not the caller: a schedule's owner, a render token's
+/// owner)? Same decision as [`require_dataset_not_blocked`]: a workspace member is decided by
+/// the PDP per object; a user who holds no workspace-level `dataset:read` (an object guest)
+/// is refused only by an explicit deny on the dataset or its folder. Fail closed: a dataset
+/// that is missing or lives in another workspace counts as blocked, and any error is an error.
+pub async fn dataset_blocked_for_user(
+    db: &egret_metastore::Db,
+    pdp: &dyn egret_core::authz::Pdp,
+    workspace_id: Uuid,
+    user: Uuid,
+    dataset_id: Uuid,
+) -> Result<bool, Error> {
+    let obj = match shares::object_ref(db, "dataset", dataset_id).await {
+        Ok(o) if o.workspace_id.0 == workspace_id => o,
+        Ok(_) | Err(Error::NotFound(_)) => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let groups: Vec<Uuid> =
+        sqlx::query_scalar("SELECT group_id FROM user_groups WHERE user_id = $1")
+            .bind(user)
+            .fetch_all(&db.pool)
+            .await
+            .map_err(|e| Error::Internal(e.into()))?;
+    let subject = egret_core::authz::Subject {
+        user_id: egret_core::UserId(user),
+        group_ids: groups
+            .iter()
+            .map(|g| egret_core::ids::GroupId(*g))
+            .collect(),
+        impersonator: None,
+    };
+    let ws_read = pdp
+        .probe(
+            &subject,
+            DS_READ,
+            &Resource::Workspace(egret_core::WorkspaceId(workspace_id)),
+        )
+        .await?
+        .allow;
+    if ws_read {
+        let allowed = pdp
+            .probe(&subject, DS_READ, &Resource::Object(obj))
+            .await?
+            .allow;
+        return Ok(!allowed);
+    }
+    let scopes = deny_scopes_for(db, user, &groups).await?;
+    Ok(covered(&scopes, obj.id, obj.folder_id))
 }
 
 fn covered(scopes: &HashSet<Uuid>, id: Uuid, folder: Option<Uuid>) -> bool {
@@ -124,6 +185,54 @@ pub(crate) async fn require_dataset_not_blocked(
     let scopes = deny_scopes(st, ctx).await?;
     if covered(&scopes, obj.id, obj.folder_id) {
         return Err(Error::Forbidden.into());
+    }
+    Ok(())
+}
+
+/// KI-389 (S3): a chart whose dataset is Blocked for the caller stays listed (the chart
+/// itself is not Blocked) but must not hand out the dataset's column names, which live in
+/// `params.spec`. Decision: **redact, not deny**. A 403 on `GET /charts/{id}` would also stop
+/// the caller from opening, moving or deleting a chart they own; with `params` emptied the
+/// chart still shows by name and can be deleted, while any save is refused by
+/// [`require_dataset_not_blocked`] on update. One cheap indexed query decides the common case
+/// (no deny rows at all) before any per-dataset check.
+pub(crate) async fn redact_blocked_chart_params(
+    st: &BiState,
+    ctx: &WorkspaceContext,
+    charts: &mut [crate::model::ChartDto],
+) -> Result<(), BiApiError> {
+    let groups: Vec<Uuid> = ctx.principal.group_ids.iter().map(|g| g.0).collect();
+    if deny_scopes_for(&st.db, ctx.principal.user_id.0, &groups)
+        .await
+        .map_err(BiApiError::from)?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let mut verdict: std::collections::HashMap<Uuid, bool> = std::collections::HashMap::new();
+    for c in charts.iter_mut() {
+        let Ok(ds) = c.dataset_id.parse::<Uuid>() else {
+            continue;
+        };
+        let blocked = match verdict.get(&ds) {
+            Some(b) => *b,
+            None => {
+                let b = dataset_blocked_for_user(
+                    &st.db,
+                    &*st.pdp,
+                    ctx.workspace_id.0,
+                    ctx.principal.user_id.0,
+                    ds,
+                )
+                .await
+                .map_err(BiApiError::from)?;
+                verdict.insert(ds, b);
+                b
+            }
+        };
+        if blocked {
+            c.params = serde_json::json!({});
+        }
     }
     Ok(())
 }

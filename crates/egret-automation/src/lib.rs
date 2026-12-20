@@ -4,6 +4,7 @@
 //! The scheduler, the evaluator and the delivery transports arrive in P2/P3 and
 //! live here too, beside the repo they claim rows from.
 
+pub mod blocked;
 pub mod cron;
 pub mod dataapi_metric;
 pub mod deliver;
