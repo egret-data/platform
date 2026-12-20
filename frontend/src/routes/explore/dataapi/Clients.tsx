@@ -291,7 +291,7 @@ export default function Clients() {
         open={pendingRevoke !== null}
         onOpenChange={(o) => { if (!o) setPendingRevoke(null); }}
         title="Revoke client"
-        description={`Revoke "${pendingRevoke?.client.name ?? ""}"? Any consumer using this client immediately loses the ability to mint new tokens. This cannot be undone.`}
+        description={`Revoke "${pendingRevoke?.client.name ?? ""}"? Any consumer using this client immediately loses the ability to mint new tokens. This cannot be undone. Tokens already issued stay valid for up to 10 minutes after revoking.`}
         confirmText="revoke"
         confirmLabel="Revoke"
         onConfirm={async () => {
