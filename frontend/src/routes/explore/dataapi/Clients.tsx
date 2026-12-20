@@ -42,6 +42,7 @@ import type { DataApiClientDto, DataApiServiceAccountDto } from "@/api/generated
 import { ServiceAccountActionsMenu } from "./ServiceAccountActionsMenu";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 /**
  * How many service-account groups render before the "Show more" button.
@@ -120,6 +121,7 @@ interface PendingRevoke {
  */
 export default function Clients() {
   const ws = useParams().workspace!;
+  const canCreate = useWorkspacePermission()("service_account:manage");
 
   const { data: envelope, isLoading, isError, error } = useDataApiListServiceAccounts(ws);
   const accounts = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
@@ -180,7 +182,7 @@ export default function Clients() {
       // Both entry points are real LINKS to `clients/new`, not buttons that
       // push the route imperatively: a button looks identical on screen but
       // cannot be middle-clicked, opened in a new tab, or copied.
-      action={<Button asChild><Link to={`/explore/${ws}/data-api/clients/new`}>+ Service account</Link></Button>}
+      action={canCreate ? <Button asChild><Link to={`/explore/${ws}/data-api/clients/new`}>+ Service account</Link></Button> : null}
     >
       <ListStates
         isLoading={isLoading}
@@ -199,7 +201,7 @@ export default function Clients() {
             icon={KeyRound}
             title="No service accounts yet"
             description="Create one to issue OAuth2 clients for the Data API."
-            action={<Button asChild><Link to={`/explore/${ws}/data-api/clients/new`}>Create your first service account</Link></Button>}
+            action={canCreate ? <Button asChild><Link to={`/explore/${ws}/data-api/clients/new`}>Create your first service account</Link></Button> : null}
           />
         }
       >

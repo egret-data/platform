@@ -15,6 +15,8 @@ import { ListPageShell } from "@/components/explore/ListPageShell";
 // for `staleTime`'s thirty seconds.
 import { useCreateServiceAccount } from "@/api/dataApi";
 import { BackLink } from "@/components/layout/DetailHeader";
+import { Forbidden } from "@/routes/Forbidden";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
 /**
  * Create a service account on a page with a URL
@@ -62,6 +64,7 @@ export default function ServiceAccountCreate() {
   const ws = useParams().workspace!;
   const nav = useNavigate();
   const create = useCreateServiceAccount();
+  const canCreate = useWorkspacePermission()("service_account:manage");
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -108,6 +111,15 @@ export default function ServiceAccountCreate() {
       // author already filled in, and every field keeps its value.
       setError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  if (!canCreate) {
+    return (
+      <Forbidden
+        reason="Creating a service account needs the service_account:manage permission in this workspace."
+        back={{ to: `/explore/${ws}/data-api/clients`, label: "Clients" }}
+      />
+    );
   }
 
   return (
