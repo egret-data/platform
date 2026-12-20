@@ -195,7 +195,7 @@ describe("Lineage tab", () => {
     open(TABLE);
     // KI-400: the sentence and a Retry; the server's own text sits behind "Details", never in the sentence.
     expect(
-      await within(panel()).findByText("The lineage could not be loaded. Retry, or reload the page. The server had a problem."),
+      await within(panel()).findByText("The lineage could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin."),
     ).toBeInTheDocument();
     expect(within(panel()).getByText(/timed out/)).not.toBeVisible();
     expect(within(panel()).getByRole("button", { name: "Retry" })).toBeInTheDocument();

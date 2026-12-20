@@ -9,6 +9,7 @@ import {
   getStorage,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { Badge } from "@/components/ui/badge";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -83,7 +84,7 @@ export function StorageObjectBrowser({ storageId }: { storageId: string }) {
         </div>
       ) : listing.isError ? (
         <p className="py-14 text-center text-sm text-destructive">
-          {(listing.error as ApiError).message}
+          {errorText(listing.error, "Couldn't load this folder.")}
         </p>
       ) : folders.length === 0 && objects.length === 0 && hidden.length === 0 ? (
         <p className="py-14 text-center text-sm text-muted-foreground">This folder is empty.</p>

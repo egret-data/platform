@@ -12,6 +12,7 @@ import * as wsApi from "@/api/generated/admin-workspaces/admin-workspaces";
 import * as registryApi from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { catalogKey, catalogsQueryKey } from "@/routes/control-plane/queryKeys";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
@@ -203,6 +204,15 @@ describe("EngineDetail — a provisioned engine (control for the external branch
     renderDetail(undefined, infra);
     await screen.findByRole("heading", { name: "analytics-trino" });
     expect(screen.queryByRole("link", { name: "Open in Engine & policy" })).not.toBeInTheDocument();
+  });
+
+  test("a failed engine read shows the shared server sentence with the request id, not the raw body", async () => {
+    vi.mocked(api.getEngine).mockRejectedValue(
+      new ApiError(500, "boom (simulated)", undefined, { request_id: "req-42" }),
+    );
+    renderDetail();
+    expect(await screen.findByText(`${SERVER_ERROR_TEXT} (Request id: req-42)`)).toBeInTheDocument();
+    expect(screen.queryByText(/boom \(simulated\)/)).not.toBeInTheDocument();
   });
 });
 
@@ -1693,7 +1703,7 @@ describe("EngineDetail — Catalogs tab: permissions", () => {
     expect(screen.queryByRole("combobox", { name: /Catalog to attach/ })).not.toBeInTheDocument();
   });
 
-  test("a non-403 registry failure shows the server's own sentence, not a permission story", async () => {
+  test("a non-403 registry failure shows the shared server sentence, not the raw body or a permission story", async () => {
     mockRegistryList([], {
       data: undefined,
       isError: true,
@@ -1702,7 +1712,8 @@ describe("EngineDetail — Catalogs tab: permissions", () => {
     await openCatalogs();
 
     const note = await screen.findByTestId("engine-catalogs-unreadable");
-    expect(note).toHaveTextContent("registry store unavailable");
+    expect(note).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(note).not.toHaveTextContent("registry store unavailable");
     expect(note).not.toHaveTextContent("catalog_registry:read");
   });
 });
@@ -1774,7 +1785,8 @@ describe("EngineDetail — Catalogs tab: an unreadable list is not an empty one"
     // What it does say: not that there are none, only that it could not look.
     expect(box).toHaveTextContent(/could not read/i);
     expect(box).toHaveTextContent(/not evidence/i);
-    expect(box).toHaveTextContent("store unavailable");
+    expect(box).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(box).not.toHaveTextContent("store unavailable");
   });
 
   test("an engine that egret DID read and found empty still says so", async () => {
@@ -1835,7 +1847,8 @@ describe("EngineDetail — Catalogs tab: a refetch that fails after a good load"
     const note = await screen.findByTestId("engine-catalogs-stale");
     expect(within(await screen.findByRole("row", { name: /^sales/ })).getByText("sales")).toBeInTheDocument();
     expect(note).toHaveTextContent(/out of date/i);
-    expect(note).toHaveTextContent("registry store unavailable");
+    expect(note).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(note).not.toHaveTextContent("registry store unavailable");
     expect(note).toHaveTextContent(/apply status/i);
     expect(note).toHaveTextContent(/Retry/);
     expect(note).toHaveTextContent(/Detach/);
@@ -1970,7 +1983,8 @@ describe("EngineDetail — Catalogs tab: Test runs against THIS engine", () => {
     // measured — it measured nothing.
     expect(box).toHaveAttribute("data-tone", "neutral");
     expect(box).toHaveTextContent(/nothing was measured/i);
-    expect(box).toHaveTextContent("bad gateway");
+    expect(box).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(box).not.toHaveTextContent("bad gateway");
   });
 
   test("a catalog whose stored configuration does not parse can still be tested", async () => {

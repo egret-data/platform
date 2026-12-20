@@ -14,6 +14,7 @@ import {
   setWarehouseStatus,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { useCan } from "@/auth/useAuth";
@@ -132,9 +133,8 @@ export function SettingsTab({
         ) : (
           <Alert variant="destructive" data-testid="warehouse-config-error">
             <AlertDescription>
-              Couldn&apos;t read this warehouse&apos;s settings:{" "}
-              {config.error?.message ?? "the request failed"}. The values below may be stale, and
-              saving may fail for the same reason.
+              Couldn&apos;t read this warehouse&apos;s settings. {errorText(config.error, "The request failed.")} The
+              values below may be stale, and saving may fail for the same reason.
             </AlertDescription>
           </Alert>
         ))}
@@ -157,7 +157,7 @@ export function SettingsTab({
 
       {editing && saveError && (
         <Alert variant="destructive">
-          <AlertDescription>{saveError.message ?? "Couldn't save settings."}</AlertDescription>
+          <AlertDescription>{errorText(saveError, "Couldn't save settings.")}</AlertDescription>
         </Alert>
       )}
 
@@ -318,7 +318,7 @@ function WarehouseTasksCard({ warehouseId }: { warehouseId: string }) {
               treatment the config read above (`:123`) already gives its own 403. */}
           {tasks.error?.status === 403
             ? "Couldn't load background tasks: this needs the catalog_registry:read permission. A platform administrator can grant it."
-            : (tasks.error?.message ?? "Couldn't load background tasks.")}
+            : errorText(tasks.error, "Couldn't load background tasks.")}
         </p>
       ) : tasks.isLoading ? (
         <ListSkeleton rows={3} cols={3} />

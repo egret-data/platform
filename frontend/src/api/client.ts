@@ -12,19 +12,33 @@ export class ApiError extends Error {
    *   call sites only need `code`/`message`, but some error bodies carry extra
    *   fields beyond those two (e.g. `OidcStepUp`'s `authorize_url`) that a caller
    *   may need to read — `code` alone can't surface them.
+   * @param requestId The correlation id when the response carried one (an `x-request-id` header
+   *   or the body's `request_id`), so a 5xx sentence can tell the reader what to quote to support.
    */
-  constructor(public status: number, message: string, public code?: string, public body?: unknown) { super(message); }
+  constructor(
+    public status: number,
+    message: string,
+    public code?: string,
+    public body?: unknown,
+    public requestId?: string,
+  ) { super(message); }
   static async from(res: Response): Promise<ApiError> {
     let msg = res.statusText;
     let code: string | undefined;
     let body: unknown;
+    let requestId: string | undefined =
+      res.headers.get("x-request-id") ?? res.headers.get("request-id") ?? undefined;
     try {
       const j = await res.json();
       body = j;
-      if (j?.error) msg = j.error;
+      if (typeof j?.error === "string" && j.error) msg = j.error;
       if (j?.code) code = j.code;
+      if (!requestId && typeof j?.request_id === "string") requestId = j.request_id;
+      if (!requestId && j?.error && typeof j.error === "object" && typeof j.error.request_id === "string") {
+        requestId = j.error.request_id;
+      }
     } catch { /* ignore */ }
-    return new ApiError(res.status, msg, code, body);
+    return new ApiError(res.status, msg, code, body, requestId || undefined);
   }
 }
 

@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { RequireFeature } from "@/components/explore/RequireFeature";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 
 vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
@@ -163,7 +164,8 @@ describe("deploy gate in the deploy dialog", () => {
     server.failNext.set("GET /releases/rel2/deploy-gate", { status: 500, body: { error: "gate store down" } });
     const dialog = await openDeploy();
     await pick(dialog, "prod");
-    expect(await within(dialog).findByText("gate store down", undefined, LONG)).toBeTruthy();
+    expect(await within(dialog).findByText(SERVER_ERROR_TEXT, undefined, LONG)).toBeTruthy();
+    expect(within(dialog).queryByText("gate store down")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(await within(dialog).findByTestId("deploy-gate", undefined, LONG)).toBeTruthy();
   });
@@ -241,7 +243,8 @@ describe("environment access screen", () => {
 
   it("shows an error with Try again", async () => {
     const dialog = await openAccess([...DEPLOYER, "dbt:release:read"], (s) => s.failNext.set("GET /environments/env1/access", { status: 500, body: { error: "access store down" } }));
-    expect(await within(dialog).findByText("access store down", undefined, LONG)).toBeTruthy();
+    expect(await within(dialog).findByText(SERVER_ERROR_TEXT, undefined, LONG)).toBeTruthy();
+    expect(within(dialog).queryByText("access store down")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(await within(dialog).findByTestId("access-empty", undefined, LONG)).toBeTruthy();
   });

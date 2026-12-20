@@ -15,6 +15,7 @@ import {
 import { useMyWorkspaces } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 import { pickableSecrets } from "@/lib/systemSecrets";
+import { errorText } from "@/lib/errorText";
 import { secretsQueryKey, storageQueryKey } from "@/routes/control-plane/ControlPlaneStorage";
 import { StorageObjectBrowser } from "@/routes/control-plane/StorageBrowser";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -97,7 +98,7 @@ export default function StorageDetail() {
         <BackLink to={back.to}>{back.label}</BackLink>
         <Alert variant="destructive">
           <AlertDescription>
-            {connQ.error?.message ?? "Couldn't load this storage connection."}
+            {errorText(connQ.error, "Couldn't load this storage connection.")}
           </AlertDescription>
         </Alert>
       </PageContainer>
@@ -240,7 +241,7 @@ function OverviewTab({ conn, loading }: { conn: Storage | undefined; loading: bo
       qc.invalidateQueries({ queryKey: storageQueryKey });
       setEditing(false);
     },
-    onError: (e) => setError(e.message ?? "Failed to save the connection."),
+    onError: (e) => setError(errorText(e, "Failed to save the connection.")),
   });
 
   const startEdit = () => {

@@ -178,11 +178,11 @@ describe("warehouse tabs", () => {
    * branch were dropped, the 404 case fails.
    */
   test.each([
-    [404, "not found", /isn't provisioned yet/, null],
-    [403, "forbidden", null, /Couldn't read this warehouse's settings/],
+    [404, "not found", /isn't provisioned yet/, null, null],
+    [403, "forbidden", null, /Couldn't read this warehouse's settings/, /permission/],
   ] as const)(
     "a %i on the warehouse config says the right thing",
-    async (status, message, present, instead) => {
+    async (status, message, present, instead, words) => {
       vi.mocked(api.getWarehouseConfig).mockRejectedValue(new ApiError(status, message));
       vi.mocked(api.listWarehouseTasks).mockResolvedValue([]);
       renderTab(<SettingsTab warehouseId="w1" storageConnId="st-1" />);
@@ -193,8 +193,8 @@ describe("warehouse tabs", () => {
       } else {
         const err = await screen.findByTestId("warehouse-config-error");
         expect(err).toHaveTextContent(instead!);
-        // The server's own words, and NOT a claim about the warehouse.
-        expect(err).toHaveTextContent(message);
+        // A bare "forbidden" becomes the permission sentence, not a claim about the warehouse.
+        expect(err).toHaveTextContent(words ?? message);
         expect(screen.queryByText(/isn't provisioned yet/)).toBeNull();
       }
     },

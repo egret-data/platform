@@ -53,6 +53,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+import { errorText } from "@/lib/errorText";
 import { enginesQueryKey } from "./ControlPlaneEngines";
 import { EngineDependentsTable, dependentsFromError } from "./EngineDependentsTable";
 import { EnginePluginConfig } from "./EnginePluginConfig";
@@ -194,7 +195,7 @@ function ExternalEngineActions({ engine }: { engine: ExternalEngine }) {
         setBlockedBy(dependents);
         return;
       }
-      toast.error(e.message || "Could not remove the engine's record. Try again.");
+      toast.error(errorText(e, "Could not remove the engine's record. Try again."));
     },
   });
 
@@ -319,8 +320,8 @@ function PluginConfigTab({
       <Alert variant="destructive" data-testid="plugin-config-profiles-error">
         <AlertDescription className="space-y-2">
           <p>
-            Could not read the enforcement points, so egret cannot tell which plugin this engine uses:{" "}
-            {profilesQ.error?.message ?? "the request failed"}. Try again.
+            Could not read the enforcement points, so egret cannot tell which plugin this engine uses.{" "}
+            {errorText(profilesQ.error, "The request failed. Try again.")}
           </p>
           <Button size="sm" variant="outline" onClick={() => void profilesQ.refetch()}>
             Retry
@@ -406,7 +407,7 @@ function DeclaredCatalogs({ engine }: { engine: ExternalEngine }) {
         <AlertDescription>
           {registryQ.error?.status === 403
             ? "Listing catalogs needs the catalog_registry:read permission, which your account does not have."
-            : `Could not read the catalog registry: ${registryQ.error?.message ?? "the request failed"}.`}
+            : `Could not read the catalog registry. ${errorText(registryQ.error, "The request failed.")}`}
         </AlertDescription>
       </Alert>
     );

@@ -11,6 +11,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { withProject } from "@/routes/dbt/runs/runsModel";
@@ -117,10 +118,12 @@ describe("Pipeline run detail", () => {
     expect(link.getAttribute("href")).toBe(`/pipelines/${WS}/${PROJECT}/marts_hourly/edit`);
   });
 
-  it("shows any other rerun failure on the page too", async () => {
+  it("shows any other rerun failure on the page too, as the shared server sentence", async () => {
     setup(`${PROJECT}/runs/r-failed`, MANAGE, (s) => s.failAlways.set("POST /runs/r-failed/rerun", { status: 500, body: { error: "Boom" } }));
     await userEvent.click(await screen.findByRole("button", { name: "Rerun from start" }, LONG));
-    expect((await screen.findByTestId("rerun-problem", undefined, LONG)).textContent).toContain("Boom");
+    const problem = await screen.findByTestId("rerun-problem", undefined, LONG);
+    expect(problem.textContent).toContain(SERVER_ERROR_TEXT);
+    expect(problem.textContent).not.toContain("Boom");
   });
 
   it("says why a rerun is not possible and keeps both buttons off", async () => {

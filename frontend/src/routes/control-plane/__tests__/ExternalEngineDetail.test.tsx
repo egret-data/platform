@@ -4,6 +4,7 @@ import { Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import EngineDetail from "@/routes/control-plane/EngineDetail";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import {
   ADMIN,
   CATALOGS,
@@ -317,14 +318,15 @@ describe("EngineDetail for an external engine", () => {
     expect(calls.some((c) => c.path.endsWith("-plugin-config"))).toBe(false);
   });
 
-  test("Plugin config shows any other refusal in the server's words", async () => {
+  test("Plugin config shows a 5xx as the shared server sentence, not the raw response body", async () => {
     stubFetch(
       routes({
         "GET /api/control-plane/engines/x1/ranger-plugin-config": { status: 500, body: { error: "the vault is sealed" } },
       }),
     );
     renderDetail(ADMIN, "/control-plane/engines/x1?tab=plugin-config");
-    expect(await screen.findByText("the vault is sealed")).toBeInTheDocument();
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/the vault is sealed/)).not.toBeInTheDocument();
   });
 
   test("Settings: saving sends only what changed", async () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { toast } from "sonner";
 
 import EngineDetail from "@/routes/control-plane/EngineDetail";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { RangerCredentialSection } from "@/routes/control-plane/RangerCredential";
 import {
   EXTERNAL_ENGINE,
@@ -390,14 +391,14 @@ describe("Ranger credential — provisioned engine", () => {
     );
   });
 
-  test("a 502 (Kubernetes rejected the apply) shows the server's sentence", async () => {
+  test("a 502 (Kubernetes rejected the apply) shows the shared server sentence, not the raw body", async () => {
     stubFetch({ [P_ROTATE]: { status: 502, body: { error: "cluster apply failed: admission webhook denied" } } });
     const user = userEvent.setup();
     renderProvisioned();
     await rotateProvisioned(user);
-    expect(await screen.findByTestId("ranger-credential-error")).toHaveTextContent(
-      "cluster apply failed: admission webhook denied",
-    );
+    const alert = await screen.findByTestId("ranger-credential-error");
+    expect(alert).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(alert).not.toHaveTextContent("cluster apply failed");
     expect(toast.success).not.toHaveBeenCalled();
   });
 

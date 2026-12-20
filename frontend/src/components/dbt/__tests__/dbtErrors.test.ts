@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
 import { dbtErrorKind, dbtErrorMessage, isDbtNotConfigured, selectorPreviewProblem, sessionFailure, sessionWarning } from "../dbtErrors";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 
 describe("dbtErrorKind", () => {
   it("reads the code the contract defines", () => {
@@ -42,8 +43,9 @@ describe("dbtErrorMessage", () => {
     expect(dbtErrorMessage(new ApiError(422, "x", "repo_host_blocked"), "f")).toMatch(/internal network/);
     expect(dbtErrorMessage(new ApiError(409, "x", "session_not_ready"), "f")).toMatch(/try again/);
   });
-  it("uses the server's words for an uncoded error, then the fallback", () => {
-    expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe("disk full");
+  it("uses the server's words for an uncoded 4xx, the shared sentence for a 5xx, then the fallback", () => {
+    expect(dbtErrorMessage(new ApiError(409, "that name is taken"), "fallback")).toBe("that name is taken");
+    expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe(SERVER_ERROR_TEXT);
     expect(dbtErrorMessage("nope", "fallback")).toBe("fallback");
   });
 });

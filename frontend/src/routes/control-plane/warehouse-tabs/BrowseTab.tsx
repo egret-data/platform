@@ -34,6 +34,7 @@ import {
   undropTabular,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { CatalogTagDialog } from "@/components/access/CatalogTagEditor";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -170,7 +171,7 @@ export function BrowseTab({ warehouseId }: { warehouseId: string }) {
                     (SP3c-2, Task 7 retired `warehouse:read`), named here instead. */}
                 {namespaces.error?.status === 403
                   ? "Couldn't load namespaces: this needs the catalog_registry:read permission. A platform administrator can grant it."
-                  : (namespaces.error?.message ?? "Couldn't load namespaces.")}
+                  : errorText(namespaces.error, "Couldn't load namespaces.")}
               </span>
             </BrowseEmpty>
           ) : namespaces.isLoading ? (

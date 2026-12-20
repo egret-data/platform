@@ -15,6 +15,7 @@ import { apiFetch } from "@/api/client";
 import { getDbtGetRunQueryKey, getDbtRunArtifactUrl, useDbtCancelRun, useDbtGetRun, useDbtListJobs } from "@/api/generated/dbt/dbt";
 import type { DbtRunDto, DbtRunStepDto } from "@/api/generated/model";
 import { formatBytes } from "@/lib/formatBytes";
+import { errorText } from "@/lib/errorText";
 import { LogLines } from "@/components/dbt/studio/LogViewer";
 import { useRunStepLogs } from "@/components/dbt/studio/useInvocationLogs";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
@@ -95,7 +96,7 @@ export default function RunPage() {
         <DetailHeader back={back} title="Run" />
         <Alert variant="destructive">
           <AlertDescription>
-            {dbtErrorKind(error) === "not_found" ? "This run does not exist." : (error as Error | null)?.message || "Could not load this run."}
+            {dbtErrorKind(error) === "not_found" ? "This run does not exist." : errorText(error, "Could not load this run.")}
           </AlertDescription>
         </Alert>
       </PageContainer>
