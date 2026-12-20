@@ -6218,6 +6218,13 @@ async fn run_detached<T: Send + 'static>(
 /// Prefix of the 400 that says the update itself stood: the engine was applied
 /// and only the follow-up refresh of the workspace connections failed.
 /// [`update_engine`] reads it to audit a change that happened (KI-134).
+///
+/// **Load-bearing:** the audit wrapper matches the 400's message with
+/// `starts_with` on this constant, because the failure travels as a plain
+/// `CpError::BadRequest`. Change the text only here, build the 400 only through
+/// [`rematerialize_or_400`], and keep the test
+/// `an_engine_update_whose_rematerialize_fails_after_the_apply_is_still_audited`
+/// green: a mismatch silently drops the audit row of an applied update.
 const REMATERIALIZE_FAILED: &str =
     "engine updated but re-materializing workspace connections failed: ";
 
