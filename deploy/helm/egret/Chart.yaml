@@ -1,6 +1,6 @@
 apiVersion: v2
 name: egret
-description: egret data portal — local kind deployment (dev only, NOT a production chart)
+description: egret data portal — Kubernetes chart (bundled dev dependencies by default; see README)
 type: application
 version: 0.1.0
 appVersion: "edge"

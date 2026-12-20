@@ -62,7 +62,8 @@ How releases are cut and what they publish: [`docs/en/guides/releasing.md`](../.
 - **SPA:** <http://localhost:30080> — the frontend is exposed on NodePort
   `30080`, mapped to the host in [`deploy/k8s/kind.yaml`](../../k8s/kind.yaml).
 - **Login:** local-admin `admin@egret.local` / `Admin12345!`.
-  OIDC is **off** in this milestone, so the local-admin account is the only way in.
+  OIDC is **off** by default (`oidc.enabled=false`), so the local-admin account is the
+  only way in until you turn on SSO below.
 - **SSO (development only):** `oidc.enabled=true` bundles a Keycloak whose only
   realm is the development realm (`files/egret-realm.json`: no TLS requirement, a
   `*` redirect URI, the password grant, published user passwords, client secret
@@ -294,10 +295,11 @@ just kind-undeploy   # uninstall the egret release only (keeps cluster + operato
 just k8s-down        # delete the whole kind cluster
 ```
 
-## Roadmap
+## Single sign-on
 
-OIDC / Keycloak login is **Milestone B** — see the deployment plan/spec. This
-milestone (A) ships local-admin auth only.
+OIDC / Keycloak login is available now as an opt-in feature, off by default: set
+`oidc.enabled=true` (and `oidc.devRealm=true` for the bundled development realm; see
+[Access](#access)). With `oidc.enabled=false` the chart ships local-admin auth only.
 
 ## Troubleshooting
 

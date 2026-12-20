@@ -2,6 +2,11 @@
 
 set dotenv-load := true
 
+# `set dotenv-load` puts `.env` into every recipe's environment below. The `egret` binary
+# itself never reads `.env`: a direct `cargo run -p egret-bin -- ...` sees only what the
+# shell exported. Run the server and admin commands through these recipes (`just init`,
+# `just migrate`, `just serve`) to have `.env` applied.
+#
 # The database every test recipe below runs against, stated here rather than inherited.
 #
 # `set dotenv-load` above puts `.env` into every recipe's environment, and `.env` (like
@@ -431,6 +436,10 @@ test-workflow-docker:
 # Apply migrations against the running Postgres
 migrate:
     cargo run -p egret-bin -- migrate
+
+# Bootstrap the initial admin user and default workspace (runs migrations first)
+init:
+    cargo run -p egret-bin -- init
 
 # Reset local test data (keeps users + demo/eng; wipes catalog, test workspaces, RustFS)
 reset-testdata:
