@@ -333,7 +333,7 @@ describe("a principal's Permissions tab", () => {
     serve({ "users/u-ana": ok(ANA) }, [{ status: 500, body: { error: "boom" } }, ok(GRANTS)]);
     open("/governance/people/users/u-ana?tab=permissions");
     const panel = await screen.findByRole("tabpanel");
-    expect(await within(panel).findByText("The grants could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel).findByText("The grants could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel).queryByText(/No egret grant reaches/)).not.toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: "Retry" }));
     expect(await within(panel).findByRole("table", { name: "Directly" })).toBeInTheDocument();
@@ -555,7 +555,7 @@ describe("Engine permissions on a principal page (spec §7)", () => {
     serve({ "users/u-ana": ok(ANA) }, ok(GRANTS), [{ status: 500, body: { error: "boom" } }, ok(ENGINE_GRANTS)], ok(CAPS));
     open("/governance/people/users/u-ana?tab=permissions");
     const panel = await screen.findByRole("tabpanel");
-    expect(await within(panel).findByText("The engine permissions could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel).findByText("The engine permissions could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel).getByRole("table", { name: "Directly" })).toBeInTheDocument();
     await userEvent.click(within(section()).getByRole("button", { name: "Retry" }));
     expect(await within(panel).findByRole("table", { name: "Engine permissions" })).toBeInTheDocument();
@@ -565,7 +565,7 @@ describe("Engine permissions on a principal page (spec §7)", () => {
     serve({ "users/u-ana": ok(ANA) }, { status: 500, body: { error: "boom" } }, ok(ENGINE_GRANTS), ok(CAPS));
     open("/governance/people/users/u-ana?tab=permissions");
     const panel = await screen.findByRole("tabpanel");
-    expect(await within(panel).findByText("The grants could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel).findByText("The grants could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(await within(panel).findByRole("table", { name: "Engine permissions" })).toBeInTheDocument();
   });
 });

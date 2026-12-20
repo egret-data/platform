@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Ban, FileCode2 } from "lucide-react";
-import type { ApiError } from "@/api/client";
 import type { Bucket, Naming, PrincipalPolicy } from "@/api/generated/model";
 import { useControlPlaneGovernancePrincipalHandwritten } from "@/api/generated/control-plane-governance/control-plane-governance";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -86,10 +85,9 @@ export function PrincipalHandWrittenSection({ subject, show }: { subject: Princi
 function Body({ subject, show }: { subject: PrincipalSubject; show: "access" | "rules" }) {
   const q = useControlPlaneGovernancePrincipalHandwritten(subject.kind, subject.id, { query: { retry: false } });
   if (q.isError) {
-    const message = (q.error as unknown as ApiError | null)?.message;
     return (
       <Section title="Manual policies">
-        <TabError what="manual policies" onRetry={() => void q.refetch()} detail={message} />
+        <TabError what="manual policies" onRetry={() => void q.refetch()} error={q.error} />
       </Section>
     );
   }

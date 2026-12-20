@@ -58,7 +58,7 @@ export default function ObjectPage() {
   const catalogsQ = useControlPlaneGovernanceListCatalogs({ query: { retry: false } });
   const found = catalogsQ.data?.status === 200 ? catalogsQ.data.data.find((c) => c.name === path.catalog) : undefined;
   const catalog: CatalogState = catalogsQ.isError
-    ? { status: "error", retry: () => void catalogsQ.refetch() }
+    ? { status: "error", retry: () => void catalogsQ.refetch(), error: catalogsQ.error }
     : catalogsQ.data?.status !== 200
       ? { status: "loading" }
       : found

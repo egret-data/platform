@@ -9,6 +9,7 @@ export interface ProfilePolicies {
   rows: PolicySummary[];
   isLoading: boolean;
   isError: boolean;
+  error: unknown;
   refetch: () => void;
   /** Whether a row is hand-written (`operator`), which shows the Migrate tab (EP7). */
   hasHandWritten: boolean;
@@ -30,6 +31,7 @@ export function useProfilePolicies(profile: string | null, tagService: string | 
     rows,
     isLoading: !!profile && (!mainRows || !tagRows) && !main.isError && !tag.isError,
     isError: main.isError || (!!tagService && tag.isError),
+    error: main.isError ? main.error : tagService && tag.isError ? tag.error : undefined,
     refetch: () => {
       void main.refetch();
       if (tagService) void tag.refetch();

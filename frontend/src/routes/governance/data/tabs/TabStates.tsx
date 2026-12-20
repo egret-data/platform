@@ -14,7 +14,7 @@ export function CatalogGate({
   children: (c: GovernanceCatalog) => ReactNode;
 }) {
   if (catalog.status === "loading") return <ListSkeleton rows={4} cols={2} />;
-  if (catalog.status === "error") return <TabError what="catalog" onRetry={catalog.retry} />;
+  if (catalog.status === "error") return <TabError what="catalog" onRetry={catalog.retry} error={catalog.error} />;
   if (catalog.status === "missing") {
     return (
       <Alert>

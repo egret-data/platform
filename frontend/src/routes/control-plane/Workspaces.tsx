@@ -116,7 +116,7 @@ export default function Workspaces() {
       key: "name",
       label: "Workspace",
       sortable: true,
-      className: "font-medium",
+      className: "font-medium max-w-[14rem] sm:max-w-xs",
       value: (w) => `${w.name} ${w.slug}`,
       cell: (w) => (
         <div className="flex flex-col items-start">
@@ -161,6 +161,7 @@ export default function Workspaces() {
       key: "actions",
       label: "",
       className: "text-right w-10",
+      pinEnd: true,
       cell: (w) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

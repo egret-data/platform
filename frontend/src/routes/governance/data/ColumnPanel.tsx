@@ -251,7 +251,7 @@ function PanelBody({ path, catalog, tags }: { path: ColumnPath; catalog: Governa
       {egret ? (
         <Section title={TERM.classifications}>
           {tags.isError ? (
-            <TabError what="classifications" onRetry={() => void tags.refetch()} />
+            <TabError what="classifications" onRetry={() => void tags.refetch()} error={tags.error} />
           ) : assignments === undefined ? (
             <ListSkeleton rows={1} cols={2} />
           ) : assignments === null ? null : own.length + fromTable.length === 0 ? (
@@ -388,7 +388,7 @@ function Masks({ path, catalog, tags }: { path: ColumnPath; catalog: GovernanceC
     selected.map((s) => s.rule.id),
     catalog.id,
   );
-  if (rulesQ.isError) return <TabError what="rules" onRetry={() => void rulesQ.refetch()} />;
+  if (rulesQ.isError) return <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />;
   if (rulesQ.data?.status !== 200 || reach.status === "loading") return <ListSkeleton rows={2} cols={2} />;
   const unchecked =
     reach.status === "error" && rulesQ.data.data.some((r) => r.kind.type === "mask" && r.selector.type === "tag") ? (
@@ -429,7 +429,7 @@ function Grants({ path, catalogId, canExplain }: { path: ColumnPath; catalogId: 
   const grantsQ = usePermListGrants({ query: { retry: false } });
   const workspaceName = useWorkspaceNames();
   const sentenceOf = (g: GrantView) => grantSentence(g, workspaceName);
-  if (grantsQ.isError) return <TabError what="grants" onRetry={() => void grantsQ.refetch()} />;
+  if (grantsQ.isError) return <TabError what="grants" onRetry={() => void grantsQ.refetch()} error={grantsQ.error} />;
   if (grantsQ.data?.status !== 200) return <ListSkeleton rows={2} cols={2} />;
   const onColumn = grantsQ.data.data
     .filter((g) => grantCoverage(g, path, catalogId) === "here")

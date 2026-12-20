@@ -93,7 +93,7 @@ export default function ControlPlaneSecrets() {
       key: "name",
       label: "Name",
       sortable: true,
-      className: "font-medium",
+      className: "font-medium max-w-[14rem] sm:max-w-xs",
       value: (s) => `${s.name} ${s.keys.join(" ")}`,
       cell: (s) => (
         <div>
@@ -154,6 +154,7 @@ export default function ControlPlaneSecrets() {
       key: "actions",
       label: "",
       className: "w-10 text-right",
+      pinEnd: true,
       cell: (s) => {
         const inUse = s.used_by > 0;
         const reason = s.system_managed

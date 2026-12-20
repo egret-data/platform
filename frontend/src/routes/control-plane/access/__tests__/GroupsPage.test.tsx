@@ -82,6 +82,15 @@ describe("GroupsPage", () => {
     expect(screen.getByText("Admin")).toBeInTheDocument();
   });
 
+  // KI-397: on a narrow screen the sideways scroll must not take the row menu with it.
+  test("the row actions column is pinned to the table's right edge and the name is capped", async () => {
+    renderPage();
+    const menu = await screen.findByRole("button", { name: "Actions for Engineering" });
+    expect(menu.closest("td")).toHaveClass("sticky", "right-0", "bg-background");
+    expect(screen.getByRole("columnheader", { name: "" })).toHaveClass("sticky", "right-0");
+    expect(screen.getByText("Engineering").closest("td")).toHaveClass("max-w-[14rem]");
+  });
+
   test("New group dialog calls createGroup with the entered name", async () => {
     const user = userEvent.setup();
     vi.mocked(api.createGroup).mockResolvedValue({

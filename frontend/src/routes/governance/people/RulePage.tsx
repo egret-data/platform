@@ -50,7 +50,7 @@ export default function RulePage() {
 
   let body: ReactNode;
   let rule: RuleView | undefined;
-  if (rulesQ.isError) body = <TabError what="rules" onRetry={() => void rulesQ.refetch()} />;
+  if (rulesQ.isError) body = <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />;
   else if (rulesQ.data?.status !== 200) body = <ListSkeleton rows={4} cols={2} />;
   else {
     rule = rulesQ.data.data.find((r) => r.id === id);

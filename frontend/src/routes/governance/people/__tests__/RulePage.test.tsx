@@ -399,7 +399,7 @@ describe("RulePage: states", () => {
       refetch: vi.fn(),
     } as unknown as ReturnType<typeof permApi.usePermListRules>);
     renderPage();
-    expect(screen.getByText("The rules could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(screen.getByText("The rules could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(screen.queryByText(/No rule has this id/)).not.toBeInTheDocument();
   });
 

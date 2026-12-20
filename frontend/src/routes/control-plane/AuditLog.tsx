@@ -7,7 +7,7 @@ import {
 import type { AuditEntryDto } from "@/api/generated/model/auditEntryDto";
 import type { ControlPlaneAuditListAuditParams } from "@/api/generated/model/controlPlaneAuditListAuditParams";
 import { RelativeTime } from "@/components/explore/RelativeTime";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { TabError } from "@/routes/governance/tabParts";
 import { Button } from "@/components/ui/button";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { Input } from "@/components/ui/input";
@@ -114,9 +114,6 @@ export default function AuditLog() {
   }, [page]);
 
   const isInitialLoading = query.isLoading && entries.length === 0;
-  const errorMessage =
-    (query.error as { message?: string } | null)?.message ??
-    "Failed to load the audit log.";
 
   return (
     <PageContainer className="space-y-5">
@@ -197,9 +194,7 @@ export default function AuditLog() {
           </div>
 
           {query.isError && entries.length === 0 ? (
-            <Alert variant="destructive">
-              <AlertDescription>{errorMessage}</AlertDescription>
-            </Alert>
+            <TabError what="audit log" error={query.error} onRetry={() => void query.refetch()} />
           ) : null}
 
           {isInitialLoading ? (

@@ -316,7 +316,7 @@ describe("ObjectHeader", () => {
       ).toEqual(["trino-1"]),
     );
     // The browse call did fail: the Overview says so.
-    expect(await within(panel()).findByText("The columns could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The columns could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
   });
 
   describe("actions", () => {
@@ -548,7 +548,7 @@ describe("OverviewTab", () => {
   it("says the masking rules could not be loaded, and keeps the columns", async () => {
     serveData(fixture({ rules: boom }));
     renderPage("/governance/data/ice/sales/orders");
-    expect(await within(panel()).findByText("The rules could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The rules could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel()).getByRole("table", { name: "Columns" })).toBeInTheDocument();
   });
 
@@ -650,7 +650,7 @@ describe("OverviewTab", () => {
     serveData(fixture({ browse: { ...fixture().browse, "c-ice|sales|orders": boom } }));
     const user = userEvent.setup();
     renderPage("/governance/data/ice/sales/orders");
-    expect(await within(panel()).findByText("The columns could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The columns could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel()).queryByText("No columns returned")).not.toBeInTheDocument();
     expect(within(header()).getByRole("heading", { level: 1, name: "orders" })).toBeInTheDocument();
     expect(await within(header()).findByText("CONFIDENTIAL")).toBeInTheDocument();
@@ -661,7 +661,7 @@ describe("OverviewTab", () => {
   it("shows a lineage error without hiding the columns", async () => {
     serveData(fixture({ lineage: { "c-ice|sales|v_orders": { status: 503, body: { error: "warehouse unavailable" } } } }));
     renderPage("/governance/data/ice/sales/v_orders");
-    expect(await within(panel()).findByText("The view's security mode and lineage could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The view's security mode and lineage could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel()).getByRole("table", { name: "Columns" })).toBeInTheDocument();
   });
 });
@@ -691,7 +691,7 @@ describe("DetailsTab", () => {
   it("says the catalog list could not be loaded", async () => {
     serveData(fixture({ catalogs: boom }));
     renderPage("/governance/data/ice?tab=details");
-    expect(await within(panel()).findByText("The catalog could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The catalog could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(header()).getByRole("heading", { level: 1, name: "ice" })).toBeInTheDocument();
   });
 
@@ -889,7 +889,7 @@ describe("PermissionsTab", () => {
   it("says the grants could not be loaded, never that there are none", async () => {
     serveData(fixture({ grants: boom }));
     renderPage("/governance/data/ice/sales/orders?tab=permissions");
-    expect(await within(panel()).findByText("The grants could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The grants could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel()).queryByText(/No egret grant reaches/)).not.toBeInTheDocument();
   });
 
@@ -1292,14 +1292,14 @@ describe("MasksFiltersTab", () => {
   it("says the rules could not be loaded, never that there are none", async () => {
     serveData(fixture({ rules: boom }));
     renderPage("/governance/data/ice/sales/orders?tab=masks");
-    expect(await within(panel()).findByText("The rules could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The rules could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel()).queryByText(/No rule applies/)).not.toBeInTheDocument();
   });
 
   it("says the tags could not be loaded, and still lists the path rules", async () => {
     serveData(fixture({ rules: ok(ALL_RULES), tags: { "c-ice|sales|orders": boom } }));
     renderPage("/governance/data/ice/sales/orders?tab=masks");
-    expect(await within(panel()).findByText("The classifications could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("The classifications could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(panel()).getByRole("table", { name: "Here" })).toBeInTheDocument();
     expect(within(panel()).queryByRole("table", { name: "By classification" })).not.toBeInTheDocument();
   });

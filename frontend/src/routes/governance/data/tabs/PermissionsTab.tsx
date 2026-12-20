@@ -121,7 +121,7 @@ function Grants({
       </Alert>
     );
   }
-  if (grantsQ.isError) return <TabError what="grants" onRetry={() => void grantsQ.refetch()} />;
+  if (grantsQ.isError) return <TabError what="grants" onRetry={() => void grantsQ.refetch()} error={grantsQ.error} />;
   if (grantsQ.data?.status !== 200) return <ListSkeleton rows={4} cols={3} />;
 
   // The object itself: the column panel's `?column=` is not this tab's subject.

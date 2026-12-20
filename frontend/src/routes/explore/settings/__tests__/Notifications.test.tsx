@@ -67,6 +67,34 @@ beforeEach(() => {
 });
 
 describe("Workspace settings — Notifications", () => {
+  // KI-396: a non-admin opening the URL gets the in-section 403, not the form over a load error.
+  it("shows the 403 panel, not the form or a load error, when the read is refused", () => {
+    smtpMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: Object.assign(new Error("forbidden"), { status: 403 }),
+    });
+    renderPage();
+    expect(screen.getByText(/403/)).toBeInTheDocument();
+    expect(screen.getByText(/Only a workspace admin can change notification settings/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/smtp host/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("smtp-load-error")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Couldn.t load the notification settings/)).not.toBeInTheDocument();
+  });
+
+  it("a 500 on the read still shows the load error with Retry (not mistaken for a 403)", () => {
+    smtpMock.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: Object.assign(new Error("boom"), { status: 500 }),
+    });
+    renderPage();
+    expect(screen.getByTestId("smtp-load-error")).toBeInTheDocument();
+    expect(screen.queryByText(/403/)).not.toBeInTheDocument();
+  });
+
   it("shows the stored settings without ever rendering a password value", () => {
     // The server never sends one; the field must therefore start empty rather
     // than showing dots that imply the real password is present and editable.

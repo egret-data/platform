@@ -58,7 +58,7 @@ export default function TagRulesSection({ tag, tagId }: { tag: { key: string; na
   let body;
   // How many rules the list shows; the toolbar's Add rule appears only beside a list.
   let listed = 0;
-  if (rulesQ.isError) body = <TabError what="rules" onRetry={() => void rulesQ.refetch()} />;
+  if (rulesQ.isError) body = <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />;
   else if (rulesQ.data?.status !== 200) body = <ListSkeleton rows={3} cols={3} />;
   else {
     const rules = listedRules;

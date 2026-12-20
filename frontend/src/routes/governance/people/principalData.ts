@@ -15,7 +15,7 @@ export type Principal =
 export type PrincipalState =
   | { status: "loading" }
   | { status: "missing" }
-  | { status: "error"; retry: () => void }
+  | { status: "error"; retry: () => void; error: unknown }
   | { status: "ok"; principal: Principal };
 
 /**
@@ -32,7 +32,7 @@ export function usePrincipal(kind: PageKind, key: string): PrincipalState {
   const q = kind === "user" ? user : kind === "group" ? group : role;
   if (q.isError) {
     if (q.error instanceof ApiError && q.error.status === 404) return { status: "missing" };
-    return { status: "error", retry: () => void q.refetch() };
+    return { status: "error", retry: () => void q.refetch(), error: q.error };
   }
   if (kind === "user" && user.data?.status === 200) return { status: "ok", principal: { kind, data: user.data.data } };
   if (kind === "group" && group.data?.status === 200) return { status: "ok", principal: { kind, data: group.data.data } };

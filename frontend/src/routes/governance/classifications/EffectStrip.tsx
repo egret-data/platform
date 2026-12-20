@@ -113,7 +113,7 @@ export function EffectStrip({ tag }: { tag: Tag }) {
   else if (rulesQ.isError)
     rulesFact = (
       <dd>
-        <TabError what="rules" onRetry={() => void rulesQ.refetch()} />
+        <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />
       </dd>
     );
   else if (rulesQ.data?.status !== 200) rulesFact = <Loading />;
@@ -136,7 +136,7 @@ export function EffectStrip({ tag }: { tag: Tag }) {
   if (usageQ.isError)
     usageFact = (
       <dd>
-        <TabError what="classification's usage" onRetry={() => void usageQ.refetch()} />
+        <TabError what="classification's usage" onRetry={() => void usageQ.refetch()} error={usageQ.error} />
       </dd>
     );
   else if (usageQ.data?.status !== 200) usageFact = <Loading />;

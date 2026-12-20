@@ -46,7 +46,7 @@ export default function ProfilePage() {
 
   let body;
   if (profilesQ.isError) {
-    body = <TabError what="list of enforcement points" onRetry={() => void profilesQ.refetch()} />;
+    body = <TabError what="list of enforcement points" onRetry={() => void profilesQ.refetch()} error={profilesQ.error} />;
   } else if (dto === undefined) {
     body = <ListSkeleton rows={4} cols={3} />;
   } else if (dto === null) {

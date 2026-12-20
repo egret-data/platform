@@ -186,7 +186,7 @@ export function PluginTab({ ctx }: { ctx: TabContext }) {
   if (!engineRead) {
     body = <p className="text-sm text-muted-foreground">{NEEDS_ENGINE_READ}</p>;
   } else if (q.isError) {
-    body = <TabError what="plugin state" onRetry={() => void q.refetch()} />;
+    body = <TabError what="plugin state" onRetry={() => void q.refetch()} error={q.error} />;
   } else if (!data) {
     body = (
       <div data-testid="plugin-loading">

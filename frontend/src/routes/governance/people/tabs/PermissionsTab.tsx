@@ -149,7 +149,7 @@ function DataGrants({ principal, onEdit }: { principal: Principal; onEdit: (gran
       return next;
     });
 
-  if (grantsQ.isError) return <TabError what="grants" onRetry={() => void grantsQ.refetch()} />;
+  if (grantsQ.isError) return <TabError what="grants" onRetry={() => void grantsQ.refetch()} error={grantsQ.error} />;
   if (grantsQ.data?.status !== 200) return <ListSkeleton rows={4} cols={3} />;
 
   const sentenceOf = (g: GrantView) => grantSentence(g, workspaceName);
@@ -285,7 +285,7 @@ function EngineGrantsSection({ principal }: { principal: Principal }) {
 
   let body: ReactNode;
   if (grantsQ.isError) {
-    body = <TabError what="engine permissions" onRetry={() => void grantsQ.refetch()} />;
+    body = <TabError what="engine permissions" onRetry={() => void grantsQ.refetch()} error={grantsQ.error} />;
   } else if (grantsQ.data?.status !== 200) {
     body = <ListSkeleton rows={2} cols={4} />;
   } else {

@@ -19,7 +19,7 @@ import type { ObjectPath } from "@/routes/governance/data/objectPath";
 /** The catalog the URL names, as the Governance catalog list knows it. */
 export type CatalogState =
   | { status: "loading" }
-  | { status: "error"; retry: () => void }
+  | { status: "error"; retry: () => void; error: unknown }
   | { status: "missing"; name: string }
   | { status: "ok"; catalog: GovernanceCatalog };
 
@@ -74,12 +74,12 @@ export function assignmentsOf(tags: TagsResult): ResourceTagDto[] | null | undef
 export type TagReach =
   | { status: "none" }
   | { status: "loading" }
-  | { status: "error"; retry: () => void }
+  | { status: "error"; retry: () => void; error: unknown }
   | { status: "ok"; assignments: ResourceTagDto[] };
 
 export function tagReach(path: ObjectPath, catalog: GovernanceCatalog, tags: TagsResult): TagReach {
   if (path.schema === undefined || path.object === undefined || catalog.warehouseId == null) return { status: "none" };
-  if (tags.isError) return { status: "error", retry: () => void tags.refetch() };
+  if (tags.isError) return { status: "error", retry: () => void tags.refetch(), error: tags.error };
   const assignments = assignmentsOf(tags);
   if (assignments === null) return { status: "none" };
   if (assignments === undefined) return { status: "loading" };

@@ -185,7 +185,7 @@ function Rules({
 
   let body;
   if (rulesQ.isError) {
-    body = <TabError what="rules" onRetry={() => void rulesQ.refetch()} />;
+    body = <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />;
   } else if (rulesQ.data?.status !== 200 || reach.status === "loading") {
     body = <ListSkeleton rows={4} cols={3} />;
   } else {
@@ -193,7 +193,7 @@ function Rules({
     const unresolved = assignments === null ? [] : rulesQ.data.data.filter(tagUnresolved).map((r) => r.name).sort();
     body = (
       <div className="space-y-6">
-        {reach.status === "error" ? <TabError what="classifications" onRetry={reach.retry} /> : null}
+        {reach.status === "error" ? <TabError what="classifications" onRetry={reach.retry} error={reach.error} /> : null}
         {target.object === undefined ? (
           <p className="text-xs text-muted-foreground">{TAG_RULES_ON_TABLES}</p>
         ) : null}

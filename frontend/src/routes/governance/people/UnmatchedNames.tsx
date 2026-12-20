@@ -60,7 +60,7 @@ function SourceLink({ r }: { r: UnresolvedPrincipal }) {
 export function UnmatchedNames({ q, onClearSearch }: { q: string; onClearSearch: () => void }) {
   const unmatched = usePermListUnresolvedPrincipals();
 
-  if (unmatched.isError) return <TabError what="unmatched names" onRetry={() => void unmatched.refetch()} />;
+  if (unmatched.isError) return <TabError what="unmatched names" onRetry={() => void unmatched.refetch()} error={unmatched.error} />;
   if (unmatched.data?.status !== 200) return <ListSkeleton rows={4} cols={4} />;
   const all = unmatched.data.data;
   if (all.length === 0) {

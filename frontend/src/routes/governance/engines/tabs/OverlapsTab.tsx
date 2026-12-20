@@ -46,7 +46,7 @@ export function OverlapsTab({ ctx }: { ctx: TabContext }) {
   const { q, pairs } = useProfileOverlaps(profile);
 
   if (!profile) return <EmptyState icon={Layers} title="This engine downloads no enforcement point, so no rule overlaps." />;
-  if (q.isError) return <TabError what="overlaps" onRetry={() => void q.refetch()} />;
+  if (q.isError) return <TabError what="overlaps" onRetry={() => void q.refetch()} error={q.error} />;
   if (!pairs) return <ListSkeleton rows={3} cols={2} />;
   if (pairs.length === 0) return <EmptyState icon={Layers} title={NO_OVERLAPS} />;
 
