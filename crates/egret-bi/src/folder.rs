@@ -117,11 +117,24 @@ impl FolderRepo {
     }
 
     pub async fn rename(&self, id: Uuid, name: &str) -> Result<Option<Folder>, BiError> {
-        let name = normalize_name(name)?;
-        if let Some((workspace_id, entity_type)) = self.meta(id).await? {
-            self.ensure_unique(workspace_id, &entity_type, &name, Some(id))
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
                 .await?;
-        }
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let name = if name == stored {
+            stored
+        } else {
+            let name = normalize_name(name)?;
+            if let Some((workspace_id, entity_type)) = self.meta(id).await? {
+                self.ensure_unique(workspace_id, &entity_type, &name, Some(id))
+                    .await?;
+            }
+            name
+        };
         let sql = format!("UPDATE analytics.folders SET name=$2 WHERE id=$1 RETURNING {COLS}");
         sqlx::query_as::<_, Folder>(sqlx::AssertSqlSafe(sql))
             .bind(id)

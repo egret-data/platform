@@ -63,6 +63,7 @@ fn build_state(db: Db, pdp: Arc<dyn egret_core::authz::Pdp>) -> BiState {
 
 struct Fx {
     app: axum::Router,
+    db: Db,
     slug: String,
     db_id: Uuid,
     ds: Uuid,
@@ -216,6 +217,7 @@ impl Fx {
 
         Some(Fx {
             app,
+            db,
             slug,
             db_id,
             ds,
@@ -565,4 +567,185 @@ async fn valid_names_are_trimmed_and_accepted() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["name"], max_name, "{body}");
+}
+
+#[tokio::test]
+async fn duplicating_a_chart_validates_the_generated_copy_name() {
+    let Some(fx) = Fx::new().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let max_name = "c".repeat(255);
+    let (status, body) = fx
+        .req(
+            "POST",
+            &format!("/ws/{}/charts", fx.slug),
+            Some(json!({
+                "dataset_id": fx.ds, "name": max_name, "description": "",
+                "viz_type": "table", "params": chart_params()
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let chart_id = body["id"].as_str().expect("chart id").to_string();
+    // "<255 chars> (copy)" exceeds the limit, so the copy is refused.
+    let (status, body) = fx
+        .req(
+            "POST",
+            &format!("/ws/{}/charts/{}/duplicate", fx.slug, chart_id),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "duplicate must apply the name rules: {body}"
+    );
+    assert_eq!(body["code"], "chart_name_too_long", "{body}");
+}
+
+#[tokio::test]
+async fn edits_that_keep_a_legacy_name_are_accepted() {
+    let Some(fx) = Fx::new().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let long = "L".repeat(280);
+    let decomposed = "Cafe\u{301} legacy";
+    let legacies = [long.as_str(), decomposed];
+
+    for legacy in legacies {
+        sqlx::query("UPDATE analytics.datasets SET name=$1 WHERE id=$2")
+            .bind(legacy)
+            .bind(fx.ds)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+        let (status, body) = fx
+            .req(
+                "PUT",
+                &format!("/ws/{}/datasets/{}", fx.slug, fx.ds),
+                Some(json!({"name": legacy, "description": "edited"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{legacy}: {body}");
+        assert_eq!(body["name"], legacy, "{body}");
+        assert_eq!(body["description"], "edited", "{body}");
+    }
+    fx.expect_code(
+        "PUT",
+        &format!("/ws/{}/datasets/{}", fx.slug, fx.ds),
+        json!({"name": long, "description": ""}),
+        "dataset_name_too_long",
+    )
+    .await;
+
+    for legacy in legacies {
+        sqlx::query("UPDATE analytics.charts SET name=$1 WHERE id=$2")
+            .bind(legacy)
+            .bind(fx.chart)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+        let (status, body) = fx
+            .req(
+                "PUT",
+                &format!("/ws/{}/charts/{}", fx.slug, fx.chart),
+                Some(json!({
+                    "dataset_id": fx.ds, "name": legacy, "description": "edited",
+                    "viz_type": "table", "params": chart_params()
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{legacy}: {body}");
+        assert_eq!(body["name"], legacy, "{body}");
+        assert_eq!(body["description"], "edited", "{body}");
+    }
+    fx.expect_code(
+        "PUT",
+        &format!("/ws/{}/charts/{}", fx.slug, fx.chart),
+        json!({
+            "dataset_id": fx.ds, "name": long, "description": "",
+            "viz_type": "table", "params": chart_params()
+        }),
+        "chart_name_too_long",
+    )
+    .await;
+
+    for legacy in legacies {
+        sqlx::query("UPDATE analytics.dashboards SET name=$1 WHERE id=$2")
+            .bind(legacy)
+            .bind(fx.dashboard)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+        let (status, body) = fx
+            .req(
+                "PUT",
+                &format!("/ws/{}/dashboards/{}", fx.slug, fx.dashboard),
+                Some(json!({"name": legacy, "description": "edited"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{legacy}: {body}");
+        assert_eq!(body["name"], legacy, "{body}");
+        assert_eq!(body["description"], "edited", "{body}");
+    }
+    fx.expect_code(
+        "PUT",
+        &format!("/ws/{}/dashboards/{}", fx.slug, fx.dashboard),
+        json!({"name": long, "description": ""}),
+        "dashboard_name_too_long",
+    )
+    .await;
+
+    for legacy in legacies {
+        sqlx::query("UPDATE analytics.saved_queries SET name=$1 WHERE id=$2")
+            .bind(legacy)
+            .bind(fx.saved)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+        let (status, body) = fx
+            .req(
+                "PUT",
+                &format!("/ws/{}/sqllab/queries/{}", fx.slug, fx.saved),
+                Some(json!({"name": legacy, "sql": "SELECT 1", "description": "edited"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{legacy}: {body}");
+        assert_eq!(body["name"], legacy, "{body}");
+        assert_eq!(body["description"], "edited", "{body}");
+    }
+    fx.expect_code(
+        "PUT",
+        &format!("/ws/{}/sqllab/queries/{}", fx.slug, fx.saved),
+        json!({"name": long, "sql": "SELECT 1"}),
+        "saved_query_name_too_long",
+    )
+    .await;
+
+    for legacy in legacies {
+        sqlx::query("UPDATE analytics.folders SET name=$1 WHERE id=$2")
+            .bind(legacy)
+            .bind(fx.folder)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+        let (status, body) = fx
+            .req(
+                "PATCH",
+                &format!("/ws/{}/folders/dashboards/{}", fx.slug, fx.folder),
+                Some(json!({"name": legacy})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{legacy}: {body}");
+        assert_eq!(body["name"], legacy, "{body}");
+    }
+    fx.expect_code(
+        "PATCH",
+        &format!("/ws/{}/folders/dashboards/{}", fx.slug, fx.folder),
+        json!({"name": long}),
+        "folder_name_too_long",
+    )
+    .await;
 }

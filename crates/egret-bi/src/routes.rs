@@ -2176,6 +2176,7 @@ async fn ch_set_folder(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace", body = ErrorBody),
+        (status = 422, description = "The copy's name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2355,7 +2356,6 @@ async fn ch_update(
     egret_core::authz::require_object(&*st.pdp, &ctx, CH_MANAGE, obj)
         .await
         .map_err(BiApiError::from)?;
-    let name = crate::validation::validate_name("chart", "chart", &b.name)?;
     // The (possibly changed) dataset must exist in this workspace — same cross-tenant guard as create.
     let ds = st
         .datasets
@@ -2371,7 +2371,7 @@ async fn ch_update(
         .update(
             id,
             b.dataset_id,
-            &name,
+            &b.name,
             &b.description,
             &b.viz_type,
             &b.params,
@@ -3330,7 +3330,14 @@ async fn apply_dashboard_update(
     mut b: UpdateDashboard,
     kind: &str,
 ) -> Result<DashboardDetailDto, BiApiError> {
-    b.name = crate::validation::validate_name("dashboard", "dashboard", &b.name)?;
+    let current = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    b.name =
+        crate::validation::validate_name_change("dashboard", "dashboard", &current.name, &b.name)?;
     require_cards_in_ws(st, ctx, &b.cards).await?;
     crate::model::validate_layout(&b.tabs, &b.cards).map_err(BiApiError::from)?;
     if b.width != "fixed" && b.width != "full" {

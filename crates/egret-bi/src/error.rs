@@ -93,7 +93,7 @@ impl BiError {
     /// falling back to the message only for engines that only have the text.
     pub fn classify_engine_with_code(code: Option<&str>, msg: String) -> BiError {
         if let Some(missing) = missing_source(code, &msg) {
-            return source_table_missing(missing);
+            return source_table_missing(missing, position_prefix(&msg));
         }
         if is_user_sql_error(&msg) {
             BiError::BadRequest(msg)
@@ -109,18 +109,41 @@ enum MissingSource {
     Catalog(String),
 }
 
-fn source_table_missing(missing: MissingSource) -> BiError {
+fn source_table_missing(missing: MissingSource, position: Option<String>) -> BiError {
     let (field, noun, name) = match missing {
         MissingSource::Table(n) => ("table", "table", n),
         MissingSource::Schema(n) => ("schema", "schema", n),
         MissingSource::Catalog(n) => ("catalog", "catalog", n),
     };
+    let sentence = format!("source {noun} \"{name}\" does not exist");
+    let error = match position {
+        Some(pos) => format!("{pos}: {sentence}"),
+        None => sentence,
+    };
     BiError::coded(
         StatusCode::UNPROCESSABLE_ENTITY,
         "source_table_missing",
-        format!("source {noun} \"{name}\" does not exist"),
+        error,
         serde_json::json!({ field: name }),
     )
+}
+
+/// The leading `line L:C:` a positioned engine error carries (Trino's JSON
+/// `errorLocation`, put in front of the message by the connector).
+fn position_prefix(msg: &str) -> Option<String> {
+    let rest = msg.trim_start().strip_prefix("line ")?;
+    let line_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if line_len == 0 {
+        return None;
+    }
+    let after_line = rest[line_len..].strip_prefix(':')?;
+    let col_len = after_line.bytes().take_while(u8::is_ascii_digit).count();
+    if col_len == 0 {
+        return None;
+    }
+    after_line[col_len..]
+        .starts_with(':')
+        .then(|| format!("line {}:{}", &rest[..line_len], &after_line[..col_len]))
 }
 
 /// The name under `needle` (lowercase) inside the quotes that follow it, e.g.
@@ -131,6 +154,33 @@ fn quoted_after(msg: &str, needle: &str) -> Option<String> {
     let rest = &msg[idx + needle.len()..];
     let end = rest.find('\'')?;
     (end > 0).then(|| rest[..end].to_string())
+}
+
+/// The quoted name after `needle` when `tail` (if any) immediately follows the
+/// closing quote and the phrase ends there or at punctuation. The whole engine
+/// phrasing must match: a message that merely mentions a table and an unrelated
+/// "not found" elsewhere does not qualify.
+fn quoted_phrase(msg: &str, needle: &str, tail: Option<&str>) -> Option<String> {
+    let lower = msg.to_ascii_lowercase();
+    let idx = lower.find(needle)?;
+    let after = &msg[idx + needle.len()..];
+    let end = after.find('\'')?;
+    if end == 0 {
+        return None;
+    }
+    if let Some(tail) = tail {
+        let rest = &lower[idx + needle.len() + end + 1..];
+        if !rest.starts_with(tail) {
+            return None;
+        }
+        let trailing = &rest[tail.len()..];
+        let boundary = trailing.trim().is_empty()
+            || matches!(trailing.chars().next(), Some('.' | ',' | ';' | ')' | '\n'));
+        if !boundary {
+            return None;
+        }
+    }
+    Some(after[..end].to_string())
 }
 
 /// `ERROR <code> (<sqlstate>): …` as the StarRocks MySQL driver renders it.
@@ -188,30 +238,24 @@ fn missing_source(code: Option<&str>, msg: &str) -> Option<MissingSource> {
         return None;
     }
     // Engines with no code in the error string (Trino's plain engine text):
-    // the engine's own wording is the only signal, and only the positioned
-    // user-SQL shapes qualify.
-    if let Some(name) = quoted_after(msg, "table '") {
-        if lower.contains("does not exist") || lower.contains("not found") {
-            return Some(MissingSource::Table(name));
-        }
-    }
-    if let Some(name) = quoted_after(msg, "unknown table '") {
+    // only the engines' exact missing-object phrasings qualify — a message
+    // that merely says "not found" next to a table name is not a verdict.
+    if let Some(name) = quoted_phrase(msg, "table '", Some(" does not exist")) {
         return Some(MissingSource::Table(name));
     }
-    if let Some(name) = quoted_after(msg, "schema '") {
-        if lower.contains("does not exist") || lower.contains("not found") {
-            return Some(MissingSource::Schema(name));
-        }
+    if let Some(name) = quoted_phrase(msg, "unknown table '", None) {
+        return Some(MissingSource::Table(name));
     }
-    if let Some(name) = quoted_after(msg, "unknown database '") {
+    if let Some(name) = quoted_phrase(msg, "schema '", Some(" does not exist")) {
         return Some(MissingSource::Schema(name));
     }
-    if let Some(name) = quoted_after(msg, "catalog '") {
-        if lower.contains("does not exist") || lower.contains("not found") {
-            return Some(MissingSource::Catalog(name));
-        }
+    if let Some(name) = quoted_phrase(msg, "unknown database '", None) {
+        return Some(MissingSource::Schema(name));
     }
-    if let Some(name) = quoted_after(msg, "unknown catalog '") {
+    if let Some(name) = quoted_phrase(msg, "catalog '", Some(" does not exist")) {
+        return Some(MissingSource::Catalog(name));
+    }
+    if let Some(name) = quoted_phrase(msg, "unknown catalog '", None) {
         return Some(MissingSource::Catalog(name));
     }
     None
@@ -256,12 +300,12 @@ impl From<egret_query::EngineError> for BiError {
             // The engine's own words. `EngineError::Engine` already reads
             // "engine: …", and `BiError::Engine` adds that prefix again (KI-087).
             egret_query::EngineError::Engine(s) => match missing_source(None, &s) {
-                Some(missing) => source_table_missing(missing),
+                Some(missing) => source_table_missing(missing, position_prefix(&s)),
                 None => BiError::Engine(s),
             },
             egret_query::EngineError::EngineCode { code, message } => {
                 match missing_source(Some(&code), &message) {
-                    Some(missing) => source_table_missing(missing),
+                    Some(missing) => source_table_missing(missing, position_prefix(&message)),
                     None => BiError::Engine(message),
                 }
             }
@@ -446,7 +490,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_source_table_is_a_coded_422_from_code_or_message() {
-        use axum::body::Body;
         use http_body_util::BodyExt;
 
         async fn body_of(e: BiError) -> (StatusCode, serde_json::Value) {
@@ -462,64 +505,103 @@ mod tests {
                 "line 1:15: Table 'memory.default.qa_drop' does not exist",
                 "table",
                 "memory.default.qa_drop",
+                Some("line 1:15"),
             ),
             (
                 Some("SCHEMA_NOT_FOUND"),
                 "line 1:1: Schema 'memory.nope' not found",
                 "schema",
                 "memory.nope",
+                Some("line 1:1"),
             ),
             (
                 Some("CATALOG_NOT_FOUND"),
                 "line 1:1: Catalog 'nope' does not exist",
                 "catalog",
                 "nope",
+                Some("line 1:1"),
             ),
             (
                 None,
                 "ERROR 5502 (42602): Getting analyzing error. Detail message: Unknown table 'qa.default.qa_drop'.",
                 "table",
                 "qa.default.qa_drop",
+                None,
             ),
             (
                 None,
                 "ERROR 5501 (3F000): Getting analyzing error. Detail message: Unknown database 'qa_db'.",
                 "schema",
                 "qa_db",
+                None,
             ),
             (
                 None,
                 "ERROR 5078 (42000): Getting analyzing error. Detail message: Unknown catalog 'qa_cat'.",
                 "catalog",
                 "qa_cat",
+                None,
+            ),
+            (
+                None,
+                "Getting analyzing error. Detail message: Unknown table 'qa.t'.",
+                "table",
+                "qa.t",
+                None,
+            ),
+            (
+                None,
+                "Getting analyzing error. Detail message: Unknown database 'qa_db'.",
+                "schema",
+                "qa_db",
+                None,
+            ),
+            (
+                None,
+                "Getting analyzing error. Detail message: Unknown catalog 'qa_cat'.",
+                "catalog",
+                "qa_cat",
+                None,
             ),
             (
                 None,
                 "line 1:15: Table 'c.s.t' does not exist",
                 "table",
                 "c.s.t",
+                Some("line 1:15"),
             ),
             (
                 Some("TABLE_NOT_FOUND"),
                 "the requested object is unavailable",
                 "table",
                 "unknown",
+                None,
             ),
         ];
-        for (name, msg, field, value) in cases {
+        for (name, msg, field, value, position) in cases {
             let e = BiError::classify_engine_with_code(name, msg.to_string());
             let (status, body) = body_of(e).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name:?} {msg}");
             assert_eq!(body["code"], "source_table_missing", "{body}");
             assert_eq!(body[field], value, "{body}");
+            let error = body["error"].as_str().unwrap_or("");
+            match position {
+                Some(pos) => assert!(
+                    error.starts_with(&format!("{pos}: ")),
+                    "the engine position {pos} must be carried: {body}"
+                ),
+                None => assert!(!error.contains("line "), "no position to carry: {body}"),
+            }
             let raw = body.to_string();
-            assert!(!raw.contains("line 1:15"), "raw engine dump leaked: {raw}");
+            assert!(!raw.contains("Table '"), "raw engine dump leaked: {raw}");
             assert!(
                 !raw.contains("Getting analyzing error"),
                 "raw engine dump leaked: {raw}"
             );
         }
-        // A denial that quotes a missing-looking name is not a missing table.
+        // A denial that quotes a missing-looking name is not a missing table,
+        // and a message that merely says "not found" next to a source name is
+        // not one of the engines' missing-object phrasings either.
         for (name, msg) in [
             (
                 None,
@@ -528,6 +610,14 @@ mod tests {
             (None, "ERROR 1064 (42000): You have an error in your SQL syntax"),
             (Some("PERMISSION_DENIED"), "Access Denied: Table 'x' does not exist"),
             (Some("COLUMN_NOT_FOUND"), "line 1:15: Column 'x' cannot be resolved"),
+            (None, "Access Denied: Table 'x' does not exist"),
+            (None, "Permission denied: Schema 'x' does not exist"),
+            (None, "line 1:1: Table 'x' not found"),
+            (None, "line 1:1: Column 'y' not found in Table 'x'"),
+            (None, "line 1:1: Function 'f' not found while resolving Table 'x'"),
+            (None, "line 1:1: Schema 'memory.nope' not found"),
+            (None, "line 1:1: Catalog 'nope' not found"),
+            (None, "line 1:1: Table 'x' does not exist in the cache"),
         ] {
             let e = BiError::classify_engine_with_code(name, msg.to_string());
             assert_ne!(e.code(), Some("source_table_missing"), "{name:?} {msg}");

@@ -1272,6 +1272,11 @@ export type chartsChDuplicateResponse404 = {
   status: 404
 }
 
+export type chartsChDuplicateResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type chartsChDuplicateResponse500 = {
   data: ErrorBody
   status: 500
@@ -1280,7 +1285,7 @@ export type chartsChDuplicateResponse500 = {
 export type chartsChDuplicateResponseSuccess = (chartsChDuplicateResponse200) & {
   headers: Headers;
 };
-export type chartsChDuplicateResponseError = (chartsChDuplicateResponse401 | chartsChDuplicateResponse403 | chartsChDuplicateResponse404 | chartsChDuplicateResponse500) & {
+export type chartsChDuplicateResponseError = (chartsChDuplicateResponse401 | chartsChDuplicateResponse403 | chartsChDuplicateResponse404 | chartsChDuplicateResponse422 | chartsChDuplicateResponse500) & {
   headers: Headers;
 };
 

@@ -26797,6 +26797,16 @@
               }
             }
           },
+          "422": {
+            "description": "The copy's name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {

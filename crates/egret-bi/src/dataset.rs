@@ -300,7 +300,13 @@ impl DatasetRepo {
         description: &str,
         sql: Option<&str>,
     ) -> Result<Dataset, BiError> {
-        let name = crate::validation::validate_name("dataset", "dataset", name)?;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.datasets WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let stored = stored.ok_or_else(|| BiError::NotFound(id.to_string()))?;
+        let name = crate::validation::validate_name_change("dataset", "dataset", &stored, name)?;
         let ds = sqlx::query_as::<_, Dataset>(sqlx::AssertSqlSafe(format!(
             "UPDATE analytics.datasets SET name=$2, description=$3, \
              sql = CASE WHEN sql IS NULL THEN sql ELSE COALESCE($4, sql) END, \

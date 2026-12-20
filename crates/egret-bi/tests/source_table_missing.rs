@@ -125,16 +125,17 @@ impl Fx {
         let owner = seed_user(&db, ws, "ws_editor").await;
 
         // A Trino coordinator stub that rejects every statement with the real
-        // engine's TABLE_NOT_FOUND error shape (name + message).
+        // engine's TABLE_NOT_FOUND error shape (name + message + errorLocation).
         let stub = axum::Router::new().route(
             "/v1/statement",
             axum::routing::post(|| async {
                 axum::Json(json!({
                     "error": {
-                        "message": format!("line 1:15: Table '{MISSING_TABLE}' does not exist"),
+                        "message": format!("Table '{MISSING_TABLE}' does not exist"),
                         "errorName": "TABLE_NOT_FOUND",
                         "errorCode": 8326,
-                        "errorType": "USER_ERROR"
+                        "errorType": "USER_ERROR",
+                        "errorLocation": { "lineNumber": 1, "columnNumber": 15 }
                     }
                 }))
             }),
@@ -242,6 +243,7 @@ impl Fx {
         &self,
         message: &str,
         error_name: Option<&str>,
+        error_location: Option<(u32, u32)>,
     ) -> tokio::task::JoinHandle<()> {
         let message = message.to_string();
         let error_name = error_name.map(str::to_string);
@@ -254,6 +256,12 @@ impl Fx {
                     let mut error = json!({ "message": message });
                     if let Some(name) = error_name {
                         error["errorName"] = json!(name);
+                    }
+                    if let Some((line, column)) = error_location {
+                        error["errorLocation"] = json!({
+                            "lineNumber": line,
+                            "columnNumber": column
+                        });
                     }
                     axum::Json(json!({ "error": error }))
                 }
@@ -307,12 +315,17 @@ impl Fx {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["code"], "source_table_missing", "{body}");
         assert_eq!(body["table"], MISSING_TABLE, "{body}");
+        let error = body["error"].as_str().unwrap_or("");
         assert!(
-            body["error"].as_str().unwrap_or("").contains(MISSING_TABLE),
+            error.contains(MISSING_TABLE),
             "the error sentence names the table: {body}"
         );
+        assert!(
+            error.starts_with("line 1:15: "),
+            "the Trino errorLocation position is carried: {body}"
+        );
         for leak in [
-            "line 1:15",
+            "Table '",
             "calculated_column_invalid",
             "the engine rejected the formula",
             "query failed",
@@ -424,6 +437,7 @@ async fn classification_uses_the_engine_error_name_not_only_message_text() {
         .serve_error(
             "the requested object is unavailable",
             Some("TABLE_NOT_FOUND"),
+            None,
         )
         .await;
     let (status, body, raw) = fx
@@ -439,8 +453,62 @@ async fn classification_uses_the_engine_error_name_not_only_message_text() {
     assert_eq!(body["code"], "source_table_missing", "{body}");
     assert_eq!(body["table"], "unknown", "{body}");
     assert!(
+        !body["error"].as_str().unwrap_or("").contains("line "),
+        "there is no position to invent: {body}"
+    );
+    assert!(
         !raw.contains("the requested object is unavailable"),
         "{raw}"
+    );
+}
+
+/// A text-only engine error keeps the position it was written with, and a
+/// permission error / unrelated "not found" is not mapped to
+/// `source_table_missing`.
+#[tokio::test]
+async fn text_fallback_carries_the_position_and_refuses_unrelated_not_found() {
+    let Some(fx) = Fx::new().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let stub = fx
+        .serve_error(
+            "line 1:15: Table 'memory.default.qa_drop' does not exist",
+            None,
+            None,
+        )
+        .await;
+    let (status, body, raw) = fx
+        .req(
+            "POST",
+            &format!("/ws/{}/charts/run", fx.slug),
+            Some(spec_body(fx.ds)),
+        )
+        .await;
+    stub.abort();
+    fx.assert_missing(status, &body, &raw);
+
+    let stub = fx
+        .serve_error(
+            "Access denied: Table 'memory.default.qa_drop' does not exist",
+            None,
+            None,
+        )
+        .await;
+    let (status, body, raw) = fx
+        .req(
+            "POST",
+            &format!("/ws/{}/charts/run", fx.slug),
+            Some(spec_body(fx.ds)),
+        )
+        .await;
+    stub.abort();
+    fx.stub.abort();
+    assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_ne!(body["code"], "source_table_missing", "{body}");
+    assert!(
+        matches!(status, StatusCode::BAD_GATEWAY | StatusCode::BAD_REQUEST),
+        "{status} {raw}"
     );
 }
 

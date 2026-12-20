@@ -235,7 +235,17 @@ impl DashboardRepo {
         width: &str,
         updated_by: Option<Uuid>,
     ) -> Result<(), BiError> {
-        let name = crate::validation::validate_name("dashboard", "dashboard", name)?;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT name FROM analytics.dashboards WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        let name = match stored {
+            Some(stored) => {
+                crate::validation::validate_name_change("dashboard", "dashboard", &stored, name)?
+            }
+            None => crate::validation::validate_name("dashboard", "dashboard", name)?,
+        };
         sqlx::query(
             "UPDATE analytics.dashboards SET name=$2, description=$3, parameters=$4, width=$5, updated_by=$6, updated_at=now() WHERE id=$1",
         )

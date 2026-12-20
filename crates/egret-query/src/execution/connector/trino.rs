@@ -358,6 +358,50 @@ struct TrinoError {
     message: String,
     #[serde(default, rename = "errorName")]
     error_name: Option<String>,
+    #[serde(default, rename = "errorLocation")]
+    error_location: Option<TrinoErrorLocation>,
+}
+#[derive(Deserialize)]
+struct TrinoErrorLocation {
+    #[serde(default, rename = "lineNumber")]
+    line_number: Option<u32>,
+    #[serde(default, rename = "columnNumber")]
+    column_number: Option<u32>,
+}
+
+/// Trino reports the position of a rejected statement as `errorLocation`,
+/// separate from `message`. Carry it into the message as `line L:C:` when the
+/// message does not already start with a position, so the engine error text a
+/// caller shows (SQL Lab) and the BI 422 keep the line and column.
+fn with_location(message: String, location: Option<TrinoErrorLocation>) -> String {
+    let Some(loc) = location else {
+        return message;
+    };
+    let Some(line) = loc.line_number else {
+        return message;
+    };
+    if has_position_prefix(&message) {
+        return message;
+    }
+    match loc.column_number {
+        Some(column) => format!("line {line}:{column}: {message}"),
+        None => format!("line {line}: {message}"),
+    }
+}
+
+fn has_position_prefix(message: &str) -> bool {
+    let Some(rest) = message.trim_start().strip_prefix("line ") else {
+        return false;
+    };
+    let line_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if line_len == 0 {
+        return false;
+    }
+    let Some(rest) = rest[line_len..].strip_prefix(':') else {
+        return false;
+    };
+    let col_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    col_len > 0 && rest[col_len..].starts_with(':')
 }
 #[derive(Deserialize)]
 struct TrinoStats {
@@ -400,12 +444,15 @@ impl TrinoConnector {
         let mut resp: TrinoResp = send(req, retryable).await?;
         loop {
             if let Some(err) = resp.error.take() {
-                return Err(match err.error_name.filter(|n| !n.is_empty()) {
-                    Some(code) => EngineError::EngineCode {
-                        code,
-                        message: err.message,
-                    },
-                    None => EngineError::Engine(err.message),
+                let TrinoError {
+                    message,
+                    error_name,
+                    error_location,
+                } = err;
+                let message = with_location(message, error_location);
+                return Err(match error_name.filter(|n| !n.is_empty()) {
+                    Some(code) => EngineError::EngineCode { code, message },
+                    None => EngineError::Engine(message),
                 });
             }
             if columns.is_empty() {
@@ -1322,6 +1369,96 @@ mod tests {
                 assert!(msg.contains("X-Forwarded-Proto"), "{msg}");
             }
             _ => panic!("406 must be an engine error naming the setting"),
+        }
+    }
+
+    /// A Trino error carries the statement's position as `errorLocation`,
+    /// separate from `message`; the message must carry it too (SQL Lab shows
+    /// the message and the BI 422 extracts the position from it).
+    #[test]
+    fn error_location_is_carried_into_the_message() {
+        let err: TrinoError = serde_json::from_value(serde_json::json!({
+            "message": "Table 'x' does not exist",
+            "errorName": "TABLE_NOT_FOUND",
+            "errorLocation": { "lineNumber": 2, "columnNumber": 15 }
+        }))
+        .unwrap();
+        assert_eq!(err.error_name.as_deref(), Some("TABLE_NOT_FOUND"));
+        assert_eq!(
+            with_location(err.message, err.error_location),
+            "line 2:15: Table 'x' does not exist"
+        );
+        // A message that is already positioned is not prefixed twice.
+        let already = TrinoErrorLocation {
+            line_number: Some(1),
+            column_number: Some(8),
+        };
+        assert_eq!(
+            with_location("line 1:8: mismatched input".into(), Some(already)),
+            "line 1:8: mismatched input"
+        );
+        // No errorLocation, or one without a line, leaves the message alone.
+        let plain: TrinoError =
+            serde_json::from_value(serde_json::json!({ "message": "table 'x' missing" })).unwrap();
+        assert_eq!(
+            with_location(plain.message, plain.error_location),
+            "table 'x' missing"
+        );
+        assert_eq!(
+            with_location(
+                "boom".into(),
+                Some(TrinoErrorLocation {
+                    line_number: None,
+                    column_number: Some(4),
+                })
+            ),
+            "boom"
+        );
+    }
+
+    /// A Trino statement rejection carrying `errorLocation` (and no position in
+    /// `message`) reaches the caller with `line L:C:` in the message.
+    #[tokio::test]
+    async fn execute_carries_trino_error_location_into_the_error_message() {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/v1/statement",
+            post(|| async {
+                Json(serde_json::json!({
+                    "error": {
+                        "message": "Table 'x' does not exist",
+                        "errorName": "TABLE_NOT_FOUND",
+                        "errorLocation": { "lineNumber": 1, "columnNumber": 15 }
+                    }
+                }))
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(l, app).await });
+        let c = TrinoConnector::new(&ConnSpec {
+            engine: Engine::Trino,
+            host: "127.0.0.1".into(),
+            port: addr.port() as i32,
+            options: ConnOptions::default(),
+            secret: None,
+            session_user: None,
+            bearer_token: None,
+        });
+        let limits = Limits {
+            max_rows: 10,
+            timeout: std::time::Duration::from_secs(10),
+        };
+        let r = c
+            .execute("SELECT * FROM x", &limits, CancellationToken::new())
+            .await;
+        srv.abort();
+        match r {
+            Err(EngineError::EngineCode { code, message }) => {
+                assert_eq!(code, "TABLE_NOT_FOUND");
+                assert_eq!(message, "line 1:15: Table 'x' does not exist");
+            }
+            other => panic!("expected a coded engine error with the position, got {other:?}"),
         }
     }
 

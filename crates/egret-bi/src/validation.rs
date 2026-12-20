@@ -43,6 +43,22 @@ pub fn validate_saved_query_sql(sql: &str) -> Result<(), BiError> {
     Ok(())
 }
 
+/// Validate the name an edit supplies: when it is byte-for-byte the stored
+/// name, keep it as it is (legacy rows over 255 characters or not in NFC stay
+/// editable); only a name that actually changes goes through [`validate_name`].
+pub fn validate_name_change(
+    code_prefix: &str,
+    display: &str,
+    stored: &str,
+    incoming: &str,
+) -> Result<String, BiError> {
+    if incoming == stored {
+        Ok(stored.to_string())
+    } else {
+        validate_name(code_prefix, display, incoming)
+    }
+}
+
 /// Unicode NFC + case-folding key for comparing names (é/é, Straße/STRASSE,
 /// Đ/đ). Compare these keys instead of raw bytes.
 pub fn casefold_key(name: &str) -> String {
@@ -94,5 +110,34 @@ mod tests {
             Some("dashboard_name_too_long")
         );
         assert!(validate_name("dashboard", "dashboard", &"y".repeat(MAX_NAME_CHARS)).is_ok());
+    }
+
+    #[test]
+    fn an_unchanged_legacy_name_skips_the_rules_and_a_changed_one_does_not() {
+        let long = "l".repeat(MAX_NAME_CHARS + 40);
+        let decomposed = "Cafe\u{301} legacy";
+        for legacy in [long.as_str(), decomposed] {
+            assert_eq!(
+                validate_name_change("chart", "chart", legacy, legacy).unwrap(),
+                legacy,
+                "an edit that leaves the stored name alone keeps it"
+            );
+        }
+        assert_eq!(
+            validate_name_change("chart", "chart", "Old", "  ")
+                .unwrap_err()
+                .code(),
+            Some("chart_name_blank")
+        );
+        assert_eq!(
+            validate_name_change("chart", "chart", "Old", &long)
+                .unwrap_err()
+                .code(),
+            Some("chart_name_too_long")
+        );
+        assert_eq!(
+            validate_name_change("chart", "chart", "Old", "  New  ").unwrap(),
+            "New"
+        );
     }
 }
