@@ -3752,6 +3752,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         },
         // KI-206: Storage Browse and Download keep the prefixes egret writes
         // in its own bucket closed to anyone but a platform admin.
+        local_login: config.auth.local_login,
         storage_scope: storage_scope_of(&config),
     });
 

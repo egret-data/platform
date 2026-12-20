@@ -214,6 +214,7 @@ async fn setup() -> Fixture {
         catalog_lister: Arc::new(UnwiredCatalogLister),
         browse_timeout: std::time::Duration::from_secs(15),
         audit_retention_days: Some(90),
+        local_login: egret_config::LocalLoginMode::Enabled,
         storage_scope: StorageScope {
             system: SystemPrefixes::new(BUCKET, ["query-results", "apps/", "workflow/"]),
             opener: Arc::new(FakeOpener(store)),

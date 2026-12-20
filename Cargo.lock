@@ -3394,6 +3394,7 @@ dependencies = [
  "egret-auth",
  "egret-bi",
  "egret-catalog-engine",
+ "egret-config",
  "egret-core",
  "egret-dataapi",
  "egret-events",

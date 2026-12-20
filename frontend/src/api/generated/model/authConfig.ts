@@ -15,8 +15,8 @@ export interface AuthConfig {
   oidc_enabled: boolean;
   /**
      * False when `auth.local_login = "disabled"`: the sign-in page hides the
-     * local form and the break-glass link, and `POST /api/auth/login` answers
-     * 403.
+     * local form and the break-glass link, the Users page hides or disables
+     * local password controls, and the local-password APIs answer 403.
      */
   local_login: boolean;
 }

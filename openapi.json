@@ -1872,7 +1872,7 @@
             }
           },
           "403": {
-            "description": "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO",
+            "description": "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO. Checked before the request body is parsed, so every request gets the same 403 with `code: \"local_login_disabled\"`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19249,7 +19249,7 @@
             }
           },
           "403": {
-            "description": "Missing user:create permission",
+            "description": "Missing user:create permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19552,7 +19552,7 @@
             }
           },
           "403": {
-            "description": "Missing user:update permission",
+            "description": "Missing user:update permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -79309,7 +79309,7 @@
           },
           "local_login": {
             "type": "boolean",
-            "description": "False when `auth.local_login = \"disabled\"`: the sign-in page hides the\nlocal form and the break-glass link, and `POST /api/auth/login` answers\n403."
+            "description": "False when `auth.local_login = \"disabled\"`: the sign-in page hides the\nlocal form and the break-glass link, the Users page hides or disables\nlocal password controls, and the local-password APIs answer 403."
           }
         }
       },
