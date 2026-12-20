@@ -1,0 +1,34 @@
+{
+  "customers": {
+    "checksum": "091204def7f275ad0358312662768f989c1e64e3ef31ff702b1b7b19fc65c479",
+    "rows": 100
+  },
+  "orders": {
+    "checksum": "3aa05695cefa66dc5cfb1e531aae4e0904ce37820f1cd29cbec18c8a45932632",
+    "rows": 99
+  },
+  "raw_customers": {
+    "checksum": "4913ac4c1542bd62fc2d2631cc15227ecc0c800008a836a5ba5a205a28924844",
+    "rows": 100
+  },
+  "raw_orders": {
+    "checksum": "a8b80a609cb0a4faeb4485842adc47c21574dcb82e641344ad95c6e76066cad3",
+    "rows": 99
+  },
+  "raw_payments": {
+    "checksum": "8877008a369305a8b32c879ac4d2360e4af4704366df4603e3e54859da571c71",
+    "rows": 113
+  },
+  "stg_customers": {
+    "checksum": "b350ed6ed7f84fe09b01f18fcfc3dc979470929d91ab60d4bbacb66c851c98eb",
+    "rows": 100
+  },
+  "stg_orders": {
+    "checksum": "e192999e2f90cd71a383a87f11936fcf7c76ad529c48ee2a66d5ff3a44df614a",
+    "rows": 99
+  },
+  "stg_payments": {
+    "checksum": "8f344c5b96ec138ce26cb178d177d9fd1f510ff7478a116d76957c1d8333be18",
+    "rows": 113
+  }
+}

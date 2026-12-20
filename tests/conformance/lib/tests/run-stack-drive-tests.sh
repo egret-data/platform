@@ -79,6 +79,9 @@ setup() {
   export CONFORMANCE_PROJECT_DIR="$PROJECT"
   export CONFORMANCE_OUT_DIR="$WORK/out"
   export CONFORMANCE_SCHEMA_PREFIX="conf_proj_$$"
+  # Keep a mis-directed clone (mutation C2-10: own dbt dir cloned) from hitting the network for
+  # minutes: the timeout turns it into a fast clone failure the tests can kill.
+  export CONFORMANCE_SOURCE_TIMEOUT=5
   unset FAKE_DOCKER_MISSING FAKE_DOCKER_EMPTY_CA FAKE_STALE_PROJECT FAKE_COMPOSE_UP_FAIL \
     CONFORMANCE_STACK_TIMEOUT CONFORMANCE_ENGINE CONFORMANCE_STARROCKS_IMAGE
 }
@@ -203,6 +206,10 @@ lacks "$WORK/out/stack/stack.env" 'TRINO_BASE_URL'
 [[ -s "$WORK/out/stack/starrocks/keystore.p12" ]] && ok "starrocks TLS keystore generated" ||
   bad "starrocks TLS keystore missing"
 has "$WORK/out/stack/starrocks/ssl.conf" 'ssl_keystore_location'
+has "$WORK/out/stack/starrocks/ssl.conf" 'storage_usage_soft_limit_percent = 99'
+has "$WORK/out/stack/starrocks/ssl.conf" 'storage_usage_hard_limit_percent = 100'
+has "$WORK/out/stack/starrocks/ssl.conf" 'storage_usage_soft_limit_reserve_bytes = 0'
+has "$WORK/out/stack/starrocks/ssl.conf" 'storage_usage_hard_limit_reserve_bytes = 0'
 has "$WORK/sr-up.out" 'starrocks allin1 (healthy)'
 lacks "$FAKE_DOCKER_LOG" 'trino'
 

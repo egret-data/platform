@@ -1,6 +1,10 @@
 {
-  "__sentinel__": {
-    "rows": 0,
-    "checksum": "0000000000000000000000000000000000000000000000000000000000000000"
+  "dim_date": {
+    "checksum": "431f0a4b1cc57531692ab150c7c41a24aa4dffe744381022a48be1d0e2f2bacd",
+    "rows": 365
+  },
+  "seed_market_holidays": {
+    "checksum": "111780dce896f387efa65fc72ba896267f38ca90f9b5cf5a375773f4dfd27e4a",
+    "rows": 11
   }
 }

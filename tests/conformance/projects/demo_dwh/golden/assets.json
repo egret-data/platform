@@ -1,6 +1,6 @@
 [
   {
-    "asset": "__sentinel__",
-    "event": "pending"
+    "asset": "trino://trino-demo:8080/memory/dim/dim_date",
+    "event": "published"
   }
 ]

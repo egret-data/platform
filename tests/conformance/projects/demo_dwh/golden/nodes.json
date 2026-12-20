@@ -1,3 +1,8 @@
 {
-  "__sentinel__": "pending"
+  "model.demo_dwh.dim_date": "success",
+  "test.demo_dwh.assert_dim_date_settlement_t2": "success",
+  "test.demo_dwh.not_null_dim_date_date_day.e3f312efb2": "success",
+  "test.demo_dwh.not_null_dim_date_date_key.881d0a31b6": "success",
+  "test.demo_dwh.unique_dim_date_date_day.d56fd19199": "success",
+  "test.demo_dwh.unique_dim_date_date_key.0869fd48f9": "success"
 }

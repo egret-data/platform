@@ -127,6 +127,13 @@ write_starrocks_ssl() {
 ssl_keystore_location = /data/deploy/starrocks/fe/conf/keystore.p12
 ssl_keystore_password = $STARROCKS_SSL_PASSWORD
 ssl_key_password = $STARROCKS_SSL_PASSWORD
+# A throw-away conformance stack must still create tablets on a host whose disk is nearly full
+# (the FE otherwise refuses with "backends without enough disk space"). Relax the storage
+# usage thresholds; the reserve byte limits stay at zero so only the percentages apply.
+storage_usage_soft_limit_percent = 99
+storage_usage_hard_limit_percent = 100
+storage_usage_soft_limit_reserve_bytes = 0
+storage_usage_hard_limit_reserve_bytes = 0
 CONF
 }
 

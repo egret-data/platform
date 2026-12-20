@@ -32,9 +32,9 @@ project. The pipeline uses only syntax the guide shows; the open questions are r
    trigger when the producer DAG is not migrated.
 6. **Project without assets vs golden.** `collect` writes `assets: []` for a project with no
    `publish_assets`, while `compare` rejects an empty `golden/assets.json` (already noted in the
-   suite README). A real golden for this project needs an asset contract or an
-   explicit empty-assets compare mode. The sentinel golden here is refused as exit 7
-   (`golden not recorded yet`), not reported as a mismatch.
+   suite README). The recorded golden has Cosmos's 1 Asset event; the scenario uses the
+   explicit empty-assets compare mode (`expect_assets: false`) so tables + nodes decide the
+   result, as `basic_cosmos_dag` does (suite GUIDE_GAPS gap 7).
 7. **Cosmos `RenderConfig` tag selection.** The DAG selects `tag:conformed` and `tag:trading`;
    the subset selects `seed_market_holidays` and `dim_date` by name because the guide's example
    only shows `select` strings, not how tag selection maps when only part of the DAG is migrated.
