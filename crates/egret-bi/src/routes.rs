@@ -205,6 +205,11 @@ async fn list(
         .list(ctx.workspace_id.0)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: a saved query Blocked for the caller (or inside a Blocked folder) is not listed.
+    let qs = crate::blocked::retain_readable(&st, &ctx, "saved_query", SQ_READ, qs, |q| {
+        (q.id, q.folder_id)
+    })
+    .await?;
     Ok(Json(qs.into_iter().map(dto).collect()))
 }
 #[utoipa::path(
@@ -928,6 +933,11 @@ async fn ds_list(
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: a dataset Blocked for the caller (or inside a Blocked folder) is not listed.
+    let rows = crate::blocked::retain_readable(&st, &ctx, "dataset", DS_READ, rows, |r| {
+        (r.0.id, r.0.folder_id)
+    })
+    .await?;
     Ok(Json(
         rows.into_iter()
             .map(|(ds, n, bm)| crate::model::summary_dto_bm(ds, n, bm))
@@ -2174,7 +2184,7 @@ async fn ch_set_folder(
     responses(
         (status = 200, description = "Chart duplicated", body = ChartDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:manage permission, or the chart's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace", body = ErrorBody),
         (status = 422, description = "The copy's name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2192,6 +2202,15 @@ async fn ch_duplicate(
     egret_core::authz::require_object(&*st.pdp, &ctx, CH_MANAGE, obj)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: a copy is new content on the same dataset, so a Blocked dataset refuses it
+    // like chart create does.
+    let src = st
+        .charts
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("chart".into()))?;
+    crate::blocked::require_dataset_not_blocked(&st, &ctx, src.dataset_id).await?;
     let copy = st
         .charts
         .duplicate(id, ctx.workspace_id.0, Some(ctx.principal.user_id.0))
@@ -2230,11 +2249,18 @@ async fn ch_list(
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
         .await
         .map_err(BiApiError::from)?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(c, bm)| crate::model::chart_dto_bm(c, bm))
-            .collect(),
-    ))
+    // KI-389: a chart Blocked for the caller (or inside a Blocked folder) is not listed.
+    let rows = crate::blocked::retain_readable(&st, &ctx, "chart", CH_READ, rows, |r| {
+        (r.0.id, r.0.folder_id)
+    })
+    .await?;
+    let mut dtos: Vec<crate::model::ChartDto> = rows
+        .into_iter()
+        .map(|(c, bm)| crate::model::chart_dto_bm(c, bm))
+        .collect();
+    // KI-389 (S3): no column names of a Blocked dataset through `params.spec`.
+    crate::blocked::redact_blocked_chart_params(&st, &ctx, &mut dtos).await?;
+    Ok(Json(dtos))
 }
 
 #[utoipa::path(
@@ -2248,7 +2274,7 @@ async fn ch_list(
         (status = 200, description = "Chart created", body = ChartDto),
         (status = 400, description = "Malformed params (see the message)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:manage permission, or the dataset is Blocked for the caller (per-object dataset:read)", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
         (status = 422, description = "The name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2272,6 +2298,8 @@ async fn ch_create(
     if ds.workspace_id != ctx.workspace_id.0 {
         return Err(Error::NotFound("dataset".into()).into());
     }
+    // KI-389: authoring a chart on a dataset the caller is Blocked from is refused.
+    crate::blocked::require_dataset_not_blocked(&st, &ctx, b.dataset_id).await?;
     // Reject a params body the frontend could not open, rather than storing it and
     // failing later in whoever's browser opens the chart.
     crate::chartparams::validate(&b.viz_type, &b.params).map_err(BiApiError::from)?;
@@ -2323,7 +2351,11 @@ async fn ch_get(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
-    Ok(Json(crate::model::chart_dto(c)))
+    // KI-389 (S3): no column names of a Blocked dataset through `params.spec`.
+    let mut dto = [crate::model::chart_dto(c)];
+    crate::blocked::redact_blocked_chart_params(&st, &ctx, &mut dto).await?;
+    let [dto] = dto;
+    Ok(Json(dto))
 }
 
 #[utoipa::path(
@@ -2340,7 +2372,7 @@ async fn ch_get(
         (status = 200, description = "Chart updated", body = ChartDto),
         (status = 400, description = "Malformed params (see the message)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:manage permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:manage permission, or the new dataset is Blocked for the caller (per-object dataset:read)", body = ErrorBody),
         (status = 404, description = "No such chart, or referenced dataset not in this workspace", body = ErrorBody),
         (status = 422, description = "The name is blank or over 255 characters (`chart_name_blank` / `chart_name_too_long`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2366,6 +2398,8 @@ async fn ch_update(
     if ds.workspace_id != ctx.workspace_id.0 {
         return Err(Error::NotFound("dataset".into()).into());
     }
+    // KI-389: a chart cannot be (re)pointed at a dataset the caller is Blocked from.
+    crate::blocked::require_dataset_not_blocked(&st, &ctx, b.dataset_id).await?;
     crate::chartparams::validate(&b.viz_type, &b.params).map_err(BiApiError::from)?;
     st.charts
         .update(
@@ -2429,7 +2463,7 @@ async fn ch_remove(
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
         (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:read permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:read permission, or the dataset is Blocked for the caller (per-object dataset:read)", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2442,6 +2476,8 @@ async fn ch_data(
     egret_core::authz::require(&*st.pdp, &ctx, CH_READ)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: per-object `dataset:read` on the dataset the spec runs against.
+    crate::blocked::require_dataset_read(&st, &ctx, b.dataset_id).await?;
     let (sql, database_id) = compile_chart_sql(
         &st.datasets,
         &st.databases,
@@ -2559,7 +2595,7 @@ pub async fn resolve_delegation(
         (status = 400, description = "Chart has no runnable query, or its saved spec is invalid", body = ErrorBody),
         (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No chart:read grant on this chart", body = ErrorBody),
+        (status = 403, description = "No chart:read grant on this chart, or the chart's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace, or its dataset is gone", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2587,6 +2623,8 @@ async fn ch_run(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    // KI-389: the chart grant is the authority, but not over a dataset Blocked for the caller.
+    crate::blocked::require_dataset_not_blocked(&st, &ctx, chart.dataset_id).await?;
     // Extract ONLY the chart's saved query spec (params.spec). The endpoint
     // accepts no request body, so a guest can run nothing but this.
     let spec: chartquery::QuerySpec = serde_json::from_value(
@@ -2639,7 +2677,7 @@ async fn ch_run(
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
         (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:read permission, or the charts module is disabled", body = ErrorBody),
+        (status = 403, description = "Missing chart:read permission, the dataset is Blocked for the caller (per-object dataset:read), or the charts module is disabled", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2666,6 +2704,8 @@ async fn ch_run_spec(
     egret_core::authz::require(&*st.pdp, &ctx, CH_READ)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: per-object `dataset:read` on the dataset the spec runs against.
+    crate::blocked::require_dataset_read(&st, &ctx, b.dataset_id).await?;
 
     let (sql, database_id) = compile_chart_sql(
         &st.datasets,
@@ -2906,7 +2946,7 @@ pub struct CardRunBody {
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
         (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No dashboard:read grant on this dashboard", body = ErrorBody),
+        (status = 403, description = "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such dashboard, or the card is not on this dashboard", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2969,6 +3009,8 @@ async fn db_card_run(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    // KI-389: the dashboard grant is the authority, but not over a dataset Blocked for the caller.
+    crate::blocked::require_dataset_not_blocked(&st, &ctx, chart.dataset_id).await?;
     let mut spec: chartquery::QuerySpec = serde_json::from_value(
         chart
             .params
@@ -3124,6 +3166,11 @@ async fn db_list(
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
         .await
         .map_err(BiApiError::from)?;
+    // KI-389: a dashboard Blocked for the caller (or inside a Blocked folder) is not listed.
+    let rows = crate::blocked::retain_readable(&st, &ctx, "dashboard", DB_READ, rows, |r| {
+        (r.0.id, r.0.folder_id)
+    })
+    .await?;
     // ONE decision for the whole list, not one per row — see the field docs on
     // `DashboardSummaryDto::can_manage` for why per-object here would cost 2 queries per row.
     // This is the SAME check `db_create` makes, so the row menu and the "+ Dashboard" button

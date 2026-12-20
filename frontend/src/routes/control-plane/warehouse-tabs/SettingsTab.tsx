@@ -95,12 +95,20 @@ export function SettingsTab({
       ? [String(currentDays), ...DAY_PRESETS]
       : DAY_PRESETS;
 
+  // KI-433: a config read that failed is not a warehouse with defaults. Keep
+  // the values unknown and Edit/Save unavailable, so a save can never PUT the
+  // fallback values (hard delete, v1+v2) over the real policy.
+  const configUnavailable = config.isError;
+  const canEdit = canUpdate && !!c && !configUnavailable;
+  const editingNow = editing && canEdit;
   const startEdit = () => {
-    setEditActive(!!c?.active);
+    if (!c || configUnavailable) return;
+    setEditActive(!!c.active);
     setRetChoice(currentDays != null ? String(currentDays) : "hard");
     setEditing(true);
   };
   const save = async () => {
+    if (!c || configUnavailable) return;
     try {
       if (editActive !== !!c?.active) await statusMut.mutateAsync(editActive);
       await ttlMut.mutateAsync(retChoice === "hard" ? null : Math.max(7, Number(retChoice)) * 86400);
@@ -133,29 +141,29 @@ export function SettingsTab({
           <Alert variant="destructive" data-testid="warehouse-config-error">
             <AlertDescription>
               Couldn&apos;t read this warehouse&apos;s settings:{" "}
-              {config.error?.message ?? "the request failed"}. The values below may be stale, and
-              saving may fail for the same reason.
+              {config.error?.message ?? "the request failed"}. Editing is unavailable until the
+              configuration can be read.
             </AlertDescription>
           </Alert>
         ))}
       <div className="flex items-center justify-end gap-2">
-        {editing ? (
+        {editingNow ? (
           <>
             <Button size="sm" variant="outline" disabled={savePending} onClick={() => setEditing(false)}>
               Cancel
             </Button>
-            <Button size="sm" disabled={savePending} onClick={save}>
+            <Button size="sm" disabled={savePending || configUnavailable} onClick={save}>
               Save
             </Button>
           </>
-        ) : canUpdate ? (
+        ) : canEdit ? (
           <Button size="sm" variant="outline" onClick={startEdit}>
             <Pencil className="mr-1 h-4 w-4" /> Edit
           </Button>
         ) : null}
       </div>
 
-      {editing && saveError && (
+      {editingNow && saveError && (
         <Alert variant="destructive">
           <AlertDescription>{saveError.message ?? "Couldn't save settings."}</AlertDescription>
         </Alert>
@@ -163,6 +171,13 @@ export function SettingsTab({
 
       {config.isLoading ? (
         <ListSkeleton rows={4} cols={3} />
+      ) : !c || configUnavailable ? (
+        <p
+          data-testid="warehouse-settings-unavailable"
+          className="rounded-md border bg-muted/40 px-4 py-6 text-sm text-muted-foreground"
+        >
+          Settings are unavailable until this warehouse&apos;s configuration can be read.
+        </p>
       ) : (
         <div className="overflow-x-auto rounded-md border">
           <Table>

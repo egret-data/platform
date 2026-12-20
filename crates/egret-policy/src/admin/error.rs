@@ -61,6 +61,9 @@ impl From<egret_core::Error> for PolicyHttpError {
             egret_core::Error::NotFound(_) => PolicyHttpError::NotFound,
             egret_core::Error::Conflict(s) => PolicyHttpError::Conflict(s),
             egret_core::Error::InvalidInput(s) => PolicyHttpError::BadRequest(s),
+            egret_core::Error::FlowCheckBlocked(s) => {
+                PolicyHttpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
                 PolicyHttpError::Forbidden
             }
@@ -105,5 +108,26 @@ impl IntoResponse for PolicyHttpError {
             ),
         };
         (status, Json(serde_json::json!({ "error": msg }))).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn flow_check_blocked_is_a_400() {
+        let resp = PolicyHttpError::from(egret_core::Error::FlowCheckBlocked(
+            "warehouse review is open".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body["error"],
+            "bad request: blocked by flow check: warehouse review is open"
+        );
     }
 }

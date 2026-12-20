@@ -9,6 +9,11 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 // the hook a return value with `vi.mocked(...).mockReturnValue(...)`, the same
 // way `EndpointCreate.test.tsx` does.
 vi.mock("@/api/dataApi");
+const myWorkspacesMock = vi.fn();
+vi.mock("@/api/hooks", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useMyWorkspaces: (...a: unknown[]) => myWorkspacesMock(...a),
+}));
 
 import * as dataApi from "@/api/dataApi";
 import ServiceAccountCreate from "@/routes/explore/dataapi/ServiceAccountCreate";
@@ -49,6 +54,7 @@ function mockCreate(over: Record<string, unknown> = {}) {
 describe("ServiceAccountCreate", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    myWorkspacesMock.mockReturnValue({ data: undefined });
   });
 
   it("sends the two fields a service account row needs, and nothing more", async () => {
@@ -222,6 +228,7 @@ describe("ServiceAccountCreate — the hand-off sentence is true of the shipped 
   // would inherit whatever the previous file left on the mock.
   beforeEach(() => {
     vi.resetAllMocks();
+    myWorkspacesMock.mockReturnValue({ data: undefined });
   });
 
   /**
@@ -279,5 +286,35 @@ describe("ServiceAccountCreate — the hand-off sentence is true of the shipped 
     // about grants at all — silence is the outcome this fix is NOT.
     expect(grantClauses).toHaveLength(1);
     expect(grantClauses[0]).not.toMatch(/Clients/i);
+  });
+});
+
+describe("ServiceAccountCreate — permission gate (KI-413)", () => {
+  beforeEach(() => {
+    mockCreate();
+  });
+
+  it("shows the shared 403 panel, not the form, when the caller lacks service_account:manage", async () => {
+    myWorkspacesMock.mockReturnValue({
+      data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: ["service_account:read"] }],
+    });
+    renderCreate();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "You don't have access to this page." }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Creating a service account needs the service_account:manage permission in this workspace."),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /create service account/i })).not.toBeInTheDocument();
+  });
+
+  it("shows the form to a caller holding service_account:manage", async () => {
+    myWorkspacesMock.mockReturnValue({
+      data: [{ id: "w1", slug: "ws1", name: "WS", features: [], permissions: ["service_account:manage"] }],
+    });
+    renderCreate();
+    expect(await screen.findByLabelText("Name")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /create service account/i }).length).toBeGreaterThan(0);
   });
 });

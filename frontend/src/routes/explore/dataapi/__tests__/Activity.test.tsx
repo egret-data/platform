@@ -1521,3 +1521,20 @@ describe("Activity — the call list's status chip is wired to the shared tone",
     expectChipTone(within(row).getByText(String(status)), tone, `ActivityCallList: ${status}`);
   });
 });
+
+describe("Activity — narrow-screen copy actions (KI-412)", () => {
+  it("keeps both Copy client id and Copy request id in the pinned last column", async () => {
+    mockCalls([makeCall({ id: "c1", client_id: "client_abc123", request_id: "req-pinned" })]);
+    renderActivity();
+    await screen.findByText("req-pinned");
+    const clientCopy = screen.getByRole("button", { name: "Copy client id client_abc123" });
+    const requestCopy = screen.getByRole("button", { name: "Copy request id req-pinned" });
+    const pinned = clientCopy.closest("td")!;
+    expect(pinned).toBe(requestCopy.closest("td"));
+    expect(pinned.className).toMatch(/\bsticky\b/);
+    expect(pinned.className).toMatch(/\bright-0\b/);
+    const table = clientCopy.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
+  });
+});

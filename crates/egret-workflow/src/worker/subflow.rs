@@ -569,6 +569,17 @@ pub(super) async fn spawn_one(
         }
         Err(e) => return Err(e),
     };
+    // KI-114: the CHILD's `checks:`, as a top-level start's are (same
+    // evaluator, same checked inputs). A block fails this `Subflow` run with
+    // the message and leaves no child; a FAIL check is born-FAILED below.
+    let verdict = crate::checks::evaluate(&child, &inputs);
+    if let crate::checks::Verdict::Block(why) = &verdict {
+        return Ok(fail_run(
+            ctx,
+            r.run,
+            &format!("subflow '{namespace}'.'{flow_id}' blocked by a flow check: {why}"),
+        ));
+    }
     // KI-112: the CHILD's declaration decides which of them are SECRET.
     let (inputs, secret_inputs) = match crate::secret_inputs::split(&child, inputs) {
         Ok(split) => split,
@@ -598,6 +609,7 @@ pub(super) async fn spawn_one(
     // transaction, so it sits BEFORE the savepoint (a rollback of the savepoint
     // must not release it) and the count and the INSERT are one atomic step.
     let admit = match child.concurrency.as_ref() {
+        _ if matches!(verdict, crate::checks::Verdict::Fail(_)) => Admit::Fail,
         Some(Concurrency {
             limit: Some(limit),
             behavior,
@@ -688,6 +700,20 @@ pub(super) async fn spawn_one(
         ));
     }
     sp.commit().await.map_err(db_err)?;
+    if let crate::checks::Verdict::Fail(v) | crate::checks::Verdict::Create(v) = &verdict {
+        for f in v {
+            super::spawn::log_line(
+                conn,
+                ctx.workspace_id,
+                child_id,
+                None,
+                f.level,
+                &f.message,
+                &[],
+            )
+            .await?;
+        }
+    }
 
     let child_ctx = claim::ExecutionCtx {
         id: child_id,

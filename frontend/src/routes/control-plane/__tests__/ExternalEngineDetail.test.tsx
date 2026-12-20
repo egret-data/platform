@@ -284,6 +284,21 @@ describe("EngineDetail for an external engine", () => {
     expect(document.body.textContent).not.toContain("conflict:");
   });
 
+  // KI-432: GET /policies/services is policy:read — a 403 is Forbidden, no Retry.
+  test("Plugin config shows Forbidden (no Retry) when policy:read is refused (KI-432)", async () => {
+    const calls = stubFetch(
+      routes({
+        "GET /api/control-plane/policies/services": { status: 403, body: { error: "forbidden" } },
+      }),
+    );
+    renderDetail(userWith("engine:read"), "/control-plane/engines/x1?tab=plugin-config");
+    expect(await screen.findByText("403 — Forbidden")).toBeInTheDocument();
+    expect(screen.getByText(/policy:read/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plugin-config-profiles-error")).not.toBeInTheDocument();
+    expect(calls.some((c) => c.path.endsWith("-plugin-config"))).toBe(false);
+  });
+
   test("Plugin config with the enforcement points unreadable shows the error and requests neither plugin route", async () => {
     const calls = stubFetch(
       routes({

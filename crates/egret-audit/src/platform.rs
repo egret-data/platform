@@ -40,6 +40,7 @@ pub mod action {
     pub const ENGINE_UPDATE: &str = "engine:update";
     pub const ENGINE_DELETE: &str = "engine:delete";
     pub const ENGINE_RESTART: &str = "engine:restart";
+    pub const ENGINE_POD_EXEC: &str = "engine:pod_exec";
     pub const CATALOG_CREATE: &str = "catalog:create";
     pub const CATALOG_UPDATE: &str = "catalog:update";
     pub const CATALOG_DELETE: &str = "catalog:delete";
@@ -92,6 +93,7 @@ pub const PLATFORM_ACTIONS: &[&str] = &[
     action::ENGINE_UPDATE,
     action::ENGINE_DELETE,
     action::ENGINE_RESTART,
+    action::ENGINE_POD_EXEC,
     action::CATALOG_CREATE,
     action::CATALOG_UPDATE,
     action::CATALOG_DELETE,

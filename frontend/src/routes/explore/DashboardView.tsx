@@ -220,7 +220,9 @@ export default function DashboardView() {
    *  type, without the columns the dataset marks not filterable. The column the filter is mapped to
    *  now stays offered even if the type no longer fits, so an existing mapping still shows. */
   const mappableColumns = (chart: Chart, paramType: DashboardParameter["type"], current?: string | null) => {
-    const cols = columnsForParam(chart.params.spec, paramType, datasetColumnsById.get(chart.dataset_id));
+    const spec = chart.params.spec;
+    if (!spec) return [];
+    const cols = columnsForParam(spec, paramType, datasetColumnsById.get(chart.dataset_id));
     const kept = filterableColumns(cols, filterOffByDataset.get(chart.dataset_id), current);
     return current && !kept.includes(current) && paramType !== "temporal_unit" ? [...kept, current] : kept;
   };
@@ -389,7 +391,7 @@ export default function DashboardView() {
     // cross-filter value they carry), so "See these records" shows the rows behind THIS card,
     // not the whole dataset (KI-070).
     const recordFilters = dedupeFilters([
-      ...(chart?.params.spec.filters ?? []),
+      ...(chart?.params.spec?.filters ?? []),
       ...paramFiltersForCard(parameters, filterDrafts.appliedValues, mappings),
     ]);
     setDrillMenu({ ctx, x, y, datasetId, labels, recordFilters });
@@ -680,7 +682,8 @@ export default function DashboardView() {
     .filter((c) => c.card_type === "chart")
     .map((c) => {
       const ch = chartById.get(c.chart_id ?? "");
-      return { cardId: c.id, label: ch?.name ?? "Card", columns: ch ? [...ch.params.spec.dimensions, ...ch.params.spec.columns] : [] };
+      const spec = ch?.params.spec;
+      return { cardId: c.id, label: ch?.name ?? "Card", columns: spec ? [...spec.dimensions, ...spec.columns] : [] };
     });
 
   // Per-card viz override panel data, built on the card's OWN RESULT — see the long note beside
@@ -694,6 +697,7 @@ export default function DashboardView() {
     // the builder route strips them from `resultColumns` too (`ChartExplore`), so both editors offer
     // the same list and neither shows a column the user never asked for.
     const resultColumns = vizPanelData.columns.filter((c) => !c.name.startsWith("__grp_"));
+    const spec = chart.params.spec;
     return {
       // The injected chart when we have it, so `CardVizPanel`'s `spec.temporal_units` — which is
       // what tells the pie's slice list whether the ring keys are "Mon" or `1` — is the bucketing
@@ -707,11 +711,11 @@ export default function DashboardView() {
       // `columns` implies an empty `rows`, so no control can index a real row against a fake
       // column list. Metrics are typed `double` here for the same reason they always were:
       // without them a cartesian card's Formatting section lists nothing at all.
-      columns: resultColumns.length > 0 ? resultColumns : [
-        ...chart.params.spec.dimensions.map((name) => ({ name, type: "" })),
-        ...chart.params.spec.columns.map((name) => ({ name, type: "" })),
-        ...chart.params.spec.metrics.map((name) => ({ name, type: "double" })),
-      ],
+      columns: resultColumns.length > 0 ? resultColumns : spec ? [
+        ...spec.dimensions.map((name) => ({ name, type: "" })),
+        ...spec.columns.map((name) => ({ name, type: "" })),
+        ...spec.metrics.map((name) => ({ name, type: "double" })),
+      ] : [],
       rows: vizPanelData.rows,
     };
   })();

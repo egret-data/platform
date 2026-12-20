@@ -78,6 +78,7 @@ import { StarRocksMetadataTablesWarning } from "./StarRocksMetadataTablesWarning
 import { NotGovernedWarning } from "./StarRocksPostureWarnings";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
+import { Forbidden } from "@/routes/Forbidden";
 
 const OTHER = "__other__";
 const NO_PROFILE = "__none__";
@@ -314,6 +315,15 @@ function PluginConfigTab({
   onOpenSettings: () => void;
 }) {
   const queryClient = useQueryClient();
+  // KI-432: GET /policies/services is policy:read. A refusal is not a load
+  // failure: name the permission, and offer no Retry that can never succeed.
+  if (profilesQ.isError && profilesQ.error?.status === 403)
+    return (
+      <Forbidden
+        level="section"
+        reason="Reading the enforcement points needs the policy:read permission, which this account does not have. A platform administrator can grant it."
+      />
+    );
   if (profilesQ.isError)
     return (
       <Alert variant="destructive" data-testid="plugin-config-profiles-error">

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { paramToFilters, applyParamsToChart, interpolateParams, slugify } from "../params";
+import { paramToFilters, applyParamsToChart, temporalOverridesForCard, interpolateParams, slugify } from "../params";
 import type { DashboardParameter } from "@/api/dashboards";
 import type { Chart } from "@/api/charts";
 
@@ -75,6 +75,20 @@ describe("applyParamsToChart", () => {
     const params: DashboardParameter[] = [p({ id: "pr", slug: "region" })];
     const out = applyParamsToChart(chart(), params, { region: "EU" }, {});
     expect(out.params.spec.filters).toEqual([{ col: "region", op: "is_not_null" }]);
+  });
+  it("leaves a redacted chart (params: {}) unchanged instead of throwing (KI-389)", () => {
+    const params: DashboardParameter[] = [p({ id: "pr", slug: "region", type: "category", operator: "is" })];
+    const redacted = { ...chart(), params: {} } as Chart;
+    const out = applyParamsToChart(redacted, params, { region: ["EU"] }, { pr: "region" });
+    expect(out).toBe(redacted);
+    expect(out.params).toEqual({});
+  });
+});
+
+describe("temporalOverridesForCard (KI-389)", () => {
+  it("treats a missing spec as no temporal units", () => {
+    const params: DashboardParameter[] = [p({ id: "pt", slug: "tu", type: "temporal_unit", operator: "is" })];
+    expect(temporalOverridesForCard(params, { tu: "quarter" }, { pt: "created_at" }, undefined)).toEqual({});
   });
 });
 

@@ -389,6 +389,11 @@ export type authLoginResponse401 = {
   status: 401
 }
 
+export type authLoginResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
 export type authLoginResponse429 = {
   data: RateLimited
   status: 429
@@ -402,7 +407,7 @@ export type authLoginResponse500 = {
 export type authLoginResponseSuccess = (authLoginResponse200) & {
   headers: Headers;
 };
-export type authLoginResponseError = (authLoginResponse401 | authLoginResponse429 | authLoginResponse500) & {
+export type authLoginResponseError = (authLoginResponse401 | authLoginResponse403 | authLoginResponse429 | authLoginResponse500) & {
   headers: Headers;
 };
 

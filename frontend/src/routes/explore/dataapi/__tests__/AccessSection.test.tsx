@@ -1402,3 +1402,21 @@ describe("AccessSection — a row that fits, and an identity you can read", () =
     }
   });
 });
+
+describe("AccessSection — narrow-screen Revoke (KI-412)", () => {
+  it("pins the actions column so Revoke stays reachable at 390 and 768", async () => {
+    setup({
+      accounts: [SA_GRANTED],
+      grants: [makeGrant("sa-granted", "reporting-bot")],
+      canInvoke: { "sa-granted": true },
+    });
+    renderAccess();
+    const revoke = await screen.findByRole("button", { name: "Revoke" });
+    const cell = revoke.closest("td")!;
+    expect(cell.className).toMatch(/\bsticky\b/);
+    expect(cell.className).toMatch(/\bright-0\b/);
+    const table = revoke.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
+  });
+});

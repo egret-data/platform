@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { errorText } from "@/lib/errorText";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Activity,
   Bell,
@@ -32,6 +32,8 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { scheduleNoun } from "@/lib/schedulePermission";
 
 /** The icon each section carries in the tab bar, in `SECTIONS` order. */
 const SECTION_ICONS: Record<SectionKey, typeof Bell> = {
@@ -68,6 +70,7 @@ export default function ScheduleDetail() {
   const listHref = `/explore/${ws}/alerts`;
 
   const { data: existing, isLoading, isError, error } = useSchedule(ws, isNew ? null : (id ?? null));
+  const canManage = useWorkspacePermission()("alert:manage");
 
   // A new schedule takes its type from the query (`?type=report` /
   // `?type=dataapi_alert`, which is what the list's own entry points link
@@ -108,13 +111,16 @@ export default function ScheduleDetail() {
       },
       { replace: true },
     );
-  useUnsavedChangesWarning(dirty);
+  useUnsavedChangesWarning(dirty && canManage);
 
   const backHref = type === "report" ? `${listHref}?type=report` : listHref;
   const done = () => {
     setDirty(false);
     nav(backHref);
   };
+  if (isNew && !canManage) {
+    return <Navigate to={backHref} replace />;
+  }
 
   const heading = isNew
     ? `New ${type === "report" ? "report" : isDataapiAlert ? "Data API alert" : isDbtAlert ? "dbt alert" : "alert"}`
@@ -168,6 +174,14 @@ export default function ScheduleDetail() {
         }
       />
 
+      {!canManage && !isError && !isNew && (
+        <Alert className="mb-3">
+          <AlertDescription>
+            Read-only — you need the alert:manage permission to edit this {scheduleNoun(type)}.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {isError ? (
         <Alert variant="destructive">
           <AlertDescription>
@@ -217,6 +231,7 @@ export default function ScheduleDetail() {
               onDirtyChange={setDirty}
               onBusyChange={setBusy}
               onDone={done}
+              readOnly={!canManage}
             />
           </TabsContent>
         </Tabs>
@@ -227,7 +242,7 @@ export default function ScheduleDetail() {
           visible under the bar however the margins are tuned — tried three
           ways. A plain row at the end of the page has no such failure, and it
           is what DatasetDetail does. */}
-      {!isError && (
+      {!isError && canManage && (
         <div className="mt-4 border-t pt-3">
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={done}>

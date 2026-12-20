@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
+import { useCan } from "@/auth/useAuth";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -120,6 +122,8 @@ export function StarRocksConfigTab({ cfg }: { cfg: StarRocksConfigForm }) {
   // are structured now); combined with the autoscaling gate to block Save on a
   // bad payload. Mirrors Trino's `ConfigurationTab`.
   const [podRawInvalid, setPodRawInvalid] = useState(false);
+  // KI-430: PUT /engines/{id} is engine:update; without it settings are read-only.
+  const canUpdate = useCan("engine:update");
   const [sp, setSp] = useSearchParams();
   // "resources" was folded into "compute" (one "Compute & Resources" section);
   // alias the legacy deep-link so old ?section=resources URLs still resolve.
@@ -151,7 +155,16 @@ export function StarRocksConfigTab({ cfg }: { cfg: StarRocksConfigForm }) {
           and transport security. Saving re-provisions the engine.
         </p>
       </div>
+      {!canUpdate && (
+        <Alert data-testid="engine-settings-readonly">
+          <AlertDescription>
+            Changing this engine&apos;s configuration needs the engine:update permission, which
+            this account does not have. A platform administrator can grant it.
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="space-y-4">
+          <fieldset disabled={!canUpdate} className="min-w-0">
           <div className="flex flex-col gap-4 md:flex-row">
             <nav className="shrink-0 space-y-1 md:w-48">
               {NAV_ITEMS.map((item) => {
@@ -195,11 +208,14 @@ export function StarRocksConfigTab({ cfg }: { cfg: StarRocksConfigForm }) {
               </div>
             </ValidityProvider>
           </div>
+          </fieldset>
 
-          <SaveBar
-            cfg={cfg}
-            disabled={cfg.autoscalingInvalid || podRawInvalid}
-          />
+          {canUpdate && (
+            <SaveBar
+              cfg={cfg}
+              disabled={cfg.autoscalingInvalid || podRawInvalid}
+            />
+          )}
         </div>
     </section>
   );

@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::cookie::{CookieJar, PrivateCookieJar};
-use egret_config::Config;
+use egret_config::{Config, LocalLoginMode};
 use egret_core::http::ErrorBody;
 use egret_core::ratelimit::{client_ip, RateLimiter};
 use egret_core::{Ack, Error};
@@ -105,10 +105,15 @@ pub struct OidcStepUp {
 }
 
 /// Pre-login capability probe returned by `GET /api/auth/config`: tells the
-/// front-end whether the OIDC "Sign in with SSO" button should be shown.
+/// front-end whether the OIDC "Sign in with SSO" button should be shown and
+/// whether local email/password sign-in is available.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct AuthConfig {
     pub oidc_enabled: bool,
+    /// False when `auth.local_login = "disabled"`: the sign-in page hides the
+    /// local form and the break-glass link, and `POST /api/auth/login` answers
+    /// 403.
+    pub local_login: bool,
 }
 
 /// Build the auth router. `login` and `config` are CSRF-exempt (client has no cookie yet);
@@ -139,12 +144,15 @@ pub fn admin_impersonation_router() -> Router<AuthState> {
     summary = "Get the sign-in options",
     tag = "auth",
     responses(
-        (status = 200, description = "Pre-login capability probe (is OIDC enabled?)", body = AuthConfig),
+        (status = 200, description = "Pre-login capability probe (SSO and local sign-in availability)", body = AuthConfig),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
 async fn auth_config(State(st): State<AuthState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "oidc_enabled": st.config.oidc.enabled }))
+    Json(serde_json::json!({
+        "oidc_enabled": st.config.oidc.enabled,
+        "local_login": st.config.auth.local_login == LocalLoginMode::Enabled,
+    }))
 }
 
 #[utoipa::path(
@@ -156,6 +164,7 @@ async fn auth_config(State(st): State<AuthState>) -> Json<serde_json::Value> {
     responses(
         (status = 200, description = "Logged in; sets session + CSRF cookies", body = MeResponse),
         (status = 401, description = "Invalid email or password", body = ErrorBody),
+        (status = 403, description = "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO", body = ErrorBody),
         (status = 429, description = "Too many failed attempts; `Retry-After` says when to try again", body = RateLimited,
             headers(("Retry-After" = u64, description = "Seconds until a new attempt is accepted"))),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -167,6 +176,20 @@ async fn login(
     jar: CookieJar,
     Json(body): Json<LoginRequest>,
 ) -> Result<Response, AuthError> {
+    // KI-143: when local sign-in is disabled the endpoint refuses before any
+    // lookup, password check or rate-limit accounting, with the same body for
+    // every identity (so it reveals nothing about whether the user exists).
+    if st.config.auth.local_login == LocalLoginMode::Disabled {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "local sign-in is disabled; use SSO".into(),
+                code: None,
+                details: None,
+            }),
+        )
+            .into_response());
+    }
     let ip = client_ip(&headers);
     let rl_key = format!("{ip}:{}", body.email.to_lowercase());
     // Only failed attempts cost budget (KI-144); a success forgives them.

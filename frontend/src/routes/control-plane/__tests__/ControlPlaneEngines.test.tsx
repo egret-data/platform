@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import ControlPlaneEngines from "@/routes/control-plane/ControlPlaneEngines";
 import * as api from "@/api/controlPlane";
+import { ApiError } from "@/api/client";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
 
@@ -176,6 +177,33 @@ describe("ControlPlaneEngines", () => {
     renderPage();
     const row2 = (await screen.findByText("analytics-trino")).closest("tr")!;
     expect(deleting.className).toBe(within(row2).getByText("Provisioning").className);
+  });
+
+  // KI-395 residual: the read-only Control Plane role (infra_reader) sees no write control.
+  test("infra_reader is not offered Add engine or Register external engine (KI-395 residual)", async () => {
+    const infra: Me = {
+      user_id: "er",
+      email: "er@egret.local",
+      platform_roles: [],
+      permissions: ["user:read", "engine:read", "catalog_registry:read", "storage:read", "secret:read"],
+    };
+    renderPage(infra);
+    await screen.findByText("analytics-trino");
+    expect(screen.queryByRole("button", { name: /Add engine/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Register external engine" })).not.toBeInTheDocument();
+  });
+
+  // KI-435: a failed list read hides the zero-content strip and disables the create actions.
+  test("a failed list read hides the summary strip and disables Add engine (KI-435)", async () => {
+    vi.mocked(api.listEngines).mockRejectedValue(new ApiError(500, "boom"));
+    renderPage(ADMIN_ME);
+    expect(await screen.findByText(/Failed to load engines/)).toBeInTheDocument();
+    expect(screen.queryByText(/not running/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Add engine/i })).toBeDisabled();
+    expect(screen.getByRole("link", { name: /Register external engine/i })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 
   // KI-395: POST /engines is 403 without engine:create, so a steward is not offered it.

@@ -52,6 +52,7 @@ jobs:
       frontend_docs: ${{ steps.frontend_docs.outputs.frontend_docs }}
       opa: ${{ steps.opa.outputs.opa }}
       dbt_image: ${{ steps.dbt_image.outputs.dbt_image }}
+      helm: ${{ steps.helm.outputs.helm }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: code
@@ -81,6 +82,15 @@ jobs:
           filters: |
             dbt_image:
               - 'dbt-image/**'
+              - '.github/workflows/ci.yml'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: helm
+        with:
+          # The chart and its render tests. `.github/workflows/ci.yml` because the `helm` job's own
+          # definition lives here, and a change to it must be able to move the job it defines.
+          filters: |
+            helm:
+              - 'deploy/helm/**'
               - '.github/workflows/ci.yml'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: opa
@@ -115,6 +125,30 @@ jobs:
         run: python3 -I -m unittest discover -s dbt-image/tests -t dbt-image -v
       - name: dbt-image credential isolation (pod profile, enforced)
         run: ENFORCE=1 dbt-image/tests/run_isolation_in_pod_profile.sh
+
+  # The chart's render assertions on every pull request that can move them (and on the nightly and
+  # manual runs). KI-150's external Postgres/S3 test lives in deploy/helm/, and until this job it ran
+  # only in the release job (images.yml `chart`) — so a template change that broke an external render
+  # stayed green through review and failed only when a release tag was cut. Helm only: no cluster, no
+  # secrets, and no chart package step. The release job keeps its own copy rather than calling this
+  # one, so a tagged release never depends on ci.yml's pull-request job graph.
+  helm:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      # Same pin and version as images.yml's `chart` job and the `rust` job's helm setup.
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.18.6
+      - name: Lint the chart
+        run: helm lint deploy/helm/egret
+      - name: Render the external Postgres/S3 variants (KI-150)
+        run: deploy/helm/test-external-deps-render.sh
 
   rust:
     needs: changes

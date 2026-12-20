@@ -17,6 +17,7 @@ vi.mock("@/lib/useUnsavedChangesWarning", () => ({
 }));
 
 import * as api from "@/api/generated/data-api/data-api";
+import { ApiError } from "@/api/client";
 import type {
   ColumnSpec,
   DataApiEndpointDto,
@@ -2502,5 +2503,35 @@ describe("EndpointDetail — one bounded scroll region", () => {
     const headerRow = save.closest("div")!.parentElement!;
     expect(headerRow.parentElement).toBe(root);
     expect(headerRow).toHaveClass("shrink-0");
+  });
+});
+
+describe("EndpointDetail — forbidden load (KI-413)", () => {
+  it("renders the shared 403 panel instead of a bare forbidden header on the detail route", async () => {
+    vi.mocked(api.useDataApiGetEndpoint).mockReturnValue(
+      { data: undefined, isLoading: false, isError: true, error: new ApiError(403, "forbidden"), refetch: vi.fn() } as unknown as
+        ReturnType<typeof api.useDataApiGetEndpoint>,
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/explore/eng/data-api/endpoints/ep-1/config"]}>
+          <Routes>
+            <Route path="/explore/:workspace/data-api/endpoints/:id" element={<EndpointDetail />}>
+              <Route path="config" element={<Config />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "You don't have access to this page." }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Viewing this endpoint needs the data_api_endpoint:read permission in this workspace."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("forbidden")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Timeout (seconds)")).not.toBeInTheDocument();
   });
 });

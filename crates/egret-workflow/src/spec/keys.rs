@@ -1808,6 +1808,8 @@ mod tests {
         ];
         const RUN: &[(&str, &str)] = &[
             (FLOW_ROW, "afterExecution"),
+            // KI-114: `checks` are evaluated at every start (`crate::checks`).
+            (FLOW_ROW, "checks"),
             // Package 8a: `behavior: QUEUE` runs (the admission gate); CANCEL and
             // FAIL still warn at save.
             (FLOW_ROW, "concurrency"),

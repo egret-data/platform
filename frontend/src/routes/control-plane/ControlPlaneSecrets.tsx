@@ -87,6 +87,9 @@ export default function ControlPlaneSecrets() {
   const [deleteTarget, setDeleteTarget] = useState<Secret | null>(null);
 
   const rows = secrets.data ?? [];
+  // KI-435: on a failed list read, hide the zero-count strip and disable Add.
+  const listFailed = secrets.isError;
+  const failedTitle = "The secrets list could not be loaded. Reload the page to try again.";
 
   const columns: Column<Secret>[] = [
     {
@@ -196,14 +199,19 @@ export default function ControlPlaneSecrets() {
           </p>
         </div>
         {canCreate && (
-          <Button className="shrink-0" onClick={() => setAddOpen(true)}>
+          <Button
+            className="shrink-0"
+            onClick={() => setAddOpen(true)}
+            disabled={listFailed}
+            title={listFailed ? failedTitle : undefined}
+          >
             <Plus className="h-4 w-4" />
             Add secret
           </Button>
         )}
       </div>
 
-      <SummaryStrip items={[{ label: "secrets", value: rows.length }]} />
+      {!listFailed && <SummaryStrip items={[{ label: "secrets", value: rows.length }]} />}
 
       {secrets.isError ? (
         <Alert variant="destructive">

@@ -134,6 +134,11 @@ export default function ControlPlaneEngines() {
 
   const canRegister = useCan("engine:create");
 
+  // KI-435: the list read failed, so the strip must not present zeroes as facts
+  // and the create actions are unavailable until it loads.
+  const listFailed = engines.isError;
+  const failedTitle = "The engine list could not be loaded. Reload the page to try again.";
+
   const all = engines.data ?? [];
   const tabs = engineTabs(all);
   const total = all.length;
@@ -156,7 +161,7 @@ export default function ControlPlaneEngines() {
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {canRegister && (
-            <Button variant="outline" asChild>
+            <Button variant="outline" asChild disabled={listFailed} title={listFailed ? failedTitle : undefined}>
               <Link to="/control-plane/engines/register">
                 <Plug className="h-4 w-4" />
                 Register external engine
@@ -167,8 +172,14 @@ export default function ControlPlaneEngines() {
           {canRegister && (
             <Button
               onClick={() => goCreate(activeType)}
-              disabled={!canProvision}
-              title={canProvision ? undefined : "Egret cannot provision this engine type."}
+              disabled={!canProvision || listFailed}
+              title={
+                listFailed
+                  ? failedTitle
+                  : canProvision
+                    ? undefined
+                    : "Egret cannot provision this engine type."
+              }
             >
               <Plus className="h-4 w-4" />
               Add engine
@@ -177,14 +188,16 @@ export default function ControlPlaneEngines() {
         </div>
       </div>
 
-      <SummaryStrip
-        items={[
-          { label: "engines", value: total },
-          { label: "running", value: running },
-          { label: "not running", value: managed.length - running },
-          ...(external > 0 ? [{ label: "external", value: external }] : []),
-        ]}
-      />
+      {!listFailed && (
+        <SummaryStrip
+          items={[
+            { label: "engines", value: total },
+            { label: "running", value: running },
+            { label: "not running", value: managed.length - running },
+            ...(external > 0 ? [{ label: "external", value: external }] : []),
+          ]}
+        />
+      )}
 
       {engines.isError ? (
         <Alert variant="destructive">

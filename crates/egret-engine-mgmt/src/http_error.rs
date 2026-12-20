@@ -258,6 +258,9 @@ impl From<egret_core::Error> for EngineHttpError {
             egret_core::Error::NotFound(_) => EngineHttpError::NotFound,
             egret_core::Error::Conflict(s) => EngineHttpError::Conflict(s),
             egret_core::Error::InvalidInput(s) => EngineHttpError::BadRequest(s),
+            egret_core::Error::FlowCheckBlocked(s) => {
+                EngineHttpError::BadRequest(format!("blocked by flow check: {s}"))
+            }
             egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
                 EngineHttpError::Forbidden
             }
@@ -490,6 +493,21 @@ mod tests {
             serde_json::json!({
                 "error": "secret is in use by 2 reference(s)",
                 "code": "secret_in_use",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn flow_check_blocked_is_a_400() {
+        let resp = EngineHttpError::from(egret_core::Error::FlowCheckBlocked(
+            "warehouse review is open".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(resp).await,
+            serde_json::json!({
+                "error": "bad request: blocked by flow check: warehouse review is open",
             })
         );
     }

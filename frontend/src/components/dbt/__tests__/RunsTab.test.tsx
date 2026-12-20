@@ -424,6 +424,23 @@ describe("Docs and results viewers", () => {
     expect(await screen.findByText("No docs yet", undefined, LONG)).toBeTruthy();
   });
 
+  // KI-431: a 403 on the run subpages is a Forbidden panel, not a missing artifact.
+  it("shows the Forbidden panel on a run's docs when dbt:run:read is refused (KI-431)", async () => {
+    open("/runs/run00001/docs", ["dbt:read"], () =>
+      server.runs.push(aRun("run00001", { artifacts: [{ name: "manifest.json", size: 9 }, { name: "catalog.json", size: 9 }] })),
+    );
+    expect(await screen.findByText("403 — Forbidden", undefined, LONG)).toBeTruthy();
+    expect(screen.getByText(/dbt:run:read permission to see this run's docs/)).toBeTruthy();
+    expect(screen.queryByText(/has no docs to show/)).toBeNull();
+  });
+
+  it("shows the Forbidden panel on run results when dbt:run:read is refused (KI-431)", async () => {
+    open("/runs/run00001/results", ["dbt:read"], () => server.runs.push(aRun("run00001")));
+    expect(await screen.findByText("403 — Forbidden", undefined, LONG)).toBeTruthy();
+    expect(screen.getByText(/dbt:run:read permission to see this run's results/)).toBeTruthy();
+    expect(screen.queryByText(/no run_results\.json to show/)).toBeNull();
+  });
+
   it("lists run_results as a table with the failing node first", async () => {
     open("/runs/run00001/results", ALL, () => art(aRun("run00001", { artifacts: [{ name: "run_results.json", size: 9 }] })));
     const rows = await screen.findAllByRole("row", undefined, LONG);

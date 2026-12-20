@@ -38,7 +38,7 @@ import type { RunState } from "@/api/alerts";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
-import { errorText } from "@/lib/errorText";
+import { scheduleErrorText } from "@/lib/schedulePermission";
 
 /**
  * How each run state reads in the list.
@@ -279,14 +279,14 @@ export default function Alerts() {
   function onSort(key: SortKey) {
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   }
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(scheduleErrorText(tab, e)));
 
   async function doBulkTrash() {
     for (const id of bulk.selectedIds) {
       try {
         await trash.mutateAsync(id);
       } catch (e) {
-        toast.error(errorText(e));
+        toast.error(scheduleErrorText(tab, e));
       }
     }
     toast.success("Moved to Trash");
@@ -300,7 +300,7 @@ export default function Alerts() {
     const moved = await moveEach(
       bulk.selectedIds,
       (id) => setFolder.mutateAsync({ id, folder_id: folderId }),
-      (e) => toast.error(errorText(e)),
+      (e) => toast.error(scheduleErrorText(tab, e)),
     );
     if (moved > 0) toast.success(`Moved ${moved} ${moved === 1 ? "item" : "items"}`);
     bulk.clear();
@@ -314,7 +314,7 @@ export default function Alerts() {
       const existing = folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
       folderId = existing ? existing.id : (await createFolder.mutateAsync(trimmed)).id;
     } catch (e) {
-      toast.error(errorText(e));
+      toast.error(scheduleErrorText(tab, e));
       return;
     }
     await doBulkMoveTo(folderId);
@@ -420,7 +420,7 @@ export default function Alerts() {
             disabled={setActive.isPending}
             aria-label={`${s.active ? "Pause" : "Activate"} ${s.name}`}
             onCheckedChange={(active) =>
-              setActive.mutateAsync({ id: s.id, active }).catch((e) => toast.error(errorText(e)))
+              setActive.mutateAsync({ id: s.id, active }).catch((e) => toast.error(scheduleErrorText(tab, e)))
             }
           />
         ) : s.active ? (
@@ -452,7 +452,7 @@ export default function Alerts() {
         {s.next_run_at ? <RelativeTime iso={s.next_run_at} /> : "—"}
       </td>
       <td className="text-muted-foreground">{s.owners.map((o) => o.email).join(", ")}</td>
-      <td>
+      <td className="sticky right-0 z-10 border-l bg-background">
         <ScheduleActionsMenu
           schedule={s}
           canManage={canManage}
@@ -471,7 +471,7 @@ export default function Alerts() {
             runNow
               .mutateAsync(x.id)
               .then((run) => toast.success(`Ran now: ${STATE_LABEL[run.state]}`))
-              .catch((e) => toast.error(errorText(e)))
+              .catch((e) => toast.error(scheduleErrorText(tab, e)))
           }
         />
       </td>
@@ -673,7 +673,7 @@ export default function Alerts() {
                       onSort={onSort}
                     />
                     <th className="py-1 font-medium">Owners</th>
-                    <th className="w-8" />
+                    <th className="sticky right-0 z-10 w-8 border-l bg-background" />
                   </tr>
                 </thead>
                 {/* Flat wherever there is nothing to head — see

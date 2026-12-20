@@ -607,6 +607,38 @@ impl DataApiConfig {
     }
 }
 
+/// `[auth]` — local sign-in switches. Env: `EGRET_AUTH__<KEY>`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthSettings {
+    /// Whether email/password sign-in is available: `enabled` (the default,
+    /// current behaviour) or `disabled`. `disabled` requires `oidc.enabled =
+    /// true`, checked in [`Config::validate`], so nobody can lock themselves
+    /// out. Env `EGRET_AUTH__LOCAL_LOGIN`.
+    #[serde(default)]
+    pub local_login: LocalLoginMode,
+}
+
+/// Value of `auth.local_login` (`EGRET_AUTH__LOCAL_LOGIN`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalLoginMode {
+    #[default]
+    Enabled,
+    Disabled,
+}
+
+impl Default for AuthSettings {
+    fn default() -> Self {
+        Self {
+            local_login: LocalLoginMode::Enabled,
+        }
+    }
+}
+
+fn default_auth() -> AuthSettings {
+    AuthSettings::default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub server: ServerConfig,
@@ -616,6 +648,10 @@ pub struct Config {
     pub csrf: CsrfConfig,
     pub rate_limit: RateLimitConfig,
     pub oidc: OidcConfig,
+    /// Local sign-in switches (`[auth]`, env `EGRET_AUTH__*`). Serde-defaulted:
+    /// a deployment's TOML predates the section.
+    #[serde(default = "default_auth")]
+    pub auth: AuthSettings,
     /// egret's own machine-IdP identity. `oidc` above is the external IdP it
     /// delegates login to — a different issuer entirely.
     #[serde(default = "default_idp")]
@@ -2987,6 +3023,7 @@ impl Default for Config {
                 post_login_redirect: "/".into(),
                 catalog_audience: "egret-catalog".into(),
             },
+            auth: AuthSettings::default(),
             idp: default_idp(),
             security: SecurityConfig {
                 secret_key: String::new(),
@@ -3102,6 +3139,16 @@ impl Config {
             if self.oidc.issuer_url.is_empty() || self.oidc.client_id.is_empty() {
                 return Err("oidc.enabled requires issuer_url and client_id".into());
             }
+        }
+        // KI-143: switching local sign-in off with SSO off would leave nobody
+        // able to sign in; refuse at boot so nobody can lock themselves out.
+        // Recovery is to set it back to `enabled` and restart.
+        if self.auth.local_login == LocalLoginMode::Disabled && !self.oidc.enabled {
+            return Err(
+                "auth.local_login = \"disabled\" requires oidc.enabled = true: refusing to \
+                 start with no way to sign in (EGRET_AUTH__LOCAL_LOGIN, EGRET_OIDC__ENABLED)"
+                    .into(),
+            );
         }
         if self.catalog.enabled {
             if self.catalog.warehouse.is_empty() || self.catalog.auth_token.is_empty() {
@@ -5629,6 +5676,57 @@ values = { allowed-images = [] }
         cfg.storage.bucket = "test-bucket".into();
         cfg.storage.access_key = "test-key".into();
         cfg.storage.secret_key = "test-secret".into();
+        assert!(cfg.validate().is_ok());
+    }
+
+    /// KI-143: local sign-in is on by default and the env spelling is the
+    /// documented `EGRET_AUTH__LOCAL_LOGIN`.
+    #[test]
+    fn auth_local_login_defaults_to_enabled_and_reads_the_env() {
+        assert_eq!(Config::default().auth.local_login, LocalLoginMode::Enabled);
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            assert_eq!(Config::load()?.auth.local_login, LocalLoginMode::Enabled);
+            jail.set_env("EGRET_AUTH__LOCAL_LOGIN", "disabled");
+            assert_eq!(Config::load()?.auth.local_login, LocalLoginMode::Disabled);
+            jail.set_env("EGRET_AUTH__LOCAL_LOGIN", "enabled");
+            assert_eq!(Config::load()?.auth.local_login, LocalLoginMode::Enabled);
+            Ok(())
+        });
+    }
+
+    /// KI-143: disabling local sign-in without SSO on refuses to start, so no
+    /// operator can lock themselves out.
+    #[test]
+    fn validate_refuses_local_login_disabled_without_oidc() {
+        let mut cfg = Config::default();
+        cfg.storage.bucket = "test-bucket".into();
+        cfg.storage.access_key = "test-key".into();
+        cfg.storage.secret_key = "test-secret".into();
+        cfg.auth.local_login = LocalLoginMode::Disabled;
+        assert!(!cfg.oidc.enabled);
+        let err = cfg.validate().unwrap_err();
+        assert!(
+            err.contains("auth.local_login") && err.contains("oidc.enabled"),
+            "message names both keys: {err}"
+        );
+    }
+
+    /// KI-143: with OIDC on, disabling local sign-in is accepted.
+    #[test]
+    fn validate_accepts_local_login_disabled_with_oidc() {
+        let mut cfg = Config::default();
+        cfg.oidc.enabled = true;
+        cfg.oidc.issuer_url = "http://localhost:8081/realms/egret".into();
+        cfg.oidc.client_id = "egret".into();
+        cfg.oidc.client_secret = "egret-secret".into();
+        cfg.security.secret_key =
+            "Vi2XPRkbfyTLbSzhWv0VBYeOozGGoUnVSL3pIx2Oy1kbBphJyL0CXpomCNKdrYndzYnOX8MH0oaxhcY6Bt/x8g=="
+                .into();
+        cfg.storage.bucket = "test-bucket".into();
+        cfg.storage.access_key = "test-key".into();
+        cfg.storage.secret_key = "test-secret".into();
+        cfg.auth.local_login = LocalLoginMode::Disabled;
         assert!(cfg.validate().is_ok());
     }
 
