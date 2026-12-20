@@ -10703,4 +10703,143 @@ async fn ki402_rule_with_unknown_tag_key_is_400_naming_the_key() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "control rule; body: {body}");
+    let control_id = body["id"].as_str().expect("rule id").to_string();
+    let (status, body) = send_json(
+        &f,
+        "DELETE",
+        &format!("/perm/rules/{control_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "cleanup control rule; body: {body}");
+}
+
+/// The row for `id` from `GET /perm/rules`, or a panic naming the body.
+async fn rule_row_by_id(f: &Fixture, token: &str, id: &str) -> Value {
+    let (status, body) = send_json(f, "GET", "/perm/rules", token, None).await;
+    assert_eq!(status, StatusCode::OK, "GET /perm/rules: {body}");
+    body.as_array()
+        .expect("rule array")
+        .iter()
+        .find(|r| r["id"] == json!(id))
+        .unwrap_or_else(|| panic!("rule {id} missing from {body}"))
+        .clone()
+}
+
+/// KI-402 rework: `PATCH /perm/rules/{id}` with an unknown tag key is a 400
+/// naming the key (write_rule is shared with create), and the stored rule read
+/// back through `GET /perm/rules` is exactly what it was before the refused
+/// patch — id, name, kind, selector and exemptions all unchanged.
+#[tokio::test]
+async fn ki402_patch_rule_with_unknown_tag_key_is_400_and_leaves_stored_rule_unchanged() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let original = json!({
+        "name": unique("ki402_patch_base"),
+        "kind": { "type": "mask", "mask_type": "MASK_HASH", "value_expr": null },
+        "selector": { "type": "path", "catalog_id": f.catalog_id,
+                      "schema": "sales", "table": "orders", "column": "email" },
+        "exempt": { "include": [], "exclude": [] }
+    });
+    let (status, created) =
+        send_json(&f, "POST", "/perm/rules", &token, Some(original.clone())).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create base rule; body: {created}"
+    );
+    let id = created["id"].as_str().expect("rule id").to_string();
+
+    // Read the stored rule back through the read route before the refused PATCH.
+    let before = rule_row_by_id(&f, &token, &id).await;
+    assert_eq!(
+        before["selector"]["type"], "path",
+        "base rule must be path-selected; row: {before}"
+    );
+
+    let missing = unique("no-such-tag-key");
+    let attempt_name = unique("ki402_patch_attempt");
+    let patched = json!({
+        "name": attempt_name,
+        "kind": { "type": "mask", "mask_type": "MASK_HASH", "value_expr": null },
+        "selector": { "type": "tag", "key": missing },
+        "exempt": { "include": [], "exclude": [] }
+    });
+    let (status, body) = send_json(
+        &f,
+        "PATCH",
+        &format!("/perm/rules/{id}"),
+        &token,
+        Some(patched),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "PATCH with an unknown tag key must be 400; body: {body}"
+    );
+    assert!(
+        body.to_string().contains(&missing),
+        "the 400 must name the missing key {missing:?}; body: {body}"
+    );
+
+    let after = rule_row_by_id(&f, &token, &id).await;
+    assert_eq!(
+        after, before,
+        "a refused PATCH must leave the stored rule exactly unchanged (rule {id})"
+    );
+    assert_eq!(
+        after["selector"]["type"], "path",
+        "the stored selector must still be the original path selector; row: {after}"
+    );
+    assert_ne!(
+        after["name"],
+        json!(attempt_name),
+        "sanity: the attempted name must not be stored"
+    );
+
+    let (status, body) = send_json(&f, "DELETE", &format!("/perm/rules/{id}"), &token, None).await;
+    assert_eq!(status, StatusCode::OK, "cleanup base rule; body: {body}");
+}
+
+/// KI-402 rework: the dry-run path (`POST /perm/preview`, which calls the same
+/// `write_rule` on a rolled-back transaction) refuses an unknown tag key with
+/// 400 naming the key and stores nothing.
+#[tokio::test]
+async fn ki402_preview_rule_with_unknown_tag_key_is_400_and_stores_nothing() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let missing = unique("no-such-tag-key");
+    let name = unique("ki402_preview");
+
+    let (status, body) = send_json(
+        &f,
+        "POST",
+        "/perm/preview",
+        &token,
+        Some(json!({
+            "rule": {
+                "name": name,
+                "kind": { "type": "row_filter", "filter_expr": "1 = 1" },
+                "selector": { "type": "tag", "key": missing },
+                "exempt": { "include": [], "exclude": [] }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "preview with an unknown tag key must be 400; body: {body}"
+    );
+    assert!(
+        body.to_string().contains(&missing),
+        "the 400 must name the missing key {missing:?}; body: {body}"
+    );
+    assert_eq!(
+        rules_named(&f, &name).await,
+        0,
+        "the refused preview must not have stored a rule"
+    );
 }
