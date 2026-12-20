@@ -147,13 +147,19 @@ mod tests {
     #[test]
     fn a_flow_check_block_is_classified_by_variant_not_text() {
         let blocked = Error::FlowCheckBlocked("n must exceed 1".into());
-        assert!(matches!(super::classify(&blocked), super::Started::Blocked(_)));
+        assert!(matches!(
+            super::classify(&blocked),
+            super::Started::Blocked(_)
+        ));
         assert_eq!(
             blocked.to_string(),
             "invalid input: blocked by flow check: n must exceed 1"
         );
         let lookalike = Error::InvalidInput("blocked by flow check: n must exceed 1".into());
-        assert!(matches!(super::classify(&lookalike), super::Started::Refused(_)));
+        assert!(matches!(
+            super::classify(&lookalike),
+            super::Started::Refused(_)
+        ));
     }
 
     /// W5a: the default bound for `workflows` is the catalog's, and it is ON
