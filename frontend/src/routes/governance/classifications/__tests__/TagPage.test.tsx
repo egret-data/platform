@@ -271,7 +271,7 @@ describe("a classification's page: not found, error, loading", () => {
     const served = serve({ "/tags": fail(500) });
     openArea(URL_PII, TAG_READER);
     expect(
-      await screen.findByText("The classification could not be loaded. Retry, or reload the page.", {}, T),
+      await screen.findByText("The classification could not be loaded. Retry, or reload the page. The server had a problem.", {}, T),
     ).toBeInTheDocument();
     expect(screen.queryByText("No classification with this id.")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));

@@ -63,7 +63,7 @@ describe("the Engine & policy area's routes", () => {
   ])("opens an engine's editor route at %s, which first asks the engine for its enforcement point", async (url) => {
     const fetchMock = openApp(url, POLICY_READER);
     // Every read but the profile list rejects here: the route stops at the engine's error.
-    expect(await screen.findByText("The engine could not be loaded. Retry, or reload the page.", {}, TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByText("The engine could not be loaded. Retry, or reload the page. Something went wrong.", {}, TIMEOUT)).toBeInTheDocument();
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).toContain("/api/control-plane/perm/engines/e1/grants");
     expect(currentUrl()).toBe(url);
   }, 15_000);

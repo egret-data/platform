@@ -133,7 +133,7 @@ describe("TagRulesSection", () => {
       refetch: vi.fn(),
     } as unknown as ReturnType<typeof permApi.usePermListRules>);
     renderSection();
-    expect(within(region()).getByText("The rules could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(within(region()).getByText("The rules could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(within(region()).queryByText("No rule uses this classification yet.")).not.toBeInTheDocument();
   });
 });

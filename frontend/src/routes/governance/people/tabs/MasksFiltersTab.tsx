@@ -58,7 +58,7 @@ function EgretRules({ principal }: { principal: Principal }) {
   const isPublic = principal.kind === "group" && principal.data.isPublic;
   const noUsername = principal.kind === "user" && !principal.data.username;
 
-  if (rulesQ.isError) return <TabError what="rules" onRetry={() => void rulesQ.refetch()} />;
+  if (rulesQ.isError) return <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />;
   if (rulesQ.data?.status !== 200) return <ListSkeleton rows={4} cols={3} />;
 
   const all = rulesQ.data.data;

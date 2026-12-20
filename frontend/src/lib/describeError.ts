@@ -31,6 +31,9 @@ export function describeError(err: unknown): ErrorDescription {
   const facts = [status !== undefined ? `HTTP ${status}` : null, code ? `code: ${code}` : null].filter(Boolean);
   const details = [...facts, rawMessage].filter(Boolean).join(" · ") || undefined;
   const serverFault = status !== undefined && status >= 500;
+  if (status === undefined && rawMessage) {
+    return { summary: "Something went wrong.", details };
+  }
   if (serverFault || !rawMessage || looksRaw(rawMessage)) {
     return { summary: serverFault ? "The server had a problem." : "", details };
   }

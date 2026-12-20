@@ -60,7 +60,7 @@ export default function GrantPage() {
   if (grantsQ.isError) {
     return (
       <ItemFrame title="Grant">
-        <TabError what="grants" onRetry={() => void grantsQ.refetch()} />
+        <TabError what="grants" onRetry={() => void grantsQ.refetch()} error={grantsQ.error} />
       </ItemFrame>
     );
   }

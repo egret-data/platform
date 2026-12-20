@@ -176,7 +176,7 @@ export default function ServiceAccountsIndex() {
 
       <div className="mt-4">
         {list.isError ? (
-          <TabError what="service accounts" onRetry={() => void list.refetch()} />
+          <TabError what="service accounts" onRetry={() => void list.refetch()} error={list.error} />
         ) : rows === null ? (
           <ListSkeleton rows={6} cols={5} />
         ) : rows.length === 0 ? (

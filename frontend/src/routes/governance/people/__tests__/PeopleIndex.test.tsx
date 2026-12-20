@@ -148,7 +148,7 @@ describe("People index: Users", () => {
     let fail = true;
     serve(() => (fail ? { status: 500, body: { error: "boom" } } : page(USERS)));
     open("/governance/people");
-    expect(await screen.findByText("The users could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await screen.findByText("The users could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
     expect(screen.queryByText("No users.")).not.toBeInTheDocument();
     fail = false;
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -344,7 +344,7 @@ describe("People index: Unmatched names", () => {
     serve(() => page([]), { status: 500, body: { error: "boom" } });
     open("/governance/people?kind=unmatched");
     expect(
-      await screen.findByText("The unmatched names could not be loaded. Retry, or reload the page."),
+      await screen.findByText("The unmatched names could not be loaded. Retry, or reload the page. The server had a problem."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
@@ -478,7 +478,7 @@ describe("People index: Reused names", () => {
   it("shows a refused read as an error with a retry", async () => {
     serve(() => page([]), undefined, { status: 403, body: { error: "forbidden" } });
     open("/governance/people?kind=reused", ADMIN);
-    expect(await screen.findByText("The reused names could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await screen.findByText("The reused names could not be loaded. Retry, or reload the page. forbidden")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
@@ -536,6 +536,6 @@ describe("ByNameRedirect", () => {
   it("shows the error with a retry", async () => {
     serve(() => ({ status: 500, body: { error: "boom" } }));
     open("/governance/people/users/by-name/ana");
-    expect(await screen.findByText("The user could not be loaded. Retry, or reload the page.")).toBeInTheDocument();
+    expect(await screen.findByText("The user could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
   });
 });

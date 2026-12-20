@@ -27,4 +27,12 @@ describe("describeError (KI-400)", () => {
   it("says a dropped connection in plain words", () => {
     expect(describeError(new TypeError("Failed to fetch")).summary).toMatch(/Could not reach the server/);
   });
+
+  it("never makes a raw JS Error message (no status) the sentence; it goes to details", () => {
+    expect(describeError(new Error("Cannot read properties of undefined (reading 'x')"))).toEqual({
+      summary: "Something went wrong.",
+      details: "Cannot read properties of undefined (reading 'x')",
+    });
+    expect(describeError(new Error(""))).toEqual({ summary: "", details: undefined });
+  });
 });

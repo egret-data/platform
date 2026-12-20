@@ -109,7 +109,7 @@ function Level({
   what: string;
   children: (body: BrowseResponse) => ReactNode;
 }) {
-  if (browse.isError) return <TabError what={what} onRetry={() => void browse.refetch()} />;
+  if (browse.isError) return <TabError what={what} onRetry={() => void browse.refetch()} error={browse.error} />;
   if (browse.data?.status !== 200) return <ListSkeleton rows={4} cols={2} />;
   const body = browse.data.data;
   if (body.notListed) {
@@ -325,9 +325,9 @@ function Columns({
   const reach = tagReach(path, catalog, tags);
   return (
     <div className="space-y-2">
-      {showTags && tags.isError ? <TabError what="classifications" onRetry={() => void tags.refetch()} /> : null}
+      {showTags && tags.isError ? <TabError what="classifications" onRetry={() => void tags.refetch()} error={tags.error} /> : null}
       {canReadRules && rulesQ.isError ? (
-        <TabError what="rules" onRetry={() => void rulesQ.refetch()} />
+        <TabError what="rules" onRetry={() => void rulesQ.refetch()} error={rulesQ.error} />
       ) : null}
       {/* Below sm the rows stack into cards, each fact labelled by its cell's
           data-label, so a column's classifications and rules are on screen at
@@ -477,7 +477,7 @@ function ViewFacts({ catalogId, schema, table }: { catalogId: string; schema: st
   const lineage = useControlPlaneGovernanceObjectLineage(catalogId, { schema, table }, { query: { retry: false } });
   let body: ReactNode;
   if (lineage.isError) {
-    body = <TabError what="view's security mode and lineage" onRetry={() => void lineage.refetch()} />;
+    body = <TabError what="view's security mode and lineage" onRetry={() => void lineage.refetch()} error={lineage.error} />;
   } else if (lineage.data?.status !== 200) {
     body = <ListSkeleton rows={3} cols={2} />;
   } else if (!lineage.data.data.view) {

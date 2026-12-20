@@ -227,7 +227,7 @@ export default function EnginesIndex() {
   let enginesBody: ReactNode;
   if (engineRead ? enginesQ.isError : profilesQ.isError) {
     const q = engineRead ? enginesQ : profilesQ;
-    enginesBody = <TabError what="list of engines" onRetry={() => void q.refetch()} />;
+    enginesBody = <TabError what="list of engines" onRetry={() => void q.refetch()} error={q.error} />;
   } else if (!engineRows) {
     enginesBody = <ListSkeleton rows={4} cols={6} />;
   } else if (engineRows.length === 0) {
@@ -248,7 +248,7 @@ export default function EnginesIndex() {
 
   let orphansBody: ReactNode;
   if (profilesQ.isError) {
-    orphansBody = <TabError what="list of enforcement points" onRetry={() => void profilesQ.refetch()} />;
+    orphansBody = <TabError what="list of enforcement points" onRetry={() => void profilesQ.refetch()} error={profilesQ.error} />;
   } else if (!orphans) {
     orphansBody = <ListSkeleton rows={3} cols={5} />;
   } else if (orphans.length === 0) {

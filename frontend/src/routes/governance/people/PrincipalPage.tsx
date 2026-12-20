@@ -98,7 +98,7 @@ export default function PrincipalPage({ kind }: { kind: PageKind }) {
 
   let body: ReactNode;
   if (state.status === "missing") body = <Missing kind={kind} name={key} />;
-  else if (state.status === "error") body = <TabError what={kind} onRetry={state.retry} />;
+  else if (state.status === "error") body = <TabError what={kind} onRetry={state.retry} error={state.error} />;
   else if (state.status === "loading") body = <ListSkeleton rows={4} cols={3} />;
   else body = <PrincipalTabs principal={state.principal} onEdit={(existing) => setGrantDialog({ existing })} />;
 

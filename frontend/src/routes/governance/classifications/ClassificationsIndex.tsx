@@ -220,7 +220,7 @@ export default function ClassificationsIndex() {
 
   let body: ReactNode;
   if (tagsQ.isError) {
-    body = <TabError what="list of classifications" onRetry={() => void tagsQ.refetch()} />;
+    body = <TabError what="list of classifications" onRetry={() => void tagsQ.refetch()} error={tagsQ.error} />;
   } else if (!rows || !shown) {
     body = <ListSkeleton rows={6} cols={6} />;
   } else if (rows.length === 0) {

@@ -126,7 +126,7 @@ export default function EnginePage() {
 
   const body = (tab: (typeof ENGINE_TABS)[number]): ReactNode => {
     if (tab !== "plugin") {
-      if (grantsQ.isError) return <TabError what="engine" onRetry={() => void grantsQ.refetch()} />;
+      if (grantsQ.isError) return <TabError what="engine" onRetry={() => void grantsQ.refetch()} error={grantsQ.error} />;
       if (!grants) return <ListSkeleton rows={4} cols={3} />;
     }
     return <EngineTabBody tab={tab} ctx={ctx} />;
