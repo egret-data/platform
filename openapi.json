@@ -1760,7 +1760,7 @@
         "operationId": "auth_config",
         "responses": {
           "200": {
-            "description": "Pre-login capability probe (is OIDC enabled?)",
+            "description": "Pre-login capability probe (SSO and local sign-in availability)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1863,6 +1863,16 @@
           },
           "401": {
             "description": "Invalid email or password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO",
             "content": {
               "application/json": {
                 "schema": {
@@ -79278,13 +79288,18 @@
       },
       "AuthConfig": {
         "type": "object",
-        "description": "Pre-login capability probe returned by `GET /api/auth/config`: tells the\nfront-end whether the OIDC \"Sign in with SSO\" button should be shown.",
+        "description": "Pre-login capability probe returned by `GET /api/auth/config`: tells the\nfront-end whether the OIDC \"Sign in with SSO\" button should be shown and\nwhether local email/password sign-in is available.",
         "required": [
-          "oidc_enabled"
+          "oidc_enabled",
+          "local_login"
         ],
         "properties": {
           "oidc_enabled": {
             "type": "boolean"
+          },
+          "local_login": {
+            "type": "boolean",
+            "description": "False when `auth.local_login = \"disabled\"`: the sign-in page hides the\nlocal form and the break-glass link, and `POST /api/auth/login` answers\n403."
           }
         }
       },

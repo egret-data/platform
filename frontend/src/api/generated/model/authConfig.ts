@@ -8,8 +8,15 @@
 
 /**
  * Pre-login capability probe returned by `GET /api/auth/config`: tells the
- * front-end whether the OIDC "Sign in with SSO" button should be shown.
+ * front-end whether the OIDC "Sign in with SSO" button should be shown and
+ * whether local email/password sign-in is available.
  */
 export interface AuthConfig {
   oidc_enabled: boolean;
+  /**
+     * False when `auth.local_login = "disabled"`: the sign-in page hides the
+     * local form and the break-glass link, and `POST /api/auth/login` answers
+     * 403.
+     */
+  local_login: boolean;
 }
