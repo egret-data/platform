@@ -57,7 +57,7 @@ MVP scope (to be detailed into user stories before R5 starts):
 - Formulas: a documented subset of Excel functions, computed server-side; derived columns and filters.
 - Pivot and chart from a sheet, reusing Explore's pivot and chart components.
 - Every read goes through the user's engine identity; masking and row filters apply; every open, refresh and export is audited.
-- Share with users or groups (Cedar); export needs a new `sheet:export` permission and an admin row cap. Full product design: a separate spec (not yet in the repo).
+- Share with users or groups (Cedar); export needs a new `sheet:export` permission and an admin row cap. Full product design: `docs/en/specs/2026-12-12-egret-sheets-product-design.md`.
 - Scheduled refresh through Workflows.
 
 Out of MVP: write-back to Iceberg tables through WAP (first phase after v1, owner 2026-12-12), Python cells (later, via the Data Apps runtime), real-time co-editing, AI assistant, Excel macros, XLSX round-trip beyond import/export.
