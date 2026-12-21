@@ -331,7 +331,7 @@ async fn head_of_a_missing_object_in_an_existing_bucket_is_none() {
 #[tokio::test]
 async fn copy_with_a_missing_source_bucket_names_the_source_bucket() {
     let stub = stub_s3(|method, path| match (method, path) {
-        ("PUT", "/dst-b/b.txt") => (404, NO_SUCH_BUCKET.to_string()),
+        ("PUT", p) if p.starts_with("/dst-b/b.txt") => (404, NO_SUCH_BUCKET.to_string()),
         ("HEAD", "/src-b/") => (404, String::new()),
         ("HEAD", "/dst-b/") => (200, String::new()),
         _ => (404, NO_SUCH_BUCKET.to_string()),
@@ -345,12 +345,19 @@ async fn copy_with_a_missing_source_bucket_names_the_source_bucket() {
         .await
         .unwrap_err();
     expected_bucket(e, "src-b");
+    assert!(
+        stub.requests()
+            .iter()
+            .any(|r| r.starts_with("PUT /dst-b/b.txt")),
+        "copy must go to the destination bucket from the URI: {:?}",
+        stub.requests()
+    );
 }
 
 #[tokio::test]
 async fn copy_with_a_missing_destination_bucket_names_the_destination_bucket() {
     let stub = stub_s3(|method, path| match (method, path) {
-        ("PUT", "/dst-b/b.txt") => (404, NO_SUCH_BUCKET.to_string()),
+        ("PUT", p) if p.starts_with("/dst-b/b.txt") => (404, NO_SUCH_BUCKET.to_string()),
         ("HEAD", "/src-b/") => (200, String::new()),
         _ => (404, NO_SUCH_BUCKET.to_string()),
     })
@@ -363,4 +370,36 @@ async fn copy_with_a_missing_destination_bucket_names_the_destination_bucket() {
         .await
         .unwrap_err();
     expected_bucket(e, "dst-b");
+    assert!(
+        stub.requests()
+            .iter()
+            .any(|r| r.starts_with("PUT /dst-b/b.txt")),
+        "copy must go to the destination bucket from the URI: {:?}",
+        stub.requests()
+    );
+}
+
+#[tokio::test]
+async fn copy_across_buckets_puts_to_the_destination_bucket() {
+    const COPY_RESULT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyObjectResult><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>\"abc\"</ETag></CopyObjectResult>";
+    let stub = stub_s3(|method, path| match (method, path) {
+        ("HEAD", "/src-b/") | ("HEAD", "/dst-b/") => (200, String::new()),
+        ("PUT", p) if p.starts_with("/dst-b/b.txt") => (200, COPY_RESULT.to_string()),
+        _ => (404, NO_SUCH_BUCKET.to_string()),
+    })
+    .await;
+    let store = S3Store::new(&cfg(stub.endpoint.clone(), "warehouse"))
+        .await
+        .unwrap();
+    store
+        .copy("s3://src-b/a.txt", "s3://dst-b/b.txt")
+        .await
+        .unwrap();
+    assert!(
+        stub.requests()
+            .iter()
+            .any(|r| r.starts_with("PUT /dst-b/b.txt")),
+        "copy must go to the destination bucket from the URI: {:?}",
+        stub.requests()
+    );
 }
