@@ -361,3 +361,101 @@ async fn a_trial_too_large_to_read_is_still_audited() {
         "exactly one event: a trial is one act"
     );
 }
+
+/// **KI-414: a trial needs BOTH `data_api_endpoint:manage` AND
+/// `service_account:manage`.**
+///
+/// A trial mints a token with `egret_user_id = service_account_id` and returns
+/// whatever that account may read — so a holder of `:manage` alone could run an
+/// endpoint as any account in the workspace, including one more privileged than
+/// themselves. `service_account:manage` is the right over the accounts (0120
+/// seeds it to `ws_admin` only, alongside `data_api_endpoint:manage` in 0122).
+/// The gate is an AND: holding either one alone is a 403 with the standard
+/// error envelope, and holding both (or being `platform_admin`) reaches the
+/// endpoint.
+#[tokio::test]
+async fn a_trial_requires_both_endpoint_manage_and_service_account_manage() {
+    let Some(f) = fixture().await else { return };
+    let sa = f.create_service_account("ki414-both").await;
+    let (granted, gbody) = f
+        .mgmt_post(
+            &format!(
+                "/api/ws/{}/data-api/endpoints/{}/grants",
+                f.ws_slug, f.endpoint_id
+            ),
+            Some(serde_json::json!({ "service_account_id": sa })),
+        )
+        .await;
+    assert_eq!(granted, 200, "grant failed: {gbody}");
+    let body = serde_json::json!({ "service_account_id": sa, "params": {} });
+    let path = format!(
+        "/api/ws/{}/data-api/endpoints/{}/try",
+        f.ws_slug, f.endpoint_id
+    );
+
+    // Only `data_api_endpoint:manage` (plus `:read`) — no right over accounts.
+    let ep_only = f
+        .caller_with(&[
+            "data_api_endpoint:read",
+            "data_api_endpoint:manage",
+            "service_account:read",
+        ])
+        .await;
+    let (status, out) = ep_only.post(&path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {out}");
+    assert_eq!(out["error"], "forbidden", "standard envelope: {out}");
+
+    // Only `service_account:manage` (plus endpoint `:read`) — cannot author.
+    let sa_only = f
+        .caller_with(&[
+            "data_api_endpoint:read",
+            "service_account:read",
+            "service_account:manage",
+        ])
+        .await;
+    let (status, out) = sa_only.post(&path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {out}");
+    assert_eq!(out["error"], "forbidden", "standard envelope: {out}");
+
+    // Both — the real trial runs and serves rows.
+    let both = f
+        .caller_with(&["data_api_endpoint:manage", "service_account:manage"])
+        .await;
+    let (status, out) = both.post(&path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "both permissions must pass: {out}");
+    assert_eq!(out["status"], 200, "trial served rows: {out}");
+
+    // `platform_admin` bypasses without any role_permissions row.
+    let admin = f.caller_platform_admin().await;
+    let (status, out) = admin.post(&path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "platform_admin: {out}");
+    assert_eq!(out["status"], 200, "trial served rows: {out}");
+}
+
+/// **KI-414 no regression: endpoint docs stay readable without
+/// `service_account:manage`.**
+///
+/// `GET /endpoints/{id}` and `GET /endpoints/{id}/versions` gate on
+/// `data_api_endpoint:read` alone — the added trial gate must not leak into
+/// them.
+#[tokio::test]
+async fn endpoint_docs_stay_readable_without_service_account_manage() {
+    let Some(f) = fixture().await else { return };
+    let reader = f.caller_with(&["data_api_endpoint:read"]).await;
+
+    let (status, body) = reader
+        .get(&format!(
+            "/api/ws/{}/data-api/endpoints/{}",
+            f.ws_slug, f.endpoint_id
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "endpoint detail: {body}");
+
+    let (status, body) = reader
+        .get(&format!(
+            "/api/ws/{}/data-api/endpoints/{}/versions",
+            f.ws_slug, f.endpoint_id
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "endpoint versions: {body}");
+}
