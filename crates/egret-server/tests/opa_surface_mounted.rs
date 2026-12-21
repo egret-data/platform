@@ -150,6 +150,40 @@ async fn send(app: &axum::Router, route: &str, body: Value) -> (u16, Value) {
     send_raw(app, "POST", route, body.to_string()).await
 }
 
+/// Like [`send_raw`], but keeps the whole response so a test can read its
+/// headers, and optionally sends an `x-request-id`.
+async fn send_raw_response(
+    app: &axum::Router,
+    method: &str,
+    route: &str,
+    request_id: Option<&str>,
+) -> axum::response::Response {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("{OPA_SURFACE_PREFIX}{route}"))
+        .header("content-type", "application/json");
+    if let Some(id) = request_id {
+        builder = builder.header("x-request-id", id);
+    }
+    app.clone()
+        .oneshot(
+            builder
+                .body(Body::from(body(ENGINE, RIGHT, select_lake()).to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("response")
+}
+
+fn response_request_id(res: &axum::response::Response) -> String {
+    res.headers()
+        .get("x-request-id")
+        .unwrap_or_else(|| panic!("no x-request-id header on a {} response", res.status()))
+        .to_str()
+        .expect("x-request-id is visible ASCII")
+        .to_string()
+}
+
 /// A request that would be allowed, padded with trailing JSON whitespace to
 /// exactly `len` bytes (still valid JSON).
 fn padded_allow(len: usize) -> String {
@@ -206,6 +240,40 @@ async fn the_mounted_surface_answers_an_admitted_engine() {
 
     // Assert
     assert_eq!(allow, (200, json!({"result": true})));
+}
+
+#[tokio::test]
+async fn every_opa_response_carries_x_request_id() {
+    // Arrange: a refused engine still answers /allow with 200; GET is 405.
+    let app = router(Some(opa_state(Arc::new(Stub { accept: false }), ENGINE)));
+    let inbound = "client-id.ABC_09-x";
+
+    // Act: a valid inbound id on a 200 and on a 405; invalid ids; no id.
+    let allow_ok = send_raw_response(&app, "POST", "/allow", Some(inbound)).await;
+    let method_refused = send_raw_response(&app, "GET", "/allow", Some(inbound)).await;
+    let minted = send_raw_response(&app, "POST", "/allow", None).await;
+
+    // Assert
+    assert_eq!(allow_ok.status(), 200);
+    assert_eq!(response_request_id(&allow_ok), inbound);
+    assert_eq!(method_refused.status(), 405);
+    assert_eq!(response_request_id(&method_refused), inbound);
+
+    let minted_id = response_request_id(&minted);
+    uuid::Uuid::parse_str(&minted_id)
+        .unwrap_or_else(|e| panic!("x-request-id {minted_id:?} is not a UUID: {e}"));
+
+    for (name, invalid) in [
+        ("too long", "a".repeat(65)),
+        ("spaces", "has a space".to_string()),
+    ] {
+        let res = send_raw_response(&app, "POST", "/allow", Some(&invalid)).await;
+        assert_eq!(res.status(), 200, "{name}");
+        let got = response_request_id(&res);
+        uuid::Uuid::parse_str(&got)
+            .unwrap_or_else(|e| panic!("{name}: x-request-id {got:?} is not a UUID: {e}"));
+        assert_ne!(got, invalid, "{name}: the invalid id was echoed");
+    }
 }
 
 #[test]
