@@ -4,7 +4,7 @@
 >
 > **Trạng thái:** Design (đã duyệt để lên spec) · **Ngày:** 2026-07-10 · **Phiên bản:** 1.0
 >
-> **Doc cha:** [Kiến trúc service-ready v1.0](./2026-07-08-service-ready-architecture-design.md) §6. Doc đó chuẩn bị các seam; doc này là thiết kế authorization mà B cắm vào.
+> **Doc cha:** [Kiến trúc service-ready v1.0](../../en/architecture/2026-07-08-service-ready-architecture-design.md) §6. Doc đó chuẩn bị các seam; doc này là thiết kế authorization mà B cắm vào.
 >
 > **Tiền đề (đã đủ):** E0 (gate auth dời về `egret-auth`, token helper chung), E2 (Policy tách), E3 (Catalog tách).
 
