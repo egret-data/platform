@@ -60,7 +60,7 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::routes::{scoped_account, DataApiError, DataApiState, EP_MANAGE};
+use crate::routes::{scoped_account, DataApiError, DataApiState, EP_MANAGE, SA_MANAGE};
 
 /// The trial ran, and its response was larger than [`MAX_TRIAL_BODY`].
 ///
@@ -380,7 +380,7 @@ pub(crate) async fn mint_trial_token(
     responses(
         (status = 200, description = "The trial RAN. `status` and `body` are the serving path's own answer — a 403 or a 429 in there is a result, not a failure of this route", body = TryResponse),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing data_api_endpoint:manage — a trial runs a query as somebody else, so :read does not reach it", body = ErrorBody),
+        (status = 403, description = "Missing data_api_endpoint:manage or service_account:manage — a trial runs a query as somebody else, so :read does not reach it, and the caller must hold a right over the workspace's service accounts", body = ErrorBody),
         (status = 404, description = "No such endpoint, or no such service account, in this workspace", body = ErrorBody),
         (status = 413, description = "The trial RAN, but its result is larger than a console trial will read back; lower the endpoint's row limit or call it with a client", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -392,8 +392,11 @@ pub async fn try_endpoint(
     Path((_ws_ignored, id)): Path<(String, Uuid)>,
     Json(body): Json<TryRequest>,
 ) -> Result<Json<TryResponse>, TryItError> {
-    // `:manage`, not `:read` — this runs a query as somebody else.
+    // `:manage`, not `:read` — this runs a query as somebody else. AND
+    // `service_account:manage`: the token runs as the chosen account, so the
+    // caller must hold a right over the workspace's accounts (KI-414).
     egret_core::authz::require(&*st.pdp, &ctx, EP_MANAGE).await?;
+    egret_core::authz::require(&*st.pdp, &ctx, SA_MANAGE).await?;
     // 404s an endpoint outside this workspace before anything is minted.
     let endpoint = st.endpoints.get(ctx.workspace_id.0, id).await?;
     // Same containment for the account named in the BODY: an id from another

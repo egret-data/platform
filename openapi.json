@@ -31067,7 +31067,7 @@
             }
           },
           "403": {
-            "description": "Missing data_api_endpoint:manage — a trial runs a query as somebody else, so :read does not reach it",
+            "description": "Missing data_api_endpoint:manage or service_account:manage — a trial runs a query as somebody else, so :read does not reach it, and the caller must hold a right over the workspace's service accounts",
             "content": {
               "application/json": {
                 "schema": {

@@ -1677,6 +1677,28 @@ impl Fixture {
     pub async fn caller_with(&self, perms: &[&str]) -> Caller {
         let user = insert_user(&self.db, "t4_gated").await;
         grant(&self.db, user, self.ws_id, perms).await;
+        self.caller_for(user).await
+    }
+
+    /// A brand-new human holding only the platform-wide `platform_admin` role
+    /// (`scope = 'platform'`, no workspace grant): the bypass path that holds
+    /// every permission without any `role_permissions` row.
+    pub async fn caller_platform_admin(&self) -> Caller {
+        let user = insert_user(&self.db, "t4_platform_admin").await;
+        sqlx::query(
+            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+             SELECT 'user', $1, id, 'platform', NULL FROM roles \
+             WHERE scope = 'platform' AND name = 'platform_admin' \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(user)
+        .execute(&self.db.pool)
+        .await
+        .expect("grant platform_admin");
+        self.caller_for(user).await
+    }
+
+    async fn caller_for(&self, user: Uuid) -> Caller {
         let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
             egret_auth::pdp::CedarPdp::build(self.db.clone(), &egret_events::EventBus::new())
                 .await
