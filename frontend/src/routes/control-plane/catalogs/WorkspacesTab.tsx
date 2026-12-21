@@ -11,6 +11,7 @@ import {
 import type { controlPlaneCatalogRegistryListCatalogWorkspacesResponse } from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import { useMyWorkspaces } from "@/api/hooks";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -150,7 +151,7 @@ export function WorkspacesTab({ catalogId }: { catalogId: string }) {
       {assignedQ.isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {assignedQ.error?.message ?? "Couldn't load this catalog's workspaces."}
+            {errorText(assignedQ.error, "Couldn't load this catalog's workspaces.")}
           </AlertDescription>
         </Alert>
       ) : assignedQ.isLoading || mine.isLoading ? (

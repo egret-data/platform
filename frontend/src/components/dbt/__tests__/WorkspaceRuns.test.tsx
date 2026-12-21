@@ -11,6 +11,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { FakeDbtServer, WS } from "./fakeDbtServer";
 
 const LONG = { timeout: 6000 };
@@ -186,10 +187,11 @@ describe("Runs page", () => {
     expect(screen.queryByTestId("runs-source-ci-forbidden")).toBeNull();
   });
 
-  it("shows an error, not a 'not available yet' note, when the list fails", async () => {
-    setup("runs", READ, (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/runs`, { status: 500, body: { error: { code: "internal", message: "x" } } }));
+  it("shows a plain server sentence when the list fails, not the raw response body", async () => {
+    setup("runs", READ, (s) => s.failAlways.set(`GET /api/ws/${WS}/dbt/runs`, { status: 500, body: { error: "boom (simulated)" } }));
     await waitFor(() => expect(runCalls().length).toBeGreaterThan(0), LONG);
-    await waitFor(() => expect(screen.queryByText(/Loading/)).toBeNull(), LONG);
+    expect(await screen.findByText(SERVER_ERROR_TEXT, undefined, LONG)).toBeInTheDocument();
+    expect(screen.queryByText("boom (simulated)")).toBeNull();
     expect(screen.queryByText(/not available on this server yet/)).toBeNull();
     expect(screen.queryByTestId("run-row-r-running")).toBeNull();
   });

@@ -41,6 +41,7 @@ vi.mock("sonner", () => ({
 
 import * as registry from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import * as enginesApi from "@/api/generated/control-plane-engines/control-plane-engines";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import type {
   CatalogAttachmentDto,
   CatalogTestResultDto,
@@ -532,7 +533,7 @@ describe("EnginesTab — attach, detach, retry", () => {
     expect(screen.queryByRole("button", { name: /^Attach$/ })).not.toBeInTheDocument();
   });
 
-  test("a non-403 failure to list engines shows the server's own sentence", () => {
+  test("a non-403 failure to list engines shows the shared server sentence, not the raw body", () => {
     mockEngines([], {
       isError: true,
       error: new ApiError(500, "the engine service is unavailable"),
@@ -541,7 +542,8 @@ describe("EnginesTab — attach, detach, retry", () => {
     renderTab();
 
     const blocked = screen.getByTestId("catalog-attach-blocked");
-    expect(blocked).toHaveTextContent("the engine service is unavailable");
+    expect(blocked).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(blocked).not.toHaveTextContent("the engine service is unavailable");
     expect(blocked).not.toHaveTextContent("engine:read");
   });
 

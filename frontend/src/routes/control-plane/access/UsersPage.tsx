@@ -75,6 +75,7 @@ import { Switch } from "@/components/ui/switch";
 import { TagCombobox } from "@/components/ui/tag-combobox";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
 import { runBulk } from "@/lib/runBulk";
+import { errorText } from "@/lib/errorText";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { ENTITY_LINK_IN_GROUP_CLASS } from "@/components/ui/entity-link";
@@ -173,7 +174,7 @@ export default function UsersPage() {
       qc.invalidateQueries({ queryKey: usersQueryKey });
       setDeleteError(null);
     },
-    onError: (err) => setDeleteError(err.message ?? "Failed to delete user."),
+    onError: (err) => setDeleteError(errorText(err, "Failed to delete user.")),
   });
   const statusMutation = useMutation<AccessUser, ApiError, { id: string; status: "active" | "disabled" }>({
     mutationFn: ({ id, status }) => updateUser(id, { status }),
@@ -181,7 +182,7 @@ export default function UsersPage() {
       qc.invalidateQueries({ queryKey: usersQueryKey });
       toast.success(status === "active" ? "User enabled" : "User disabled");
     },
-    onError: (err) => toast.error(err.message ?? "Failed to update status."),
+    onError: (err) => toast.error(errorText(err, "Failed to update status.")),
   });
 
   const columns: Column<AccessUser>[] = [
@@ -527,7 +528,7 @@ export default function UsersPage() {
               bordered
               emptyText={
                 users.isError ? (
-                  (users.error?.message ?? "Failed to load users.")
+                  errorText(users.error, "Failed to load users.")
                 ) : (
                   <EmptyState
                     icon={Users}
@@ -790,7 +791,7 @@ function CreateUserDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create user.");
+      setError(errorText(err, "Failed to create user."));
     }
   }
 
@@ -922,7 +923,7 @@ function EditUserDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to update user.");
+      setError(errorText(err, "Failed to update user."));
     }
   }
 
@@ -1017,7 +1018,7 @@ function ResetPasswordDialog({
       await resetMutation.mutateAsync(password);
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to reset password.");
+      setError(errorText(err, "Failed to reset password."));
     }
   }
 
@@ -1118,7 +1119,7 @@ function AssignRolesDialog({
       }
     } catch (err) {
       failed = true;
-      setError((err as ApiError).message ?? "Failed to update roles.");
+      setError(errorText(err, "Failed to update roles."));
     } finally {
       queryClient.invalidateQueries({ queryKey: usersQueryKey });
       setSaving(false);

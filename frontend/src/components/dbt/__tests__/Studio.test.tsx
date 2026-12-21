@@ -13,6 +13,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.
 vi.mock("sonner", () => ({ toast }));
 
 import StudioPage from "@/routes/dbt/StudioPage";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { runEditorCommand, stub } from "./monacoStub";
 
@@ -100,7 +101,8 @@ describe("dbt Studio", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByRole("heading", { name: "Could not load this project" }, LONG)).toBeTruthy();
-    expect(screen.getByText("database unavailable")).toBeTruthy();
+    expect(screen.getByText(SERVER_ERROR_TEXT)).toBeTruthy();
+    expect(screen.queryByText("database unavailable")).toBeNull();
     expect(screen.queryByText("Checking your session…")).toBeNull();
     expect(server.calls.filter((c) => c.path.includes("/session"))).toHaveLength(0);
   });

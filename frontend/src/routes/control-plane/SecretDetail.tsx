@@ -13,6 +13,7 @@ import {
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
 import { SYSTEM_SECRET_REASON } from "@/lib/systemSecrets";
+import { errorText } from "@/lib/errorText";
 import { secretsQueryKey } from "@/routes/control-plane/ControlPlaneSecrets";
 import { SecretDataFields, type SecretDataHandle } from "@/routes/control-plane/SecretDataFields";
 import { toast } from "sonner";
@@ -89,7 +90,7 @@ export default function SecretDetail() {
     onError: (e) => {
       if (e.status !== 409) return;
       if (!isInUseConflict(e, secret?.system_managed)) {
-        toast.error(e.message);
+        toast.error(errorText(e, "Failed to delete the secret."));
         return;
       }
       setDeleteOpen(false);
@@ -114,7 +115,7 @@ export default function SecretDetail() {
         <BackLink to={back.to}>{back.label}</BackLink>
         <Alert variant="destructive">
           <AlertDescription>
-            {secretsQ.error?.message ?? "This secret wasn't found."}
+            {errorText(secretsQ.error, "This secret wasn't found.")}
           </AlertDescription>
         </Alert>
       </PageContainer>
@@ -243,7 +244,7 @@ function OverviewTab({ secret }: { secret: Secret }) {
       qc.invalidateQueries({ queryKey: secretsQueryKey });
       setEditing(false);
     },
-    onError: (e) => setError(e.message ?? "Failed to save the secret."),
+    onError: (e) => setError(errorText(e, "Failed to save the secret.")),
   });
 
   const startEdit = () => {
@@ -410,7 +411,7 @@ function RotateSecretDialog({
       qc.invalidateQueries({ queryKey: secretsQueryKey });
       onOpenChange(false);
     },
-    onError: (e) => setError(e.message ?? "Failed to rotate the secret."),
+    onError: (e) => setError(errorText(e, "Failed to rotate the secret.")),
   });
 
   function handleSubmit(e: React.FormEvent) {

@@ -323,8 +323,8 @@ describe("ColumnPanel", () => {
     serveData(fixture({ grants: boom, rules: boom }));
     renderPage("/governance/data/ice/sales/orders?column=email");
     const panel = await screen.findByRole("dialog", { name: "email" });
-    expect(await within(panel).findByText("The grants could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
-    expect(within(panel).getByText("The rules could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
+    expect(await within(panel).findByText("The grants could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin.")).toBeInTheDocument();
+    expect(within(panel).getByText("The rules could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin.")).toBeInTheDocument();
     expect(within(panel).queryByText("No grant is set on this column")).not.toBeInTheDocument();
   });
 

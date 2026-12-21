@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client";
-import { isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
+import { errorText, isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 
 /**
  * The refusals the dbt API sends with a `code` (spec §6.1). The Studio reacts
@@ -374,7 +374,9 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "forbidden":
       return forbiddenText(error);
     default:
-      return (error instanceof Error && error.message) || fallback;
+      // Uncoded failures: a 4xx sentence the server worded stays, a 5xx never shows the raw
+      // response body (KI-434), and raw HTML/SQL/stack text falls back to the caller's sentence.
+      return error instanceof Error ? errorText(error, fallback) : fallback;
   }
 }
 
