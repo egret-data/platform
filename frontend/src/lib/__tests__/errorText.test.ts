@@ -12,7 +12,7 @@ test("a 403 keeps a specific reason from the server", () => {
   expect(errorText(new ApiError(403, "requires ws_admin"))).toBe("requires ws_admin");
 });
 
-test("a 4xx sentence that mentions an API route after an HTTP verb or a quoted path stays visible", () => {
+test("a 4xx sentence that mentions an API route or a quoted namespace-file name stays visible", () => {
   for (const m of [
     "engine {} is provisioned: update it with PUT /api/control-plane/engines/{id}",
     "a user is explained by POST /perm/explain; this route takes a group or a role",
@@ -35,6 +35,27 @@ test("filesystem paths stay raw even after an HTTP verb or inside quotes", () =>
   ]) {
     expect(looksRaw(m)).toBe(true);
     expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+});
+
+test("any absolute path is raw except API routes, whichever root it starts under", () => {
+  for (const m of [
+    "Cannot open '/app/egret/file.csv' for reading",
+    "failed to read '/egret/data/orders.parquet' from disk",
+    "cannot read /workspace/orders/model.sql",
+    "Cannot open /warehouse/orders/part-000.parquet",
+    "Cannot open '/srv/egret/warehouse/orders.csv' for reading",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+  for (const m of [
+    "/api/v1/workspaces",
+    "GET /api/v1/workspaces",
+    "PUT /api/control-plane/engines/{id}",
+    "POST /perm/explain",
+  ]) {
+    expect(looksRaw(m)).toBe(false);
   }
 });
 
