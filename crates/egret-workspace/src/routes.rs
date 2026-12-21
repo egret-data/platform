@@ -454,6 +454,8 @@ async fn update_ws(
         (status = 200, description = "Workspace archived", body = Ack),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing platform permission", body = ErrorBody),
+        (status = 404, description = "No such workspace", body = ErrorBody),
+        (status = 409, description = "The default workspace cannot be archived", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -465,14 +467,20 @@ async fn archive_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
-    // Only a real change is an event: an unknown id, or a workspace already
-    // archived, changes nothing and so is not audited.
-    let changes = st
+    let ws = st
         .workspaces
         .get_by_id(WorkspaceId(id))
         .await
         .map_err(AuthError)?
-        .is_some_and(|w| w.status != "archived");
+        .ok_or_else(|| AuthError(Error::NotFound("workspace".into())))?;
+    if ws.slug == "default" {
+        return Err(AuthError(Error::Conflict(
+            "the default workspace cannot be archived".into(),
+        )));
+    }
+    // Only a real change is an event: a workspace already archived changes
+    // nothing and so is not audited.
+    let changes = ws.status != "archived";
     st.workspaces
         .archive(WorkspaceId(id))
         .await
@@ -530,6 +538,7 @@ async fn workspace_stats(
         (status = 200, description = "Workspace restored", body = Ack),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing platform permission", body = ErrorBody),
+        (status = 404, description = "No such workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -541,14 +550,15 @@ async fn restore_ws(
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
-    // Only a real change is an event: an unknown id, or a workspace already
-    // active, changes nothing and so is not audited.
-    let changes = st
+    // Only a real change is an event: a workspace already active changes
+    // nothing and so is not audited.
+    let ws = st
         .workspaces
         .get_by_id(WorkspaceId(id))
         .await
         .map_err(AuthError)?
-        .is_some_and(|w| w.status != "active");
+        .ok_or_else(|| AuthError(Error::NotFound("workspace".into())))?;
+    let changes = ws.status != "active";
     st.workspaces
         .set_status(WorkspaceId(id), "active")
         .await
@@ -1798,6 +1808,8 @@ async fn delete_invite(
         (status = 200, description = "Member removed", body = Ack),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing workspace permission", body = ErrorBody),
+        (status = 404, description = "No such member in this workspace", body = ErrorBody),
+        (status = 409, description = "The workspace must keep at least one admin", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1827,10 +1839,14 @@ async fn remove_member(
             "the workspace must keep at least one admin".into(),
         )));
     }
-    st.members
+    if !st
+        .members
         .remove(ctx.workspace_id, &ptype, pid)
         .await
-        .map_err(AuthError)?;
+        .map_err(AuthError)?
+    {
+        return Err(AuthError(Error::NotFound("member".into())));
+    }
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ctx.workspace_id.0),

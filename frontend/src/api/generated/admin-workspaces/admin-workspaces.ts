@@ -543,6 +543,16 @@ export type adminWorkspacesArchiveWsResponse403 = {
   status: 403
 }
 
+export type adminWorkspacesArchiveWsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type adminWorkspacesArchiveWsResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type adminWorkspacesArchiveWsResponse500 = {
   data: ErrorBody
   status: 500
@@ -551,7 +561,7 @@ export type adminWorkspacesArchiveWsResponse500 = {
 export type adminWorkspacesArchiveWsResponseSuccess = (adminWorkspacesArchiveWsResponse200) & {
   headers: Headers;
 };
-export type adminWorkspacesArchiveWsResponseError = (adminWorkspacesArchiveWsResponse401 | adminWorkspacesArchiveWsResponse403 | adminWorkspacesArchiveWsResponse500) & {
+export type adminWorkspacesArchiveWsResponseError = (adminWorkspacesArchiveWsResponse401 | adminWorkspacesArchiveWsResponse403 | adminWorkspacesArchiveWsResponse404 | adminWorkspacesArchiveWsResponse409 | adminWorkspacesArchiveWsResponse500) & {
   headers: Headers;
 };
 
@@ -876,6 +886,11 @@ export type adminWorkspacesRestoreWsResponse403 = {
   status: 403
 }
 
+export type adminWorkspacesRestoreWsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type adminWorkspacesRestoreWsResponse500 = {
   data: ErrorBody
   status: 500
@@ -884,7 +899,7 @@ export type adminWorkspacesRestoreWsResponse500 = {
 export type adminWorkspacesRestoreWsResponseSuccess = (adminWorkspacesRestoreWsResponse200) & {
   headers: Headers;
 };
-export type adminWorkspacesRestoreWsResponseError = (adminWorkspacesRestoreWsResponse401 | adminWorkspacesRestoreWsResponse403 | adminWorkspacesRestoreWsResponse500) & {
+export type adminWorkspacesRestoreWsResponseError = (adminWorkspacesRestoreWsResponse401 | adminWorkspacesRestoreWsResponse403 | adminWorkspacesRestoreWsResponse404 | adminWorkspacesRestoreWsResponse500) & {
   headers: Headers;
 };
 

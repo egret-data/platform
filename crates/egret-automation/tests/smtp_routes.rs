@@ -771,3 +771,44 @@ async fn a_refused_slack_save_or_delete_emits_nothing(pool: sqlx::PgPool) {
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(drain(&fx).await.is_empty());
 }
+
+/// KI-404: deleting SMTP or Slack settings that do not exist is 404 and emits
+/// no mutation event. A real row still deletes with 200 and its audit entry.
+#[sqlx::test(migrations = "../../migrations")]
+async fn deleting_missing_smtp_or_slack_is_404_without_audit(pool: sqlx::PgPool) {
+    let fx = setup(pool).await;
+    drain(&fx).await;
+
+    let (s, b) = req(&fx, &fx.admin_tok, "DELETE", &path(&fx), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "missing SMTP must be 404: {b}");
+    let (s, b) = req(&fx, &fx.admin_tok, "DELETE", &slack_path(&fx), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "missing Slack must be 404: {b}");
+    assert!(
+        drain(&fx).await.is_empty(),
+        "no-op deletes must emit no mutation"
+    );
+
+    // Controls: saving then deleting each is still 200 and audited.
+    let (s, b) = req(&fx, &fx.admin_tok, "PUT", &path(&fx), Some(&config_body())).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    drain(&fx).await;
+    let (s, b) = req(&fx, &fx.admin_tok, "DELETE", &path(&fx), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let evs = drain(&fx).await;
+    assert!(
+        matches!(&evs[..], [egret_audit::AuditEvent::Mutation { action, .. }] if action == "smtp:delete"),
+        "{evs:?}"
+    );
+
+    let slack = serde_json::json!({"token": "xoxb-ki404"}).to_string();
+    let (s, b) = req(&fx, &fx.admin_tok, "PUT", &slack_path(&fx), Some(&slack)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    drain(&fx).await;
+    let (s, b) = req(&fx, &fx.admin_tok, "DELETE", &slack_path(&fx), None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let evs = drain(&fx).await;
+    assert!(
+        matches!(&evs[..], [egret_audit::AuditEvent::Mutation { action, .. }] if action == "slack:delete"),
+        "{evs:?}"
+    );
+}

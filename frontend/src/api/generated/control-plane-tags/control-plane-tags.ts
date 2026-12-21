@@ -767,6 +767,11 @@ export type controlPlaneTagsSetAccessPolicyResponse403 = {
   status: 403
 }
 
+export type controlPlaneTagsSetAccessPolicyResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type controlPlaneTagsSetAccessPolicyResponse409 = {
   data: ErrorBody
   status: 409
@@ -780,7 +785,7 @@ export type controlPlaneTagsSetAccessPolicyResponse500 = {
 export type controlPlaneTagsSetAccessPolicyResponseSuccess = (controlPlaneTagsSetAccessPolicyResponse200) & {
   headers: Headers;
 };
-export type controlPlaneTagsSetAccessPolicyResponseError = (controlPlaneTagsSetAccessPolicyResponse401 | controlPlaneTagsSetAccessPolicyResponse403 | controlPlaneTagsSetAccessPolicyResponse409 | controlPlaneTagsSetAccessPolicyResponse500) & {
+export type controlPlaneTagsSetAccessPolicyResponseError = (controlPlaneTagsSetAccessPolicyResponse401 | controlPlaneTagsSetAccessPolicyResponse403 | controlPlaneTagsSetAccessPolicyResponse404 | controlPlaneTagsSetAccessPolicyResponse409 | controlPlaneTagsSetAccessPolicyResponse500) & {
   headers: Headers;
 };
 
@@ -872,6 +877,11 @@ export type controlPlaneTagsClearAccessPolicyResponse403 = {
   status: 403
 }
 
+export type controlPlaneTagsClearAccessPolicyResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type controlPlaneTagsClearAccessPolicyResponse500 = {
   data: ErrorBody
   status: 500
@@ -880,7 +890,7 @@ export type controlPlaneTagsClearAccessPolicyResponse500 = {
 export type controlPlaneTagsClearAccessPolicyResponseSuccess = (controlPlaneTagsClearAccessPolicyResponse200) & {
   headers: Headers;
 };
-export type controlPlaneTagsClearAccessPolicyResponseError = (controlPlaneTagsClearAccessPolicyResponse401 | controlPlaneTagsClearAccessPolicyResponse403 | controlPlaneTagsClearAccessPolicyResponse500) & {
+export type controlPlaneTagsClearAccessPolicyResponseError = (controlPlaneTagsClearAccessPolicyResponse401 | controlPlaneTagsClearAccessPolicyResponse403 | controlPlaneTagsClearAccessPolicyResponse404 | controlPlaneTagsClearAccessPolicyResponse500) & {
   headers: Headers;
 };
 

@@ -53,6 +53,11 @@ export type controlPlaneAuditListAuditResponse200 = {
   status: 200
 }
 
+export type controlPlaneAuditListAuditResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type controlPlaneAuditListAuditResponse401 = {
   data: ErrorBody
   status: 401
@@ -66,7 +71,7 @@ export type controlPlaneAuditListAuditResponse403 = {
 export type controlPlaneAuditListAuditResponseSuccess = (controlPlaneAuditListAuditResponse200) & {
   headers: Headers;
 };
-export type controlPlaneAuditListAuditResponseError = (controlPlaneAuditListAuditResponse401 | controlPlaneAuditListAuditResponse403) & {
+export type controlPlaneAuditListAuditResponseError = (controlPlaneAuditListAuditResponse400 | controlPlaneAuditListAuditResponse401 | controlPlaneAuditListAuditResponse403) & {
   headers: Headers;
 };
 
