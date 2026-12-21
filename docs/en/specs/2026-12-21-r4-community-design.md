@@ -70,7 +70,7 @@ Tag default: the justfile reads `deploy/demo/DEMO_TAG` (one line). It holds `edg
 |---|---|---|
 | Docker | `docker info` succeeds | `preflight: Docker is not running. Start Docker and retry.` |
 | Compose v2 | `docker compose version` succeeds | `preflight: Docker Compose v2 is required (docker compose, not docker-compose).` |
-| Memory | memory Docker can use ≥ 5.5 GiB (`docker info --format '{{.MemTotal}}'`; a 6 GiB Docker Desktop setting reports about 5.8 GiB, so the check allows that margin; `<N>` is rounded to one decimal) | `preflight: Docker can use <N> GiB of memory; the demo needs 6 GiB.` |
+| Memory | memory Docker can use ≥ 5.5 GiB (`docker info --format '{{.MemTotal}}'`; a 6 GiB Docker Desktop setting reports about 5.8 GiB, so the check allows that margin; `<N>` is rounded down to one decimal so it never reads as passing) | `preflight: Docker can use <N> GiB of memory; the demo needs 5.5 GiB.` |
 | Disk | free space on Docker's data root ≥ 15 GiB; when that path does not exist on the host (Docker Desktop, Colima: the root is inside a VM) or `df` fails, check `$HOME` instead and name it in the message | `preflight: <N> GiB free on <path>; the demo needs 15 GiB.` |
 | Port | `${EGRET_DEMO_PORT:-8080}` not in use | `preflight: port 8080 is in use. Set EGRET_DEMO_PORT (see run-the-demo-stack).` |
 
