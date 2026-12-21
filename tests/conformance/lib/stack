@@ -11,7 +11,7 @@
 # CONFORMANCE_SCHEMA_PREFIX, so two runs never share a container, volume or schema. Nothing is
 # published on a fixed host port: compose picks a free one and `docker compose port` reads it back.
 #
-# Images are the demo ones (built by `just demo-dbt-up`); override them with CONFORMANCE_*_IMAGE.
+# Images are the demo ones (built by `just demo-up-build`); override them with CONFORMANCE_*_IMAGE.
 set -euo pipefail
 
 LIB="$(cd "$(dirname "$0")" && pwd)"
@@ -172,7 +172,7 @@ preflight() {
   fi
   for image in "${images[@]}"; do
     docker image inspect "$image" >/dev/null 2>&1 ||
-      die 5 "image $image is missing; build the demo stack first: just demo-dbt-up"
+      die 5 "image $image is missing; build the demo stack first: just demo-up-build"
   done
 }
 

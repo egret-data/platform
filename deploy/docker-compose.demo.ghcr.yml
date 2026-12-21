@@ -1,15 +1,18 @@
-# Runs the demo stack on the images published to GHCR instead of building them here.
-# Add it after the demo file (`just demo-up-ghcr` does):
+# Runs the demo stack on the images published to GHCR instead of building egret here.
+# Add it after the demo file (`just demo-up` does; the dbt file adds the dbt services and env):
 #
 #   docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml \
-#     -f deploy/docker-compose.demo.ghcr.yml up -d
+#     -f deploy/docker-compose.demo.ghcr.yml -f deploy/docker-compose.demo-dbt.yml up -d
 #
-# EGRET_TAG picks the release: `edge` (the last build of main, the default), `latest`, or a version
-# such as `1.2.0`. The stack's config files and scripts come from this checkout, so check out the
-# same version as the images. Without this file the demo builds every egret image from source.
+# EGRET_TAG picks the release: `edge` (the last build of main; `just demo-up` reads the default
+# from deploy/demo/DEMO_TAG), `latest`, or a version such as `1.2.0`. The stack's config files and
+# scripts come from this checkout, so check out the same version as the images. Without this file
+# the demo builds the egret images from source.
+# githost-stub and trino-tls (in docker-compose.demo-dbt.yml) still build locally: small images with
+# no published counterpart.
 services:
   egret:
-    image: ghcr.io/egret-data/egret-backend-demo:${EGRET_TAG:-edge}
+    image: ghcr.io/egret-data/egret-backend-demo-dbt:${EGRET_TAG:-edge}
     build: !reset null
     pull_policy: always
   frontend:

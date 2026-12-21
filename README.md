@@ -45,7 +45,7 @@ department**: silos, copies of the data, and access rules nobody can audit. Egre
 - **Isolated workspaces.** Dashboards, datasets, charts, saved queries, connections and APIs live inside a workspace and never leak across it.
 - **Governance in the engine, not around it.** One authorizer (Cedar), per-user delegated queries, Ranger masking and row filters, and an audit log of every decision.
 
-It is a Rust modular monolith (one binary, 37 crates) with a React front end, and it brings together what you would
+It is a Rust modular monolith (one binary) with a React front end, and it brings together what you would
 otherwise assemble from Metabase or Superset (BI), Lakekeeper (Iceberg catalog), Apache Ranger (access policy),
 a data-API builder and a workflow engine.
 
@@ -58,6 +58,7 @@ a data-API builder and a workflow engine.
 | **Data Apps** | [marimo](https://marimo.io) apps that run as the person viewing them, so the data policy follows the viewer. | [Docs](https://egret-data.github.io/docs/platform/explore/apps) |
 | **Workflows** | A workflow engine compatible with Kestra's flow syntax: YAML flows with schedules, webhooks and triggers, executions with logs, namespaces and files. | [Docs](https://egret-data.github.io/docs/platform/workflows/concepts) |
 | **Governance** | Cedar authorization, Ranger-compatible policy for Trino and StarRocks, tag-based masking, classifications, audit log, SSO (OIDC). | [Docs](https://egret-data.github.io/docs/platform/data-governance/overview) |
+| **dbt Studio** | Develop, build, review and deploy dbt projects in the browser: runs, jobs, backfill, data diff, freshness and alerts. The demo ships a ready project. | [Docs](https://egret-data.github.io/docs/platform/get-started/first-dbt-run) |
 | **Engines and catalog** | Provision Trino (on Docker or Kubernetes) and StarRocks (on Kubernetes) from the UI; an embedded Iceberg REST catalog; query federation over 30+ connectors. | [Docs](https://egret-data.github.io/docs/platform/control-plane/query-engines) |
 
 ## Screenshots
@@ -80,12 +81,15 @@ cd platform
 just demo-up
 ```
 
-Then open <http://egret.localtest.me:8080> and sign in with **Admin sign-in (break-glass)**:
-`admin@egret.local` / `Admin12345!`. Single sign-on users `admin-sso` and `member-sso` are there too, and every
-mail the demo sends lands in Mailpit at <http://localhost:8025>.
+`just demo-up` runs a preflight check, pulls the published images (the tag in `deploy/demo/DEMO_TAG`; `just demo-up edge` picks another), starts everything with dbt Studio and seeds a sample workspace and a sample dbt project. To build the images from your checkout instead, run `just demo-up-build`.
 
-- **Needs** Docker with Compose v2, [`just`](https://github.com/casey/just), `curl` and `python3`, and 6 to 8 GB of free RAM.
-- **The first run builds the backend** (20 to 40 minutes); later runs reuse the images.
+Then open <http://egret.localtest.me:8080> and sign in with **Admin sign-in (break-glass)**:
+`admin@egret.local` / `Admin12345!`. Every mail the demo sends lands in Mailpit at <http://localhost:8025>.
+
+- **Next:** [build your first dashboard](https://egret-data.github.io/docs/platform/get-started/first-dashboard), then [run your first dbt build](https://egret-data.github.io/docs/platform/get-started/first-dbt-run).
+- **Needs** Docker with Compose v2, [`just`](https://github.com/casey/just), `curl` and `python3`; Docker must be able to use at least 5.5 GiB of memory, with 15 GiB of free disk; and port 8080 free. The preflight check reports anything missing.
+- **The first run pulls images** (several GB), so it depends on your connection. `just demo-up-build` compiles the backend instead and takes 20 to 40 minutes the first time.
+- **SSO users** `admin-sso` and `member-sso` (username form) are there too, but have no workspace until the local admin grants one; the dbt logins are listed in the guide.
 - **Demo only.** The stack uses fixed public secrets. Never expose it to a network.
 
 The full guide, with ports, engines, Data Apps and how to reset, is [`docs/en/guides/demo-stack.md`](docs/en/guides/demo-stack.md).
@@ -120,7 +124,7 @@ The documentation lives in [`egret-data/docs`](https://github.com/egret-data/doc
 ## Repository layout
 
 ```text
-crates/       37 Rust crates (server, auth, policy, catalog, engines, query, bi, workflow, apps, ...)
+crates/       Rust crates (server, auth, policy, catalog, engines, query, bi, workflow, apps, ...)
 frontend/     React + Vite single-page app
 migrations/   sqlx migrations
 deploy/       Dockerfiles, the Docker demo stack, Helm chart, Keycloak and engine configs

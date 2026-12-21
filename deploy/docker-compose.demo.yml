@@ -93,13 +93,13 @@ services:
       TASKS: "0"
 
   egret:
-    image: ${COMPOSE_PROJECT_NAME:-egret-demo}-backend:dev
+    image: ${COMPOSE_PROJECT_NAME:-egret-demo}-egret-dbt:dev
     # egret is PID 1; Docker's init reaps the kernel processes marimo leaves behind when a pod stops.
     init: true
     build:
       context: ..
       dockerfile: deploy/docker/backend.Dockerfile
-      target: demo
+      target: demo-dbt
       args:
         # Scope the Rust target cache to this compose project so a parallel
         # stack's build cannot leave this one with a stale binary (#816).

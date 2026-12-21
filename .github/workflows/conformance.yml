@@ -41,7 +41,7 @@ jobs:
       - name: Harness self-tests
         run: make -C tests/conformance test
       - name: Build conformance stack images
-        # Same Compose build as `just demo-dbt-up` (build only, never up) plus the base images
+        # Same Compose build as `just demo-up-build` (build only, never up) plus the base images
         # the stack pulls. The runner keeps the images and BuildKit cargo-target cache between
         # runs; the egret image is built from this checkout, so the PR commit is what runs.
         run: tests/conformance/ci-build-images.sh "${{ matrix.project }}"

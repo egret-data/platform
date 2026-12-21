@@ -3,7 +3,7 @@
 # project, without starting the demo stack. CI runs this before run.sh; locally:
 #   tests/conformance/ci-build-images.sh basic_cosmos_dag
 # Base images come from the stack's own pins (lib/stack base-images); the three egret-demo images
-# use the same Compose files and build as `just demo-dbt-up`, build-only. The egret image is built
+# use the same Compose files and build as `just demo-up-build`, build-only. The egret image is built
 # from this checkout, so the commit checked out here is what runs. Layer and cargo-target caches
 # stay in the Docker daemon between runs; CARGO_BUILD_JOBS caps the builder's memory.
 set -euo pipefail

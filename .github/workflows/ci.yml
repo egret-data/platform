@@ -86,7 +86,8 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: helm
         with:
-          # The chart and its render tests. `.github/workflows/ci.yml` because the `helm` job's own
+          # The chart and its render tests, plus the demo shell tests (fake docker, no daemon) that
+          # run in the helm job. `.github/workflows/ci.yml` because the `helm` job's own
           # definition lives here, and a change to it must be able to move the job it defines.
           filters: |
             helm:
@@ -94,6 +95,9 @@ jobs:
               - 'deploy/test-images-workflow.sh'
               - '.github/workflows/images.yml'
               - '.github/workflows/ghcr-cleanup.yml'
+              - 'deploy/demo/**'
+              - 'deploy/docker-compose.demo*.yml'
+              - 'justfile'
               - '.github/workflows/ci.yml'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: opa
@@ -171,6 +175,36 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Check the image publishing workflow
         run: deploy/test-images-workflow.sh
+      - name: Install just for the demo justfile tests
+        run: |
+          if ! command -v just >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin"
+            case "$(uname -m)" in
+              x86_64) arch=x86_64 ;;
+              aarch64|arm64) arch=aarch64 ;;
+              *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
+            esac
+            asset="just-1.59.0-${arch}-unknown-linux-musl.tar.gz"
+            base="https://github.com/casey/just/releases/download/1.59.0"
+            sums="$RUNNER_TEMP/just-1.59.0-SHA256SUMS"
+            tarball="$RUNNER_TEMP/$asset"
+            curl -sSfL "$base/SHA256SUMS" -o "$sums"
+            for a in x86_64 aarch64; do
+              if ! grep -qE "^[0-9a-f]{64}  just-1\.59\.0-${a}-unknown-linux-musl\.tar\.gz$" "$sums"; then
+                echo "just 1.59.0 SHA256SUMS has no ${a} linux-musl entry" >&2
+                exit 1
+              fi
+            done
+            curl -sSfL "$base/$asset" -o "$tarball"
+            expected=$(awk -v a="$asset" '$2 == a { print $1 }' "$sums")
+            printf '%s  %s\n' "$expected" "$tarball" | sha256sum -c -
+            tar -xzf "$tarball" -C "$HOME/.local/bin" just
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Demo preflight and justfile tests (fake docker, no daemon)
+        run: |
+          deploy/demo/test-preflight.sh
+          deploy/demo/test-justfile-demo.sh
 
   rust:
     needs: changes
