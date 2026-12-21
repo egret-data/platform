@@ -1,6 +1,7 @@
 import type { StatusTone } from "@/components/ui/status-badge";
 import type { DbtBackfillDto, DbtBackfillPartitionStatus, DbtBackfillStatus, DbtPartitionStatus } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { DBT_NOT_CONFIGURED_MESSAGE, ENGINE_RUNTIME_REQUIRED_TEXT, KIND_NOT_SUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
 
 /** The words and tones of the partition grid; the word always comes with the colour (FE-A11Y-4). */
@@ -120,6 +121,7 @@ export function pipelineErrorText(e: unknown, fallback: string, own: Record<stri
   if (e.code && (own[e.code] ?? CODE_TEXT[e.code])) return own[e.code] ?? CODE_TEXT[e.code];
   if (e.status === 403) return isPlain(e.message) ? e.message : "You do not have permission for this.";
   if (e.status === 501) return "This is not available on the server yet.";
+  if (e.status >= 500) return errorText(e, fallback);
   if (e.code) return fallback;
   return isPlain(e.message) ? e.message : fallback;
 }

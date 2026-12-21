@@ -105,7 +105,10 @@ use crate::lifecycle::{validate, DataApiEndpointVersionDto, DataApiPublishedDto,
 const SA_READ: &str = "service_account:read";
 /// Create/delete accounts and ISSUE clients. Issuing lives here because a
 /// client hands out that account's access.
-const SA_MANAGE: &str = "service_account:manage";
+///
+/// `pub(crate)` because [`crate::try_it`]'s handler gates on it too — a trial
+/// runs as the account, so the caller must hold a right over accounts (KI-414).
+pub(crate) const SA_MANAGE: &str = "service_account:manage";
 
 /// List and inspect endpoint drafts and their versions.
 ///

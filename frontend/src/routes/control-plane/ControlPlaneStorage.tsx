@@ -13,6 +13,7 @@ import {
   listStorage,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { pickableSecrets } from "@/lib/systemSecrets";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { FilterableTable, type Column } from "@/components/explore/FilterableTable";
@@ -348,7 +349,7 @@ export function AddStorageDialog({
       }
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to save storage connection.");
+      setError(errorText(err, "Failed to save storage connection."));
     }
   }
 

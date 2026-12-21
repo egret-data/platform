@@ -179,7 +179,7 @@ fn db_err(e: sqlx::Error) -> Error {
 }
 
 fn store_err(e: StorageError) -> Error {
-    anyhow::Error::from(e).into()
+    e.into()
 }
 
 fn check_len(source: &str) -> Result<()> {

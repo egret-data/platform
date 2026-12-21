@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 
 /*
  * The Classification area's coded refusals (plan 2026-10-21 "Global
@@ -103,5 +104,5 @@ export function isWapSchemaRuleForbidden(e: unknown): boolean {
 export function ruleSaveMessage(e: unknown, fallback: string): string {
   if (isCiSchemaRuleForbidden(e)) return CI_SCHEMA_RULE_FORBIDDEN_MESSAGE;
   if (isWapSchemaRuleForbidden(e)) return WAP_SCHEMA_RULE_FORBIDDEN_MESSAGE;
-  return (e as ApiError).message || fallback;
+  return errorText(e, fallback);
 }

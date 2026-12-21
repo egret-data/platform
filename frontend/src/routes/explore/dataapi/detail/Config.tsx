@@ -10,6 +10,7 @@ import { useDataApiValidateEndpoint } from "@/api/generated/data-api/data-api";
 import { CacheScope, type StatementSnapshot } from "@/api/generated/model";
 import { useEndpointDetail } from "../EndpointDetail";
 import { pendingRoute } from "../endpointState";
+import { errorText } from "@/lib/errorText";
 
 /**
  * What `POST /validate` came back with.
@@ -134,7 +135,7 @@ export default function Config() {
       const res = await validateMutation.mutateAsync({ workspace: ws, id });
       if (res.status === 200) setValidation({ ok: true, statements: res.data.statements });
     } catch (e) {
-      setValidation({ ok: false, message: e instanceof Error ? e.message : String(e) });
+      setValidation({ ok: false, message: errorText(e, "The endpoint could not be validated. Try again.") });
     }
   }
 

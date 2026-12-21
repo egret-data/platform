@@ -42,6 +42,7 @@ import { bannersFor, bulkEnablement, kindLabel } from "@/components/workflows/tr
 import { useBackfill } from "@/components/workflows/triggers/useBackfill";
 import { useTriggerSwitch } from "@/components/workflows/triggers/useTriggerSwitch";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 
 /**
@@ -157,7 +158,7 @@ const CLEARED: Partial<Filters> = { namespace: "", flow: "", kinds: [], state: "
 
 /** A failed read, in words (FE-COPY-2): the server's sentence, ending once, or what to do. */
 const readError = (e: unknown) =>
-  e instanceof ApiError && e.message ? `${e.message.replace(/\.+$/, "")}.` : "the request failed. Check your connection and try again.";
+  `${errorText(e, "the request failed. Check your connection and try again.").replace(/\.+$/, "")}.`;
 
 /** The flows of a 422 `triggers_too_large` (D9): narrowing by namespace is the way out. */
 const isTooLarge = (e: unknown) => e instanceof ApiError && e.status === 422 && e.code === "triggers_too_large";

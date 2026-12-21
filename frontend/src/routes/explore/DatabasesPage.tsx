@@ -107,7 +107,7 @@ export default function DatabasesPage() {
     } catch (err) {
       setTestResult((prev) => ({
         ...prev,
-        [conn.id]: { ok: false, message: (err as ApiError).message },
+        [conn.id]: { ok: false, message: errorText(err, "The connection test failed.") },
       }));
     } finally {
       setTestingId(null);
@@ -661,7 +661,7 @@ function DatabaseConnDialog({
       }
       closeAndReset();
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to save the connection.");
+      setError(errorText(err, "Failed to save the connection."));
     }
   }
 

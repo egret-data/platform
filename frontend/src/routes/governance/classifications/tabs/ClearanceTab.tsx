@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { AlertTriangle, ChevronsUpDown, Info, Plus, X } from "lucide-react";
 import { type AccessGroup, type AccessRole, listGroups, listRoles } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { ClearedPerson, ClearedVia } from "@/api/generated/model";
 import { getPermClearedPeopleQueryKey, usePermClearedPeople } from "@/api/generated/perm/perm";
 import { type AccessPolicyWritten, type Tag, useClearTagAccessPolicy, useSetTagAccessPolicy } from "@/api/tags";
@@ -275,7 +276,7 @@ export function ClearanceTab({ tag }: { tag: Tag }) {
 
   function persist(roles: string[], groups: string[]) {
     const onError = (e: unknown) => {
-      const msg = (e as Error).message || "The clearance could not be saved. Try again.";
+      const msg = errorText(e, "The clearance could not be saved. Try again.");
       setClearanceError(msg);
       toast.error(msg);
       setRequiredRoles(tag.required_roles);

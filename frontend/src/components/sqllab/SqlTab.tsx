@@ -21,6 +21,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
+import { errorText } from "@/lib/errorText";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMyWorkspaces } from "@/api/hooks";
 import {
@@ -134,7 +135,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       await update.mutateAsync({ id: current.id, database_id: tab.dbId, name: current.name, sql: tab.sql, description: current.description ?? "" });
       toast.success(`Saved “${current.name}”`);
     } catch (e) {
-      toast.error(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(`Could not save: ${errorText(e, "the request failed. Try again.")}`);
     }
   }
   const finished = status.data?.status === "finished";
@@ -169,7 +170,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       const { id } = await submit.mutateAsync({ database_id: dbId, sql, limit: tab.limit, params });
       setQueryId(id); startedRef.current = performance.now();
     } catch (e) {
-      setSubmitError(sqlLabRefusalMessage(e, e instanceof Error ? e.message : String(e), canRunQueries));
+      setSubmitError(sqlLabRefusalMessage(e, errorText(e, "The query could not be run. Try again."), canRunQueries));
     }
   }
   function doFormat() {

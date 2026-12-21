@@ -116,6 +116,17 @@ test("ApiError.from reads x-request-id from a non-JSON response", async () => {
   expect(err.requestId).toBe("req-header-2");
 });
 
+test("ApiError.from reads the message from an object error body (dataapi body)", async () => {
+  const err = await ApiError.from(
+    new Response(
+      JSON.stringify({ error: { code: "row_limit_exceeded", message: "Row limit exceeded", request_id: "req-obj-1" } }),
+      { status: 400, statusText: "Bad Request" },
+    ),
+  );
+  expect(err.message).toBe("Row limit exceeded");
+  expect(err.requestId).toBe("req-obj-1");
+});
+
 test("ApiError.from falls back to the body's request_id when no header is sent", async () => {
   const err = await ApiError.from(
     new Response(JSON.stringify({ error: "boom", request_id: "req-body-3" }), { status: 500 }),

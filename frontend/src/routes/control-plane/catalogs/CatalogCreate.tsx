@@ -12,6 +12,7 @@ import {
 } from "@/api/controlPlane";
 import { useMyWorkspaces } from "@/api/hooks";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { ConfigSection } from "@/components/form/ConfigSection";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -185,9 +186,8 @@ export default function CatalogCreate() {
       // is what narrows `data` off the generated response union.
       if (created.status === 201) navigate(`/control-plane/catalogs/${created.data.id}`);
     } catch (e) {
-      const message = (e as ApiError).message ?? "Failed to create the catalog.";
-      setError(message);
-      const issue = parseAdvancedIssue(message);
+      setError(errorText(e, "Failed to create the catalog."));
+      const issue = parseAdvancedIssue((e as ApiError).message ?? "");
       setIssues(issue ? [issue] : []);
       if (issue) setAdvancedOpen(true);
     }

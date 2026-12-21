@@ -1,5 +1,6 @@
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import type { DbtDesignState, DbtPipelineStage } from "@/api/generated/model";
+import { errorText } from "@/lib/errorText";
 
 /** The word carries the state, never the colour alone (FE-A11Y-4). `rejected` reads "Changes requested". */
 export const DESIGN_STATE_LABEL: Record<DbtDesignState, string> = {
@@ -48,7 +49,7 @@ export function designErrorText(e: unknown, fallback: string): string {
     case "design_empty": return "Write the design before you submit it.";
     case "design_comment_empty": return "Write a comment first.";
     case "design_comment_too_long": return "The comment is too long. Shorten it.";
-    default: return err?.message?.trim() || fallback;
+    default: return errorText(e, fallback);
   }
 }
 

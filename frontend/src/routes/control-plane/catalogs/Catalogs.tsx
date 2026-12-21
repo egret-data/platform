@@ -12,6 +12,7 @@ import type { RegistryCatalogDto } from "@/api/generated/model";
 import { deleteWarehouse } from "@/api/controlPlane";
 import { useMyWorkspaces } from "@/api/hooks";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
@@ -318,13 +319,13 @@ export default function Catalogs() {
   const deleteRegistry = useControlPlaneCatalogRegistryDeleteRegistryCatalog<ApiError>({
     mutation: {
       onSuccess: invalidate,
-      onError: (e) => toast.error(e.message || "Failed to delete the catalog."),
+      onError: (e) => toast.error(errorText(e, "Failed to delete the catalog.")),
     },
   });
   const deleteWh = useMutation<void, ApiError, string>({
     mutationFn: deleteWarehouse,
     onSuccess: invalidate,
-    onError: (e) => toast.error(e.message || "Failed to delete the warehouse."),
+    onError: (e) => toast.error(errorText(e, "Failed to delete the warehouse.")),
   });
 
   function confirmDelete(c: RegistryCatalogDto) {

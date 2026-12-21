@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { listGroups, listRoles } from "@/api/access";
 import {
   addServiceAccountGroup,
@@ -28,8 +29,10 @@ import { Section } from "@/routes/governance/tabParts";
  */
 export function membershipErrorText(e: unknown): string {
   if (e instanceof ApiError) {
-    if (e.message && e.message !== "Conflict" && e.message !== "Bad Request" && e.message !== "Forbidden") {
-      return e.message;
+    if (e.status >= 500) return errorText(e);
+    const message = e.message;
+    if (message && message !== "Conflict" && message !== "Bad Request" && message !== "Forbidden") {
+      return message;
     }
     if (e.status === 409) return "This group's membership is owned by the identity provider, so it can't be changed here.";
     if (e.status === 400 || e.status === 403) {

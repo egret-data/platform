@@ -4,6 +4,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 
 import { type PodLogs, getPodLogs } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -172,7 +173,7 @@ export default function PodLogsDialog({
           ) : !follow && logs.isError ? (
             <Alert variant="destructive">
               <AlertDescription>
-                {logs.error?.message ?? "Failed to load logs."}
+                {errorText(logs.error, "Failed to load logs.")}
               </AlertDescription>
             </Alert>
           ) : (

@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { keepPreviousData } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { ChevronLeft, ChevronRight, RotateCw } from "lucide-react";
-import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { ExecutionDto, MetricPageDto, MetricRowDto } from "@/api/generated/model";
 import { useWorkflowListExecutionMetrics } from "@/api/generated/workflow/workflow";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -24,7 +24,7 @@ const METRICS_POLL_MS = 5000;
 const pageCount = (total: number) => Math.max(1, Math.ceil(total / METRICS_PAGE_SIZE));
 
 const readError = (e: unknown) =>
-  e instanceof ApiError && e.message ? `${e.message.replace(/\.+$/, "")}.` : "the request failed. Check your connection and try again.";
+  `${errorText(e, "the request failed. Check your connection and try again.").replace(/\.+$/, "")}.`;
 
 /**
  * The execution's Metrics tab: the metric rows its tasks emitted, server-paged.

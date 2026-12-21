@@ -1,9 +1,14 @@
 import type { ReactNode } from "react";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { useDefaultExplorePath, useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import {
+  useDefaultExplorePath,
+  useWorkspaceFeatures,
+  useWorkspacePermission,
+  useWorkspacePermissionState,
+} from "@/hooks/useWorkspaceFeatures";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -15,10 +20,10 @@ const wsResponse = (features: string[]) =>
     }),
   );
 
-function wrap(fetchImpl: () => Promise<Response> = () => new Promise(() => {})) {
+function makeWrapper(fetchImpl: () => Promise<Response> = () => new Promise(() => {})) {
   vi.spyOn(globalThis, "fetch").mockImplementation(fetchImpl);
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return ({ children }: { children: ReactNode }) => (
+  const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/explore/eng/sql-lab"]}>
         <Routes>
@@ -27,6 +32,11 @@ function wrap(fetchImpl: () => Promise<Response> = () => new Promise(() => {})) 
       </MemoryRouter>
     </QueryClientProvider>
   );
+  return { qc, wrapper };
+}
+
+function wrap(fetchImpl: () => Promise<Response> = () => new Promise(() => {})) {
+  return makeWrapper(fetchImpl).wrapper;
 }
 
 describe("useWorkspaceFeatures", () => {
@@ -99,5 +109,69 @@ describe("useWorkspacePermission with a list", () => {
     expect(result.current(["query:run", "dataset:read"])).toBe(true);
     expect(result.current([])).toBe(false);
     expect(result.current(undefined)).toBe(true);
+  });
+
+  test("still treats loading as held, so optimistic nav filtering does not flash entries away", () => {
+    const { result } = renderHook(() => useWorkspacePermission(), { wrapper: wrap() });
+    expect(result.current("query:run")).toBe(true);
+  });
+});
+
+describe("useWorkspacePermissionState", () => {
+  const ws = (permissions: string[]) => () =>
+    Promise.resolve(
+      new Response(JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: [], permissions }]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+  test("treats loading as NOT held, unlike the optimistic hook", () => {
+    const { result } = renderHook(() => useWorkspacePermissionState(), { wrapper: wrap() });
+    expect(result.current.loading).toBe(true);
+    expect(result.current.allowed("query:run")).toBe(false);
+    // No gate still means no permission needed.
+    expect(result.current.allowed(undefined)).toBe(true);
+  });
+
+  test("reports held and missing permissions once /me/workspaces resolves", async () => {
+    const { result } = renderHook(() => useWorkspacePermissionState(), {
+      wrapper: wrap(ws(["service_account:manage"])),
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.allowed("service_account:manage")).toBe(true);
+    expect(result.current.allowed("data_api_endpoint:manage")).toBe(false);
+    expect(result.current.allowed(["data_api_endpoint:manage", "service_account:manage"])).toBe(true);
+    expect(result.current.allowed([])).toBe(false);
+  });
+
+  test("treats a failed /me/workspaces fetch as unknown-held, not still loading", async () => {
+    const { wrapper } = makeWrapper(() => Promise.reject(new Error("workspace list failed")));
+    const { result } = renderHook(() => useWorkspacePermissionState(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.allowed("query:run")).toBe(true);
+  });
+
+  test("changes revision on refetch, so a caller can notice permissions that are now held", async () => {
+    let permissions: string[] = [];
+    const { qc, wrapper } = makeWrapper(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: [], permissions }]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    const { result } = renderHook(() => useWorkspacePermissionState(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.allowed("service_account:manage")).toBe(false);
+    const before = result.current.revision;
+
+    permissions = ["service_account:manage"];
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ["my-workspaces"] });
+    });
+    await waitFor(() => expect(result.current.revision).toBeGreaterThan(before));
+    expect(result.current.allowed("service_account:manage")).toBe(true);
   });
 });

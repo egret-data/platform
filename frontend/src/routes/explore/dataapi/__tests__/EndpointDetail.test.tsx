@@ -16,6 +16,15 @@ vi.mock("@/lib/useUnsavedChangesWarning", () => ({
   useUnsavedChangesWarning: (when: boolean) => warnSpy(when),
 }));
 
+// The Try it section's permission check reads the real `useWorkspacePermission`
+// hook, which reads `/me/workspaces` through `useMyWorkspaces`. Mocking the
+// query (not the hook) keeps the hook's own permission-name lookup in play.
+const myWorkspacesMock = vi.fn();
+vi.mock("@/api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/hooks")>()),
+  useMyWorkspaces: () => myWorkspacesMock(),
+}));
+
 import * as api from "@/api/generated/data-api/data-api";
 import { ApiError } from "@/api/client";
 import type {
@@ -27,6 +36,7 @@ import type {
 import EndpointDetail from "@/routes/explore/dataapi/EndpointDetail";
 import Config from "@/routes/explore/dataapi/detail/Config";
 import ResponseSection from "@/routes/explore/dataapi/detail/ResponseSection";
+import TryIt from "@/routes/explore/dataapi/detail/TryIt";
 import VersionsSection from "@/routes/explore/dataapi/detail/Versions";
 import { expectChipTone } from "./expectChipTone";
 import {
@@ -91,6 +101,9 @@ function renderConfig(endpoint: DataApiEndpointDto = makeEndpoint()) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  myWorkspacesMock.mockReturnValue({
+    data: [{ slug: "eng", permissions: ["service_account:manage", "data_api_endpoint:manage"] }],
+  });
   // The shell reads the version history on EVERY tab now: the header names the
   // version a consumer is actually receiving, and says when the saved draft has
   // moved past it. Automocked, that hook hands back `undefined`, so this default
@@ -2503,6 +2516,68 @@ describe("EndpointDetail — one bounded scroll region", () => {
     const headerRow = save.closest("div")!.parentElement!;
     expect(headerRow.parentElement).toBe(root);
     expect(headerRow).toHaveClass("shrink-0");
+  });
+});
+
+describe("Try it tab — page-level permission gate", () => {
+  function renderTry(endpoint: DataApiEndpointDto, permissions: string[]) {
+    vi.mocked(api.useDataApiGetEndpoint).mockReturnValue(
+      { data: { status: 200, data: endpoint }, isLoading: false, isError: false, error: null, refetch: vi.fn() } as unknown as
+        ReturnType<typeof api.useDataApiGetEndpoint>,
+    );
+    vi.mocked(api.useDataApiListServiceAccounts).mockReturnValue(
+      {
+        data: {
+          status: 200,
+          data: [{ id: "sa-1", name: "reporting-bot", description: "", email: "sa-1@svc.local", created_at: "2026-01-01T00:00:00Z" }],
+        },
+        isLoading: false,
+        isError: false,
+      } as unknown as ReturnType<typeof api.useDataApiListServiceAccounts>,
+    );
+    vi.mocked(api.useDataApiTryEndpoint).mockReturnValue(
+      { mutateAsync: vi.fn(), isPending: false } as unknown as ReturnType<typeof api.useDataApiTryEndpoint>,
+    );
+    myWorkspacesMock.mockReturnValue({ data: [{ slug: "eng", permissions }] });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/explore/eng/data-api/endpoints/${endpoint.id}/try?service_account=sa-1`]}>
+          <Routes>
+            <Route path="/explore/:workspace/data-api/endpoints/:id" element={<EndpointDetail />}>
+              <Route path="try" element={<TryIt />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("keeps the Try it tab visible and disabled with a notice when a permission is missing, while the other tabs stay reachable", async () => {
+    renderTry(makeEndpoint(), ["data_api_endpoint:read", "service_account:read", "data_api_endpoint:manage"]);
+
+    expect(await screen.findByRole("heading", { name: "Daily report", level: 1 })).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Endpoint sections" });
+    const tryTab = within(nav).getByRole("link", { name: "Try it" });
+    expect(tryTab).toHaveAttribute("aria-current", "page");
+    // The endpoint's documentation surface (Response) is still in the nav.
+    expect(within(nav).getByRole("link", { name: "Response" })).toHaveAttribute("href");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("service_account:manage");
+    expect(alert).not.toHaveTextContent("data_api_endpoint:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+    expect(screen.getByLabelText("Service account")).toBeDisabled();
+  });
+
+  it("enables Try it at the page level when both permission keys are held", async () => {
+    renderTry(makeEndpoint(), ["data_api_endpoint:read", "service_account:read", "service_account:manage", "data_api_endpoint:manage"]);
+
+    expect(await screen.findByRole("heading", { name: "Daily report", level: 1 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Service account")).toBeEnabled());
+    expect(screen.getByLabelText("Service account")).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

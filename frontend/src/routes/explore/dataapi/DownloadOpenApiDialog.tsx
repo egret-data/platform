@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { dataApiGetOpenapi, useDataApiListServiceAccounts } from "@/api/generated/data-api/data-api";
 
 /**
@@ -68,10 +69,8 @@ export function DownloadOpenApiDialog({ ws, open, onOpenChange, endpointId }: {
         // The generic "forbidden" body carries no remedy; :manage-vs-:read is
         // the whole reason this is worth naming rather than showing raw text.
         setError("You need the data_api_endpoint:manage permission to download this document.");
-      } else if (e instanceof ApiError) {
-        setError(e.message);
       } else {
-        setError(String(e));
+        setError(errorText(e, "Could not download the document. Try again."));
       }
     } finally {
       setPending(false);
@@ -106,7 +105,7 @@ export function DownloadOpenApiDialog({ ws, open, onOpenChange, endpointId }: {
           {accountsError ? (
             <p className="text-xs text-destructive">
               Could not load service accounts.{" "}
-              {(accountsQueryError as unknown as Error)?.message ?? "Try again in a moment."}
+              {errorText(accountsQueryError, "Try again in a moment.")}
             </p>
           ) : (
             !accountsLoading &&

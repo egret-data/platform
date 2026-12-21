@@ -27,6 +27,7 @@ import {
   type NamespaceTabProps,
 } from "@/components/workflows/namespaces/namespaceTabs";
 import { Forbidden } from "@/routes/Forbidden";
+import { errorText } from "@/lib/errorText";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
 import FlowsList from "@/routes/workflows/FlowsList";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
@@ -68,8 +69,6 @@ function NamespaceFlowsTab({ namespace }: NamespaceTabProps) {
 function NamespaceExecutionsTab({ namespace }: NamespaceTabProps) {
   return <ExecutionsList pinnedNamespace={namespace} />;
 }
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 /**
  * `namespaces/:namespace/:tab` (W7d spec §4.2): the namespace's breadcrumb,
@@ -146,7 +145,7 @@ function NamespaceFrame({ ws, namespace, tab }: { ws: string; namespace: string;
             title="Namespace not found"
             description={
               query.error instanceof ApiError && query.error.status === 400
-                ? `${query.error.message}. Pick a namespace from the list.`
+                ? `${errorText(query.error, "This namespace cannot be opened.").replace(/\.+$/, "")}. Pick a namespace from the list.`
                 : "Nothing lives in it any more, or the link points to another workspace."
             }
             action={
@@ -158,7 +157,7 @@ function NamespaceFrame({ ws, namespace, tab }: { ws: string; namespace: string;
         ) : (
           <Alert variant="destructive">
             <AlertDescription className="flex flex-wrap items-center gap-3">
-              <span>The namespace could not be loaded: {errorMessage(query.error)}. Try again.</span>
+              <span>The namespace could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
               <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
                 <RotateCw aria-hidden />
                 Retry

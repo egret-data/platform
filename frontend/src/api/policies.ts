@@ -61,6 +61,7 @@ import type {
   TrinoConfigResponse,
 } from "./generated/model";
 import { ApiError } from "./client";
+import { looksRaw } from "@/lib/errorText";
 
 // ── Policies (Ranger-backed / control-plane) ─────────────────────────────────
 
@@ -264,6 +265,7 @@ export async function setPolicyEnabled(id: number, enabled: boolean): Promise<vo
 export function compilerOwnedConflict(err: unknown): string | null {
   if (!(err instanceof ApiError) || err.status !== 409) return null;
   const msg = err.message || "";
+  if (looksRaw(msg, { allowLong: true })) return "This policy is compiled by the permission model and cannot be edited directly.";
   if (msg.startsWith("conflict: ")) return msg.slice("conflict: ".length);
   return msg || "This policy is compiled by the permission model and cannot be edited directly.";
 }

@@ -1,4 +1,5 @@
 import { useParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { useMyWorkspaces } from "@/api/hooks";
 import { isSharedWorkspace, SHARED_WORKSPACE_FEATURE } from "@/auth/appAccess";
 import { EXPLORE_MODULES } from "@/lib/exploreModules";
@@ -79,6 +80,26 @@ export function exploreRedirectTo(workspace: string | undefined, defaultPath: st
 }
 
 /**
+ * The permission check both hooks share. `loading` decides whether an
+ * unresolved `/me/workspaces` counts as held; a `perm` of `undefined` (an entry
+ * with no gate) is always held, and a list means any one of them (the server
+ * lets a route through on either). An EMPTY list is never held: "any of
+ * nothing" is false, unlike `undefined` (no gate). Pass `undefined`, not `[]`,
+ * for an entry with no gate.
+ */
+function permissionChecker(
+  held: readonly string[] | undefined,
+  loading: boolean,
+): (perm: string | readonly string[] | undefined) => boolean {
+  return (perm) => {
+    if (perm === undefined) return true;
+    if (loading) return false;
+    if (held === undefined) return true;
+    return typeof perm === "string" ? held.includes(perm) : perm.some((p) => held.includes(p));
+  };
+}
+
+/**
  * Whether the caller holds `perm` in the current route's workspace, for
  * leaving out a sidebar or settings entry they cannot open (KI-231).
  *
@@ -87,15 +108,46 @@ export function exploreRedirectTo(workspace: string | undefined, defaultPath: st
  * the gate. Like `useWorkspaceFeatures` this is OPTIMISTIC: while the list is
  * loading, for a workspace not in it, or from a server that does not send
  * `permissions`, every permission reads as held, so an entry is only ever
- * hidden on the server's own word that it would refuse. A `perm` of
- * `undefined` (an entry with no gate) is always held. A list means any one of them (the server lets a
- * route through on either). An EMPTY list is never held: "any of nothing" is false, unlike `undefined`
- * (no gate). Pass `undefined`, not `[]`, for an entry with no gate.
+ * hidden on the server's own word that it would refuse.
  */
 export function useWorkspacePermission(): (perm: string | readonly string[] | undefined) => boolean {
   const { workspace } = useParams();
   const { data } = useMyWorkspaces(true);
   const held = data?.find((w) => w.slug === workspace)?.permissions;
-  return (perm) =>
-    perm === undefined || held === undefined || (typeof perm === "string" ? held.includes(perm) : perm.some((p) => held.includes(p)));
+  return permissionChecker(held, false);
+}
+
+export interface WorkspacePermissionState {
+  /** True while `/me/workspaces` is still in flight (unknown, not denied). */
+  loading: boolean;
+  /**
+   * Increments whenever the workspace list resolves again, so a caller can
+   * tell a refetch's answer from the snapshot a previous decision was based on.
+   */
+  revision: number;
+  /** Whether `perm` is held; false while loading, unless `perm` is undefined. */
+  allowed: (perm: string | readonly string[] | undefined) => boolean;
+}
+
+/**
+ * The write-gating counterpart to `useWorkspacePermission`: loading counts as
+ * NOT held so a control that needs an unknown permission stays disabled rather
+ * than opening optimistically, and `revision` lets that control notice when a
+ * refetch answers that the permission is now held. Callers still treat a
+ * failed fetch, a loaded workspace missing from the list, or a server that does
+ * not send `permissions` as held (unknown, optimistic), as the nav hook does.
+ */
+export function useWorkspacePermissionState(): WorkspacePermissionState {
+  const { workspace } = useParams();
+  const queryClient = useQueryClient();
+  const { data, isError } = useMyWorkspaces(true);
+  const loading = data === undefined && !isError;
+  const held = data?.find((w) => w.slug === workspace)?.permissions;
+  return {
+    loading,
+    // `dataUpdateCount` on the query state counts every resolution of the
+    // list, including a refetch that returns the very same data object.
+    revision: queryClient.getQueryState(["my-workspaces"])?.dataUpdateCount ?? 0,
+    allowed: permissionChecker(held, loading),
+  };
 }

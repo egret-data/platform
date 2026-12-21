@@ -11,6 +11,7 @@ import {
   updateEngine,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import {
   DEFAULT_SR_CN_IMAGE,
   DEFAULT_SR_FE_IMAGE,
@@ -515,7 +516,7 @@ export function useStarRocksConfigForm(
     try {
       await saveMutation.mutateAsync(input);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to update engine.");
+      setError(errorText(err, "Failed to update engine."));
     }
   }
 

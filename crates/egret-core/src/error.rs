@@ -34,6 +34,12 @@ pub enum Error {
     #[error("too many requests")]
     TooManyRequests,
 
+    /// A named backing dependency cannot serve the request (for example, the
+    /// object-store bucket is missing). Unlike `Internal`, the message is
+    /// safe to show to the caller and is logged by the HTTP mapping.
+    #[error("{0}")]
+    DependencyUnavailable(String),
+
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }

@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import type { RuleView, TagUsage } from "@/api/generated/model";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { ADMIN, fail, ok, openArea, serve, STEWARD, tag, TAG_MANAGER, where, type Answer } from "./harness";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
@@ -88,7 +89,8 @@ describe("Delete a classification (CL14)", () => {
     const user = userEvent.setup();
     open({ [USAGE]: fail(500, "database unavailable") });
     const dialog = await openDialog(user);
-    expect(await within(dialog).findByText("Usage could not be read: database unavailable", {}, T)).toBeInTheDocument();
+    expect(await within(dialog).findByText(`Usage could not be read: ${SERVER_ERROR_TEXT}`, {}, T)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/database unavailable/)).not.toBeInTheDocument();
   });
 
   it("asks for the classification's NAME, not its key, in any case", async () => {
@@ -232,7 +234,7 @@ describe("Delete a classification (CL14)", () => {
   it("an uncoded failure toasts the server's message, closes the dialog and returns focus to Delete", async () => {
     const user = userEvent.setup();
     const sentence = "database unavailable";
-    open({ "DELETE /tags/t-pii": fail(500, sentence) });
+    open({ "DELETE /tags/t-pii": fail(422, sentence) });
     const dialog = await openDialog(user);
     await user.type(within(dialog).getByRole("textbox"), "pii");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));

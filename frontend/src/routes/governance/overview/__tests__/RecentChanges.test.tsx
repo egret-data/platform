@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { focusManager } from "@tanstack/react-query";
 import type { AttentionResponse, ChangeEntry, ChangesPage } from "@/api/generated/model";
 import { timeAgo } from "@/lib/relativeTime";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { openOverview, serve } from "@/routes/governance/overview/__tests__/harness";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -144,7 +145,8 @@ describe("Recent changes", () => {
     openOverview();
     await table();
     await userEvent.click(screen.getByRole("button", { name: "Show older" }));
-    expect(await screen.findByText("older changes failed")).toBeInTheDocument();
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText("older changes failed")).not.toBeInTheDocument();
     expect(screen.getByText("Ana created a grant #13")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show older" })).toBeEnabled();
   });

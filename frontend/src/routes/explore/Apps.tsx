@@ -46,11 +46,6 @@ import { errorText } from "@/lib/errorText";
 type SortKey = "name" | "status" | "updated_at";
 const APP_NOUN = { singular: "app", plural: "apps" };
 
-/** The server's own words (`ApiError.message` is the body's `error` field), without the
- *  `Error: ` prefix `String(e)` adds. Duplicate in particular can be refused for a row whose
- *  `can_write` is true — see `onDuplicate` below — and the reason is the only explanation. */
-const errText = (e: unknown) => String((e as Error)?.message ?? e);
-
 const NO_CONNECTION = "__none__";
 
 function NewAppDialog({
@@ -325,7 +320,7 @@ export default function Apps() {
   function onSort(key: SortKey) {
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   }
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errText(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   /**
    * `can_write` on the row is necessary for Duplicate but not sufficient: the server also wants
@@ -343,14 +338,14 @@ export default function Apps() {
         toast.error(
           e instanceof ApiError && e.status === 403
             ? "You can edit this app, but making a copy needs permission to create apps in this workspace."
-            : errText(e),
+            : errorText(e),
         ),
       );
 
   async function doBulkTrash() {
     let moved = 0;
     for (const id of bulk.selectedIds) {
-      try { await trash.mutateAsync(id); moved += 1; } catch (e) { toast.error(errText(e)); }
+      try { await trash.mutateAsync(id); moved += 1; } catch (e) { toast.error(errorText(e)); }
     }
     // Not unconditional: with every call refused, "Moved to Trash" would sit beside the errors
     // and contradict them.
@@ -366,7 +361,7 @@ export default function Apps() {
     const moved = await moveEach(
       bulk.selectedIds,
       (id) => setFolder.mutateAsync({ id, folder_id: folderId }),
-      (e) => toast.error(errText(e)),
+      (e) => toast.error(errorText(e)),
     );
     if (moved > 0) toast.success(`Moved ${moved} ${moved === 1 ? "app" : "apps"}`);
     bulk.clear();
@@ -379,7 +374,7 @@ export default function Apps() {
     try {
       const existing = folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
       folderId = existing ? existing.id : (await createFolder.mutateAsync(trimmed)).id;
-    } catch (e) { toast.error(errText(e)); return; }
+    } catch (e) { toast.error(errorText(e)); return; }
     await doBulkMoveTo(folderId);
   }
 
@@ -420,7 +415,7 @@ export default function Apps() {
             ws={ws} app={a} trashed={showTrash} folders={folders}
             onRename={setRenameTarget}
             onDuplicate={onDuplicate}
-            onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errText(e)))}
+            onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errorText(e)))}
             // Creating a folder is the workspace's permission, not this row's.
             onNewFolder={canCreate ? (x) => setFolderDialog({ mode: "move", app: x }) : undefined}
             onShare={setShareTarget}
@@ -569,7 +564,7 @@ export default function Apps() {
                         onShare={group.folder && canCreate ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
                         onRename={group.folder && canCreate ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
                         onDelete={group.folder && canCreate ? () => setPendingFolderDelete(group.folder!) : undefined}
-                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errText(e)))}
+                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e)))}
                       />
                       {!isCollapsed && group.rows.map(renderRow)}
                     </tbody>
@@ -602,10 +597,10 @@ export default function Apps() {
         onOpenChange={(o) => { if (!o) setFolderDialog(null); }}
         onSubmit={(name) => {
           const d = folderDialog!;
-          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(errText(e)));
-          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.app!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(errText(e)));
+          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(errorText(e)));
+          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.app!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(errorText(e)));
           else if (d.mode === "bulkmove") doBulkMoveToNew(name);
-          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(errText(e)));
+          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(errorText(e)));
         }}
       />
 
@@ -629,7 +624,7 @@ export default function Apps() {
         onConfirm={() => {
           const target = pendingFolderDelete;
           setPendingFolderDelete(null);
-          if (target) removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errText(e)));
+          if (target) removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errorText(e)));
         }}
       />
 

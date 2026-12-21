@@ -5,7 +5,7 @@ vi.mock("@/api/generated/perm/perm");
 import * as permApi from "@/api/generated/perm/perm";
 import { ApiError } from "@/api/client";
 import type { MigrateResponse } from "@/api/generated/model";
-import { migrateServicePolicies, undoServicePolicyMigration } from "@/api/policies";
+import { compilerOwnedConflict, migrateServicePolicies, undoServicePolicyMigration } from "@/api/policies";
 
 /**
  * The migrate adapter's one decision: a 422 is the gate's ANSWER (same body
@@ -58,6 +58,31 @@ describe("migrateServicePolicies", () => {
       new ApiError(422, "unprocessable", undefined, { error: "unprocessable" }),
     );
     await expect(migrateServicePolicies(7, ["a"], true)).rejects.toMatchObject({ status: 422 });
+  });
+});
+
+describe("compilerOwnedConflict", () => {
+  it("keeps a readable 409 conflict sentence and drops raw bodies", () => {
+    expect(compilerOwnedConflict(new ApiError(409, "conflict: policy sales is compiled by a grant"))).toBe(
+      "policy sales is compiled by a grant",
+    );
+    expect(compilerOwnedConflict(new ApiError(409, "policy sales is compiled by a grant"))).toBe(
+      "policy sales is compiled by a grant",
+    );
+    for (const raw of [
+      "SELECT * FROM internal.secrets",
+      '{"error":"boom"}',
+      "Cannot open /app/egret/secret.key",
+      "<html><body>Conflict</body></html>",
+    ]) {
+      expect(compilerOwnedConflict(new ApiError(409, raw))).toBe(
+        "This policy is compiled by the permission model and cannot be edited directly.",
+      );
+    }
+    expect(compilerOwnedConflict(new ApiError(409, ""))).toBe(
+      "This policy is compiled by the permission model and cannot be edited directly.",
+    );
+    expect(compilerOwnedConflict(new ApiError(400, "conflict: x"))).toBeNull();
   });
 });
 

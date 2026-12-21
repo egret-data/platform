@@ -2,7 +2,7 @@ import { useRef, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useControlPlaneGovernanceTagUsage } from "@/api/generated/control-plane-governance/control-plane-governance";
 import { getPermListRulesQueryKey, usePermListRules } from "@/api/generated/perm/perm";
 import { type Tag, useDeleteTag } from "@/api/tags";
@@ -59,7 +59,7 @@ export function DeleteTagDialog({
 
   const lines: ReactNode[] = [];
   if (usageQ.isError) {
-    const message = (usageQ.error as unknown as ApiError | null)?.message ?? "unknown error";
+    const message = errorText(usageQ.error, "unknown error");
     lines.push(`Usage could not be read: ${message}`);
   } else if (usageQ.data?.status === 200) {
     const { data, bi } = usageQ.data.data;
@@ -91,7 +91,7 @@ export function DeleteTagDialog({
   if (!canReadRules) {
     lines.push("Rules: needs policy:read to count.");
   } else if (rulesQ.isError) {
-    const message = (rulesQ.error as unknown as ApiError | null)?.message ?? "unknown error";
+    const message = errorText(rulesQ.error, "unknown error");
     lines.push(`Rules could not be read: ${message}`);
   } else if (rulesQ.data?.status === 200) {
     if (blocking.length === 0) lines.push(`No ${TERM.rule.toLowerCase()} uses it.`);

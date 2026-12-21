@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { SetTriggerDisabledRequest, TriggerEntryDto } from "@/api/generated/model";
 import {
   useWorkflowSetTriggerDisabled,
@@ -43,8 +44,7 @@ export function adoptEntries(queryClient: QueryClient, ws: string, entries: Trig
 /** What a failed switch says (FE-ACTION-3, FE-COPY-2): the server's sentence, or what to do. */
 export function switchError(e: unknown): string {
   if (e instanceof ApiError && e.status === 404) return "This trigger no longer exists in the flow; reload.";
-  if (e instanceof ApiError && e.message) return e.message;
-  return "the request failed. Check your connection and try again.";
+  return errorText(e, "the request failed. Check your connection and try again.");
 }
 
 const triggerCount = (n: number) => (n === 1 ? "1 trigger" : `${n} triggers`);

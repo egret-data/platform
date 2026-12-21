@@ -12,7 +12,15 @@ import { ConfigTable, ConfigTableRow } from "@/components/config/ConfigTable";
 import { Caveat } from "./Caveat";
 import { useDataApiListServiceAccounts, useDataApiTryEndpoint } from "@/api/generated/data-api/data-api";
 import type { DataApiServiceAccountDto, TryRequestParams, TryResponse } from "@/api/generated/model";
+import { useWorkspacePermissionState } from "@/hooks/useWorkspaceFeatures";
+import { isForbidden } from "@/routes/Forbidden";
 import { LeaveGuardLink, useEndpointDetail } from "../EndpointDetail";
+import { errorText } from "@/lib/errorText";
+
+const REQUIRED_TRIAL_PERMISSIONS: readonly string[] = [
+  "service_account:manage",
+  "data_api_endpoint:manage",
+];
 
 /**
  * Best-effort extraction of the refusal's machine-readable code/message from
@@ -180,6 +188,43 @@ export default function TryIt() {
   const [result, setResult] = useState<TryResponse | null>(null);
   const [tooLarge, setTooLarge] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const [permissionRefused, setPermissionRefused] = useState(false);
+  const refusedPermissionRevision = useRef<number | null>(null);
+
+  const {
+    allowed,
+    loading: permissionsLoading,
+    revision: permissionsRevision,
+  } = useWorkspacePermissionState();
+  // While `/me/workspaces` is loading, permission is unknown rather than
+  // missing: keep the controls disabled, but do not name permissions that have
+  // not been checked yet (no missing-permission notice flashes while loading).
+  const missingPermissions = permissionsLoading
+    ? []
+    : REQUIRED_TRIAL_PERMISSIONS.filter((perm) => !allowed(perm));
+  const permissionMissing = missingPermissions.length > 0;
+  const namedPermissions = permissionMissing ? missingPermissions : REQUIRED_TRIAL_PERMISSIONS;
+  const showPermissionNotice = !permissionsLoading && (permissionMissing || permissionRefused);
+  const blocked = permissionsLoading || permissionMissing || permissionRefused;
+
+  // A refusal belongs to the endpoint it was given on: moving to another
+  // endpoint starts the section clean.
+  const endpointKey = `${ws}/${id}`;
+  const lastEndpointKey = useRef(endpointKey);
+  useEffect(() => {
+    if (lastEndpointKey.current === endpointKey) return;
+    lastEndpointKey.current = endpointKey;
+    setPermissionRefused(false);
+  }, [endpointKey]);
+
+  // A server 403 is not permanent: once `/me/workspaces` refetches and the
+  // required permissions are held again, the gate opens for a retry. A
+  // re-render on the same snapshot deliberately leaves the refusal standing.
+  useEffect(() => {
+    if (!permissionRefused || permissionsLoading || permissionMissing) return;
+    if (permissionsRevision === refusedPermissionRevision.current) return;
+    setPermissionRefused(false);
+  }, [permissionRefused, permissionsLoading, permissionMissing, permissionsRevision]);
 
   const accessHref = `/explore/${ws}/data-api/endpoints/${id}/access`;
   // Where a service account is CREATED — not Access, which only grants one
@@ -187,7 +232,7 @@ export default function TryIt() {
   const newAccountHref = `/explore/${ws}/data-api/clients/new`;
   const activityHref = `/explore/${ws}/data-api/activity`;
 
-  const canRun = !!accountId && !trashed && !tryMutation.isPending;
+  const canRun = !blocked && !!accountId && !trashed && !tryMutation.isPending;
 
   async function onRun() {
     // ⌘↵ reaches this without passing the button, so the button's own
@@ -247,13 +292,18 @@ export default function TryIt() {
       }
       setResult(res.data);
     } catch (e) {
+      if (isForbidden(e)) {
+        refusedPermissionRevision.current = permissionsRevision;
+        setPermissionRefused(true);
+        return;
+      }
       const err = e as Error & { status?: number };
       if (err.status === 413) {
         // The serving path's own body was too large for THIS route to carry
         // back — not a failure of the trial, which still ran for real.
         setTooLarge(true);
       } else {
-        setRunError(err.message || "Could not run the trial.");
+        setRunError(errorText(e, "Could not run the trial."));
       }
     }
   }
@@ -324,6 +374,22 @@ export default function TryIt() {
         </p>
       </div>
 
+      {showPermissionNotice && (
+        <Alert className="mb-3 shrink-0">
+          <AlertDescription>
+            Try it needs{" "}
+            {namedPermissions.map((perm, i) => (
+              <span key={perm}>
+                {i > 0 && (i === namedPermissions.length - 1 ? " and " : ", ")}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{perm}</code>
+              </span>
+            ))}{" "}
+            in this workspace to run a trial as the selected service account. Ask a workspace admin
+            to grant {namedPermissions.length === 1 ? "it" : "them"}.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* The SETUP, at its own height — never a fraction of the section, and
           never a scroll box of its own. `shrink-0` is the load-bearing half
           and the one that regresses silently: a flex item shrinks by default,
@@ -384,7 +450,7 @@ export default function TryIt() {
               details="The identity the trial authenticates as."
             >
               <div className="space-y-2">
-                <Select value={accountId} onValueChange={setAccountId}>
+                <Select value={accountId} onValueChange={setAccountId} disabled={blocked}>
                   <SelectTrigger id="try-account" className="w-full" aria-label="Service account">
                     <SelectValue placeholder="Choose a service account" />
                   </SelectTrigger>
@@ -408,7 +474,7 @@ export default function TryIt() {
                   <Alert variant="destructive">
                     <AlertDescription>
                       Could not load this workspace&apos;s service accounts.{" "}
-                      {(accountsQuery.error as unknown as Error)?.message ?? "Try again in a moment."}
+                      {errorText(accountsQuery.error, "Try again in a moment.")}
                     </AlertDescription>
                   </Alert>
                 ) : (
@@ -531,6 +597,7 @@ export default function TryIt() {
                       <Input
                         id={`try-param-${i}`}
                         className="w-full"
+                        disabled={blocked}
                         value={paramValues[p.name] ?? ""}
                         placeholder={p.default ?? undefined}
                         onChange={(e) =>
@@ -613,7 +680,7 @@ export default function TryIt() {
             size="sm"
             onClick={() => void onRun()}
             disabled={!canRun}
-            title="Run the trial (⌘/Ctrl + ↵)"
+            title={permissionsLoading ? "Checking permissions…" : "Run the trial (⌘/Ctrl + ↵)"}
           >
             {tryMutation.isPending ? "Running…" : "Run"}
           </Button>

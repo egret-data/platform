@@ -1107,7 +1107,7 @@ export default function ChartExplore() {
             <details className="text-xs text-muted-foreground" open={sqlOpen} onToggle={(e) => setSqlOpen(e.currentTarget.open)}>
               <summary className="cursor-pointer select-none hover:text-foreground">View SQL</summary>
               {sqlOpen && chartSql.isLoading && <p className="mt-1 text-xs">Loading…</p>}
-              {sqlOpen && chartSql.error && <p className="mt-1 text-xs text-destructive">{String(chartSql.error)}</p>}
+              {sqlOpen && chartSql.error && <p className="mt-1 text-xs text-destructive">{errorText(chartSql.error, "Could not load the SQL.")}</p>}
               {chartSql.data?.sql && <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted p-2 text-xs">{chartSql.data.sql}</pre>}
             </details>
           )}

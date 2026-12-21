@@ -22,6 +22,7 @@ import {
   undoServicePolicyMigration,
 } from "@/api/policies";
 import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { FilterableTable, type Column } from "@/components/explore/FilterableTable";
 import { ListStates } from "@/components/explore/ListStates";
@@ -897,7 +898,7 @@ function readErrorMessage(e: ApiError | null | undefined): string {
   if (!e) return "";
   if (e.status === 403) return "This account cannot read policies: it needs the policy:read permission.";
   if (e.status === 404) return "This enforcement point no longer exists. Go back to Policies and pick another.";
-  return e.message;
+  return errorText(e, "The policies of this enforcement point could not be loaded.");
 }
 
 /** FE copy for one gate refusal — the server's `.message()` is not in the JSON. */

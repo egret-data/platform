@@ -63,6 +63,11 @@ impl From<crate::registry::DatabaseError> for EngineError {
 /// Domain arm only — the shared `Auth` arm is in `egret_core::ApiError`.
 impl IntoResponse for EngineError {
     fn into_response(self) -> Response {
+        // A missing object-store bucket is named on the wire and logged at
+        // ERROR, exactly as the core error mapping does for the other routes.
+        if let EngineError::Storage(e) = self {
+            return egret_core::Error::from(e).into_response();
+        }
         let (status, msg) = match &self {
             EngineError::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             EngineError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_string()),
@@ -70,7 +75,7 @@ impl IntoResponse for EngineError {
             EngineError::BadRequest(_) | EngineError::Limit(_) => {
                 (StatusCode::BAD_REQUEST, self.to_string())
             }
-            EngineError::Storage(_) | EngineError::Db(_) => (
+            EngineError::Db(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal error".to_string(),
             ),
@@ -103,5 +108,36 @@ mod tests {
             "engine authentication failed",
             "the engine's reason is for the log, not the message"
         );
+    }
+
+    async fn body_json(resp: Response) -> serde_json::Value {
+        use http_body_util::BodyExt;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_missing_bucket_is_named_on_the_query_wire() {
+        let resp = EngineError::Storage(egret_storage::StorageError::BucketNotFound(
+            "warehouse".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body_json(resp).await["error"],
+            "object store bucket 'warehouse' does not exist"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_storage_error_stays_the_generic_internal_error() {
+        let resp = EngineError::Storage(egret_storage::StorageError::S3(
+            "service error: AccessDenied".into(),
+        ))
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = body_json(resp).await;
+        assert_eq!(body["error"], "internal error");
+        assert!(!body.to_string().contains("AccessDenied"));
     }
 }

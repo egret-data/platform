@@ -1,5 +1,6 @@
 import { LEGACY_READONLY_REASON } from "@/components/workflows/legacy";
 import { ApiError } from "@/api/client";
+import { upstreamErrorText } from "@/lib/errorText";
 import {
   workflowCreateNamespaceDirectory,
   workflowDeleteNamespaceFile,
@@ -120,6 +121,13 @@ export function fileErrorMessage(e: unknown, what: string): string {
   // Without `Error::Conflict`'s `conflict: ` prefix, as `serverSentence` reads it.
   const server = e instanceof Error && e.message ? e.message.replace(/^conflict:\s*/i, "").replace(/\.$/, "") : "";
   if (e instanceof ApiError) {
+    if (e.status >= 500) {
+      const sentence = upstreamErrorText(e, e.status);
+      const base = sentence.endsWith(".") ? sentence.slice(0, -1) : sentence;
+      return e.status === 503
+        ? `${what}: ${base}. The store is unavailable; try again in a moment.`
+        : `${what}: ${sentence}`;
+    }
     switch (e.status) {
       case 403:
         return `${what}: ${server || "permission denied"}. ${FILES_MANAGE_REASON}`;
@@ -133,8 +141,6 @@ export function fileErrorMessage(e: unknown, what: string): string {
         return /try again/i.test(server) ? `${what}: ${server}.` : `${what}: ${server}. Choose another path, or change what is there first.`;
       case 413:
         return `${what}: ${server}. Make it smaller and try again.`;
-      case 503:
-        return `${what}: ${server}. The store is unavailable; try again in a moment.`;
       default:
         return `${what}: ${server || `the server answered ${e.status}`}. Try again.`;
     }

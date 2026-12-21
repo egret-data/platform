@@ -2208,6 +2208,49 @@ const APP_TABLES: [(&str, &str); 9] = [
 /// `MemStore` behind it.
 struct FailingDeletePrefix(Arc<MemStore>);
 
+/// An object store whose `put` fails with a chosen error; everything else works.
+struct FailingPut {
+    inner: Arc<MemStore>,
+    error: PutFailure,
+}
+
+enum PutFailure {
+    BucketMissing(String),
+    S3(String),
+}
+
+impl PutFailure {
+    fn error(&self) -> StorageError {
+        match self {
+            Self::BucketMissing(b) => StorageError::BucketNotFound(b.clone()),
+            Self::S3(m) => StorageError::S3(m.clone()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FailingPut {
+    async fn put(&self, _uri: &str, _bytes: Vec<u8>) -> Result<(), StorageError> {
+        Err(self.error.error())
+    }
+    async fn get(&self, uri: &str) -> Result<Vec<u8>, StorageError> {
+        self.inner.get(uri).await
+    }
+    async fn delete(&self, uri: &str) -> Result<(), StorageError> {
+        self.inner.delete(uri).await
+    }
+    async fn copy(&self, src: &str, dst: &str) -> Result<(), StorageError> {
+        self.inner.copy(src, dst).await
+    }
+    async fn list(
+        &self,
+        prefix: &str,
+        delimiter: Option<&str>,
+    ) -> Result<egret_storage::Listing, StorageError> {
+        self.inner.list(prefix, delimiter).await
+    }
+}
+
 #[async_trait::async_trait]
 impl ObjectStore for FailingDeletePrefix {
     async fn put(&self, uri: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
@@ -2530,4 +2573,55 @@ async fn a_failing_object_delete_still_deletes_the_rows_and_answers_204() {
     // one the handler used.
     assert_eq!(fx.objects_of(fx.ws, &id), objects);
     assert_eq!(fx.mutations(), vec!["app:delete".to_string()]);
+}
+
+#[tokio::test]
+async fn creating_an_app_in_a_missing_bucket_names_the_bucket() {
+    let mut fx = Fixture::new().await;
+    let objects: Arc<dyn ObjectStore> = Arc::new(FailingPut {
+        inner: fx.mem.clone(),
+        error: PutFailure::BucketMissing("warehouse".into()),
+    });
+    let (router, rx) = build_router(&fx.db, objects).await;
+    fx.router = router;
+    fx.audit_rx = rx;
+
+    let r = fx
+        .call(
+            "POST",
+            &fx.path(""),
+            &fx.editor,
+            Some(json!({ "name": "bucketless" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.body);
+    assert_eq!(
+        r.body["error"],
+        "object store bucket 'warehouse' does not exist"
+    );
+    let raw = r.body.to_string();
+    assert!(!raw.contains("egretsecret") && !raw.contains("127.0.0.1"));
+}
+
+#[tokio::test]
+async fn creating_an_app_on_another_s3_error_stays_generic_internal() {
+    let mut fx = Fixture::new().await;
+    let objects: Arc<dyn ObjectStore> = Arc::new(FailingPut {
+        inner: fx.mem.clone(),
+        error: PutFailure::S3("s3 error: service error".into()),
+    });
+    let (router, rx) = build_router(&fx.db, objects).await;
+    fx.router = router;
+    fx.audit_rx = rx;
+
+    let r = fx
+        .call(
+            "POST",
+            &fx.path(""),
+            &fx.editor,
+            Some(json!({ "name": "s3-broken" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.body);
+    assert_eq!(r.body["error"], "internal error");
 }

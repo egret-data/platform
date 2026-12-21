@@ -251,7 +251,7 @@ function ProtectToggle({
       onError?.(null);
       queryClient.invalidateQueries({ queryKey: ["cp", "browse", warehouseId] });
     },
-    onError: (e) => onError?.(e.message ?? "Failed to change protection."),
+    onError: (e) => onError?.(errorText(e, "Failed to change protection.")),
   });
   if (!id) return null;
   if (!canUpdate) {

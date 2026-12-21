@@ -20,6 +20,7 @@ impl Error {
             Error::FeatureDisabled(_) => StatusCode::FORBIDDEN,
             Error::Conflict(_) => StatusCode::CONFLICT,
             Error::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            Error::DependencyUnavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Error::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -112,6 +113,10 @@ impl IntoResponse for Error {
                 log_internal(source);
                 "internal error".to_string()
             }
+            Error::DependencyUnavailable(message) => {
+                tracing::error!(error = %message, "dependency unavailable");
+                message.clone()
+            }
             other => other.to_string(),
         };
         let code = match &self {
@@ -190,6 +195,10 @@ mod tests {
         );
         assert_eq!(
             Error::Internal(anyhow::anyhow!("boom")).status_code(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            Error::DependencyUnavailable("x".into()).status_code(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }
@@ -410,6 +419,21 @@ mod internal_error_is_logged_tests {
         assert!(
             !log.contains("disabled backtrace"),
             "an uncaptured backtrace is omitted, not rendered as noise: {log}"
+        );
+    }
+
+    /// A named dependency failure is deliberately readable: it carries only a
+    /// safe configuration name, and it must still reach the operator log.
+    #[tokio::test]
+    async fn a_dependency_unavailable_is_named_in_the_body_and_logged() {
+        let msg = "object store bucket 'warehouse' does not exist";
+        let (resp, log) = convert(Error::DependencyUnavailable(msg.into()));
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = body_of(resp).await;
+        assert_eq!(body["error"], msg);
+        assert!(
+            log.contains("ERROR") && log.contains(msg),
+            "the missing bucket must be recorded at ERROR: {log}"
         );
     }
 

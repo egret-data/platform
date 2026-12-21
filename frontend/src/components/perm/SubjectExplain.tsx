@@ -2,6 +2,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData } from "@tanstack/react-query";
 import { Loader2, Search } from "lucide-react";
 import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { Action, ExplainPrincipalResponse, ExplainResponse, Scope } from "@/api/generated/model";
 import { permListPeople, usePermExplain, usePermExplainPrincipal, usePermListPeople } from "@/api/generated/perm/perm";
 import { ExplainResultView, SubjectUserField } from "@/components/perm/ExplainResult";
@@ -329,7 +330,7 @@ export function ExplainFailure({ error }: { error: ApiError }) {
           ? noSubjectNamed(unknown[1] as SubjectKind, unknown[2])
           : error.status === 403
             ? "Explaining access needs the policy:read permission."
-            : error.message || "Access could not be explained. Try again."}
+            : errorText(error, "Access could not be explained. Try again.")}
       </AlertDescription>
     </Alert>
   );

@@ -25,6 +25,7 @@ import {
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { baseName, classifyBytes, fileKindFor, imageMime, languageFor } from "./nsFilePaths";
 import { FILES_MANAGE_REASON, fileErrorMessage, isFileChanged, readRevision, serverSentence, writeFile } from "./nsFilesApi";
+import { errorText } from "@/lib/errorText";
 import { MAX_OPEN_BYTES } from "./useNamespaceFile";
 
 /**
@@ -92,7 +93,7 @@ export function RevisionsDrawer({
       await restored(revision);
     } catch (e) {
       setConflict(null);
-      if (ifRevision !== undefined && isFileChanged(e)) setConflict({ revision, message: e.message });
+      if (ifRevision !== undefined && isFileChanged(e)) setConflict({ revision, message: errorText(e, "The file changed since you opened it.") });
       else setError(fileErrorMessage(e, `Revision ${revision} was not restored`));
     } finally {
       setRestoring(null);

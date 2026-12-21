@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useExitImpersonation, useMe } from "@/api/hooks";
+import { errorText } from "@/lib/errorText";
 
 /** `mm:ss` remaining until `expiresAt`, floored at `00:00`. */
 function formatRemaining(expiresAt: string, now: number): string {
@@ -49,7 +50,7 @@ export function ImpersonationBanner() {
   function handleExit() {
     exitImpersonation.mutate(undefined, {
       onSuccess: () => toast.success("Returned to your account"),
-      onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to exit impersonation"),
+      onError: (err) => toast.error(errorText(err, "Failed to exit impersonation.")),
     });
   }
 

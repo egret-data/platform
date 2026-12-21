@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client";
-import { errorText, isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
+import { errorText, isNetworkError, looksRaw, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 
 /**
  * The refusals the dbt API sends with a `code` (spec §6.1). The Studio reacts
@@ -210,9 +210,10 @@ export function isPreviewSwitchedOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code !== "change_request_not_found" && error.code !== "model_not_built";
 }
 
-/** The server's own sentence, unless it is empty. */
+/** The server's own sentence, unless it is empty or raw. */
 function serverText(error: unknown): string | null {
-  return error instanceof Error && error.message.trim() ? error.message.trim() : null;
+  const text = error instanceof Error ? error.message.trim() : "";
+  return text && !looksRaw(text, { allowLong: true }) ? text : null;
 }
 
 /** A bare "forbidden" says nothing; a sentence the server wrote is kept. */
@@ -455,7 +456,7 @@ export const SELECTOR_REF_INVALID_MESSAGE = "The release, branch or environment 
 export function selectorPreviewProblem(error: unknown, fallback: (e: unknown) => string): { where: "select" | "exclude" | "line"; text: string } {
   const kind = dbtErrorKind(error);
   if (kind === "selector_invalid" && error instanceof ApiError) {
-    const text = error.message || "That is not a dbt selector.";
+    const text = errorText(error, "That is not a dbt selector.");
     // The server parses both boxes and names the one it refused ("select: ...", "exclude has more than ..."). A
     // reason that names neither (a bad depth, `@` with `+`) cannot be tied to a box, so it goes on the count line.
     const named = /^(?:invalid selector:\s*)?((?:select|exclude)\b.*)$/s.exec(text);

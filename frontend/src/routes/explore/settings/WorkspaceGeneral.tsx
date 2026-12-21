@@ -1,4 +1,5 @@
 import { Link, useParams } from "react-router-dom";
+import { errorText } from "@/lib/errorText";
 
 import { useMyWorkspaces } from "@/api/hooks";
 import { useAuth } from "@/auth/useAuth";
@@ -43,7 +44,7 @@ export default function WorkspaceGeneral() {
           ) : wsQuery.isError ? (
             <Alert variant="destructive">
               <AlertDescription>
-                {(wsQuery.error as Error)?.message ?? "Failed to load workspace details."}
+                {errorText(wsQuery.error, "Failed to load workspace details.")}
               </AlertDescription>
             </Alert>
           ) : (

@@ -16,6 +16,7 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { DBT_NOT_CONFIGURED_MESSAGE, dbtErrorKind, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { errBody, errCode } from "@/routes/dbt/pipelines/pipelineModel";
+import { errorText } from "@/lib/errorText";
 import { PoolDialog } from "./PoolDialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
@@ -56,7 +57,7 @@ export default function PoolsPage() {
       const code = errCode(e);
       const list = errBody(e).pipelines;
       setDropError({
-        text: code === "pool_in_use" ? "Pipelines still use this pool. Move them to another pool first:" : code === "pool_not_found" ? "This pool is already gone." : e instanceof Error ? e.message : "Could not delete the pool.",
+        text: code === "pool_in_use" ? "Pipelines still use this pool. Move them to another pool first:" : code === "pool_not_found" ? "This pool is already gone." : errorText(e, "Could not delete the pool."),
         pipelines: Array.isArray(list) ? (list as { project_id: string; name: string }[]) : drop.pipelines,
       });
       if (code === "pool_not_found") await q.refetch();

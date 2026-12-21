@@ -194,8 +194,13 @@ impl Fixture {
     /// `:manage` (migration 0122) because permissions are flat and `:manage`
     /// implies nothing — a manage-only principal is not a role anyone holds. The
     /// asymmetry that matters (read alone cannot author) is pinned separately.
-    const MANAGER: &'static [&'static str] =
-        &["data_api_endpoint:read", "data_api_endpoint:manage"];
+    /// `service_account:manage` (0120, also `ws_admin`) is needed by a trial:
+    /// KI-414 gates `POST /try` on both permissions.
+    const MANAGER: &'static [&'static str] = &[
+        "data_api_endpoint:read",
+        "data_api_endpoint:manage",
+        "service_account:manage",
+    ];
 
     /// A draft written straight to the table. Tests about WHO MAY READ an
     /// endpoint should not depend on the create route also being correct.

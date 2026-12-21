@@ -10,6 +10,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { toast } from "sonner";
+import { errorText } from "@/lib/errorText";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -112,7 +113,7 @@ function AddCatalogTagSelect({
           role="alert"
           data-testid="catalog-tag-assign-error"
         >
-          Could not add that tag: {assign.error.message}
+          Could not add that tag: {errorText(assign.error, "The tag could not be added.")}
         </p>
       ) : null}
     </>
@@ -211,7 +212,7 @@ export function CatalogTagEditor({ warehouseId, schema, table, column }: Resourc
           Could not remove that tag:{" "}
           {unassign.error instanceof ApiError && unassign.error.status === 403
             ? "this needs the catalog_registry:update permission. A platform administrator can grant it."
-            : unassign.error.message}
+            : errorText(unassign.error, "The tag could not be removed.")}
         </p>
       ) : null}
 

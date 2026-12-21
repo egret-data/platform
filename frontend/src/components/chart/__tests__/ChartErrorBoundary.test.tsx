@@ -16,7 +16,8 @@ describe("ChartErrorBoundary", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() => render(<ChartErrorBoundary><Boom /></ChartErrorBoundary>)).not.toThrow();
     expect(screen.getByText(/Couldn't render this chart/)).toBeTruthy();
-    expect(screen.getByText(/kaboom/)).toBeTruthy();
+    expect(screen.getByText(/Something went wrong/)).toBeTruthy();
+    expect(screen.queryByText(/kaboom/)).toBeNull();
     spy.mockRestore();
   });
 

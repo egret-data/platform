@@ -161,6 +161,7 @@ impl From<egret_core::Error> for PermHttpError {
             egret_core::Error::TooManyRequests => {
                 PermHttpError::BadRequest("too many requests".to_string())
             }
+            egret_core::Error::DependencyUnavailable(s) => PermHttpError::db(s),
             egret_core::Error::Internal(s) => PermHttpError::db(s),
         }
     }

@@ -11,6 +11,7 @@ import {
 import { useControlPlaneGovernanceListCatalogs } from "@/api/generated/control-plane-governance/control-plane-governance";
 import type { Action, Effect, Grant, NewGrant, PreviewResponse, PrincipalSet, Scope } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { PrincipalPicker } from "@/components/perm/PrincipalPicker";
 import { ScopePicker } from "@/components/perm/ScopePicker";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -192,7 +193,7 @@ function GrantForm({
       setPreview(data ?? null);
       setPreviewedFor(bodySnapshot);
     } catch (e) {
-      setPreviewError((e as ApiError).message || "Preview failed.");
+      setPreviewError(errorText(e, "Preview failed."));
       setPreviewedFor(bodySnapshot);
     }
   }
@@ -210,7 +211,7 @@ function GrantForm({
     } catch (e) {
       // Surfaced verbatim (D8): the backend's message already names the
       // rule/profile/ceiling a generic "failed to save" would throw away.
-      setSaveError((e as ApiError).message || "Failed to save the grant.");
+      setSaveError(errorText(e, "Failed to save the grant."));
     }
   }
 

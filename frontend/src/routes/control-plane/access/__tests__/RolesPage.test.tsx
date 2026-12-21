@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import RolesPage from "@/routes/control-plane/access/RolesPage";
 import * as api from "@/api/access";
+import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
 
@@ -150,6 +152,21 @@ describe("RolesPage", () => {
         description: "Read-only audit access",
       }),
     );
+  });
+
+  test("New role dialog shows the shared sentence on a 500 and never the raw body", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createRole).mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+
+    renderPage();
+    await screen.findByText("data_steward");
+    await user.click(screen.getByRole("button", { name: /New role/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "auditor");
+    await user.click(within(dialog).getByRole("button", { name: /^Create$/i }));
+
+    expect(await within(dialog).findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/pq: boom/)).not.toBeInTheDocument();
   });
 
   test("clicking a role name navigates to its detail page", async () => {

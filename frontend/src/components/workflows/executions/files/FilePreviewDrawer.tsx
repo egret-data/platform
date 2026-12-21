@@ -11,6 +11,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/formatBytes";
+import { errorText } from "@/lib/errorText";
 import {
   downloadHref,
   fileName,
@@ -27,8 +28,6 @@ import { workflowsKeys } from "@/routes/workflows/queryKeys";
  */
 export const PREVIEW_ROW_CAPS = [50, 100, 250, 500, 1000, 5000] as const;
 const DEFAULT_ROWS = 100;
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 /**
  * A file's preview, in a drawer on the right (W7b spec §8): the first rows of
@@ -150,7 +149,7 @@ function PreviewBody({ ws, executionId, uri }: { ws: string; executionId: string
       {query.isError ? (
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-3">
-            <span>The preview could not be loaded: {errorMessage(query.error)}. Try again, or download the file.</span>
+            <span>The preview could not be loaded: {errorText(query.error, "the request failed")}. Try again, or download the file.</span>
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
               <RotateCw aria-hidden />
               Retry

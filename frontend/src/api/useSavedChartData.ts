@@ -4,6 +4,7 @@ import { dashboardsDbCardRun } from "@/api/generated/dashboards/dashboards";
 import type { ChartRunResponse, CardRunBody } from "@/api/generated/model";
 import type { ChartFilter } from "@/api/charts";
 import type { ChartData } from "@/api/useChartData";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Object-scoped saved-object data hooks.
@@ -31,7 +32,7 @@ export function useSavedChartData(ws: string, chartId: string | null, nonce?: nu
     columns: q.data?.columns ?? [],
     rows: (q.data?.rows ?? []) as unknown[][],
     isLoading: q.isLoading,
-    error: q.error ? String(q.error) : null,
+    error: q.error ? errorText(q.error, "The chart data could not be loaded.") : null,
   };
 }
 
@@ -59,6 +60,6 @@ export function useDashboardCardData(ws: string, dashboardId: string | null, car
     columns: q.data?.columns ?? [],
     rows: (q.data?.rows ?? []) as unknown[][],
     isLoading: q.isLoading,
-    error: q.error ? String(q.error) : null,
+    error: q.error ? errorText(q.error, "The chart data could not be loaded.") : null,
   };
 }

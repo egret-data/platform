@@ -196,7 +196,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
           </p>
         ) : directQ.isError ? (
           <p className="py-6 text-sm text-destructive" role="alert">
-            Couldn&apos;t load sharing settings. {String(directQ.error)}
+            Couldn&apos;t load sharing settings. {errorText(directQ.error, "The request failed.")}
           </p>
         ) : (
           <div className="space-y-5">

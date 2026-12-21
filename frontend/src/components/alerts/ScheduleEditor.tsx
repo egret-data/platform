@@ -30,6 +30,7 @@ import { SchedulePicker, SchedulePreview, TimezoneSelect, scheduleRowProps } fro
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle } from "lucide-react";
 import { toast } from "sonner";
+import { errorText } from "@/lib/errorText";
 
 /** The form's id, so the page header's Save button can submit it from outside. */
 export const FORM_ID = "schedule-editor";
@@ -668,8 +669,7 @@ export function ScheduleEditor({
         setError(forbidden);
         return;
       }
-      const body = (err as { body?: { error?: string } }).body;
-      setError(body?.error ?? (err as Error).message ?? "Could not save");
+      setError(errorText(err, "Could not save"));
     }
   }
 
@@ -1063,8 +1063,7 @@ export function ScheduleEditor({
                   <Alert variant="destructive">
                     <AlertDescription>
                       Could not load this workspace&apos;s Data API endpoints.{" "}
-                      {(endpointsQuery.error as unknown as Error)?.message ??
-                        "Try again in a moment."}
+                      {errorText(endpointsQuery.error, "Try again in a moment.")}
                     </AlertDescription>
                   </Alert>
                 )}

@@ -1550,7 +1550,7 @@ describe("Remove a classification in place", () => {
     await user.click(await within(columns).findByRole("button", { name: "Remove PII from ice.sales.orders.email" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Remove PII from ice.sales.orders.email?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    expect(await within(dialog).findByText("internal error")).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Something went wrong on the server/)).toBeInTheDocument();
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
