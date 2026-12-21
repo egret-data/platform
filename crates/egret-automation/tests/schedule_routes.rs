@@ -2726,6 +2726,32 @@ async fn insert_workspace_scoped_dataapi_alert(db: &Db, ws: Uuid, owner: Uuid, n
     schedule
 }
 
+/// Pins the isolation rule in [`insert_workspace_scoped_dataapi_alert`]:
+/// `tick_once()` claims every due schedule in this process's shared database,
+/// so a route test whose schedule is already due gets claimed and rewritten by
+/// a sibling tick test (`ki389_*`). That used to make
+/// `reading_a_dataapi_alerts_run_state_needs_data_api_endpoint_read` fail only
+/// when the whole file ran; keeping the fixture's row far from due turns a
+/// reintroduced regression into a deterministic failure instead of a race.
+#[tokio::test]
+async fn workspace_scoped_dataapi_alert_fixture_is_not_due() {
+    let fx = fixture!();
+    let owner = mk_user(&fx.db, "z2_fixture_not_due_owner").await;
+    let id =
+        insert_workspace_scoped_dataapi_alert(&fx.db, fx.ws, owner, "z2-fixture-not-due").await;
+    let not_due: bool = sqlx::query_scalar(
+        "SELECT next_run_at > now() + interval '1 hour' FROM automation.schedules WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    assert!(
+        not_due,
+        "a fixture schedule must not be due, or a sibling tick_once() can claim it"
+    );
+}
+
 /// A minimal, validly-shaped `UpdateSchedule` body. Its CONTENT is
 /// irrelevant to the tests below — the save-time gate runs on the STORED
 /// row's type, before this body is ever validated against it — only its
