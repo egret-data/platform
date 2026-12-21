@@ -242,7 +242,7 @@ describe("NamespaceDependenciesTab: states", () => {
   });
 
   it("any other failure says so and offers to try again", async () => {
-    renderTab({ status: 500, body: { error: "database is down" } });
+    renderTab({ status: 502, body: { error: "database is down" } });
     // A 5xx is asked once more before it is shown.
     const alert = await screen.findByRole("alert", {}, { timeout: 4000 });
     expect(alert).toHaveTextContent("The dependencies could not be loaded: database is down");

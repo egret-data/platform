@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+import { errorText } from "@/lib/errorText";
 import {
   ColorField,
   DEFAULT_COLOR,
@@ -145,7 +146,7 @@ function EditForm({ tag, onDone }: { tag: Tag; onDone: () => void }) {
             setServerNameError(
               `${conflict.tag} is masked by ${conflict.mask} while it sits on the whole table ${conflict.schema}.${conflict.table}; attach it to columns first.`,
             );
-          } else setError(err.message || "The classification could not be saved. Try again.");
+          } else setError(errorText(err, "The classification could not be saved. Try again."));
         },
       },
     );

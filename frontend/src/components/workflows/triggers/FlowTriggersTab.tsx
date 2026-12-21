@@ -2,7 +2,7 @@ import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { lazy, Suspense, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Power, PowerOff, RotateCw, X } from "lucide-react";
-import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useWorkflowListFlowTriggers } from "@/api/generated/workflow/workflow";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,7 @@ import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
 /** A failed read, in words (FE-COPY-2): the server's sentence, ending once, or what to do. */
 const readError = (e: unknown) =>
-  e instanceof ApiError && e.message ? `${e.message.replace(/\.+$/, "")}.` : "the request failed. Check your connection and try again.";
+  `${errorText(e, "the request failed. Check your connection and try again.").replace(/\.+$/, "")}.`;
 
 /** How often the tab reads the triggers again while it is shown (spec §4.1). */
 export const TRIGGERS_POLL_MS = 30_000;

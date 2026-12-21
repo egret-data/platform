@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from "react";
+import { describeError } from "@/lib/describeError";
 
 interface Props {
   children: ReactNode;
@@ -37,7 +38,7 @@ export class ChartErrorBoundary extends Component<Props, State> {
     if (this.state.error) {
       return (
         <div className="flex h-full items-center justify-center p-3 text-center text-sm text-destructive">
-          Couldn't render this chart: {this.state.error.message}
+          Couldn't render this chart: {describeError(this.state.error).summary || "Reload the page to try again."}
         </div>
       );
     }

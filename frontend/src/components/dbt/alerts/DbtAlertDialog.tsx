@@ -12,6 +12,7 @@ import { useMe } from "@/api/hooks";
 import { useScheduleMutations } from "@/api/alerts";
 import { TimezoneSelect } from "@/components/schedule/SchedulePicker";
 import type { DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
+import { errorText } from "@/lib/errorText";
 import {
   ALERT_KINDS,
   ALERT_KIND_LABEL,
@@ -77,7 +78,7 @@ export function DbtAlertDialog({ ws, projectId, environmentId, preset, open, onO
     } catch (e) {
       const known = dbtAlertError(e);
       if (known) setError(known.text);
-      else setError(e instanceof Error && e.message ? e.message : "Could not create the alert.");
+      else setError(errorText(e, "Could not create the alert."));
     }
   }
 

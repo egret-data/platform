@@ -73,7 +73,7 @@ export function ClientsTab({ warehouseId }: { warehouseId: string }) {
       setError(null);
       queryClient.invalidateQueries({ queryKey: clientsKey(warehouseId) });
     },
-    onError: (e) => setError(e.message ?? "Failed to revoke client."),
+    onError: (e) => setError(errorText(e, "Failed to revoke client.")),
   });
   const [addOpen, setAddOpen] = useState(false);
   const rows = clients.data ?? [];

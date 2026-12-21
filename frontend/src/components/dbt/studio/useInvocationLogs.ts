@@ -3,6 +3,7 @@ import { apiFetch } from "@/api/client";
 import { getDbtInvocationLogsUrl, getDbtRunStepLogsUrl } from "@/api/generated/dbt/dbt";
 import type { DbtLogLineDto } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { capTail, stripAnsi } from "../logText";
 import { mergeLogLines, parseSseChunk } from "../sse";
 import { useNotReadyRefresh } from "./session";
@@ -114,7 +115,7 @@ function useLogStream(
         } catch (e) {
           if (ctl.signal.aborted) return;
           if (notReadyRef.current?.(e)) return;
-          setError(e instanceof Error ? e.message : "The log stream was interrupted.");
+          setError(errorText(e, "The log stream was interrupted."));
           // Not allowed or gone: retrying cannot help.
           if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return;
           failures += 1;

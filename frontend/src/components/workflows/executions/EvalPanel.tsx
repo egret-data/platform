@@ -8,6 +8,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Evaluates one expression against an execution's stored context (7e #1a), or
@@ -34,7 +35,7 @@ export function EvalPanel({ ws, executionId, taskRunId }: { ws: string; executio
       if (res.status !== 200) throw new Error("The expression could not be evaluated.");
       setOutcome(res.data);
     } catch (e) {
-      setFailure(e instanceof Error && e.message ? e.message : "The expression could not be evaluated.");
+      setFailure(errorText(e, "The expression could not be evaluated."));
     }
   }
 

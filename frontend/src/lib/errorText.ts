@@ -33,8 +33,29 @@ const SQL_TEXT = new RegExp(
   "i",
 );
 
-const FILESYSTEM_PATH =
-  /(?:^|[\s"'(:=])\/(?:[\w.@+-]+\/)+[\w.@+-]+|(?:^|[\s"'(:=])[a-zA-Z]:[\\/][^\s"')]+/;
+const PATH_TOKEN =
+  /(?:^|[\s"'(:=])(\/(?:[\w.@+-]+\/)+[\w.@+-]+|[a-zA-Z]:[\\/][^\s"')]+)/g;
+const API_ROUTE_VERB = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/i;
+
+/** A filesystem path is raw, except an API route after an HTTP verb and a quoted path inside an ordinary sentence. */
+function hasRawPath(message: string): boolean {
+  PATH_TOKEN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PATH_TOKEN.exec(message)) !== null) {
+    const path = match[1];
+    const start = match.index + match[0].length - path.length;
+    const end = start + path.length;
+    if (API_ROUTE_VERB.test(message.slice(0, start))) continue;
+    const before = message[start - 1];
+    const after = message[end];
+    if ((before === "'" && after === "'") || (before === '"' && after === '"')) {
+      const outside = message.slice(0, start - 1) + message.slice(end + 1);
+      if (/[a-z]{2,}\s+[a-z]{2,}/i.test(outside)) continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 const POSTGRES_ERROR =
   /\bSQLSTATE\b|\bduplicate key value violates unique constraint\b|\bviolates (?:foreign key|check|not-null) constraint\b/i;
@@ -48,7 +69,7 @@ export function looksRaw(message: string): boolean {
   if (m.includes("\n") || m.length > 160) return true;
   if (STACK_TRACE.test(m)) return true;
   if (SQL_TEXT.test(m)) return true;
-  if (FILESYSTEM_PATH.test(m)) return true;
+  if (hasRawPath(m)) return true;
   if (POSTGRES_ERROR.test(m) || POSTGRES_SEVERITY.test(m)) return true;
   return false;
 }

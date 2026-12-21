@@ -15,6 +15,7 @@ import {
   updateRole,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { RoleImpactNotice } from "@/components/access/RoleImpactNotice";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -143,7 +144,7 @@ export default function RoleDetail() {
       toast.success("Role deleted");
       navigate("/control-plane/roles");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to delete role."),
+    onError: (e) => toast.error(errorText(e, "Failed to delete role.")),
   });
 
   /** Persist a new granted set, rolling the optimistic state back on failure. */
@@ -154,7 +155,7 @@ export default function RoleDetail() {
       onSuccess: () => toast.success(verb),
       onError: (e) => {
         setGranted(prev);
-        toast.error(e.message ?? "Failed to update permissions.");
+        toast.error(errorText(e, "Failed to update permissions."));
       },
     });
   }
@@ -184,7 +185,7 @@ export default function RoleDetail() {
       { description: nextDescription.trim(), parent: parentId },
       {
         onSuccess: () => toast.success("Role updated"),
-        onError: (e) => toast.error(e.message ?? "Failed to update role."),
+        onError: (e) => toast.error(errorText(e, "Failed to update role.")),
       },
     );
   }
@@ -248,7 +249,7 @@ export default function RoleDetail() {
         <BackLink to="/control-plane/roles">Roles</BackLink>
         <Alert variant="destructive">
           <AlertDescription>
-            {roleQ.error?.message ?? "Role not found."}
+            {errorText(roleQ.error, "Role not found.")}
           </AlertDescription>
         </Alert>
       </PageContainer>

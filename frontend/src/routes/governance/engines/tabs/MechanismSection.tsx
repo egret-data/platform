@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { usePolicyAdminSetMechanism } from "@/api/generated/policy-admin/policy-admin";
 import { MechanismName, type ProfileMechanism } from "@/api/generated/model";
 import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -120,7 +121,7 @@ export function MechanismSection({ profile }: { profile: FrameProfile }) {
         onError: (e) => {
           const err = e as unknown as ApiError;
           if (err.status === 409) {
-            setRefusals(refusalsOf(e) ?? [err.message]);
+            setRefusals(refusalsOf(e) ?? [errorText(e, "The access control could not be changed.")]);
           } else if (err.status === 502) {
             // The switch is committed: the list shows the new mechanism.
             invalidateAfterMechanismSwitch(qc);

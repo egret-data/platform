@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { DisabledReasons, ReasonButton } from "@/components/workflows/ReasonButton";
 import { BULK_ACTIONS, bulkEligibility, bulkErrorOf, queryFilterParams, type BulkAction } from "@/components/workflows/executions/bulkModel";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 
 /** The filter, as the by-query routes take it (no paging). */
 type QueryFilter = ReturnType<typeof queryFilterParams>;
@@ -59,7 +60,7 @@ interface Failure {
 function failureOf(e: unknown): Failure {
   const bulk = bulkErrorOf(e);
   if (bulk) return { message: bulk.message, invalids: bulk.invalids };
-  return { message: e instanceof Error && e.message ? e.message : "The request failed. Try again.", invalids: [] };
+  return { message: errorText(e, "The request failed. Try again."), invalids: [] };
 }
 
 /**

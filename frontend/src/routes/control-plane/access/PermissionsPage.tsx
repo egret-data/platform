@@ -9,6 +9,7 @@ import {
   listRoles,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { FacetSelect, FACET_ALL } from "@/components/explore/FacetSelect";
 import { FilterableTable, type Column } from "@/components/explore/FilterableTable";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -179,7 +180,7 @@ export default function PermissionsPage() {
             bordered
             emptyText={
               permissions.isError
-                ? (permissions.error?.message ?? "Failed to load permissions.")
+                ? errorText(permissions.error, "Failed to load permissions.")
                 : "No permissions defined."
             }
             filters={

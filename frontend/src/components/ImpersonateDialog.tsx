@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useStartPlatformImpersonation, useStartWsImpersonation } from "@/api/impersonation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -109,7 +110,7 @@ export function ImpersonateDialog({
       // A 409 oidc_step_up redirects the whole browser away (handled inside
       // the start hook's onError) — there's nothing left to show in the dialog.
       if (err instanceof ApiError && err.status === 409 && err.code === "oidc_step_up") return;
-      setError(err instanceof Error ? err.message : "Failed to start impersonation.");
+      setError(errorText(err, "Failed to start impersonation."));
     }
   }
 

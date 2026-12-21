@@ -25,6 +25,7 @@ import { FlowRevisions } from "@/routes/workflows/FlowRevisions";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
 import FlowTriggersTab from "@/components/workflows/triggers/FlowTriggersTab";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 
 const FileSessions = lazy(() => import("@/components/workflows/editor/files/FileSessions"));
@@ -33,8 +34,6 @@ const FlowMetricsTab = lazy(() => import("@/components/workflows/metrics/FlowMet
 export const FLOW_TABS = ["edit", "revisions", "executions", "triggers", "metrics"] as const;
 type FlowTab = (typeof FLOW_TABS)[number];
 const isFlowTab = (t: string | undefined): t is FlowTab => (FLOW_TABS as readonly string[]).includes(t ?? "");
-
-const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
 export default function FlowDetail() {
   const { workspace = "", id = "", tab } = useParams();
@@ -69,7 +68,7 @@ function FlowDetailLoader({ ws, id, tab }: { ws: string; id: string; tab: FlowTa
         ) : (
           <Alert variant="destructive">
             <AlertDescription className="flex flex-wrap items-center gap-3">
-              <span>The flow could not be loaded: {errorMessage(query.error, "the request failed")}. Try again.</span>
+              <span>The flow could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
               <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
                 <RotateCw aria-hidden />
                 Retry

@@ -18,6 +18,7 @@ import {
   type controlPlaneCatalogRegistryListRegistryCatalogsResponse,
 } from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { type Profile, listProfiles } from "@/api/policies";
 import { pickableSecrets } from "@/lib/systemSecrets";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -399,7 +400,7 @@ export default function EngineCreate() {
             <ul className="list-disc space-y-1 pl-5">
               {created.catalogAttachErrors.map((e) => (
                 <li key={e.catalogId}>
-                  «{nameOf(e.catalogId)}» — {e.message}
+                  «{nameOf(e.catalogId)}» — {errorText(e, "The catalog could not be attached.")}
                 </li>
               ))}
             </ul>
@@ -494,7 +495,7 @@ export default function EngineCreate() {
               {catalogsQ.error?.status === 403
                 ? "Choosing what an engine reads goes through the catalog registry, which requires the catalog_registry:read permission. Your account does not have it, so egret cannot offer you a catalog here and an engine cannot be created without one. A platform administrator can grant catalog_registry:read."
                 : `Couldn't read the catalog registry: ${
-                    catalogsQ.error?.message ?? "the request failed"
+                    errorText(catalogsQ.error, "the request failed")
                   }. An engine needs a primary catalog, so creating one is blocked until it answers.`}
             </AlertDescription>
           </Alert>

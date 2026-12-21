@@ -21,6 +21,7 @@ import {
   unassignGroupRole,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth, useCan } from "@/auth/useAuth";
 import { FacetSelect, FACET_ALL } from "@/components/explore/FacetSelect";
 import { FilterableTable, type Column } from "@/components/explore/FilterableTable";
@@ -105,7 +106,7 @@ export default function GroupsPage() {
       queryClient.invalidateQueries({ queryKey: groupsQueryKey });
       setDeleteError(null);
     },
-    onError: (err) => setDeleteError(err.message ?? "Failed to delete group."),
+    onError: (err) => setDeleteError(errorText(err, "Failed to delete group.")),
   });
 
   const columns: Column<AccessGroup>[] = [
@@ -296,7 +297,7 @@ export default function GroupsPage() {
               bordered
               emptyText={
                 groups.isError ? (
-                  (groups.error?.message ?? "Failed to load groups.")
+                  errorText(groups.error, "Failed to load groups.")
                 ) : (
                   <EmptyState
                     icon={UsersRound}
@@ -705,7 +706,7 @@ function ViewMembersDialog({
             <p className="text-sm text-muted-foreground">Loading…</p>
           ) : members.isError ? (
             <p className="text-sm text-destructive">
-              {members.error?.message ?? "Failed to load members."}
+              {errorText(members.error, "Failed to load members.")}
             </p>
           ) : rows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No members.</p>

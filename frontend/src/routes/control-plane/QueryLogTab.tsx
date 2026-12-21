@@ -6,6 +6,7 @@ import { Loader2, RotateCw, ScrollText } from "lucide-react";
 import { toast } from "sonner";
 
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { Engine } from "@/api/controlPlane";
 import {
   controlPlaneEnginesListQueryLog,
@@ -276,7 +277,7 @@ function QueryLogStatusLine({ engine }: { engine: Pick<Engine, "id" | "securityU
     return (
       <Alert variant="destructive" data-testid="query-log-status">
         <AlertDescription className="flex flex-wrap items-center gap-2">
-          {status.error.message || "Could not read the query log's status."}
+          {errorText(status.error, "Could not read the query log's status.")}
           <RetryButton onRetry={() => void status.refetch()} busy={status.isFetching} />
         </AlertDescription>
       </Alert>
@@ -361,7 +362,7 @@ function NotSetUpCallout({ engineId }: { engineId: string }) {
           toast.success("Query log set up.");
         }
       },
-      onError: (e) => toast.error(e.message || "Setting up the query log failed. Try again."),
+      onError: (e) => toast.error(errorText(e, "Setting up the query log failed. Try again.")),
     },
   });
 
@@ -689,7 +690,7 @@ function QueryLogEntryPanel({
         <div className="min-h-0 flex-1 overflow-auto">
           {detail.isError ? (
             <Alert variant="destructive">
-              <AlertDescription>{detail.error.message || "Could not load this statement."}</AlertDescription>
+              <AlertDescription>{errorText(detail.error, "Could not load this statement.")}</AlertDescription>
             </Alert>
           ) : detail.isPending ? (
             <div className="space-y-2" data-testid="query-log-entry-loading">

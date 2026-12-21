@@ -48,6 +48,7 @@ import {
 } from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import type { CatalogAttachmentDto } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Button } from "@/components/ui/button";
 import { catalogKey, catalogsQueryKey } from "../queryKeys";
 import { StatusBadge as SharedStatusBadge } from "@/components/ui/status-badge";
@@ -239,7 +240,7 @@ export function useAttachmentActions({ onDone }: { onDone?: () => void } = {}) {
       // `apiFetch` throws an `ApiError`, which carries `.message`. The
       // generated `TError = ErrorBody` would make `.error` type-check and be
       // `undefined` at runtime — an empty toast on every failure.
-      onError: (e) => toast.error(e.message || "Could not attach."),
+      onError: (e) => toast.error(errorText(e, "Could not attach.")),
     },
   });
 
@@ -250,7 +251,7 @@ export function useAttachmentActions({ onDone }: { onDone?: () => void } = {}) {
         toast.success("Detached.");
       },
       // Verbatim: the 400 a primary attachment returns names the only way out.
-      onError: (e) => toast.error(e.message || "Could not detach."),
+      onError: (e) => toast.error(errorText(e, "Could not detach.")),
     },
   });
 
@@ -263,7 +264,7 @@ export function useAttachmentActions({ onDone }: { onDone?: () => void } = {}) {
         settle(vars.cid);
         toast.success("Re-applied.");
       },
-      onError: (e) => toast.error(e.message || "The engine rejected the re-apply."),
+      onError: (e) => toast.error(errorText(e, "The engine rejected the re-apply.")),
     },
   });
 

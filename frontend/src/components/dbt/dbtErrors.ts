@@ -455,7 +455,7 @@ export const SELECTOR_REF_INVALID_MESSAGE = "The release, branch or environment 
 export function selectorPreviewProblem(error: unknown, fallback: (e: unknown) => string): { where: "select" | "exclude" | "line"; text: string } {
   const kind = dbtErrorKind(error);
   if (kind === "selector_invalid" && error instanceof ApiError) {
-    const text = error.message || "That is not a dbt selector.";
+    const text = errorText(error, "That is not a dbt selector.");
     // The server parses both boxes and names the one it refused ("select: ...", "exclude has more than ..."). A
     // reason that names neither (a bad depth, `@` with `+`) cannot be tied to a box, so it goes on the count line.
     const named = /^(?:invalid selector:\s*)?((?:select|exclude)\b.*)$/s.exec(text);

@@ -21,6 +21,7 @@ import {
 } from "@/api/generated/data-api/data-api";
 import type { DataApiNewClientDto } from "@/api/generated/model";
 import { BackLink } from "@/components/layout/DetailHeader";
+import { errorText } from "@/lib/errorText";
 
 /**
  * The one fact about an issued client that must outlive the mount — and it is
@@ -176,7 +177,7 @@ export default function ClientCreate() {
       // page that resets itself on failure loses work the author cannot get
       // back — so the server's own message goes inline above the form the
       // author already filled in, and every field keeps its value.
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e, "Could not issue a client. Try again."));
     }
   }
 

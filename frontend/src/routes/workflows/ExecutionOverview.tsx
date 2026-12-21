@@ -24,12 +24,11 @@ import {
 } from "@/components/workflows/executions/timing";
 import { TriggerLabel } from "@/components/workflows/executions/trigger";
 import { timeAgo } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
 /** How many children the overview lists; the rest are counted, not shown. */
 export const CHILDREN_LIMIT = 50;
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 /**
  * The Overview tab (W7b spec §5.3): the inputs, the trigger, the child
@@ -244,7 +243,7 @@ function ChildExecutions({ ws, execution, now }: { ws: string; execution: Execut
     <Alert variant="destructive">
       <AlertDescription className="flex flex-wrap items-center gap-3">
         <span>
-          The child executions could not be {page ? "refreshed" : "loaded"}: {errorMessage(query.error)}.
+          The child executions could not be {page ? "refreshed" : "loaded"}: {errorText(query.error, "the request failed")}.
           {page ? " The list shows the last answer." : " Try again."}
         </span>
         <Button variant="outline" size="sm" onClick={() => void query.refetch()}>

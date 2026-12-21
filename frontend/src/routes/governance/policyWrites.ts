@@ -1,6 +1,7 @@
 import { compilerOwnedConflict } from "@/api/policies";
 import type { ApiError } from "@/api/client";
 import { useAuth } from "@/auth/useAuth";
+import { errorText } from "@/lib/errorText";
 
 /**
  * The policy surface's write vocabulary: who may write, and what a refused
@@ -47,5 +48,5 @@ export function refusalMessage(e: unknown, needs: string, fallback: string): str
   if (err?.status === 403) {
     return `This account cannot do that: it needs the ${needs} permission.`;
   }
-  return err?.message ?? fallback;
+  return errorText(e, fallback);
 }

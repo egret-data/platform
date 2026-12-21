@@ -21,6 +21,7 @@ import {
   unassignGroupRole,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { RolesEditor } from "@/components/access/RolesEditor";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -107,7 +108,7 @@ export default function GroupDetail() {
       invalidateGroups();
       toast.success("Group renamed");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to rename group."),
+    onError: (e) => toast.error(errorText(e, "Failed to rename group.")),
   });
   const addMemberMut = useMutation<void, ApiError, string>({
     mutationFn: (userId) => addMember(id, userId),
@@ -116,7 +117,7 @@ export default function GroupDetail() {
       invalidateGroups();
       toast.success("Member added");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to add member."),
+    onError: (e) => toast.error(errorText(e, "Failed to add member.")),
   });
   const removeMemberMut = useMutation<void, ApiError, string>({
     mutationFn: (userId) => removeMember(id, userId),
@@ -125,7 +126,7 @@ export default function GroupDetail() {
       invalidateGroups();
       toast.success("Member removed");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to remove member."),
+    onError: (e) => toast.error(errorText(e, "Failed to remove member.")),
   });
   const assignMut = useMutation<void, ApiError, string>({
     mutationFn: (roleId) => assignGroupRole(id, roleId),
@@ -133,7 +134,7 @@ export default function GroupDetail() {
       invalidateGroups();
       toast.success("Role assigned");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to assign role."),
+    onError: (e) => toast.error(errorText(e, "Failed to assign role.")),
   });
   const unassignMut = useMutation<void, ApiError, string>({
     mutationFn: (roleId) => unassignGroupRole(id, roleId),
@@ -141,7 +142,7 @@ export default function GroupDetail() {
       invalidateGroups();
       toast.success("Role removed");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to remove role."),
+    onError: (e) => toast.error(errorText(e, "Failed to remove role.")),
   });
   const deleteMut = useMutation<void, ApiError, void>({
     mutationFn: () => deleteGroup(id),
@@ -150,7 +151,7 @@ export default function GroupDetail() {
       toast.success("Group deleted");
       navigate("/control-plane/groups");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to delete group."),
+    onError: (e) => toast.error(errorText(e, "Failed to delete group.")),
   });
 
   const memberIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
@@ -169,7 +170,7 @@ export default function GroupDetail() {
         <BackLink to="/control-plane/groups">Groups</BackLink>
         <Alert variant="destructive">
           <AlertDescription>
-            {groupsQ.error?.message ?? "Group not found."}
+            {errorText(groupsQ.error, "Group not found.")}
           </AlertDescription>
         </Alert>
       </PageContainer>

@@ -602,7 +602,7 @@ function PublishDialog({
       // `e.message`, not `String(e)`: `ApiError` (api/client.ts) carries the
       // body's `error` sentence as its message, and `String(e)` prefixes it
       // with a bare `Error: ` that says nothing.
-      setRefusal(e instanceof Error ? e.message : String(e));
+      setRefusal(errorText(e, "Could not publish the endpoint. Try again."));
     }
   }
 

@@ -553,7 +553,7 @@ describe("EngineCreate", () => {
   });
 
   test("a non-403 registry failure shows the server's own sentence", async () => {
-    mockCatalogsError(500, "upstream timed out");
+    mockCatalogsError(502, "upstream timed out");
     renderCreate("trino");
 
     const blocked = screen.getByTestId("ec-catalogs-blocked");

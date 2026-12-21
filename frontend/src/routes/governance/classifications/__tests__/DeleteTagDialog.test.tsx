@@ -232,7 +232,7 @@ describe("Delete a classification (CL14)", () => {
   it("an uncoded failure toasts the server's message, closes the dialog and returns focus to Delete", async () => {
     const user = userEvent.setup();
     const sentence = "database unavailable";
-    open({ "DELETE /tags/t-pii": fail(500, sentence) });
+    open({ "DELETE /tags/t-pii": fail(422, sentence) });
     const dialog = await openDialog(user);
     await user.type(within(dialog).getByRole("textbox"), "pii");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));

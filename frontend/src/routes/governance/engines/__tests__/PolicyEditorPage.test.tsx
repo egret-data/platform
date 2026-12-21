@@ -275,7 +275,7 @@ describe("PolicyEditorPage", () => {
       policyItems: [],
       denyPolicyItems: [],
     });
-    updatePolicy.mockRejectedValueOnce(new ApiError(500, "internal error"));
+    updatePolicy.mockRejectedValueOnce(new ApiError(422, "internal error"));
 
     wrap(<PolicyEditorPage service="trino" subject={{ profile: "trino" }} />);
     await screen.findByDisplayValue("existing");

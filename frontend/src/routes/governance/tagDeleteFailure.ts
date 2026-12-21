@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { tagInUse } from "@/routes/governance/apiErrors";
+import { errorText } from "@/lib/errorText";
 import { TERM } from "@/routes/governance/glossary";
 
 /**
@@ -23,5 +24,5 @@ export function toastTagDeleteFailure(e: unknown, { tagName, showRules }: { tagN
     });
     return;
   }
-  toast.error(e instanceof Error && e.message ? e.message : "The classification could not be deleted. Try again.");
+  toast.error(errorText(e, "The classification could not be deleted. Try again."));
 }

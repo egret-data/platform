@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { workflowValidateFlow, workflowValidateUnsavedFlow } from "@/api/generated/workflow/workflow";
 import type { ValidationReportDto } from "@/api/generated/model";
 import { PARSE_ERROR, type ServerFinding } from "@/components/workflows/editor/problems";
@@ -95,7 +96,7 @@ export function useServerValidation(
           if (err instanceof ApiError && err.status === 400) {
             setAnswer({ key, status: "ok", findings: [parseErrorFinding(err.message)], error: null });
           } else {
-            const message = err instanceof Error && err.message ? err.message : "The request did not complete.";
+            const message = errorText(err, "The request did not complete.");
             const forbidden = err instanceof ApiError && err.status === 403;
             setAnswer({ key, status: "error", findings: [], error: message, forbidden });
           }

@@ -15,10 +15,9 @@ import { LoopIterations, useEscapeCloses } from "@/components/workflows/executio
 import { nodeSearch, selectionOf } from "@/components/workflows/executions/topology/selection";
 import { TopologyView } from "@/components/workflows/topology/TopologyView";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 
 const NO_STATES: Readonly<Record<string, NodeState>> = {};
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "The request did not complete.");
 
 /** A node's task or trigger id, for sentences; the uid when the graph does not have it. */
 function nameOf(graph: FlowGraph | undefined, uid: string): string {
@@ -180,7 +179,7 @@ export default function ExecutionTopologyTab({
   }
 
   const busy = query.isFetching && (!answer || query.isPlaceholderData);
-  const error = query.isError ? `The graph could not be ${answer ? "refreshed" : "loaded"}: ${errorMessage(query.error)}.` : null;
+  const error = query.isError ? `The graph could not be ${answer ? "refreshed" : "loaded"}: ${errorText(query.error, "The request did not complete.")}.` : null;
 
   return (
     <div ref={container} className="flex flex-col gap-2">

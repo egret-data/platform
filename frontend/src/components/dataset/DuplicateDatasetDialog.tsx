@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { useDuplicateDataset } from "@/api/datasets";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Duplicate a dataset of either kind (KI-110): the copy has the same source, every column setting
@@ -42,7 +43,7 @@ function DuplicateForm({ ws, dataset, onClose }: { ws: string; dataset: { id: st
         // Navigates to the copy, so no toast (FE-ACTION-2). A failure keeps the name typed and
         // shows the server's words under the field (FE-ACTION-3, FE-FORM-4).
         onSuccess: (copy) => { onClose(); nav(`/explore/${ws}/datasets/${copy.id}`); },
-        onError: (e) => setError(e.message),
+        onError: (e) => setError(errorText(e, "The dataset could not be duplicated. Try again.")),
       },
     );
   };

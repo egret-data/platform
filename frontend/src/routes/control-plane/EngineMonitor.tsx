@@ -13,6 +13,7 @@ import {
   listQueries,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -452,7 +453,7 @@ export default function EngineMonitor({ engineId }: { engineId: string }) {
           </AlertDialogHeader>
           {killMutation.isError && (
             <p className="text-sm text-destructive">
-              {killMutation.error?.message ?? "Failed to kill the query."}
+              {errorText(killMutation.error, "Failed to kill the query.")}
             </p>
           )}
           <AlertDialogFooter>

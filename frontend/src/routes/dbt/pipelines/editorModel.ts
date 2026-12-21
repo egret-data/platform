@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { AssetCondition, DbtPipelineIssue, DbtPipelineRetry, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
 import { defaultParams, engineIssueText, engineSummary } from "./stepKinds";
 import { RUN_OPERATION_TYPE } from "./runOperationModel";
@@ -228,7 +229,9 @@ export function callProblem(err: unknown, doing: string): string {
     if (err.status === 501 || err.code === "not_implemented") return `The server cannot ${doing} yet.`;
     if (err.status === 401 || err.status === 403) return `You are not allowed to ${doing}.`;
     if (err.code === "yaml_syntax") return YAML_TEXT;
-    if ((err.status === 400 || err.status === 422) && readable(err.message)) return err.message;
+    if ((err.status === 400 || err.status === 422) && readable(err.message)) {
+      return errorText(err, `Could not ${doing}. Check your connection and try again.`);
+    }
     if (err.status >= 500) return `The server could not ${doing}. Try again in a moment.`;
   }
   return `Could not ${doing}. Check your connection and try again.`;

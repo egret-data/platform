@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 
 import { ApiError } from "@/api/client";
 import { type Profile, listProfiles } from "@/api/policies";
+import { errorText } from "@/lib/errorText";
 import {
   type controlPlaneCatalogRegistryListRegistryCatalogsResponse,
   useControlPlaneCatalogRegistryListRegistryCatalogs,
@@ -307,7 +308,7 @@ export default function EngineRegister() {
             ) : profilesQ.isError ? (
               <Alert variant="destructive">
                 <AlertDescription>
-                  Could not read the enforcement points: {profilesQ.error?.message ?? "the request failed"}. You can still
+                  Could not read the enforcement points: {errorText(profilesQ.error, "the request failed")}. You can still
                   register the engine and bind an enforcement point later.
                 </AlertDescription>
               </Alert>
@@ -359,7 +360,7 @@ export default function EngineRegister() {
                 <AlertDescription>
                   {catalogsQ.error?.status === 403
                     ? "Listing catalogs needs the catalog_registry:read permission, which your account does not have. You can register the engine now and declare catalogs later."
-                    : `Could not read the catalog registry: ${catalogsQ.error?.message ?? "the request failed"}. You can declare catalogs later from the engine's Catalogs tab.`}
+                    : `Could not read the catalog registry: ${errorText(catalogsQ.error, "the request failed")}. You can declare catalogs later from the engine's Catalogs tab.`}
                 </AlertDescription>
               </Alert>
             ) : catalogs.length === 0 ? (
