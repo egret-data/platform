@@ -26,11 +26,11 @@ S0 is a 1–2 week prototype. It proves or disproves the risky parts before the 
 ## 3. Technical choices made by the Lead for S0
 
 - **Test table.** The demo Trino has only `memory` and `tpch` catalogs. S0 adds an Iceberg catalog the way Egret does (embedded lakekeeper REST catalog, warehouse on rustfs; see `docs/en/specs/2026-07-02-egret-embedded-catalog-design.md`). If that takes more than half a day, the fallback is a spike-only Trino catalog `iceberg` with `iceberg.catalog.type=jdbc` on the demo Postgres and rustfs as S3, added through a compose override kept in the scratchpad.
-  - Table `iceberg.spike_r5.lineitem_100m`: exactly 100,000,000 rows from `tpch.sf20.lineitem`, columns `l_orderkey, l_linenumber, l_partkey, l_suppkey, l_quantity, l_extendedprice, l_discount, l_shipdate, l_returnflag, l_linestatus, l_shipmode, l_comment`, `sorted_by = ARRAY['l_orderkey','l_linenumber']`. Unique key: `(l_orderkey, l_linenumber)`.
+  - Table `iceberg.spike_r5.lineitem_100m`: exactly 100,000,000 rows from `tpch.sf100.lineitem` (Trino 483 has no `sf20`; source columns have no `l_` prefix and are aliased), columns `l_orderkey, l_linenumber, l_partkey, l_suppkey, l_quantity, l_extendedprice, l_discount, l_shipdate, l_returnflag, l_linestatus, l_shipmode, l_comment`, `sorted_by = ARRAY['l_orderkey','l_linenumber']`. Unique key: `(l_orderkey, l_linenumber)`.
   - Table `iceberg.spike_r5.events_nokey`: 20,000,000 rows with no unique column, to test tie-breakers.
 - **Bench harness** is a Rust binary that talks to Trino's HTTP protocol directly (`POST /v1/statement`, follow `nextUri`). S0 does not go through `QueryExecPort` because it measures SQL shapes, not Egret plumbing. S1 wires the same SQL through `execute_as`.
 - **Formula parser.** `ironcalc_base` 0.9.1 from crates.io (`expressions::parser::new_parser_english`, `Parser::parse` → `Node`). Reason: sheet tabs use IronCalc anyway (D2), so both tab types share one grammar. If the published 0.9.1 API cannot give an AST for a formula with column references, the bot stops and reports; the Lead then decides on a small hand-written Pratt parser.
-- **Parity oracle.** LibreOffice is not installed and Excel is not available. The expected value of every golden case is computed by IronCalc itself (`ironcalc_base` model evaluation), plus 10 cases checked by hand against Microsoft's function pages. The parity test compares the compiled SQL result on Trino against that value.
+- **Parity oracle.** LibreOffice is not installed and Excel is not available. The expected value of every golden case is computed by IronCalc itself (`ironcalc_base` model evaluation), plus cases checked by hand against Microsoft's function pages (`#hand`). LibreOffice is the oracle only from S2 on. The parity test compares the compiled SQL result on Trino against that value.
 - **Grid prototype** is a standalone Vite + React 19 app at `spikes/r5-sheets/grid/`, not inside `frontend/`, so the app's lint, bundle tests and dependencies stay untouched. React runs in `StrictMode`. Glide `6.0.4-alpha24` source is vendored into `spikes/r5-sheets/grid/vendor/glide-data-grid/` with its `LICENSE` and a `NOTICE` line giving the version.
 - **Spikes left to S1** (not decision-critical): large copy caps (FE spike 7), reserved-shortcut matrix (8), screen readers (9). They become S1 test tasks.
 
@@ -102,7 +102,7 @@ The 15 S0 functions and the Excel rules the SQL must keep:
 | `ABS` | — |
 | `LEFT`, `MID`, `LEN`, `TRIM` | 1-based; `LEFT` default 1 char; `TRIM` also collapses inner runs of spaces; numbers are converted to text first |
 | `DATE`, `YEAR` | `DATE` rolls month/day overflow (`DATE(2024,14,1)` = 2025-02-01) |
-| `SUMIFS` | criteria strings `">10"`, `"<>x"`, `"=a*"` wildcards; case-insensitive text match; compiles to a correlated aggregate / `GROUP BY` join |
+| `SUMIFS` | criteria strings `">10"`, `"<>x"`, `"=a*"` wildcards; case-insensitive text match; compiles to a `GROUP BY` join (Trino refuses correlated subqueries with `LIMIT`; see plan Task 4b) |
 | `XLOOKUP` | first match; missing → `#N/A` or the 4th argument; compiles to `LEFT JOIN` with `row_number() = 1` |
 
 Operators: `+ - * / ^ & = <> < <= > >=`, unary minus, percent. Division by zero → `#DIV/0!` (not an engine error). Blank in arithmetic = 0; blank in `&` = empty text.

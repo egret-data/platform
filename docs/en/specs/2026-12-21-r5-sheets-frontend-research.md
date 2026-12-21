@@ -1,6 +1,6 @@
 # R5 Egret Sheets: frontend research — an Excel-like interaction set
 
-Status: **draft for the owner's review**. Written by Egret Lead on 2026-12-21. Companion to `2026-12-21-r5-sheets-technical-research.md`; this document replaces its §7 "Grid" choice.
+Status: **approved by the owner on 2026-12-21** (Glide fork + Egret Excel layer; ~60 then ~120 functions). Written by Egret Lead on 2026-12-21. Companion to `2026-12-21-r5-sheets-technical-research.md`; this document replaces its §7 "Grid" choice.
 Owner's ask (2026-12-21): "research kỹ phần frontend, làm sao có tập thao tác giống với Excel nhất có thể".
 
 Sources: Excel keyboard reference (https://support.microsoft.com/en-us/office/keyboard-shortcuts-in-excel-1798d9d5-842a-42b8-9c99-9b7213f0040f), Google Sheets shortcuts (https://support.google.com/docs/answer/181110), GitHub/npm data for each library read on 2026-12-21, and the source of Glide, IronCalc, Univer, FortuneSheet and RevoGrid read from shallow clones. Anything not confirmed is marked *unverified*.
@@ -12,7 +12,7 @@ Sources: Excel keyboard reference (https://support.microsoft.com/en-us/office/ke
   - Renderer and virtualiser: a **vendored fork of Glide Data Grid** (MIT). Upstream is close to dormant, so we own the fork from day one.
   - On top, an **Egret interaction layer** that copies Excel: keymap, selection, editor with IME, point mode, clipboard, fill, undo, status bar.
   - Behind one `CellSource` interface: `ServerWindowSource` (data tabs, windows from the server) and `IronCalcSource` (sheet tabs, IronCalc WASM in a Web Worker).
-  - Port logic from **IronCalc's own web UI** (point mode, F4, reference colours, autofill rules) and **Univer's open core** (Excel-format HTML clipboard). Both licences are permissive; we keep their NOTICE text.
+  - Port logic from **IronCalc's own web UI** (point mode, F4, reference colours, autofill rules) and **Univer's open core** (Excel-format HTML clipboard). Both licences are permissive; we keep their LICENSE files and copyright headers (Univer ships no NOTICE file).
 - Result: the same Excel feel on data tabs and sheet tabs, with no paid components.
 - **Fallback** if the spikes fail: sheet tabs on a fork of IronCalc's UI, data tabs on Glide. That means two UIs that behave slightly differently.
 
@@ -266,7 +266,7 @@ This cuts across S1–S5:
 - **Server latency** for Ctrl+Arrow edges, totals and filter value lists on cold data.
 - **Scope creep toward full Excel.** Hold to the P0 list and record anything else as P1/P2.
 
-## 9. Kế hoạch dọn dẹp
+## 9. Cleanup plan (Kế hoạch dọn dẹp)
 
 - Library clones for this research live in `/tmp/egret-lead-share/fe-research/`. Nothing was installed or run. The Lead deletes the folder after the owner's review (`rm -rf /tmp/egret-lead-share/fe-research`).
 - Spike prototypes go in worktree `wt/r5-sheets-s0` on branch `spike/r5-sheets-s0`.

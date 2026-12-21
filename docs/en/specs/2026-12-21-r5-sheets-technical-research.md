@@ -1,6 +1,6 @@
 # R5 Egret Sheets: technical research (S0, before the plan)
 
-Status: **approved by the owner on 2026-12-21** (Hoang Quoc Viet). Written by Egret Lead on 2026-12-21. No plan or code starts until the owner approves the recommendations in §9 and answers the questions in §10.
+Status: **approved by the owner on 2026-12-21** (Hoang Quoc Viet). Written by Egret Lead on 2026-12-21.
 Product design this answers: `docs/en/specs/2026-12-12-egret-sheets-product-design.md` (PO, provisionally approved 2026-12-12). Roadmap: `docs/en/plans/2026-12-11-product-roadmap.md` §3a.
 
 Sources: the platform code on `origin/main` 116c222b6 (file:line refs below), library and vendor pages read on 2026-12-21 (links inline), and small measurements on the local demo stack (§7). Anything marked *unverified* was not confirmed.
@@ -59,7 +59,7 @@ Prior art for A: Sigma Computing compiles spreadsheet formulas to warehouse SQL 
 - Column formulas become a dependency DAG; cycles are refused with `#REF!`-style errors in plain words.
 - A **function table** per dialect (Trino first, StarRocks second) with explicit Excel semantics: blank vs NULL, text-to-number coercion, 1-based text positions, `TEXT()` formats, date serials, banker's vs half-up rounding, `#DIV/0!` instead of an engine error (`TRY` / `NULLIF` wrappers).
 - Unsupported function → `#NAME?` and "Egret does not support FUNCNAME yet" (product §6.3).
-- **Parity tests**: golden XLSX files whose values were computed by LibreOffice headless (and Excel where available); a harness reads them with calamine, compiles each formula, runs it on Trino and StarRocks through the existing conformance test setup, and compares. Every function in the published list has a golden case.
+- **Parity tests**: golden XLSX files whose values were computed by LibreOffice headless (and Excel where available); a harness reads them with calamine, compiles each formula, runs it on Trino and StarRocks through the existing conformance test setup, and compares (S0 uses IronCalc as the oracle plus hand-checked cases, because LibreOffice is not installed; LibreOffice golden files start in S2). Every function in the published list has a golden case.
 
 ## 4. Decision 2: paging model
 
@@ -139,7 +139,7 @@ IronCalc in the browser through WASM gives instant recalculation while typing la
 
 ### XLSX and other libraries
 
-- Import: **calamine** (MIT, 0.40, 2026-12). Export: **rust_xlsxwriter** (0.106, 2026-12; licence MIT/Apache *unverified*). No JS XLSX library (SheetJS npm is frozen at 0.18.5 since 2022; exceljs is dormant with open 2026 CVEs).
+- Import: **calamine** (MIT, 0.40, 2026-12). Export: **rust_xlsxwriter** (0.106, 2026-12; licence MIT OR Apache-2.0). No JS XLSX library (SheetJS npm is frozen at 0.18.5 since 2022; exceljs is dormant with open 2026 CVEs).
 - Keeping formatting (owner decision 2026-12-21): calamine reads values only, so styled import of sheet tabs uses IronCalc's own XLSX reader/writer (styles, merges, widths, number formats). Conditional formatting and anything IronCalc does not keep must be checked in the spike for S4; fallback is reading the styles part ourselves. Data tabs keep per-column number formats and conditional formats; rust_xlsxwriter writes them on export.
 - No DuckDB/DataFusion in v1 (engine-first needs none). DuckDB (MIT) stays the candidate for the Parquet fallback reader if the spike needs it.
 
@@ -165,7 +165,7 @@ Rough size (Lead's estimate, to be refined in the plan): S1 workbook + data tabs
 | R6 | XLSX | Server side only. Sheet tabs: IronCalc XLSX reader/writer (keeps formatting). Data tabs: calamine import + rust_xlsxwriter export with formats. No JS XLSX library |
 | R7 | Schedules | Managed hidden flow on the Workflows engine, dbt pattern |
 | R8 | Collaboration | Postgres edit lease + SSE + `pg_notify` |
-| R9 | Next step | A 1–2 week **S0 prototype** before the S1 plan: (a) boundary index + keyset windows on a 100M-row Iceberg table on the reference install, timing first screen, jump, sort; (b) Glide grid scrolling 100M virtual rows at 60 fps; (c) compiler prototype for 15 functions with golden-file parity on Trino; (d) snapshot pinning on Trino and StarRocks. Exit: measurements table against product §7, PO and owner approve |
+| R9 | Next step | A 1–2 week **S0 prototype** before the S1 plan: (a) boundary index + keyset windows on a 100M-row Iceberg table on the reference install, timing first screen, jump, sort; (b) Glide grid scrolling 100M virtual rows at 60 fps; (c) compiler prototype for 15 functions with golden-file parity on Trino; (d) snapshot pinning on Trino (StarRocks in a later phase, owner Q1). Exit: measurements table against product §7, PO and owner approve |
 
 ## 10. Owner answers (2026-12-21)
 
@@ -179,10 +179,10 @@ Rough size (Lead's estimate, to be refined in the plan): S1 workbook + data tabs
 - Next: S0 prototype, spec `2026-12-21-r5-sheets-s0-design.md`, plan `docs/en/plans/2026-12-21-r5-sheets-s0.md`.
 - New ask: deep frontend research on an Excel-like interaction set → `2026-12-21-r5-sheets-frontend-research.md`.
 
-## 11. Kế hoạch dọn dẹp (S0 prototype)
+## 11. Cleanup plan (Kế hoạch dọn dẹp, S0 prototype)
 
 - Prototype code lives in worktree `wt/r5-sheets-s0` (platform) on branch `spike/r5-sheets-s0`; nothing merges to main except the measurement report.
-- The 100M-row Iceberg test table and any Parquet fallback files go in a dedicated bucket prefix `spike-r5/` on the demo/reference storage and are deleted at the end (`mc rm --recursive`).
+- The 100M-row Iceberg test table and any Parquet fallback files go in a dedicated bucket `spike-r5` on the demo storage and are deleted at the end; the full list and order are in the plan's Cleanup plan.
 - Demo or reference stack: one at a time, started only with the Lead's go-ahead; ended with `just demo-reset`; `free -g` and `df -h /` checked after.
 - Browser prototype: `node_modules` in the prototype worktree are deleted at the end; Playwright traces kept only in the scratchpad.
 - The Lead removes the worktree and branch (`git worktree remove`, `git worktree prune`) after the report PR merges. Under 200 GB free on `/`, clean before starting.
