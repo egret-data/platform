@@ -29,7 +29,30 @@ pub struct RemoteInfo {
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Save-time subdirectory probe: short so a slow remote cannot hold a save for two minutes;
+/// on timeout the save fails open.
+const SUBDIRECTORY_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR_CHARS: usize = 300;
+
+/// A private temp directory that removes itself when dropped, including when the future that
+/// owns it is cancelled mid-probe.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4())))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Parse `git ls-remote --symref <url> HEAD`: the first line is `ref: refs/heads/<b>\tHEAD`.
 pub fn parse_symref(stdout: &str) -> Option<String> {
@@ -521,7 +544,8 @@ pub async fn inspect_with(
     sha: &str,
     since: Option<&str>,
 ) -> Result<CommitReport, InspectError> {
-    let dir = std::env::temp_dir().join(format!("egret-dbt-rel-{}", uuid::Uuid::new_v4()));
+    let dir = TempDir::new("egret-dbt-rel");
+    let dir_path = dir.path().to_path_buf();
     let out = async {
         let args: Vec<String> = [
             "clone",
@@ -533,7 +557,7 @@ pub async fn inspect_with(
             branch,
             "--",
             url,
-            &dir.display().to_string(),
+            &dir_path.display().to_string(),
         ]
         .iter()
         .map(|a| a.to_string())
@@ -542,7 +566,7 @@ pub async fn inspect_with(
             .await
             .map_err(InspectError::Failed)?;
         let local = |args: Vec<String>| {
-            let dir = dir.clone();
+            let dir = dir_path.clone();
             async move {
                 let o = Command::new("git")
                     .arg("-C")
@@ -612,9 +636,16 @@ pub async fn inspect_with(
         for (path, blob_sha) in listed {
             // The clone has no blobs: this fetch is the one that needs the credential.
             let args = sv(&["cat-file", "blob", &blob_sha]);
-            let out = run_net(&args, Some(&dir), cred, allow_protocols, pin, CLONE_TIMEOUT)
-                .await
-                .map_err(InspectError::Failed)?;
+            let out = run_net(
+                &args,
+                Some(&dir_path),
+                cred,
+                allow_protocols,
+                pin,
+                CLONE_TIMEOUT,
+            )
+            .await
+            .map_err(InspectError::Failed)?;
             let text = (out.len() <= crate::pipeline_spec::MAX_YAML_BYTES).then_some(out);
             pipelines.push(PipelineFile {
                 path,
@@ -629,9 +660,14 @@ pub async fn inspect_with(
         })
     }
     .await;
-    let _ = std::fs::remove_dir_all(&dir);
     out
 }
+
+/// Most save-time subdirectory probes that clone at once. A save that finds every permit taken
+/// fails open like an unreachable remote instead of piling another clone onto the host.
+const MAX_CONCURRENT_SUBDIRECTORY_PROBES: usize = 4;
+static SUBDIRECTORY_PROBES: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_CONCURRENT_SUBDIRECTORY_PROBES);
 
 /// Clone `branch` of `url` shallowly without blobs and say whether `subdirectory` is a directory
 /// at the branch tip.
@@ -643,48 +679,54 @@ pub async fn subdirectory_exists_with(
     allow_protocols: &str,
     pin: Option<&Pin>,
 ) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join(format!("egret-dbt-sub-{}", uuid::Uuid::new_v4()));
-    let out = async {
-        let args: Vec<String> = [
-            "clone",
-            "--quiet",
-            "--bare",
-            "--filter=blob:none",
-            "--depth",
-            "1",
-            "--single-branch",
-            "--branch",
-            branch,
-            "--",
-            url,
-            &dir.display().to_string(),
-        ]
-        .iter()
-        .map(|a| a.to_string())
-        .collect();
-        run_net(&args, None, cred, allow_protocols, pin, CLONE_TIMEOUT).await?;
-        let o = Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["ls-tree", "-d", "HEAD", "--", subdirectory])
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", std::env::temp_dir())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("cannot run git: {e}"))?;
-        if !o.status.success() {
-            return Err("cannot list the branch tree".to_string());
-        }
-        Ok(!o.stdout.is_empty())
+    let _permit = SUBDIRECTORY_PROBES
+        .try_acquire()
+        .map_err(|_| "subdirectory probe is busy".to_string())?;
+    let dir = TempDir::new("egret-dbt-sub");
+    let args: Vec<String> = [
+        "clone",
+        "--quiet",
+        "--bare",
+        "--filter=blob:none",
+        "--depth",
+        "1",
+        "--single-branch",
+        "--branch",
+        branch,
+        "--",
+        url,
+        &dir.path().display().to_string(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    run_net(
+        &args,
+        None,
+        cred,
+        allow_protocols,
+        pin,
+        SUBDIRECTORY_TIMEOUT,
+    )
+    .await?;
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["ls-tree", "-d", "HEAD", "--", subdirectory])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::temp_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !o.status.success() {
+        return Err("cannot list the branch tree".to_string());
     }
-    .await;
-    let _ = std::fs::remove_dir_all(&dir);
-    out
+    Ok(!o.stdout.is_empty())
 }
 
 fn parse_log(s: &str) -> Vec<CommitMeta> {
@@ -1084,6 +1126,7 @@ mod tests {
     #[doc(hidden)]
     #[tokio::test]
     async fn finds_a_subdirectory_on_the_branch() {
+        let _lock = probe_dirs_lock().await;
         let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("analytics/shop")).unwrap();
         let sh = |args: &[&str]| {
@@ -1119,5 +1162,109 @@ mod tests {
             "a missing branch is a failure to ask, not a missing subdirectory"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    static PROBE_DIRS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn probe_dirs_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        PROBE_DIRS_LOCK.lock().await
+    }
+
+    /// A remote that accepts TCP connections and never answers.
+    async fn hanging_remote() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        (format!("http://127.0.0.1:{port}/shop.git"), task)
+    }
+
+    fn subdirectory_temp_dirs() -> std::collections::HashSet<std::path::PathBuf> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("egret-dbt-sub-"))
+            })
+            .collect()
+    }
+
+    /// KI-420 follow-up: the save-time subdirectory probe gives up at its own short timeout, not
+    /// the two-minute clone timeout.
+    #[tokio::test(start_paused = true)]
+    async fn hanging_subdirectory_probe_uses_the_short_timeout() {
+        let _lock = probe_dirs_lock().await;
+        let (url, hang) = hanging_remote().await;
+        let started = tokio::time::Instant::now();
+        let r = subdirectory_exists_with(&url, "main", "analytics", None, "http", None).await;
+        let elapsed = started.elapsed();
+        hang.abort();
+        let err = r.expect_err("a remote that never answers must fail");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            elapsed <= Duration::from_secs(30),
+            "the save-time probe waited {elapsed:?}, not the short timeout"
+        );
+    }
+
+    /// A dropped probe future (a client disconnect) still removes its temp clone directory.
+    #[tokio::test]
+    async fn a_dropped_subdirectory_probe_removes_its_temp_dir() {
+        let _lock = probe_dirs_lock().await;
+        let (url, hang) = hanging_remote().await;
+        let before = subdirectory_temp_dirs();
+        let task = tokio::spawn(async move {
+            subdirectory_exists_with(&url, "main", "analytics", None, "http", None).await
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let dir = loop {
+            let created: Vec<_> = subdirectory_temp_dirs()
+                .difference(&before)
+                .cloned()
+                .collect();
+            if let Some(d) = created.into_iter().next() {
+                break d;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the probe never created its clone directory"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        task.abort();
+        let _ = task.await;
+        hang.abort();
+        let left = dir.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "the dropped probe left {} behind", dir.display());
+    }
+
+    /// Every save-time probe permit taken: another probe fails open without starting a clone.
+    #[tokio::test]
+    async fn a_busy_subdirectory_probe_fails_without_cloning() {
+        let _lock = probe_dirs_lock().await;
+        let mut permits = Vec::new();
+        for _ in 0..MAX_CONCURRENT_SUBDIRECTORY_PROBES {
+            permits.push(SUBDIRECTORY_PROBES.acquire().await.unwrap());
+        }
+        let err = subdirectory_exists_with(
+            "https://example.invalid/x.git",
+            "main",
+            "analytics",
+            None,
+            "file",
+            None,
+        )
+        .await
+        .expect_err("no permit means no clone");
+        drop(permits);
+        assert_eq!(err, "subdirectory probe is busy");
     }
 }
