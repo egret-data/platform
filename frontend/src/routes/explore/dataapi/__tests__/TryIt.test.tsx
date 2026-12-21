@@ -52,6 +52,16 @@ vi.mock("react-resizable-panels", () => ({
 // AccessSection.test.tsx / EndpointDetail.test.tsx).
 vi.mock("@/api/generated/data-api/data-api");
 
+// The permission hook is stubbed with a controllable predicate so each test can
+// say which workspace permissions the reader holds. The real hook's own
+// `/me/workspaces` wiring is exercised at the page level in
+// `EndpointDetail.test.tsx`.
+const allowedMock = vi.fn((_perm?: string) => true);
+vi.mock("@/hooks/useWorkspaceFeatures", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useWorkspaceFeatures")>()),
+  useWorkspacePermission: () => allowedMock,
+}));
+
 import * as api from "@/api/generated/data-api/data-api";
 import { ApiError } from "@/api/client";
 import { ParamLocation, ParamType, type DataApiEndpointDto, type DataApiServiceAccountDto } from "@/api/generated/model";
@@ -185,6 +195,7 @@ function renderTryIt(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  allowedMock.mockImplementation(() => true);
   // The shell reads the version history on EVERY tab now: the header names the
   // version a consumer is actually receiving, and says when the saved draft has
   // moved past it. Automocked, that hook hands back `undefined`, so this default
@@ -1141,6 +1152,85 @@ describe("TryIt — the prose sits beside the control it describes", () => {
     renderTryIt();
     const note = screen.getByText(/a trial runs the published version/i);
     expect(note.closest("details")).toBeNull();
+  });
+});
+
+describe("TryIt — a trial needs both permission keys", () => {
+  function permitOnly(held: string[]) {
+    allowedMock.mockImplementation((perm?: string) => perm === undefined || held.includes(perm));
+  }
+
+  it("leaves the section enabled when the reader holds both permissions", () => {
+    permitOnly(["service_account:manage", "data_api_endpoint:manage"]);
+    renderTryIt({ endpoint: makeEndpoint({ params: TWO_PARAMS }) });
+
+    expect(allowedMock).toHaveBeenCalledWith("service_account:manage");
+    expect(allowedMock).toHaveBeenCalledWith("data_api_endpoint:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeEnabled();
+    expect(screen.getByLabelText("Service account")).toBeEnabled();
+    expect(screen.getByLabelText(/^region/)).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("disables the trial and names service_account:manage when only that key is missing", () => {
+    permitOnly(["data_api_endpoint:manage"]);
+    renderTryIt({ endpoint: makeEndpoint({ params: TWO_PARAMS }) });
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("service_account:manage");
+    expect(alert).not.toHaveTextContent("data_api_endpoint:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+    expect(screen.getByLabelText("Service account")).toBeDisabled();
+    expect(screen.getByLabelText(/^region/)).toBeDisabled();
+  });
+
+  it("disables the trial and names data_api_endpoint:manage when only that key is missing", () => {
+    permitOnly(["service_account:manage"]);
+    renderTryIt({ endpoint: makeEndpoint({ params: TWO_PARAMS }) });
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("data_api_endpoint:manage");
+    expect(alert).not.toHaveTextContent("service_account:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+    expect(screen.getByLabelText("Service account")).toBeDisabled();
+    expect(screen.getByLabelText(/^region/)).toBeDisabled();
+  });
+
+  it("disables the trial and names both permission keys when both are missing", () => {
+    permitOnly([]);
+    renderTryIt({ endpoint: makeEndpoint({ params: TWO_PARAMS }) });
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("service_account:manage");
+    expect(alert).toHaveTextContent("data_api_endpoint:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+    expect(screen.getByLabelText("Service account")).toBeDisabled();
+    expect(screen.getByLabelText(/^region/)).toBeDisabled();
+  });
+
+  it("does not run a blocked trial from the keyboard shortcut", async () => {
+    const mutateAsync = mockTry(OK);
+    permitOnly(["data_api_endpoint:manage"]);
+    renderTryIt();
+
+    fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(mutateAsync).not.toHaveBeenCalled());
+  });
+
+  it("shows the same permission notice instead of a raw error when the server answers 403", async () => {
+    permitOnly(["service_account:manage", "data_api_endpoint:manage"]);
+    mockTryRejects(new ApiError(403, "raw server refusal words", "forbidden"));
+    renderTryIt({ endpoint: makeEndpoint({ params: TWO_PARAMS }) });
+
+    await userEvent.click(screen.getByRole("button", { name: /^run$/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("service_account:manage");
+    expect(alert).toHaveTextContent("data_api_endpoint:manage");
+    expect(screen.queryByText(/raw server refusal words/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+    expect(screen.getByLabelText("Service account")).toBeDisabled();
+    expect(screen.getByLabelText(/^region/)).toBeDisabled();
   });
 });
 
