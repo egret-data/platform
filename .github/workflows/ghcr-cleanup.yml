@@ -54,6 +54,7 @@ jobs:
         package:
           - egret-backend
           - egret-backend-demo
+          - egret-backend-demo-dbt
           - egret-frontend
           - egret-renderer
           - egret-apps

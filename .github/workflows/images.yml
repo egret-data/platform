@@ -188,15 +188,42 @@ jobs:
           cache-from: type=gha,scope=egret-backend-demo-${{ matrix.arch }}
           cache-to: ${{ env.PUSH == 'true' && format('type=gha,scope=egret-backend-demo-{0},mode=min,ignore-error=true', matrix.arch) || '' }}
 
+      # egret-backend-demo-dbt: the `demo-dbt` stage (git + the dbt session server) on top of the
+      # demo stage. DEMO_BASE=demo is that stage of the same Dockerfile, built by the step above in
+      # the same BuildKit instance, so its layers are cache hits and no Rust is compiled again.
+      # A registry reference to the pushed digest would not do: nothing is pushed on a pull
+      # request, and a pull of the multi-GB demo image would be added on every push.
+      - name: Build egret-backend-demo-dbt
+        id: build-demo-dbt
+        if: matrix.image == 'egret-backend'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          target: demo-dbt
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            DEMO_BASE=demo
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            org.opencontainers.image.title=egret-backend-demo-dbt
+          outputs: ${{ env.PUSH == 'true' && format('type=image,name={0}/egret-backend-demo-dbt,push-by-digest=true,name-canonical=true,push=true', env.IMAGE_PREFIX) || 'type=cacheonly' }}
+          provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ env.PUSH == 'true' }}
+          cache-from: type=gha,scope=egret-backend-demo-dbt-${{ matrix.arch }}
+          cache-to: ${{ env.PUSH == 'true' && format('type=gha,scope=egret-backend-demo-dbt-{0},mode=min,ignore-error=true', matrix.arch) || '' }}
+
       - name: Record the digests
         if: env.PUSH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           DEMO_DIGEST: ${{ steps.build-demo.outputs.digest }}
+          DEMO_DBT_DIGEST: ${{ steps.build-demo-dbt.outputs.digest }}
         run: |
-          mkdir -p "$RUNNER_TEMP/digests/main" "$RUNNER_TEMP/digests/demo"
+          mkdir -p "$RUNNER_TEMP/digests/main" "$RUNNER_TEMP/digests/demo" "$RUNNER_TEMP/digests/demo-dbt"
           touch "$RUNNER_TEMP/digests/main/${DIGEST#sha256:}"
           if [ -n "$DEMO_DIGEST" ]; then touch "$RUNNER_TEMP/digests/demo/${DEMO_DIGEST#sha256:}"; fi
+          if [ -n "$DEMO_DBT_DIGEST" ]; then touch "$RUNNER_TEMP/digests/demo-dbt/${DEMO_DBT_DIGEST#sha256:}"; fi
 
       # `digests-<arch>-<image>`: `merge` downloads `digests-*-<image>`, which cannot also match
       # egret-backend-demo's artifacts the way `digests-egret-backend-*` would.
@@ -212,6 +239,13 @@ jobs:
         with:
           name: digests-${{ matrix.arch }}-egret-backend-demo
           path: ${{ runner.temp }}/digests/demo/*
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUSH == 'true' && matrix.image == 'egret-backend'
+        with:
+          name: digests-${{ matrix.arch }}-egret-backend-demo-dbt
+          path: ${{ runner.temp }}/digests/demo-dbt/*
           if-no-files-found: error
           retention-days: 1
 
@@ -277,6 +311,7 @@ jobs:
         image:
           - egret-backend
           - egret-backend-demo
+          - egret-backend-demo-dbt
           - egret-frontend
           - egret-renderer
           - egret-apps

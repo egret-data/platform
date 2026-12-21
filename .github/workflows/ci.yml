@@ -91,6 +91,9 @@ jobs:
           filters: |
             helm:
               - 'deploy/helm/**'
+              - 'deploy/test-images-workflow.sh'
+              - '.github/workflows/images.yml'
+              - '.github/workflows/ghcr-cleanup.yml'
               - '.github/workflows/ci.yml'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: opa
@@ -149,6 +152,10 @@ jobs:
         run: helm lint deploy/helm/egret
       - name: Render the external Postgres/S3 variants (KI-150)
         run: deploy/helm/test-external-deps-render.sh
+      # Static (yq, preinstalled on ubuntu-latest) checks that images.yml publishes
+      # egret-backend-demo-dbt like egret-backend-demo and ghcr-cleanup.yml keeps it.
+      - name: Check the image publishing workflow
+        run: deploy/test-images-workflow.sh
 
   rust:
     needs: changes
