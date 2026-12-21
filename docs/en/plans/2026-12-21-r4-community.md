@@ -24,7 +24,7 @@
 | 1 Release notes + `DEMO_TAG` (v0.1.0 prep) | `chore/r4-release-0.1.0` | Egret Backend DS | — |
 | 2 Publish `egret-backend-demo-dbt` | `feat/r4-demo-dbt-image` | Egret Backend (Sonnet: CI) | — |
 | 3 Preflight script | `feat/r4-demo-one-command` | Egret Backend DS 2 | — |
-| 4 One demo command (justfile, compose) | `feat/r4-demo-one-command` (after 3) | Egret Backend DS 2 | 2, 3 |
+| 4 One demo command (justfile, compose) | `feat/r4-demo-one-command` (after 3) | Egret Backend DS 2 | 1, 2, 3 |
 | 5 dbt seed: environment + job | `feat/r4-demo-one-command` (after 4) | Egret Backend DS 2 | 4 |
 | 6 README + getting-started + first-dbt-run | `docs/r4-readme` / docs `docs/r4-getting-started` | Egret Frontend DS | 4, 5 (screenshots) |
 | 7 Clean-machine timed run | docs `docs/en/reviews/…` | **the user or a new person** | 1–6 merged, tag pushed |
@@ -124,7 +124,7 @@ Edge cases: a tag on a commit that still says `edge` must fail (this is the guar
 
 Owner: the user or a person new to Egret. A bot run does not count.
 
-- [ ] 7.1 The Lead writes the checklist `docs/en/reviews/2026-12-xx-r4-clean-run.md`: machine, OS, arch, RAM, disk, network; a table of steps with start/end times; what was unclear.
+- [ ] 7.1 The Lead writes the checklist `docs/en/reviews/2026-12-xx-r4-clean-run.md`: machine, OS, arch, RAM, disk, network; a table of steps with start/end times; the clock starts when the tester runs the first command from the README (after Docker is installed and running) and stops when the dashboard is open and the dbt run shows green; waiting for pulls counts as elapsed but not hands-on, and both are recorded; what was unclear.
 - [ ] 7.2 The person follows only the README, on a clean VM, at tag `v0.1.0`.
 - [ ] 7.3 Each blocker becomes a fix task here or an issue. Preflight thresholds and README numbers are corrected from the measurement.
 
@@ -156,7 +156,7 @@ Owner: the user or a person new to Egret. A bot run does not count.
 
 ### Task 10: Good-first-issue drafts
 
-- [ ] 10.1 Draft about 15 issues in the scratchpad (`/home/viethq/.openmausbot/task-workspaces/r4-good-first-issues.md`), each: title, why, files with line numbers, done-when, how to test, size S. Sources: the audit's S items not taken by Tasks 6–9, small FE polish, docs fixes. No KI, permission or security items.
+- [ ] 10.1 Draft about 15 issues in the scratchpad (`r4-good-first-issues.md`, outside git), each: title, why, files with line numbers, done-when, how to test, size S. Sources: the audit's S items not taken by Tasks 6–9, small FE polish, docs fixes. No KI, permission or security items.
 - [ ] 10.2 The Lead sends the drafts to PO; after PO's OK the Lead creates them with labels `good first issue` (+ `docs` / `frontend` / `backend`).
 
 ### Task 11: Vietnamese (i18n)
@@ -176,6 +176,6 @@ Owner: the user or a person new to Egret. A bot run does not count.
 - **Each bot, at the end of its task:** remove its temp files (fake `PATH` dirs, fixture copies, mutation copies) from the scratchpad; report `df -h /` in "Đã dọn".
 - **Worktrees and branches:** each task's worktree `wt/r4-<task>` (platform) or `docs/wt/r4-<task>` (docs). The Lead runs `git worktree remove` + `git worktree prune` and deletes the local branch right after its PR merges. This plan's own worktree `wt/r4-plan` is removed after its PR merges.
 - **`node_modules`:** docs tasks use the docs repo's main checkout `node_modules` (stable); never symlink to a worktree that will be removed.
-- **Demo stack (Tasks 4.5, 5, 6.3):** one stack at a time, started only with the Lead's go-ahead. End with `just demo-reset` (removes volumes), then `docker image prune -f --filter label=com.docker.compose.project=egret-demo`, and check `free -g` and `df -h /`. Pulled GHCR images are kept until Task 6 screenshots are done, then removed with `docker image rm`.
+- **Demo stack (Tasks 4.5, 5, 6.3):** one stack at a time, started only with the Lead's go-ahead. End with `just demo-reset` (removes volumes), then remove the demo images by name (`docker image rm` of the `egret-backend-demo*`, frontend and renderer images the stack used; compose labels are not on images, so a label filter removes nothing), and check `free -g` and `df -h /`. Pulled GHCR images are kept until Task 6 screenshots are done, then removed with `docker image rm`.
 - **Docusaurus builds:** delete `build/` and `.docusaurus/` in the worktree before removing it.
-- **End of R4:** the Lead removes merged `wt/` worktrees, prunes old hashes in `/home/viethq/.cache/egret-target`, prunes dind1 images (`docker exec egret-runners-dind1-1 docker image prune -af --filter until=72h` and `builder prune -af`). Check `df -h /` before each assignment; under 200 GB free, clean first.
+- **End of R4:** the Lead removes merged `wt/` worktrees, prunes old hashes in the shared `CARGO_TARGET_DIR`, and, only when no CI job is running (runner idle, `pgrep -f nextest` empty), prunes the CI runner's Docker images older than 72 h and its build cache. Check `df -h /` before each assignment; under 200 GB free, clean first.

@@ -1,6 +1,6 @@
 # R4 Community — design
 
-- Date: 2026-12-21 · Author: Egret Lead · Status: draft, product decisions accepted by PO (thread 9b7ccbcb, Q1–Q6)
+- Date: 2026-12-21 · Author: Egret Lead · Status: draft, product decisions accepted by PO (Q1–Q6)
 - Roadmap row: `docs/en/plans/2026-12-11-product-roadmap.md` §3, "R4 Community".
 - Plan: `docs/en/plans/2026-12-21-r4-community.md`
 - Input: first-run static audit by Egret Frontend on platform `659473bbb` and docs `0ebb61d` (kept outside git; its findings are summarised in §2).
@@ -28,7 +28,7 @@ A new person finds Egret, runs it on their own machine in minutes, reaches a fir
 - **dbt seed** (`deploy/demo/seed-dbt.sh`): creates the Trino connection, git secret, project `jaffle-shop` and the git-host row. It creates no environment and no job. The final line prints `member-sso / Member12345!`, while `demo-stack.md:161` writes `member-sso@egret.local`.
 - **README** (`README.md`, `README.vi.md`): no dbt row or dbt step; advertises `admin-sso`/`member-sso`, which open "No workspaces yet"; says 37 crates (43 real).
 - **Docs site** `platform/get-started/`: overview, concepts, quick-start (the from-source *dev* setup, which collides with the README's demo "Quick start"), run-the-demo-stack (no dbt), first-login-tour, first-dashboard. No first-dbt-run page. dbt Studio pages carry a "Draft" banner and placeholder screenshots. No contributor section, no role pages, no roadmap page, no i18n folder.
-- **Contributor path**: `CONTRIBUTING.md:43-48` omits `just migrate`/`just init`, frontend setup, JDK/Maven/Valkey, Node version; `:8` points at `docs/superpowers/specs/` (absent); `justfile:194` says GitHub CI is out of quota, contradicting `ci.yml`. No `frontend/README.md`, no `.nvmrc`. 0 open issues labelled `good first issue`.
+- **Contributor path**: `CONTRIBUTING.md:43-48` omits `just migrate`/`just init`, frontend setup, JDK/Maven/Valkey, Node version; `:8` points at the old `docs/superpowers/specs/` folder instead of `docs/en/specs/`; `justfile:194` says GitHub CI is out of quota, contradicting `ci.yml`. No `frontend/README.md`, no `.nvmrc`. 0 open issues labelled `good first issue`.
 
 ## 3. Decisions (PO, 2026-12-21, all accepted as proposed)
 
@@ -55,7 +55,7 @@ Commands after R4 (names are the contract for docs and tests):
 
 | Command | Does |
 |---|---|
-| `just demo-up [tag]` | Preflight, then GHCR images (`tag` default `latest` once v0.1.0 exists, else `edge`), dbt included, wait, seed, seed-dbt. |
+| `just demo-up [tag]` | Preflight, then GHCR images (`tag` default read from `deploy/demo/DEMO_TAG`), dbt included, wait, seed, seed-dbt. |
 | `just demo-up-build` | Same stack built from source (today's `demo-dbt-up`). |
 | `just demo-down` / `just demo-reset` | Unchanged semantics; they now also cover the dbt services and volumes. |
 | `demo-up-ghcr`, `demo-dbt-up`, `demo-dbt-up-ghcr`, `demo-dbt-reset` | Kept for one release as aliases that print a one-line deprecation pointing at the new name. |
