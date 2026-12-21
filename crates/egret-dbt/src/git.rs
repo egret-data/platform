@@ -737,6 +737,7 @@ static SUBDIRECTORY_PROBES: tokio::sync::Semaphore =
 
 /// Clone `branch` of `url` shallowly without blobs and say whether `subdirectory` is a directory
 /// at the branch tip.
+#[cfg(test)]
 pub async fn subdirectory_exists_with(
     url: &str,
     branch: &str,
