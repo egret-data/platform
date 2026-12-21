@@ -12,24 +12,29 @@ use egret_core::authz::{Pdp, Resource, Subject};
 use egret_core::ids::{UserId, WorkspaceId};
 use egret_events::EventBus;
 use egret_metastore::Db;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Serialises the tests that mutate the global grant-source switch row.
 static SWITCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn poll_until<F, Fut>(mut cond: F, budget: Duration) -> bool
+const STEP_BUDGET: Duration = Duration::from_secs(5);
+const SETUP_BUDGET: Duration = Duration::from_secs(60);
+const CLEANUP_BUDGET: Duration = Duration::from_secs(15);
+
+async fn wait_until<F, Fut>(step: &str, mut cond: F, budget: Duration)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     loop {
         if cond().await {
-            return true;
+            return;
         }
         if start.elapsed() > budget {
-            return false;
+            panic!("timed out after {budget:?} waiting for {step}");
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -37,7 +42,7 @@ where
 
 /// Restores the switch to Legacy and removes seeded rows even if an assertion fails.
 struct Cleanup {
-    db: Db,
+    url: String,
     user: Uuid,
     workspaces: Vec<Uuid>,
     roles: Vec<Uuid>,
@@ -45,42 +50,75 @@ struct Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let (db, user, workspaces) = (self.db.clone(), self.user, self.workspaces.clone());
+        let (url, user, workspaces) = (self.url.clone(), self.user, self.workspaces.clone());
         let roles = self.roles.clone();
-        let _ = std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let handle = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap();
-            rt.block_on(async move {
-                let _ = write_source(&db, GrantSource::Legacy, "e2e-cleanup").await;
-                let _ = sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
-                    .bind(user)
-                    .execute(&db.pool)
-                    .await;
-                let _ = sqlx::query("DELETE FROM perm.cedar_grants WHERE principal_id = $1")
-                    .bind(user)
-                    .execute(&db.pool)
-                    .await;
-                for r in roles {
-                    let _ = sqlx::query("DELETE FROM roles WHERE id = $1")
-                        .bind(r)
+                .expect("build cleanup runtime");
+            let outcome = rt.block_on(async move {
+                // Own pool on this thread's runtime: the test runtime is blocked in `Drop`,
+                // so its pool cannot drive I/O.
+                let db = Db::connect(&url, 1)
+                    .await
+                    .map_err(|e| format!("connect to the test database: {e}"))?;
+                let work = async move {
+                    let _ = write_source(&db, GrantSource::Legacy, "e2e-cleanup").await;
+                    let _ = sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
+                        .bind(user)
                         .execute(&db.pool)
                         .await;
-                }
-                let _ = sqlx::query("DELETE FROM users WHERE id = $1")
-                    .bind(user)
-                    .execute(&db.pool)
-                    .await;
-                for w in workspaces {
-                    let _ = sqlx::query("DELETE FROM workspaces WHERE id = $1")
-                        .bind(w)
+                    let _ = sqlx::query("DELETE FROM perm.cedar_grants WHERE principal_id = $1")
+                        .bind(user)
                         .execute(&db.pool)
                         .await;
+                    for r in roles {
+                        let _ = sqlx::query("DELETE FROM roles WHERE id = $1")
+                            .bind(r)
+                            .execute(&db.pool)
+                            .await;
+                    }
+                    let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+                        .bind(user)
+                        .execute(&db.pool)
+                        .await;
+                    for w in workspaces {
+                        let _ = sqlx::query("DELETE FROM workspaces WHERE id = $1")
+                            .bind(w)
+                            .execute(&db.pool)
+                            .await;
+                    }
+                };
+                match tokio::time::timeout(CLEANUP_BUDGET, work).await {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(format!("timed out after {CLEANUP_BUDGET:?}")),
                 }
             });
-        })
-        .join();
+            let _ = tx.send(outcome);
+        });
+        let wait_budget = CLEANUP_BUDGET + Duration::from_secs(5);
+        let failure = match rx.recv_timeout(wait_budget) {
+            Ok(Ok(())) => None,
+            Ok(Err(why)) => Some(why),
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(format!(
+                "cleanup thread did not report within {wait_budget:?}"
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Some("cleanup thread exited without reporting".into())
+            }
+        };
+        if let Some(why) = failure {
+            let msg = format!("step 'cleanup after test' failed: {why}");
+            if std::thread::panicking() {
+                eprintln!("{msg}");
+            } else {
+                panic!("{msg}");
+            }
+        } else {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -101,10 +139,18 @@ async fn decisions(pdp: &CedarPdp, s: &Subject, w: WorkspaceId, other: Workspace
 
 #[tokio::test]
 async fn grant_source_hot_flips_stays_live_and_rolls_back() {
-    let _g = SWITCH_LOCK.lock().await;
-    let url = egret_test_db::url().await.expect("DATABASE_URL");
+    let _g = tokio::time::timeout(Duration::from_secs(10), SWITCH_LOCK.lock())
+        .await
+        .expect("step 'acquire grant-source switch lock' timed out after 10s");
+    let url = tokio::time::timeout(SETUP_BUDGET, egret_test_db::url())
+        .await
+        .expect("step 'obtain test database URL' timed out waiting for egret_test_db::url()")
+        .expect("DATABASE_URL");
     let db = Db::connect(&url, 5).await.expect("connect");
-    db.migrate().await.expect("migrate");
+    tokio::time::timeout(SETUP_BUDGET, db.migrate())
+        .await
+        .expect("step 'migrate test database' timed out")
+        .expect("migrate");
     write_source(&db, GrantSource::Legacy, "e2e-setup")
         .await
         .unwrap();
@@ -132,7 +178,7 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
     }
     let (w, other) = (ws[0], ws[1]);
     let mut cleanup = Cleanup {
-        db: db.clone(),
+        url: url.clone(),
         user: u.0,
         workspaces: vec![w.0, other.0],
         roles: vec![],
@@ -194,7 +240,7 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
     // role (emits RolesChanged AFTER the switch write) and wait until it lands.
     let marker_action = "chart:read";
     let mut marker_on = false;
-    let mut barrier = || {
+    let mut barrier = |step: &'static str| {
         let (repo, pdp, subject) = (&repo, &pdp, &subject);
         let target = !marker_on;
         marker_on = target;
@@ -204,7 +250,8 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
                 perms.push(marker_action.into());
             }
             repo.set_permissions(r_id, &perms).await.unwrap();
-            let landed = poll_until(
+            wait_until(
+                step,
                 || async {
                     pdp.authorize(subject, marker_action, &Resource::Workspace(w))
                         .await
@@ -212,10 +259,9 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
                         .allow
                         == target
                 },
-                Duration::from_secs(5),
+                STEP_BUDGET,
             )
             .await;
-            assert!(landed, "reload did not land");
         }
     };
 
@@ -225,7 +271,7 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
     write_source(&db, GrantSource::Unified, "e2e@egret.local")
         .await
         .unwrap();
-    barrier().await;
+    barrier("phase 2 barrier: marker permission reload under Unified").await;
     assert_eq!(read_source(&db).await, GrantSource::Unified);
     assert_eq!(
         decisions(&pdp, &subject, w, other).await,
@@ -245,20 +291,17 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
     .await
     .unwrap();
     bus.publish(RolesChanged);
-    let allowed = poll_until(
+    wait_until(
+        "phase 3: Unified read must be live and reflect a newly inserted grant",
         || async {
             pdp.authorize(&subject, "dashboard:manage", &Resource::Workspace(other))
                 .await
                 .unwrap()
                 .allow
         },
-        Duration::from_secs(5),
+        STEP_BUDGET,
     )
     .await;
-    assert!(
-        allowed,
-        "Unified read must be live: new grant not reflected"
-    );
 
     sqlx::query("DELETE FROM access_grants WHERE id = $1")
         .bind(live_grant)
@@ -266,17 +309,17 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
         .await
         .unwrap();
     bus.publish(RolesChanged);
-    let denied = poll_until(
+    wait_until(
+        "phase 3: a removed grant must stop allowing under Unified",
         || async {
             !pdp.authorize(&subject, "dashboard:manage", &Resource::Workspace(other))
                 .await
                 .unwrap()
                 .allow
         },
-        Duration::from_secs(5),
+        STEP_BUDGET,
     )
     .await;
-    assert!(denied, "removed grant must stop allowing under Unified");
     assert_eq!(decisions(&pdp, &subject, w, other).await, baseline);
 
     // Phase 3b (DISCRIMINATING): a unified-store-ONLY row (absent from access_grants).
@@ -301,18 +344,22 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
             .unwrap()
             .allow
     };
-    assert!(
-        poll_until(manage_other, Duration::from_secs(5)).await,
-        "Unified must route to perm.cedar_grants (row exists only there)"
-    );
+    wait_until(
+        "phase 3b: Unified must route to perm.cedar_grants (row exists only there)",
+        &manage_other,
+        STEP_BUDGET,
+    )
+    .await;
     write_source(&db, GrantSource::Legacy, "e2e@egret.local")
         .await
         .unwrap();
     bus.publish(RolesChanged);
-    assert!(
-        poll_until(|| async { !manage_other().await }, Duration::from_secs(5)).await,
-        "Legacy must NOT see the unified-only row"
-    );
+    wait_until(
+        "phase 3b: Legacy must NOT see the unified-only row",
+        || async { !manage_other().await },
+        STEP_BUDGET,
+    )
+    .await;
     sqlx::query("DELETE FROM perm.cedar_grants WHERE id = $1")
         .bind(only_id)
         .execute(&db.pool)
@@ -322,16 +369,18 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
         .await
         .unwrap();
     bus.publish(RolesChanged);
-    assert!(
-        poll_until(|| async { !manage_other().await }, Duration::from_secs(5)).await,
-        "unified-only row deleted"
-    );
+    wait_until(
+        "phase 3b: the deleted unified-only row must stop allowing",
+        || async { !manage_other().await },
+        STEP_BUDGET,
+    )
+    .await;
 
     // Phase 4: rollback to Legacy.
     write_source(&db, GrantSource::Legacy, "e2e@egret.local")
         .await
         .unwrap();
-    barrier().await;
+    barrier("phase 4 barrier: marker permission reload after rollback to Legacy").await;
     assert_eq!(
         decisions(&pdp, &subject, w, other).await,
         baseline,
@@ -355,7 +404,7 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
     write_source(&db, GrantSource::Shadow, "e2e@egret.local")
         .await
         .unwrap();
-    barrier().await;
+    barrier("phase 5 barrier: marker permission reload under Shadow").await;
     assert_eq!(read_state(&db).await.unwrap().source, GrantSource::Shadow);
     assert_eq!(
         decisions(&pdp, &subject, w, other).await,
