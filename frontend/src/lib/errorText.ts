@@ -36,7 +36,7 @@ const SQL_TEXT = new RegExp(
 const PATH_TOKEN =
   /(?:^|[\s"'(:=])(\/(?:[\w.@+%-]+\/)+[\w.@+%-]+|[a-zA-Z]:[\\/][^\s"')]+)/g;
 const API_ROUTE_PREFIX = /^\/(?:api|perm|data-api|ranger|oauth|api-docs)\//;
-const PATH_TRAVERSAL = /\.\.|%2e/i;
+const PATH_TRAVERSAL = /(?:^|\/)\.\.(?:\/|$)|%2e/i;
 
 /** Any absolute path is raw, except an API route and a quoted namespace-file logical name. */
 function hasRawPath(message: string): boolean {
@@ -44,7 +44,6 @@ function hasRawPath(message: string): boolean {
   let match: RegExpExecArray | null;
   while ((match = PATH_TOKEN.exec(message)) !== null) {
     const path = match[1];
-    if (PATH_TRAVERSAL.test(path)) return true;
     if (API_ROUTE_PREFIX.test(path)) continue;
     const start = match.index + match[0].length - path.length;
     const end = start + path.length;
@@ -80,6 +79,7 @@ export function looksRaw(message: string, options: { allowLong?: boolean } = {})
   if (m.includes("\n") || (!options.allowLong && m.length > 160)) return true;
   if (STACK_TRACE.test(m)) return true;
   if (hasSqlStatement(m)) return true;
+  if (PATH_TRAVERSAL.test(m)) return true;
   if (hasRawPath(m)) return true;
   if (POSTGRES_ERROR.test(m) || POSTGRES_SEVERITY.test(m)) return true;
   return false;

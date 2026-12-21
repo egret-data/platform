@@ -78,6 +78,17 @@ test("a traversal disguised under an API prefix stays raw", () => {
   }
 });
 
+test("a trailing ellipsis is not path traversal; traversal segments and %2e stay raw", () => {
+  for (const m of ["Loading...", "wait...", "a...b", "Loading results from GET /api/v1/jobs...", "GET /api/v1/jobs/..."]) {
+    expect(looksRaw(m)).toBe(false);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe(m);
+  }
+  for (const m of ["../etc/passwd", "a/../b", "..", "%2e%2e/x", "%2E"]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+});
+
 test("a message is raw past 160 chars unless allowLong is set", () => {
   const longValid =
     "The column could not be found in this dataset because it was removed in a later revision; refresh the page and choose another column that still exists in the schema.";
