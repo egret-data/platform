@@ -30,8 +30,9 @@ import { Section } from "@/routes/governance/tabParts";
 export function membershipErrorText(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.status >= 500) return errorText(e);
-    if (e.message && e.message !== "Conflict" && e.message !== "Bad Request" && e.message !== "Forbidden") {
-      return e.message;
+    const message = e.message;
+    if (message && message !== "Conflict" && message !== "Bad Request" && message !== "Forbidden") {
+      return message;
     }
     if (e.status === 409) return "This group's membership is owned by the identity provider, so it can't be changed here.";
     if (e.status === 400 || e.status === 403) {

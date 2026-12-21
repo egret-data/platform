@@ -53,6 +53,11 @@ describe("dbtErrorMessage", () => {
     expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe(SERVER_ERROR_TEXT);
     expect(dbtErrorMessage("nope", "fallback")).toBe("fallback");
   });
+  it("drops raw server text through looksRaw before showing it", () => {
+    expect(dbtErrorMessage(new ApiError(400, "SELECT * FROM internal.secrets", "validation"), "fallback")).toMatch(/not valid/);
+    expect(dbtErrorMessage(new ApiError(409, "Cannot open /app/egret/secret.key", "deploy_in_progress"), "fallback")).toMatch(/deployment/);
+    expect(dbtErrorMessage(new ApiError(400, "limit must be between 1 and 100", "validation"), "fallback")).toMatch(/between 1 and 100/);
+  });
 });
 
 describe("sessionFailure", () => {

@@ -1,5 +1,5 @@
 import { ApiError } from "@/api/client";
-import { errorText, isNetworkError, NETWORK_ERROR_TEXT } from "@/lib/errorText";
+import { errorText, isNetworkError, looksRaw, NETWORK_ERROR_TEXT } from "@/lib/errorText";
 
 /**
  * The refusals the dbt API sends with a `code` (spec §6.1). The Studio reacts
@@ -210,9 +210,10 @@ export function isPreviewSwitchedOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code !== "change_request_not_found" && error.code !== "model_not_built";
 }
 
-/** The server's own sentence, unless it is empty. */
+/** The server's own sentence, unless it is empty or raw. */
 function serverText(error: unknown): string | null {
-  return error instanceof Error && error.message.trim() ? error.message.trim() : null;
+  const text = error instanceof Error ? error.message.trim() : "";
+  return text && !looksRaw(text, { allowLong: true }) ? text : null;
 }
 
 /** A bare "forbidden" says nothing; a sentence the server wrote is kept. */

@@ -34,31 +34,24 @@ const SQL_TEXT = new RegExp(
 );
 
 const PATH_TOKEN =
-  /(?:^|[\s"'(:=])(\/(?:[\w.@+-]+\/)+[\w.@+-]+|[a-zA-Z]:[\\/][^\s"')]+)/g;
-const API_ROUTE_VERB = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/i;
+  /(?:^|[\s"'(:=])(\/(?:[\w.@+%-]+\/)+[\w.@+%-]+|[a-zA-Z]:[\\/][^\s"')]+)/g;
 const API_ROUTE_PREFIX = /^\/(?:api|perm|data-api|ranger|oauth|api-docs)\//;
-const FILESYSTEM_ROOT = /^\/(?:srv|var|etc|home|tmp|usr|opt|root|data|mnt|bin|sbin|lib|lib64|proc|sys|dev|run|boot|media|private|volumes|users|applications|exports)\//i;
-const WINDOWS_DRIVE = /^[a-z]:[\\/]/i;
+const PATH_TRAVERSAL = /\.\.|%2e/i;
 
-/** A filesystem path is raw, except an API route after an HTTP verb and a quoted logical name inside an ordinary sentence. */
+/** Any absolute path is raw, except an API route and a quoted namespace-file logical name. */
 function hasRawPath(message: string): boolean {
   PATH_TOKEN.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = PATH_TOKEN.exec(message)) !== null) {
     const path = match[1];
+    if (PATH_TRAVERSAL.test(path)) return true;
+    if (API_ROUTE_PREFIX.test(path)) continue;
     const start = match.index + match[0].length - path.length;
     const end = start + path.length;
-    if (API_ROUTE_VERB.test(message.slice(0, start)) && API_ROUTE_PREFIX.test(path)) continue;
     const before = message[start - 1];
     const after = message[end];
-    if (
-      ((before === "'" && after === "'") || (before === '"' && after === '"')) &&
-      !FILESYSTEM_ROOT.test(path) &&
-      !WINDOWS_DRIVE.test(path)
-    ) {
-      const outside = message.slice(0, start - 1) + message.slice(end + 1);
-      if (/[a-z]{2,}\s+[a-z]{2,}/i.test(outside)) continue;
-    }
+    const quoted = (before === "'" && after === "'") || (before === '"' && after === '"');
+    if (quoted && /\bnamespace file\s+$/i.test(message.slice(0, start - 1))) continue;
     return true;
   }
   return false;
@@ -68,14 +61,25 @@ const POSTGRES_ERROR =
   /\bSQLSTATE\b|\bduplicate key value violates unique constraint\b|\bviolates (?:foreign key|check|not-null) constraint\b/i;
 const POSTGRES_SEVERITY = /^\s*(?:ERROR|FATAL|PANIC):\s/;
 
+/** SQL_TEXT is anchored at the start of a statement, so also test after a `:` or `;` label in a longer message. */
+function hasSqlStatement(message: string): boolean {
+  if (SQL_TEXT.test(message)) return true;
+  const boundary = /[:;]\s*/g;
+  let match: RegExpExecArray | null;
+  while ((match = boundary.exec(message)) !== null) {
+    if (SQL_TEXT.test(message.slice(match.index + match[0].length))) return true;
+  }
+  return false;
+}
+
 /** A message that is not for a reader: JSON, HTML, a stack trace, SQL, a file path, a Postgres driver error, multi-line or too long. */
-export function looksRaw(message: string): boolean {
+export function looksRaw(message: string, options: { allowLong?: boolean } = {}): boolean {
   const m = message.trim();
   if (!m) return false;
   if (m.startsWith("{") || m.startsWith("[") || m.startsWith("<")) return true;
-  if (m.includes("\n") || m.length > 160) return true;
+  if (m.includes("\n") || (!options.allowLong && m.length > 160)) return true;
   if (STACK_TRACE.test(m)) return true;
-  if (SQL_TEXT.test(m)) return true;
+  if (hasSqlStatement(m)) return true;
   if (hasRawPath(m)) return true;
   if (POSTGRES_ERROR.test(m) || POSTGRES_SEVERITY.test(m)) return true;
   return false;
