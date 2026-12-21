@@ -161,7 +161,10 @@ export default function GroupsPage() {
     {
       key: "roles",
       label: "Roles",
+      // Below `sm` the Roles column drops so the list fits 390 px; the roles stay on the
+      // group's own page (the name links there) and the search still matches them.
       className: "hidden sm:table-cell",
+      value: (g) => g.roles.join(" "),
       // Cap to two chips + a "+N" overflow (rest on hover), matching Users.
       cell: (g) =>
         g.roles.length === 0 ? (

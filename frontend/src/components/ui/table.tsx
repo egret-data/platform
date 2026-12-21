@@ -61,12 +61,24 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
   );
 }
 
+/**
+ * Hover fill for a pinned (`sticky right-0`) action cell of a `ui/table` row.
+ * The row hovers with `bg-muted/50`; a pinned cell carries an opaque
+ * `bg-background` so scrolled columns cannot show through it, which would hide
+ * that hover state. Painting the same translucent fill on a pseudo-element
+ * above the cell's own background and below its content makes the pinned cell
+ * read as the rest of the hovered row instead of staying a white box (and
+ * without stacking a second tint on the row).
+ */
+const PINNED_HOVER_CELL =
+  "before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:content-[''] before:bg-muted/50 before:opacity-0 before:transition-opacity group-hover:before:opacity-100";
+
 function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   return (
     <tr
       data-slot="table-row"
       className={cn(
-        "hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors",
+        "group hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors",
         className,
       )}
       {...props}
@@ -115,6 +127,6 @@ function TableCaption({
 }
 
 export {
-  Table, TableBody, TableCaption, TableCell, TableFooter,
+  PINNED_HOVER_CELL, Table, TableBody, TableCaption, TableCell, TableFooter,
   TableHead, TableHeader, TableRow
 };

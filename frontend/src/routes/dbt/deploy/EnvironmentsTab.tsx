@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PINNED_HOVER_CELL, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -113,7 +113,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
               <TableHead>Safe publish</TableHead>
               <TableHead className={WIDE}>State</TableHead>
               {actions ? (
-                <TableHead className="sticky right-0 z-10 border-l bg-background">
+                <TableHead className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
                   <span className="sr-only">Actions</span>
                 </TableHead>
               ) : null}
@@ -190,7 +190,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   </TableCell>
                   <TableCell className={`${WIDE} align-top`}>{state}</TableCell>
                   {actions ? (
-                    <TableCell className="sticky right-0 z-10 border-l bg-background align-top">
+                    <TableCell className={`sticky right-0 z-10 border-l bg-background align-top ${PINNED_HOVER_CELL}`}>
                       <div className="flex w-20 flex-wrap justify-end gap-1 min-[1024px]:w-auto min-[1024px]:flex-nowrap">
                         <Button variant="ghost" size="icon" aria-label={`Who can deploy to ${e.name}`} onClick={() => setAccessFor(e)}>
                           <KeyRound className="h-4 w-4" />

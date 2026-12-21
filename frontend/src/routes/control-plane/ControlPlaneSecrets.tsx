@@ -96,12 +96,13 @@ export default function ControlPlaneSecrets() {
       key: "name",
       label: "Name",
       sortable: true,
-      // KI-437: a system-generated name (`engine-ranger-…`) is one ~64-char token; cap the cell and
-      // truncate so it cannot widen the table and push Created/Delete off-screen.
-      className: "font-medium max-w-[14rem] sm:max-w-xs",
+      // KI-437: a system-generated name (`engine-ranger-…`) is one ~64-char token; the cell
+      // truncates so it cannot push Created/Delete off-screen, while its column takes whatever
+      // width the fixed table leaves (the full name stays in the link's title).
+      className: "font-medium",
       value: (s) => `${s.name} ${s.keys.join(" ")}`,
       cell: (s) => (
-        <div className="max-w-[14rem] sm:max-w-xs">
+        <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-2">
             <Link
               to={`/control-plane/secrets/${s.id}`}
@@ -131,6 +132,9 @@ export default function ControlPlaneSecrets() {
       key: "type",
       label: "Type",
       sortable: true,
+      // Below `sm` the pinned Delete cell would cut this column off; the type stays on the
+      // secret's own page (the name links there) and the search still matches it.
+      className: "hidden sm:table-cell w-48",
       value: (s) => s.type,
       cell: (s) => (
         <Badge variant="outline" className="font-mono text-xs">
@@ -141,13 +145,23 @@ export default function ControlPlaneSecrets() {
     {
       key: "description",
       label: "Description",
+      // Hidden below `sm` with Type: reachable on the secret's page below.
+      className: "hidden sm:table-cell w-52",
       value: (s) => s.description ?? "",
-      cell: (s) => <span className="text-muted-foreground">{s.description ?? "—"}</span>,
+      cell: (s) => (
+        <span
+          className="block truncate text-muted-foreground"
+          title={s.description ?? undefined}
+        >
+          {s.description ?? "—"}
+        </span>
+      ),
     },
     {
       key: "used_by",
       label: "Used by",
       sortable: true,
+      className: "w-20 tabular-nums",
       value: (s) => s.used_by,
       cell: (s) => (
         <Badge variant={s.used_by > 0 ? "secondary" : "outline"}>{s.used_by}</Badge>
@@ -157,6 +171,8 @@ export default function ControlPlaneSecrets() {
       key: "created",
       label: "Created",
       sortable: true,
+      // Hidden below `sm`; the secret's page shows the full created date.
+      className: "hidden sm:table-cell w-28",
       value: (s) => s.created_at,
       cell: (s) => (
         <span className="text-muted-foreground">
@@ -167,7 +183,7 @@ export default function ControlPlaneSecrets() {
     {
       key: "actions",
       label: "",
-      className: "w-10 text-right",
+      className: "w-28 text-right",
       pinEnd: true,
       cell: (s) => {
         const inUse = s.used_by > 0;
@@ -239,6 +255,7 @@ export default function ControlPlaneSecrets() {
           initialSort={{ key: "name", dir: "asc" }}
           pageSize={25}
           bordered
+          tableClassName="table-fixed sm:min-w-[56rem]"
           emptyText={
             <EmptyState
               icon={KeyRound}

@@ -25,7 +25,11 @@ import {
 } from "@/auth/appAccess";
 import { useLogout, useMyWorkspaces } from "@/api/hooks";
 import { pipelinesPath } from "@/lib/pipelinesRoutes";
-import { useIsNarrowViewport, SIDEBAR_RAIL_BELOW_PX } from "@/lib/useIsNarrowViewport";
+import {
+  useIsNarrowViewport,
+  PHONE_VIEWPORT_PX,
+  SIDEBAR_RAIL_BELOW_PX,
+} from "@/lib/useIsNarrowViewport";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 function initials(email?: string) {
@@ -50,6 +54,9 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
   // and pushed the avatar off-screen (KI-418, KI-438); below the sidebar-rail breakpoint the
   // switcher entries collapse to icons and the workspace switcher shrinks.
   const narrow = useIsNarrowViewport(SIDEBAR_RAIL_BELOW_PX);
+  // At phone width the app switcher's four icons plus menu/theme/avatar leave no room for a
+  // named workspace trigger, so below 640px it collapses to a workspace icon (KI-233 follow-up).
+  const phone = useIsNarrowViewport(PHONE_VIEWPORT_PX);
   // Governance and Control Plane each show for platform_admin OR anyone holding one of that
   // app's read permissions — the same predicates as RequireGovernanceAccess /
   // RequireControlPlaneAccess. Explorer is shown beside them so the three read as one
@@ -89,7 +96,7 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
     <header
       data-testid="app-header"
       className={`flex h-14 shrink-0 items-center border-b border-border bg-card ${
-        narrow ? "gap-2 px-2" : "gap-3 px-4"
+        phone ? "gap-1 px-2" : narrow ? "gap-2 px-2" : "gap-3 px-4"
       }`}
     >
       {onOpenNav && (
@@ -106,16 +113,21 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
 
       {/* `min-w-0 flex-1` lets the workspace name truncate instead of forcing the row wider
           than the viewport — a fixed w-56 trigger cannot shrink and pushes everything right. */}
-      {(app === "explore" || app === "pipelines") && <WorkspaceSwitcher className={narrow ? "w-auto min-w-0 flex-1" : undefined} />}
+      {(app === "explore" || app === "pipelines") && (
+        <WorkspaceSwitcher
+          compact={phone}
+          className={phone ? undefined : narrow ? "w-auto min-w-0 flex-1" : undefined}
+        />
+      )}
 
       {/* The spacer pushes the actions right. Not beside a narrow switcher: two
           `flex-1` items split the free room, and the switcher was left showing
           "De" for "Default" at 390px (KI-233). The switcher's own `flex-1`
-          does the pushing there. */}
-      {!((app === "explore" || app === "pipelines") && narrow) && <div className="flex-1" />}
+          does the pushing there; on a phone it is a fixed icon and the spacer is back. */}
+      {!((app === "explore" || app === "pipelines") && narrow && !phone) && <div className="flex-1" />}
 
       {showSwitcher && (
-        <nav aria-label="Apps" className={`flex items-center ${narrow ? "gap-2" : "gap-3"}`}>
+        <nav aria-label="Apps" className={`flex items-center ${phone ? "gap-1" : narrow ? "gap-2" : "gap-3"}`}>
           <Button
             variant={variantFor("explore")}
             size={entrySize}

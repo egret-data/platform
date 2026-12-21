@@ -210,20 +210,31 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       className: "max-w-[10rem] sm:max-w-xs",
       value: (m) => m.principal_name ?? m.principal_id,
       cell: (m) => (
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-medium" title={m.principal_id}>
-            {m.principal_name ?? m.principal_id}
-          </span>
-          {m.is_platform_admin && (
-            <Badge
-              variant="outline"
-              className="border-highlight/50 text-highlight"
-              title="Also a platform admin — has access to every workspace"
-            >
-              platform admin
-            </Badge>
-          )}
-        </span>
+        <div className="min-w-0">
+          <div className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
+            <span className="max-w-full min-w-0 truncate font-medium" title={m.principal_id}>
+              {m.principal_name ?? m.principal_id}
+            </span>
+            {m.is_platform_admin && (
+              <Badge
+                variant="outline"
+                className="max-w-full border-highlight/50 text-highlight"
+                title="Also a platform admin — has access to every workspace"
+              >
+                platform admin
+              </Badge>
+            )}
+          </div>
+          {/* The Type column is hidden below `sm`, and Added by/Added below `lg`; mirror
+              ConfigTable's inline-details pattern so those values stay on screen. */}
+          <div className="whitespace-normal text-xs text-muted-foreground sm:hidden">
+            Type: {m.principal_type === "group" ? "Group" : "User"}
+          </div>
+          <div className="whitespace-normal text-xs text-muted-foreground lg:hidden">
+            {m.granted_by_name ? `Added by ${m.granted_by_name} · ` : ""}
+            <span title={fullTimestamp(m.added_at)}>{timeAgo(m.added_at)}</span>
+          </div>
+        </div>
       ),
     },
     {

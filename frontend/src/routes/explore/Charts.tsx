@@ -222,21 +222,24 @@ export default function Charts() {
               selects a different server query, and an empty dataset list says
               nothing about whether the trash is empty. Gated, it would be the
               only way OUT of an empty trash and would vanish exactly when it is
-              the only control left. */}
-          <ListToolbarButton
-            icon={Trash2}
-            label="Trash"
-            active={showTrash}
-            filled
-            onClick={() => {
-              const next = !showTrash;
-              setShowTrash(next);
-              if (next) {
-                setOnlyBookmarked(false);
-                bulk.setBulkMode(false);
-              }
-            }}
-          />
+              the only control left. It IS gated on `canManage`: the trashed
+              list is chart:manage-only (KI-441), so a Viewer would only get 403. */}
+          {canManage && (
+            <ListToolbarButton
+              icon={Trash2}
+              label="Trash"
+              active={showTrash}
+              filled
+              onClick={() => {
+                const next = !showTrash;
+                setShowTrash(next);
+                if (next) {
+                  setOnlyBookmarked(false);
+                  bulk.setBulkMode(false);
+                }
+              }}
+            />
+          )}
           {!showTrash && canManage && (
             <ListToolbarButton
               icon={FolderPlus}
