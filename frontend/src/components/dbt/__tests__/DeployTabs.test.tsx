@@ -115,6 +115,33 @@ function open(tab: string, permissions = ALL, seed?: () => void, platform: { rol
 }
 const sent = (method: string, suffix: string) => server.calls.filter((c) => c.method === method && c.path.endsWith(suffix));
 
+describe("Environments and Jobs row actions stay reachable (KI-436)", () => {
+  it("pins the Environments actions column to the table's right edge", async () => {
+    open("environments", ALL, () => seedEnv());
+    const edit = await screen.findByRole("button", { name: "Edit prod" }, LONG);
+    const cell = edit.closest("td")!;
+    expect(cell.className).toMatch(/\bsticky\b/);
+    expect(cell.className).toMatch(/\bright-0\b/);
+    const table = edit.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
+  });
+
+  it("pins the Jobs actions column to the table's right edge", async () => {
+    open("jobs", ALL, () => {
+      seedEnv();
+      seedJob();
+    });
+    const edit = await screen.findByRole("button", { name: "Edit nightly" }, LONG);
+    const cell = edit.closest("td")!;
+    expect(cell.className).toMatch(/\bsticky\b/);
+    expect(cell.className).toMatch(/\bright-0\b/);
+    const table = edit.closest("table")!;
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[headers.length - 1].className).toMatch(/\bsticky\b/);
+  });
+});
+
 describe("Environments tab", () => {
   it("lists environments with type, target, job count and state, and shows no actions without manage", async () => {
     open("environments", ["dbt:read", "dbt:environment:read"], () => seedEnv());

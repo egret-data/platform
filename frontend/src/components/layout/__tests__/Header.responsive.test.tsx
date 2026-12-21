@@ -93,6 +93,25 @@ describe("Header on a narrow viewport", () => {
     expect(screen.getByLabelText("Workspace").className).toContain("w-56");
   });
 
+  it("collapses at the sidebar-rail breakpoint so admin fits at 768 (KI-418, KI-438)", () => {
+    const queries: string[] = [];
+    vi.stubGlobal("matchMedia", (query: string) => {
+      queries.push(query);
+      return {
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      };
+    });
+    renderHeader();
+    expect(queries).toContain("(max-width: 1023px)");
+  });
+
   it("groups the three switcher entries under an Apps navigation landmark", () => {
     stubMatchMedia(false);
     renderHeader();

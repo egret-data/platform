@@ -206,7 +206,8 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       key: "member",
       label: "Member",
       sortable: true,
-      className: "max-w-[14rem] sm:max-w-xs",
+      // Narrow: the identity shrinks so the Role select and the pinned actions fit (KI-397).
+      className: "max-w-[10rem] sm:max-w-xs",
       value: (m) => m.principal_name ?? m.principal_id,
       cell: (m) => (
         <span className="flex min-w-0 items-center gap-2">
@@ -229,6 +230,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       key: "type",
       label: "Type",
       sortable: true,
+      className: "hidden sm:table-cell",
       value: (m) => m.principal_type,
       cell: (m) => (
         <Badge variant="outline">{m.principal_type === "group" ? "Group" : "User"}</Badge>
@@ -252,6 +254,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       key: "granted_by",
       label: "Added by",
       sortable: true,
+      className: "hidden lg:table-cell",
       value: (m) => m.granted_by_name ?? "",
       cell: (m) => (
         <span className="text-sm text-muted-foreground">{m.granted_by_name ?? "—"}</span>
@@ -261,6 +264,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       key: "added_at",
       label: "Added",
       sortable: true,
+      className: "hidden lg:table-cell",
       value: (m) => m.added_at,
       cell: (m) => (
         <span className="text-sm text-muted-foreground" title={fullTimestamp(m.added_at)}>

@@ -117,7 +117,8 @@ export default function GroupsPage() {
       key: "name",
       label: "Group",
       sortable: true,
-      className: "max-w-[14rem] sm:max-w-xs",
+      // Narrow: capped so the Members count and pinned actions fit inside the viewport (KI-397).
+      className: "max-w-[10rem] sm:max-w-xs",
       value: (g) => g.name,
       cell: (g) => {
         const isOidc = g.source === "oidc";
@@ -160,6 +161,7 @@ export default function GroupsPage() {
     {
       key: "roles",
       label: "Roles",
+      className: "hidden sm:table-cell",
       // Cap to two chips + a "+N" overflow (rest on hover), matching Users.
       cell: (g) =>
         g.roles.length === 0 ? (

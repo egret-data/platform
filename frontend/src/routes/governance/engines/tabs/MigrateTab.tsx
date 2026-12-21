@@ -283,6 +283,7 @@ export function MigrateTab({
       key: "actions",
       label: "",
       className: "text-right",
+      pinEnd: true,
       cell: (r) =>
         r.migrated && canWrite ? (
           <Button
