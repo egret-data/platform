@@ -147,8 +147,10 @@ New workspace permissions (names follow the existing `area:verb` style):
 ### 6.8 Import and export
 
 - Import XLSX or CSV (up to a size limit set by the admin, default 100 MB) into a sheet tab. Importing straight to a lakehouse table comes later with write-back. Types are detected and shown for confirmation before import.
+- Formatting is kept on import and export (owner decision 2026-12-21): number formats, fonts (bold, italic, colour), fills, borders, alignment, wrap, merged cells, column widths, row heights, hidden rows and columns, frozen panes and conditional formatting. Charts, pivots, macros and images are not kept; the import report lists what was dropped.
 - Export the current tab or a selection as CSV or XLSX, with `sheet:export`. Masked values stay masked. Each export is audited with row count. Admin can cap exported rows (default 1,000,000).
 - AC: an XLSX with dates, decimals and Vietnamese text imports with the right types and characters.
+- AC: an XLSX with number formats, bold, fills, borders, merged cells and a conditional format imports looking the same, and exporting it again and opening it in Excel shows the same formatting.
 
 ### 6.9 Publish (write-back) (LATER, not in v1)
 
@@ -202,7 +204,7 @@ Each phase ships complete (feature, e2e, docs per role, screenshots) before the 
 
 ## 9. Out of scope for v1 (Later)
 
-Write-back (input columns, publish, import to a table; decided 2026-12-12), Python cells (later through the Data Apps runtime), real-time co-editing, AI assistant (roadmap-wide out of scope), macros and VBA, XLSX round-trip of formatting and charts, external sharing outside the workspace, alerts on a cell value, mobile editing (390 px is view-only).
+Write-back (input columns, publish, import to a table; decided 2026-12-12), Python cells (later through the Data Apps runtime), real-time co-editing, AI assistant (roadmap-wide out of scope), macros and VBA, XLSX charts, pivots and images (formatting is kept, §6.8), external sharing outside the workspace, alerts on a cell value, mobile editing (390 px is view-only).
 
 ## 10. Decisions
 

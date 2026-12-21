@@ -140,6 +140,7 @@ IronCalc in the browser through WASM gives instant recalculation while typing la
 ### XLSX and other libraries
 
 - Import: **calamine** (MIT, 0.40, 2026-12). Export: **rust_xlsxwriter** (0.106, 2026-12; licence MIT/Apache *unverified*). No JS XLSX library (SheetJS npm is frozen at 0.18.5 since 2022; exceljs is dormant with open 2026 CVEs).
+- Keeping formatting (owner decision 2026-12-21): calamine reads values only, so styled import of sheet tabs uses IronCalc's own XLSX reader/writer (styles, merges, widths, number formats). Conditional formatting and anything IronCalc does not keep must be checked in the spike for S4; fallback is reading the styles part ourselves. Data tabs keep per-column number formats and conditional formats; rust_xlsxwriter writes them on export.
 - No DuckDB/DataFusion in v1 (engine-first needs none). DuckDB (MIT) stays the candidate for the Parquet fallback reader if the spike needs it.
 
 ## 8. Shape of the implementation (for the plan, after approval)
@@ -161,7 +162,7 @@ Rough size (Lead's estimate, to be refined in the plan): S1 workbook + data tabs
 | R3 | Paging | First screen without sort; keyset seeks on a sparse boundary index; per-viewer window cache keyed by policy fingerprint and snapshot; Parquet fallback when no tie-breaker |
 | R4 | Freshness | **Live** (owner, Q2); snapshot held only for the viewer's session so paging stays consistent |
 | R5 | Grid | Vendored fork of Glide Data Grid + Egret Excel interaction layer over two sources (server windows, IronCalc WASM); see `2026-12-21-r5-sheets-frontend-research.md` |
-| R6 | XLSX | calamine + rust_xlsxwriter on the server; no JS XLSX library |
+| R6 | XLSX | Server side only. Sheet tabs: IronCalc XLSX reader/writer (keeps formatting). Data tabs: calamine import + rust_xlsxwriter export with formats. No JS XLSX library |
 | R7 | Schedules | Managed hidden flow on the Workflows engine, dbt pattern |
 | R8 | Collaboration | Postgres edit lease + SSE + `pg_notify` |
 | R9 | Next step | A 1–2 week **S0 prototype** before the S1 plan: (a) boundary index + keyset windows on a 100M-row Iceberg table on the reference install, timing first screen, jump, sort; (b) Glide grid scrolling 100M virtual rows at 60 fps; (c) compiler prototype for 15 functions with golden-file parity on Trino; (d) snapshot pinning on Trino and StarRocks. Exit: measurements table against product §7, PO and owner approve |
@@ -174,6 +175,7 @@ Rough size (Lead's estimate, to be refined in the plan): S1 workbook + data tabs
 - **Q4 Scale:** approved; scaled scrollbar + "go to row", first screen without sort < 2 s, sorted cold views show progress + Cancel.
 - **Q5 Function list:** approved: ~60 functions first, each with a parity test; ~120 later.
 - **Grid direction (R5):** approved: vendored Glide fork + Egret Excel layer; fallback IronCalc UI for sheet tabs.
+- **XLSX formatting:** approved: import and export keep formatting (number formats, fonts, fills, borders, alignment, merges, sizes, frozen panes, conditional formatting); charts, pivots and images are not kept. Planned with import/export in S4; an XLSX style round-trip spike runs before S4.
 - Next: S0 prototype, spec `2026-12-21-r5-sheets-s0-design.md`, plan `docs/en/plans/2026-12-21-r5-sheets-s0.md`.
 - New ask: deep frontend research on an Excel-like interaction set → `2026-12-21-r5-sheets-frontend-research.md`.
 
