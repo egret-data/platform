@@ -4068,20 +4068,20 @@ async fn an_unreferenced_group_rename_and_delete_do_not_ask_for_policy_read() {
     );
 }
 
-// ---------- KI-402 / KI-404 / KI-405 ----------
+// ---------- KI-443 / KI-404 / KI-405 ----------
 
-/// KI-402: `PUT /tags/{unknown}/access-policy` is a 404 naming the missing tag
+/// KI-443: `PUT /tags/{unknown}/access-policy` is a 404 naming the missing tag
 /// (not a 500 from the foreign key). KI-404: `DELETE /tags/{id}/access-policy`
 /// on an unknown tag id or on a tag with no policy row is 404 and records no
 /// `tag_clearance:clear` mutation. A real tag and a real policy row behave as
 /// before: PUT 200, DELETE 200 with one mutation entry.
 #[tokio::test]
-async fn ki402_ki404_tag_access_policy_invalid_targets_are_404() {
+async fn ki443_ki404_tag_access_policy_invalid_targets_are_404() {
     let Some(mut f) = setup().await else {
         eprintln!("skip: DATABASE_URL not set");
         return;
     };
-    let manager = session_for_with_permission(&f, "ki402_manager", "tag:manage").await;
+    let manager = session_for_with_permission(&f, "ki443_manager", "tag:manage").await;
     attach_real_pdp(&mut f).await;
 
     let ghost = Uuid::new_v4();
@@ -4122,7 +4122,7 @@ async fn ki402_ki404_tag_access_policy_invalid_targets_are_404() {
     );
 
     // A real tag with no policy row: DELETE is 404 and writes no mutation.
-    let key = format!("ki402-{}", Uuid::new_v4().simple());
+    let key = format!("ki443-{}", Uuid::new_v4().simple());
     let resp = f
         .app
         .clone()
@@ -4130,7 +4130,7 @@ async fn ki402_ki404_tag_access_policy_invalid_targets_are_404() {
             "POST",
             "/tags",
             &manager,
-            Some(serde_json::json!({ "key": key, "name": format!("KI402 {key}") })),
+            Some(serde_json::json!({ "key": key, "name": format!("KI443 {key}") })),
         ))
         .await
         .unwrap();
