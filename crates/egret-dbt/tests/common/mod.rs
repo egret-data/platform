@@ -702,6 +702,14 @@ impl Fixture {
         self
     }
 
+    /// The same fixture whose save-time subdirectory probe is `probe`.
+    #[allow(dead_code)]
+    pub fn with_subdirectories(mut self, probe: Arc<dyn egret_dbt::SubdirectoryProbe>) -> Self {
+        self.state.subdirectories = probe;
+        self.router = router_of(&self.state);
+        self
+    }
+
     async fn build(
         studio: Option<Studio>,
         exec: Option<Arc<dyn egret_dbt::JobExecutor>>,

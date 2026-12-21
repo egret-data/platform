@@ -97,3 +97,28 @@ test("a generic 403 does not invalidate my-workspaces", async () => {
   await expect(apiFetch("/x")).rejects.toBeInstanceOf(ApiError);
   expect(spy).not.toHaveBeenCalled();
 });
+
+test("ApiError.from reads the x-request-id response header", async () => {
+  const err = await ApiError.from(
+    new Response(JSON.stringify({ error: "boom" }), {
+      status: 500,
+      headers: { "x-request-id": "req-header-1" },
+    }),
+  );
+  expect(err.message).toBe("boom");
+  expect(err.requestId).toBe("req-header-1");
+});
+
+test("ApiError.from reads x-request-id from a non-JSON response", async () => {
+  const err = await ApiError.from(
+    new Response("bad gateway", { status: 502, headers: { "x-request-id": "req-header-2" } }),
+  );
+  expect(err.requestId).toBe("req-header-2");
+});
+
+test("ApiError.from falls back to the body's request_id when no header is sent", async () => {
+  const err = await ApiError.from(
+    new Response(JSON.stringify({ error: "boom", request_id: "req-body-3" }), { status: 500 }),
+  );
+  expect(err.requestId).toBe("req-body-3");
+});

@@ -16,6 +16,7 @@ import {
   updateUser,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { useAuthConfig } from "@/api/hooks";
 import { useAuth } from "@/auth/useAuth";
 import { RolesEditor } from "@/components/access/RolesEditor";
 import { lastActiveAdminReason } from "@/components/access/lastActiveAdmin";
@@ -62,6 +63,9 @@ export default function UserDetail() {
   const qc = useQueryClient();
   const { me } = useAuth();
   const isAdmin = me?.platform_roles.includes("platform_admin") ?? false;
+  const authConfig = useAuthConfig();
+  // KI-143: while local sign-in is disabled a local password cannot be reset.
+  const localLoginEnabled = authConfig.data?.local_login !== false;
 
   const usersQ = useQuery<AccessUser[], ApiError>({
     queryKey: usersQueryKey,
@@ -199,7 +203,7 @@ export default function UserDetail() {
               >
                 {isActive ? "Disable" : "Enable"}
               </Button>
-              {user.provider === "local" && (
+              {user.provider === "local" && localLoginEnabled && (
                 <Button variant="outline" size="sm" onClick={() => setResetOpen(true)}>
                   <KeyRound className="mr-1 h-4 w-4" />
                   Reset password
@@ -220,6 +224,14 @@ export default function UserDetail() {
           )
         }
       />
+
+      {!localLoginEnabled && isAdmin && user.provider === "local" && (
+        <Alert>
+          <AlertDescription>
+            Local sign-in is disabled, so this account's password cannot be reset.
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Details */}
       <section className="space-y-3">
@@ -322,7 +334,9 @@ export default function UserDetail() {
         </div>
       </section>
 
-      <ResetPasswordDialog userId={id} email={user.email} open={resetOpen} onOpenChange={setResetOpen} />
+      {localLoginEnabled && (
+        <ResetPasswordDialog userId={id} email={user.email} open={resetOpen} onOpenChange={setResetOpen} />
+      )}
 
       <DisableUserDialog
         user={user}

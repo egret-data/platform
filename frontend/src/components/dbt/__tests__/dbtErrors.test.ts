@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
 import { dbtErrorKind, dbtErrorMessage, isDbtNotConfigured, selectorPreviewProblem, sessionFailure, sessionWarning } from "../dbtErrors";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 
 describe("dbtErrorKind", () => {
   it("reads the code the contract defines", () => {
@@ -47,8 +48,9 @@ describe("dbtErrorMessage", () => {
     expect(dbtErrorMessage(new ApiError(422, msg, "subdirectory_not_found"), "f")).toBe(msg);
     expect(dbtErrorMessage(new ApiError(422, "", "subdirectory_not_found"), "f")).toMatch(/Subdirectory does not exist/);
   });
-  it("uses the server's words for an uncoded error, then the fallback", () => {
-    expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe("disk full");
+  it("uses the server's words for an uncoded 4xx, the shared sentence for a 5xx, then the fallback", () => {
+    expect(dbtErrorMessage(new ApiError(409, "that name is taken"), "fallback")).toBe("that name is taken");
+    expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe(SERVER_ERROR_TEXT);
     expect(dbtErrorMessage("nope", "fallback")).toBe("fallback");
   });
 });

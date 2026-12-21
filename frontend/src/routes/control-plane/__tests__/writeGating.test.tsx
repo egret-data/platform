@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import * as api from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import * as access from "@/api/access";
 import * as hooks from "@/api/hooks";
 import * as gen from "@/api/generated/control-plane-secrets/control-plane-secrets";
@@ -96,6 +97,9 @@ beforeEach(() => {
   vi.mocked(access.listUsers).mockResolvedValue([USER]);
   vi.mocked(access.listRoles).mockResolvedValue([]);
   vi.mocked(hooks.useMyWorkspaces).mockReturnValue({ data: [] } as unknown as ReturnType<typeof hooks.useMyWorkspaces>);
+  vi.mocked(hooks.useAuthConfig).mockReturnValue({
+    data: { oidc_enabled: false, local_login: true },
+  } as unknown as ReturnType<typeof hooks.useAuthConfig>);
 });
 
 describe("Secrets list", () => {
@@ -248,7 +252,7 @@ describe("Users", () => {
   test("a failed users read hides the summary strip and disables New user", async () => {
     vi.mocked(access.listUsers).mockRejectedValue(new ApiError(500, "boom"));
     mount(<UsersPage />, WRITER_ME);
-    expect(await screen.findByText("boom")).toBeInTheDocument();
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
     expect(screen.queryByText(/active/, { selector: "button" })).toBeNull();
     expect(screen.getByRole("button", { name: /New user/i })).toBeDisabled();
   });

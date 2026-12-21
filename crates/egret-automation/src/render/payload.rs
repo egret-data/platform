@@ -186,6 +186,9 @@ async fn build_chart(
         .await
         .map_err(bi_err)?
         .ok_or_else(|| AutomationError::NotFound("chart".into()))?;
+    if chart.deleted_at.is_some() {
+        return Err(AutomationError::NotFound("chart".into()));
+    }
     Ok(RenderPayload {
         kind: "chart".into(),
         id: chart.id.to_string(),
@@ -218,6 +221,9 @@ async fn build_dashboard(
         .await
         .map_err(bi_err)?
         .ok_or_else(|| AutomationError::NotFound("dashboard".into()))?;
+    if dash.deleted_at.is_some() {
+        return Err(AutomationError::NotFound("dashboard".into()));
+    }
     let dash_tabs = st.dashboards.tabs(dash.id).await.map_err(bi_err)?;
     let tabs = dash_tabs
         .into_iter()
@@ -245,6 +251,9 @@ async fn build_dashboard(
                 .await
                 .map_err(bi_err)?
                 .ok_or_else(|| AutomationError::NotFound("chart".into()))?;
+            if chart.deleted_at.is_some() {
+                return Err(AutomationError::NotFound("chart".into()));
+            }
             cards.push(
                 chart_card_spec(
                     st,
@@ -375,6 +384,9 @@ async fn card_dataset(
     if ds.workspace_id != grant.workspace_id {
         return Ok(RenderDataset::default());
     }
+    if ds.deleted_at.is_some() {
+        return Err(AutomationError::NotFound("dataset".into()));
+    }
     let columns = st.datasets.columns(ds.id).await.map_err(bi_err)?;
     let metrics = st.datasets.metrics(ds.id).await.map_err(bi_err)?;
     Ok(RenderDataset {
@@ -427,6 +439,9 @@ pub async fn run_cards(
             .await
             .map_err(bi_err)?
             .ok_or_else(|| AutomationError::NotFound("chart".into()))?;
+        if chart.deleted_at.is_some() {
+            return Err(AutomationError::NotFound("chart".into()));
+        }
         out.push(run_card(st, grant, &chart, req).await?);
     }
     Ok(out)
@@ -461,6 +476,9 @@ async fn allowed_charts(
                 .await
                 .map_err(bi_err)?
                 .ok_or_else(|| AutomationError::NotFound("dashboard".into()))?;
+            if dash.deleted_at.is_some() {
+                return Err(AutomationError::NotFound("dashboard".into()));
+            }
             Ok(st
                 .dashboards
                 .cards(dash.id)
@@ -490,6 +508,12 @@ async fn run_card(
     req: &RenderCardRequest,
 ) -> Result<RenderCardData, AutomationError> {
     ensure_dataset_not_blocked(st, grant, chart).await?;
+    if crate::trash::chart_dataset_trashed(&st.datasets, grant.workspace_id, chart)
+        .await
+        .map_err(AutomationError::Internal)?
+    {
+        return Err(AutomationError::NotFound("dataset".into()));
+    }
     let mut spec: egret_bi::chartquery::QuerySpec =
         serde_json::from_value(chart.params.get("spec").cloned().ok_or_else(|| {
             AutomationError::BadRequest(format!("chart {} has no runnable query", chart.id))

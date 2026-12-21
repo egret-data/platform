@@ -224,7 +224,7 @@ describe("the Classification index", () => {
     const served = serve({ "/tags": fail(500) });
     openArea(INDEX, STEWARD);
     expect(
-      await screen.findByText("The list of classifications could not be loaded. Retry, or reload the page. The server had a problem.", {}, T),
+      await screen.findByText("The list of classifications could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin.", {}, T),
     ).toBeInTheDocument();
     expect(screen.queryByText("No classification yet.")).not.toBeInTheDocument();
     const before = served.asked.filter((a) => a === "GET /tags").length;

@@ -1,4 +1,5 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -197,10 +198,11 @@ describe("NamespacesList: states", () => {
     expect(screen.queryByTestId("namespaces-table")).toBeNull();
   });
 
-  it("shows the server's message on failure, never the empty state", async () => {
+  it("shows the shared server sentence on a 5xx failure, never the empty state", async () => {
     serveNamespaces({ namespaces: [], listReply: { status: 500, body: { error: "the database is unavailable" } } });
     renderList();
-    expect(await screen.findByText(/the database is unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/the database is unavailable/)).toBeNull();
     expect(screen.queryByText("No namespaces yet")).toBeNull();
   });
 });

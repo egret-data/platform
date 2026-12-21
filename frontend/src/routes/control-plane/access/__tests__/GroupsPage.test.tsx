@@ -88,7 +88,7 @@ describe("GroupsPage", () => {
     const menu = await screen.findByRole("button", { name: "Actions for Engineering" });
     expect(menu.closest("td")).toHaveClass("sticky", "right-0", "bg-background");
     expect(screen.getByRole("columnheader", { name: "" })).toHaveClass("sticky", "right-0");
-    expect(screen.getByText("Engineering").closest("td")).toHaveClass("max-w-[14rem]");
+    expect(screen.getByText("Engineering").closest("td")).toHaveClass("max-w-[10rem]");
   });
 
   test("New group dialog calls createGroup with the entered name", async () => {
@@ -284,5 +284,19 @@ describe("GroupsPage", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "View members of Engineering" }));
     expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
+  });
+
+  test("roles stay searchable when the Roles column is hidden below sm", async () => {
+    vi.mocked(api.listGroups).mockResolvedValue([
+      GROUPS[0],
+      { ...GROUPS[1], roles: ["Analyst"] },
+    ]);
+    renderPage();
+    await screen.findByText("Engineering");
+    expect(screen.getByRole("columnheader", { name: "Roles" })).toHaveClass("hidden", "sm:table-cell");
+
+    fireEvent.change(screen.getByPlaceholderText("Search groups…"), { target: { value: "Analyst" } });
+    expect(screen.getByText("SSO-Everyone")).toBeInTheDocument();
+    expect(screen.queryByText("Engineering")).toBeNull();
   });
 });

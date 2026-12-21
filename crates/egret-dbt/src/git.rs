@@ -29,7 +29,33 @@ pub struct RemoteInfo {
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Save-time subdirectory probe: short so a slow remote cannot hold a save for two minutes;
+/// on timeout the save fails open.
+const SUBDIRECTORY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Local `git ls-tree` after the clone: the remote work is done, so it must not hold the probe
+/// (and its permit) open.
+const LOCAL_LS_TREE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ERROR_CHARS: usize = 300;
+
+/// A private temp directory that removes itself when dropped, including when the future that
+/// owns it is cancelled mid-probe.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4())))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Parse `git ls-remote --symref <url> HEAD`: the first line is `ref: refs/heads/<b>\tHEAD`.
 pub fn parse_symref(stdout: &str) -> Option<String> {
@@ -179,7 +205,20 @@ async fn run_net(
     pin: Option<&Pin>,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut cmd = Command::new("git");
+    run_net_program("git", args, cwd, cred, allow_protocols, pin, timeout).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_net_program(
+    program: &str,
+    args: &[String],
+    cwd: Option<&std::path::Path>,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = Command::new(program);
     cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -393,14 +432,64 @@ impl SubdirectoryProbe for GitSubdirectoryProbe {
         policy: &SsrfPolicy,
         resolver: &dyn Resolver,
     ) -> Result<bool, String> {
-        let pin = vet_remote(url, policy, resolver)
-            .await
-            .map_err(|e| match e {
-                VetError::Blocked => "the repository host is not allowed".to_string(),
-                VetError::Unresolvable => "the repository host does not resolve".to_string(),
-            })?;
-        subdirectory_exists_with(url, branch, subdirectory, cred, "https:ssh", Some(&pin)).await
+        vetted_subdirectory_exists(
+            url,
+            branch,
+            subdirectory,
+            cred,
+            policy,
+            resolver,
+            SUBDIRECTORY_TIMEOUT,
+        )
+        .await
     }
+}
+
+/// Test seam: the real probe with a shorter save-time timeout. The production timeout is a fixed
+/// constant, not configuration.
+#[doc(hidden)]
+pub struct GitSubdirectoryProbeWithTimeout(pub Duration);
+
+#[async_trait::async_trait]
+impl SubdirectoryProbe for GitSubdirectoryProbeWithTimeout {
+    async fn exists(
+        &self,
+        url: &str,
+        branch: &str,
+        subdirectory: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<bool, String> {
+        vetted_subdirectory_exists(url, branch, subdirectory, cred, policy, resolver, self.0).await
+    }
+}
+
+async fn vetted_subdirectory_exists(
+    url: &str,
+    branch: &str,
+    subdirectory: &str,
+    cred: Option<&GitCredential>,
+    policy: &SsrfPolicy,
+    resolver: &dyn Resolver,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let pin = vet_remote(url, policy, resolver)
+        .await
+        .map_err(|e| match e {
+            VetError::Blocked => "the repository host is not allowed".to_string(),
+            VetError::Unresolvable => "the repository host does not resolve".to_string(),
+        })?;
+    subdirectory_exists_with_timeout(
+        url,
+        branch,
+        subdirectory,
+        cred,
+        "https:ssh",
+        Some(&pin),
+        timeout,
+    )
+    .await
 }
 
 // ── commit inspection (releases) ────────────────────────────────────────────
@@ -521,7 +610,8 @@ pub async fn inspect_with(
     sha: &str,
     since: Option<&str>,
 ) -> Result<CommitReport, InspectError> {
-    let dir = std::env::temp_dir().join(format!("egret-dbt-rel-{}", uuid::Uuid::new_v4()));
+    let dir = TempDir::new("egret-dbt-rel");
+    let dir_path = dir.path().to_path_buf();
     let out = async {
         let args: Vec<String> = [
             "clone",
@@ -533,7 +623,7 @@ pub async fn inspect_with(
             branch,
             "--",
             url,
-            &dir.display().to_string(),
+            &dir_path.display().to_string(),
         ]
         .iter()
         .map(|a| a.to_string())
@@ -542,7 +632,7 @@ pub async fn inspect_with(
             .await
             .map_err(InspectError::Failed)?;
         let local = |args: Vec<String>| {
-            let dir = dir.clone();
+            let dir = dir_path.clone();
             async move {
                 let o = Command::new("git")
                     .arg("-C")
@@ -612,9 +702,16 @@ pub async fn inspect_with(
         for (path, blob_sha) in listed {
             // The clone has no blobs: this fetch is the one that needs the credential.
             let args = sv(&["cat-file", "blob", &blob_sha]);
-            let out = run_net(&args, Some(&dir), cred, allow_protocols, pin, CLONE_TIMEOUT)
-                .await
-                .map_err(InspectError::Failed)?;
+            let out = run_net(
+                &args,
+                Some(&dir_path),
+                cred,
+                allow_protocols,
+                pin,
+                CLONE_TIMEOUT,
+            )
+            .await
+            .map_err(InspectError::Failed)?;
             let text = (out.len() <= crate::pipeline_spec::MAX_YAML_BYTES).then_some(out);
             pipelines.push(PipelineFile {
                 path,
@@ -629,12 +726,18 @@ pub async fn inspect_with(
         })
     }
     .await;
-    let _ = std::fs::remove_dir_all(&dir);
     out
 }
 
+/// Most save-time subdirectory probes that clone at once. A save that finds every permit taken
+/// fails open like an unreachable remote instead of piling another clone onto the host.
+const MAX_CONCURRENT_SUBDIRECTORY_PROBES: usize = 4;
+static SUBDIRECTORY_PROBES: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_CONCURRENT_SUBDIRECTORY_PROBES);
+
 /// Clone `branch` of `url` shallowly without blobs and say whether `subdirectory` is a directory
 /// at the branch tip.
+#[cfg(test)]
 pub async fn subdirectory_exists_with(
     url: &str,
     branch: &str,
@@ -643,48 +746,110 @@ pub async fn subdirectory_exists_with(
     allow_protocols: &str,
     pin: Option<&Pin>,
 ) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join(format!("egret-dbt-sub-{}", uuid::Uuid::new_v4()));
-    let out = async {
-        let args: Vec<String> = [
-            "clone",
-            "--quiet",
-            "--bare",
-            "--filter=blob:none",
-            "--depth",
-            "1",
-            "--single-branch",
-            "--branch",
-            branch,
-            "--",
-            url,
-            &dir.display().to_string(),
-        ]
-        .iter()
-        .map(|a| a.to_string())
-        .collect();
-        run_net(&args, None, cred, allow_protocols, pin, CLONE_TIMEOUT).await?;
-        let o = Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["ls-tree", "-d", "HEAD", "--", subdirectory])
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", std::env::temp_dir())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("cannot run git: {e}"))?;
-        if !o.status.success() {
-            return Err("cannot list the branch tree".to_string());
+    subdirectory_exists_with_timeout(
+        url,
+        branch,
+        subdirectory,
+        cred,
+        allow_protocols,
+        pin,
+        SUBDIRECTORY_TIMEOUT,
+    )
+    .await
+}
+
+async fn subdirectory_exists_with_timeout(
+    url: &str,
+    branch: &str,
+    subdirectory: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    timeout: Duration,
+) -> Result<bool, String> {
+    subdirectory_exists_with_git(
+        "git",
+        url,
+        branch,
+        subdirectory,
+        cred,
+        allow_protocols,
+        pin,
+        timeout,
+        LOCAL_LS_TREE_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn subdirectory_exists_with_git(
+    program: &str,
+    url: &str,
+    branch: &str,
+    subdirectory: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    timeout: Duration,
+    local_timeout: Duration,
+) -> Result<bool, String> {
+    let _permit = SUBDIRECTORY_PROBES
+        .try_acquire()
+        .map_err(|_| "subdirectory probe is busy".to_string())?;
+    let dir = TempDir::new("egret-dbt-sub");
+    let args: Vec<String> = [
+        "clone",
+        "--quiet",
+        "--bare",
+        "--filter=blob:none",
+        "--depth",
+        "1",
+        "--single-branch",
+        "--branch",
+        branch,
+        "--",
+        url,
+        &dir.path().display().to_string(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    run_net_program(program, &args, None, cred, allow_protocols, pin, timeout).await?;
+    let mut cmd = Command::new(program);
+    cmd.arg("-C")
+        .arg(dir.path())
+        .args(["ls-tree", "-d", "HEAD", "--", subdirectory])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::temp_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let o = match cmd.spawn() {
+        Err(e) => return Err(format!("cannot run git: {e}")),
+        Ok(child) => {
+            let pid = child.id();
+            let r = tokio::time::timeout(local_timeout, child.wait_with_output()).await;
+            if r.is_err() {
+                kill_group(pid);
+            }
+            match r {
+                Err(_) => return Err(format!("git timed out after {}s", local_timeout.as_secs())),
+                Ok(Err(e)) => return Err(format!("cannot run git: {e}")),
+                Ok(Ok(o)) => o,
+            }
         }
-        Ok(!o.stdout.is_empty())
+    };
+    if !o.status.success() {
+        return Err("cannot list the branch tree".to_string());
     }
-    .await;
-    let _ = std::fs::remove_dir_all(&dir);
-    out
+    Ok(!o.stdout.is_empty())
 }
 
 fn parse_log(s: &str) -> Vec<CommitMeta> {
@@ -978,6 +1143,7 @@ mod tests {
     #[doc(hidden)]
     #[tokio::test]
     async fn inspects_commits_against_the_default_branch() {
+        let _lock = probe_dirs_lock().await;
         let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sh = |args: &[&str]| -> String {
@@ -1084,6 +1250,7 @@ mod tests {
     #[doc(hidden)]
     #[tokio::test]
     async fn finds_a_subdirectory_on_the_branch() {
+        let _lock = probe_dirs_lock().await;
         let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("analytics/shop")).unwrap();
         let sh = |args: &[&str]| {
@@ -1119,5 +1286,380 @@ mod tests {
             "a missing branch is a failure to ask, not a missing subdirectory"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    static PROBE_DIRS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn probe_dirs_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(guard) = PROBE_DIRS_LOCK.try_lock() {
+                return guard;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("the probe directories lock stayed held for 15s: a probe test hung");
+            }
+            let _ =
+                tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10))).await;
+        }
+    }
+
+    /// A remote that accepts TCP connections and never answers.
+    async fn hanging_remote() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        (format!("http://127.0.0.1:{port}/shop.git"), task)
+    }
+
+    fn temp_dirs_with_prefix(
+        prefix: &'static str,
+    ) -> std::collections::HashSet<std::path::PathBuf> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(prefix))
+            })
+            .collect()
+    }
+
+    fn subdirectory_temp_dirs() -> std::collections::HashSet<std::path::PathBuf> {
+        temp_dirs_with_prefix("egret-dbt-sub-")
+    }
+
+    async fn wait_for_new_temp_dir(
+        before: &std::collections::HashSet<std::path::PathBuf>,
+        prefix: &'static str,
+    ) -> std::path::PathBuf {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let created: Vec<_> = temp_dirs_with_prefix(prefix)
+                .difference(before)
+                .cloned()
+                .collect();
+            if let Some(dir) = created.into_iter().next() {
+                return dir;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the clone never created its temp directory"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A local repository whose `trunk` branch holds `analytics/shop`.
+    fn local_subdirectory_repo() -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("analytics/shop")).unwrap();
+        let sh = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}");
+        };
+        sh(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(dir.join("analytics/shop/dbt_project.yml"), "name: shop\n").unwrap();
+        sh(&["add", "."]);
+        sh(&["commit", "-q", "-m", "first"]);
+        let url = format!("file://{}", dir.to_str().unwrap());
+        (dir, url)
+    }
+
+    /// KI-420 follow-up: the save-time subdirectory probe gives up at its own short timeout, not
+    /// the two-minute clone timeout.
+    #[tokio::test(start_paused = true)]
+    async fn hanging_subdirectory_probe_uses_the_short_timeout() {
+        let _lock = probe_dirs_lock().await;
+        let (url, hang) = hanging_remote().await;
+        let started = tokio::time::Instant::now();
+        let r = subdirectory_exists_with(&url, "main", "analytics", None, "http", None).await;
+        let elapsed = started.elapsed();
+        hang.abort();
+        let err = r.expect_err("a remote that never answers must fail");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            elapsed <= Duration::from_secs(30),
+            "the save-time probe waited {elapsed:?}, not the short timeout"
+        );
+    }
+
+    /// A dropped probe future (a client disconnect) still removes its temp clone directory.
+    #[tokio::test]
+    async fn a_dropped_subdirectory_probe_removes_its_temp_dir() {
+        let _lock = probe_dirs_lock().await;
+        let (url, hang) = hanging_remote().await;
+        let before = subdirectory_temp_dirs();
+        let task = tokio::spawn(async move {
+            subdirectory_exists_with(&url, "main", "analytics", None, "http", None).await
+        });
+        let dir = wait_for_new_temp_dir(&before, "egret-dbt-sub-").await;
+        task.abort();
+        let _ = task.await;
+        hang.abort();
+        let left = dir.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "the dropped probe left {} behind", dir.display());
+    }
+
+    /// A dropped release-clone future removes its temp clone directory.
+    #[tokio::test]
+    async fn a_dropped_inspect_removes_its_temp_dir() {
+        let _lock = probe_dirs_lock().await;
+        let (url, hang) = hanging_remote().await;
+        let before = temp_dirs_with_prefix("egret-dbt-rel-");
+        let task = tokio::spawn(async move {
+            inspect_with(&url, "main", None, "http", None, &"0".repeat(40), None).await
+        });
+        let dir = wait_for_new_temp_dir(&before, "egret-dbt-rel-").await;
+        task.abort();
+        let _ = task.await;
+        hang.abort();
+        let left = dir.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "the dropped inspect left {} behind", dir.display());
+    }
+
+    /// A finished probe returns its permit: five sequential probes run with a four-permit limit.
+    /// If a permit leaks, the fifth fails fast with "subdirectory probe is busy".
+    #[tokio::test]
+    async fn a_finished_probe_returns_its_permit() {
+        let _lock = probe_dirs_lock().await;
+        let (dir, url) = local_subdirectory_repo();
+        let run = tokio::time::timeout(Duration::from_secs(30), async {
+            for _ in 0..MAX_CONCURRENT_SUBDIRECTORY_PROBES + 1 {
+                let r =
+                    subdirectory_exists_with(&url, "trunk", "analytics/shop", None, "file", None)
+                        .await;
+                assert_eq!(r, Ok(true));
+            }
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            run.is_ok(),
+            "sequential probes did not return their permits within 30s"
+        );
+    }
+
+    /// Every save-time probe permit taken: another probe fails open without starting a clone.
+    #[tokio::test]
+    async fn a_busy_subdirectory_probe_fails_without_cloning() {
+        let _lock = probe_dirs_lock().await;
+        let permits = SUBDIRECTORY_PROBES
+            .try_acquire_many(MAX_CONCURRENT_SUBDIRECTORY_PROBES as u32)
+            .expect("could not take every probe permit: an earlier probe leaked its permit");
+        let err = subdirectory_exists_with(
+            "https://example.invalid/x.git",
+            "main",
+            "analytics",
+            None,
+            "file",
+            None,
+        )
+        .await
+        .expect_err("no permit means no clone");
+        drop(permits);
+        assert_eq!(err, "subdirectory probe is busy");
+    }
+
+    #[cfg(unix)]
+    fn real_git_and_sleep() -> (String, String) {
+        let find = |name: &str| -> String {
+            let o = std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {name}")])
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{name} not found on PATH");
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        (find("git"), find("sleep"))
+    }
+
+    #[cfg(unix)]
+    fn git_wrapper(dir: &std::path::Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("git-wrapper");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            let state = stat
+                .rsplit(')')
+                .next()
+                .and_then(|s| s.trim().chars().next());
+            return state != Some('Z');
+        }
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn kill_pid(pid: u32) {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    async fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if !process_alive(pid) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn read_pid_file(path: &std::path::Path) -> u32 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+            {
+                return pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake git never wrote its pid file"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A probe future dropped while its local `git ls-tree` runs kills that child process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_local_ls_tree_kills_the_git_process() {
+        let _lock = probe_dirs_lock().await;
+        let (repo, url) = local_subdirectory_repo();
+        let scratch = std::env::temp_dir().join(format!("egret-dbt-wrap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (real_git, sleep_bin) = real_git_and_sleep();
+        let pid_file = scratch.join("ls-tree.pid");
+        let program = git_wrapper(
+            &scratch,
+            &format!(
+                "for a in \"$@\"; do\n  if [ \"$a\" = ls-tree ]; then\n    echo $$ > {}\n    exec {} 300\n  fi\ndone\nexec {} \"$@\"",
+                pid_file.display(),
+                sleep_bin,
+                real_git
+            ),
+        );
+        let mut task = tokio::spawn(async move {
+            subdirectory_exists_with_git(
+                &program,
+                &url,
+                "trunk",
+                "analytics/shop",
+                None,
+                "file",
+                None,
+                Duration::from_secs(30),
+                Duration::from_secs(30),
+            )
+            .await
+        });
+        let pid = tokio::select! {
+            pid = read_pid_file(&pid_file) => pid,
+            out = &mut task => panic!("the probe finished before its ls-tree ran: {out:?}"),
+        };
+        task.abort();
+        let _ = task.await;
+        let gone = wait_for_process_exit(pid, Duration::from_secs(3)).await;
+        kill_pid(pid);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(gone, "a dropped ls-tree left git pid {pid} running");
+    }
+
+    /// A timed-out local `git ls-tree` kills the whole process group, grandchildren included.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_local_ls_tree_kills_its_process_group() {
+        let _lock = probe_dirs_lock().await;
+        let (repo, url) = local_subdirectory_repo();
+        let scratch = std::env::temp_dir().join(format!("egret-dbt-wrap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (real_git, sleep_bin) = real_git_and_sleep();
+        let leader_file = scratch.join("leader.pid");
+        let child_file = scratch.join("child.pid");
+        let program = git_wrapper(
+            &scratch,
+            &format!(
+                "for a in \"$@\"; do\n  if [ \"$a\" = ls-tree ]; then\n    echo $$ > {}\n    {} 300 &\n    echo $! > {}\n    wait\n    exit 0\n  fi\ndone\nexec {} \"$@\"",
+                leader_file.display(),
+                sleep_bin,
+                child_file.display(),
+                real_git
+            ),
+        );
+        let r = subdirectory_exists_with_git(
+            &program,
+            &url,
+            "trunk",
+            "analytics/shop",
+            None,
+            "file",
+            None,
+            Duration::from_secs(30),
+            Duration::from_millis(1500),
+        )
+        .await;
+        let err = match r {
+            Ok(v) => panic!("a hanging ls-tree returned {v:?} instead of timing out"),
+            Err(e) => e,
+        };
+        if !err.contains("timed out") {
+            let leftover = |file: &std::path::Path| {
+                std::fs::read_to_string(file)
+                    .ok()
+                    .and_then(|t| t.trim().parse::<u32>().ok())
+            };
+            if let Some(pid) = leftover(&leader_file) {
+                kill_pid(pid);
+            }
+            if let Some(pid) = leftover(&child_file) {
+                kill_pid(pid);
+            }
+            let _ = std::fs::remove_dir_all(&scratch);
+            let _ = std::fs::remove_dir_all(&repo);
+            panic!("expected a local ls-tree timeout, got: {err}");
+        }
+        let leader = read_pid_file(&leader_file).await;
+        let child = read_pid_file(&child_file).await;
+        let leader_gone = wait_for_process_exit(leader, Duration::from_secs(3)).await;
+        let child_gone = wait_for_process_exit(child, Duration::from_secs(3)).await;
+        kill_pid(leader);
+        kill_pid(child);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(leader_gone, "timed-out ls-tree leader {leader} still runs");
+        assert!(child_gone, "timed-out ls-tree child {child} still runs");
     }
 }

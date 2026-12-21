@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { RotateCw } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { PINNED_HOVER_CELL } from "@/components/ui/table";
 import { describeError } from "@/lib/describeError";
 
 /*
@@ -91,7 +92,7 @@ export function Section({ title, children, headingRef }: { title: string; childr
  * own scroll container: on a narrow screen the other columns scroll under it
  * and the actions stay in view (D10). The page itself never scrolls sideways.
  */
-export const ACTIONS_CELL = "sticky right-0 w-24 bg-background";
+export const ACTIONS_CELL = `sticky right-0 w-24 bg-background ${PINNED_HOVER_CELL}`;
 
 /**
  * {@link ACTIONS_CELL} for actions labelled in words (Open, Edit, Delete;
@@ -99,7 +100,7 @@ export const ACTIONS_CELL = "sticky right-0 w-24 bg-background";
  * Below `lg` the words are for assistive technology only (`max-lg:sr-only`),
  * so the pinned column does not cover the row it acts on.
  */
-export const LABELLED_ACTIONS_CELL = "sticky right-0 w-px whitespace-nowrap bg-background";
+export const LABELLED_ACTIONS_CELL = `sticky right-0 w-px whitespace-nowrap bg-background ${PINNED_HOVER_CELL}`;
 
 /**
  * A table whose rows stack into cards below `sm` (People live check D6): the

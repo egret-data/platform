@@ -31,6 +31,7 @@ import type { EngineDependentDto } from "@/api/generated/model/engineDependentDt
 import { ApiError } from "@/api/client";
 import { useAuth, useCan } from "@/auth/useAuth";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+import { errorText } from "@/lib/errorText";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -266,7 +267,7 @@ function EngineActions({
       queryClient.invalidateQueries({ queryKey: ["cp", "engine", engineId] });
       setRestartOpen(false);
     },
-    onError: (e) => toast.error(e.message ?? "Failed to restart the engine."),
+    onError: (e) => toast.error(errorText(e, "Failed to restart the engine.")),
   });
 
   const deleteMutation = useMutation<void, ApiError, string>({
@@ -283,7 +284,7 @@ function EngineActions({
         setBlockedBy(dependents);
         return;
       }
-      toast.error(e.message ?? "Failed to delete the engine.");
+      toast.error(errorText(e, "Failed to delete the engine."));
     },
   });
 
@@ -480,7 +481,7 @@ export default function EngineDetail() {
       {engine.isError && !data ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {engine.error?.message ?? "Failed to load engine."}
+            {errorText(engine.error, "Failed to load engine.")}
           </AlertDescription>
         </Alert>
       ) : !data ? (
@@ -1156,8 +1157,10 @@ export function TrinoConfigEditor({
   const countFor = (key: string): number => sectionCounts[key] ?? 0;
 
   return (
-    <div className="flex flex-col gap-4 md:flex-row">
-      <nav className="shrink-0 space-y-1 md:w-48">
+    // Below lg the section nav stacks above the pane: beside it at 768 the pane is
+    // ~380px, narrower than a ConfigTable's 288+208px columns, so Image clipped (KI-440).
+    <div className="flex flex-col gap-4 lg:flex-row">
+      <nav className="shrink-0 space-y-1 lg:w-48">
         {NAV_ITEMS.map((item) => {
           const count = countFor(item.key);
           const active = section === item.key;
@@ -1606,9 +1609,7 @@ function CatalogsCard({ engine }: { engine: EngineWithStatus }) {
             <AlertDescription>
               {registryQ.error?.status === 403
                 ? "egret could not read this engine's catalogs: the catalog registry requires the catalog_registry:read permission, which your account does not have. A platform administrator can grant catalog_registry:read. An empty table here is not evidence that this engine has none."
-                : `egret could not read this engine's catalogs: ${
-                    registryQ.error?.message ?? "the request failed"
-                  }. An empty table here is not evidence that this engine has none.`}
+                : `egret could not read this engine's catalogs. ${errorText(registryQ.error, "The request failed.")} An empty table here is not evidence that this engine has none.`}
             </AlertDescription>
           </Alert>
         ) : (
@@ -1716,9 +1717,9 @@ function CatalogsCard({ engine }: { engine: EngineWithStatus }) {
         <Alert variant="destructive" data-testid="engine-catalogs-stale">
           <AlertDescription>
             egret could not refresh this engine&apos;s catalogs, so the table above is from an
-            earlier read and may be out of date:{" "}
-            {registryQ.error?.message ?? "the request failed"}. Apply status may be stale, and
-            Retry, Detach and the attach picker are unavailable until the read succeeds again.
+            earlier read and may be out of date. {errorText(registryQ.error, "The request failed.")} Apply
+            status may be stale, and Retry, Detach and the attach picker are unavailable until the
+            read succeeds again.
           </AlertDescription>
         </Alert>
       )}
@@ -1732,14 +1733,12 @@ function CatalogsCard({ engine }: { engine: EngineWithStatus }) {
           }`}
         >
           <p className="font-medium">{testVerdict.what}</p>
-          {/* The server's own words, always and unedited: on a failure they
-              are the coordinator's message, which names neither the check nor
-              the catalog, and on a 502 they are the only thing that says what
-              went wrong. */}
+          {/* The server's own words for a 4xx refusal (the coordinator's message);
+              a 5xx reads the shared server sentence (KI-434), never the raw body. */}
           <p className="text-muted-foreground">
             {test.data?.status === 200
               ? test.data.data.message
-              : (test.error?.message ?? "The test could not be run.")}
+              : errorText(test.error, "The test could not be run.")}
           </p>
         </div>
       )}
@@ -1945,7 +1944,7 @@ function WorkspacesCard({ engine }: { engine: EngineWithStatus }) {
       setBlockedBy(dependents);
       return;
     }
-    toast.error((e as { message?: string })?.message ?? "Failed to update workspaces.");
+    toast.error(errorText(e, "Failed to update workspaces."));
   };
 
   const addWorkspace = (wsId: string) =>

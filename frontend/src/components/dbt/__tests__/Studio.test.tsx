@@ -13,6 +13,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.
 vi.mock("sonner", () => ({ toast }));
 
 import StudioPage from "@/routes/dbt/StudioPage";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { runEditorCommand, stub } from "./monacoStub";
 
@@ -100,7 +101,8 @@ describe("dbt Studio", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByRole("heading", { name: "Could not load this project" }, LONG)).toBeTruthy();
-    expect(screen.getByText("database unavailable")).toBeTruthy();
+    expect(screen.getByText(SERVER_ERROR_TEXT)).toBeTruthy();
+    expect(screen.queryByText("database unavailable")).toBeNull();
     expect(screen.queryByText("Checking your session…")).toBeNull();
     expect(server.calls.filter((c) => c.path.includes("/session"))).toHaveLength(0);
   });
@@ -110,6 +112,34 @@ describe("dbt Studio", () => {
     const branch = await screen.findByTestId("dbt-status-branch", undefined, LONG);
     expect(within(branch).getByText("main")).toBeTruthy();
     expect(within(branch).getByText("protected")).toBeTruthy();
+  });
+
+  it("stacks the explorer above the editor at phone width and keeps the status bar on one line (KI-439)", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: /max-width:\s*639px/.test(q),
+      media: q,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    renderStudio();
+    const studio = await screen.findByTestId("dbt-studio", undefined, LONG);
+    const outer = studio.querySelector<HTMLElement>("[data-group]")!;
+    expect(outer.style.flexDirection).toBe("column");
+    const status = screen.getByTestId("dbt-status-bar");
+    expect(status.className).not.toMatch(/\bflex-wrap\b/);
+    expect(status.className).toMatch(/\boverflow-x-auto\b/);
+    expect(status.className).toMatch(/\bwhitespace-nowrap\b/);
+  });
+
+  it("keeps the explorer beside the editor at desktop width", async () => {
+    renderStudio();
+    const studio = await screen.findByTestId("dbt-studio", undefined, LONG);
+    const outer = studio.querySelector<HTMLElement>("[data-group]")!;
+    expect(outer.style.flexDirection).toBe("row");
   });
 
   it("shows the dbt version the session reports, not the one the project is configured for", async () => {

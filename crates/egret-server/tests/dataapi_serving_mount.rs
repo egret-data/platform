@@ -167,6 +167,86 @@ async fn body_text(res: axum::response::Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn serving_post(request_id: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/data-api/v1/default/reports/daily")
+        .header("authorization", "Bearer not-a-real-token")
+        .header("content-type", "application/json");
+    if let Some(id) = request_id {
+        builder = builder.header("x-request-id", id);
+    }
+    builder
+        .body(Body::from(r#"{"params":{}}"#))
+        .expect("valid request")
+}
+
+fn response_request_id(res: &axum::response::Response) -> String {
+    res.headers()
+        .get("x-request-id")
+        .unwrap_or_else(|| panic!("no x-request-id header on a {} response", res.status()))
+        .to_str()
+        .expect("x-request-id is visible ASCII")
+        .to_string()
+}
+
+fn body_request_id(body: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(body).expect("serving error body is JSON");
+    v["error"]["request_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no error.request_id in {body}"))
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_serving_error_carries_a_valid_inbound_request_id_in_header_and_body() {
+    let app = composed_app_with_dataapi();
+
+    let res = app
+        .oneshot(serving_post(Some("client-id.ABC_09-x")))
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response_request_id(&res), "client-id.ABC_09-x");
+    let body = body_text(res).await;
+    assert_eq!(body_request_id(&body), "client-id.ABC_09-x");
+}
+
+#[tokio::test]
+async fn a_serving_error_replaces_an_invalid_request_id_with_one_fresh_uuid() {
+    let app = composed_app_with_dataapi();
+    let invalid = "has a space";
+
+    let res = app.oneshot(serving_post(Some(invalid))).await.unwrap();
+
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let header = response_request_id(&res);
+    Uuid::parse_str(&header)
+        .unwrap_or_else(|e| panic!("x-request-id {header:?} is not a UUID: {e}"));
+    assert_ne!(header, invalid, "the invalid id was echoed");
+    let body = body_text(res).await;
+    assert_eq!(
+        body_request_id(&body),
+        header,
+        "the header and body must carry the same fresh id"
+    );
+}
+
+#[tokio::test]
+async fn a_serving_error_without_a_request_id_header_mints_one_shared_uuid() {
+    let app = composed_app_with_dataapi();
+
+    let res = app.oneshot(serving_post(None)).await.unwrap();
+
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let header = response_request_id(&res);
+    Uuid::parse_str(&header)
+        .unwrap_or_else(|e| panic!("x-request-id {header:?} is not a UUID: {e}"));
+    let body = body_text(res).await;
+    assert_eq!(body_request_id(&body), header);
+}
+
 #[tokio::test]
 async fn a_post_to_a_live_endpoint_needs_no_csrf_cookie() {
     // Built through egret_server::build_router, NOT serving_router() — a direct

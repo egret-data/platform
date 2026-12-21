@@ -17,6 +17,7 @@ import { useControlPlaneCatalogRegistryGetRegistryCatalog } from "@/api/generate
 import type { controlPlaneCatalogRegistryGetRegistryCatalogResponse } from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import { type Warehouse, getWarehouse } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { DetailFact } from "@/components/layout/DetailFact";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -192,9 +193,7 @@ export default function CatalogDetail() {
         <AlertDescription>
           {warehouseQ.error?.status === 403
             ? "egret refused to read this warehouse's record: that read needs the catalog_registry:read permission. Connect and Settings are both built from that record, so neither can be shown. This is an answer about your permissions and not about the warehouse — nothing here says it is unprovisioned, empty or broken."
-            : `Couldn't read this warehouse's record: ${
-                warehouseQ.error?.message ?? "the request failed"
-              }. Connect and Settings are both built from it, so neither can be shown.`}
+            : `Couldn't read this warehouse's record. ${errorText(warehouseQ.error, "The request failed.")} Connect and Settings are both built from it, so neither can be shown.`}
         </AlertDescription>
       </Alert>
     );
@@ -219,7 +218,7 @@ export default function CatalogDetail() {
                 picker one tab over. */}
             {catalogQ.error?.status === 403
               ? "egret refused to read this catalog: that read needs the catalog_registry:read permission. This is an answer about your permissions and not about the catalog — nothing here says it is missing or broken. If the permission was granted moments ago, try again shortly; otherwise a platform administrator can grant it."
-              : (catalogQ.error?.message ?? "Couldn't load this catalog.")}
+              : errorText(catalogQ.error, "Couldn't load this catalog.")}
           </AlertDescription>
         </Alert>
       </PageContainer>

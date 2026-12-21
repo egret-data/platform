@@ -32,6 +32,7 @@ import {
   updateUser,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { useAuthConfig } from "@/api/hooks";
 import { useAuth, useCan } from "@/auth/useAuth";
 import { ImpersonateDialog } from "@/components/ImpersonateDialog";
 import { holdingSource, holdsPlatformAdmin, roleHoldings } from "@/components/access/effectiveRoles";
@@ -74,6 +75,7 @@ import { Switch } from "@/components/ui/switch";
 import { TagCombobox } from "@/components/ui/tag-combobox";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
 import { runBulk } from "@/lib/runBulk";
+import { errorText } from "@/lib/errorText";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { ENTITY_LINK_IN_GROUP_CLASS } from "@/components/ui/entity-link";
@@ -86,6 +88,9 @@ const PROVIDER_OPTIONS = [
   { value: "local", label: "Local" },
   { value: "oidc", label: "OIDC" },
 ];
+
+const LOCAL_LOGIN_DISABLED_HINT =
+  "Local sign-in is disabled, so local passwords cannot be created or reset.";
 
 // Loose client-side email shape check — just enough to gate the submit button;
 // the backend remains the source of truth.
@@ -135,6 +140,12 @@ export default function UsersPage() {
   const canDisable = useCan("user:disable");
   const canDelete = useCan("user:delete");
 
+  const authConfig = useAuthConfig();
+  // KI-143: `auth.local_login = "disabled"` turns off local passwords; hide or
+  // disable the controls that would set one. Defaults to enabled before the
+  // config probe loads, matching the server's default.
+  const localLoginEnabled = authConfig.data?.local_login !== false;
+
   const users = useQuery<AccessUser[], ApiError>({
     queryKey: usersQueryKey,
     queryFn: listUsers,
@@ -163,7 +174,7 @@ export default function UsersPage() {
       qc.invalidateQueries({ queryKey: usersQueryKey });
       setDeleteError(null);
     },
-    onError: (err) => setDeleteError(err.message ?? "Failed to delete user."),
+    onError: (err) => setDeleteError(errorText(err, "Failed to delete user.")),
   });
   const statusMutation = useMutation<AccessUser, ApiError, { id: string; status: "active" | "disabled" }>({
     mutationFn: ({ id, status }) => updateUser(id, { status }),
@@ -171,7 +182,7 @@ export default function UsersPage() {
       qc.invalidateQueries({ queryKey: usersQueryKey });
       toast.success(status === "active" ? "User enabled" : "User disabled");
     },
-    onError: (err) => toast.error(err.message ?? "Failed to update status."),
+    onError: (err) => toast.error(errorText(err, "Failed to update status.")),
   });
 
   const columns: Column<AccessUser>[] = [
@@ -300,7 +311,7 @@ export default function UsersPage() {
                 Edit
               </DropdownMenuItem>
             )}
-            {canUpdate && u.provider === "local" && (
+            {canUpdate && u.provider === "local" && localLoginEnabled && (
               <DropdownMenuItem onClick={() => setResetTarget(u)}>
                 <KeyRound className="mr-2 h-4 w-4" />
                 Reset password
@@ -432,8 +443,14 @@ export default function UsersPage() {
             <Button
               size="sm"
               onClick={() => setCreateOpen(true)}
-              disabled={listFailed}
-              title={listFailed ? failedTitle : undefined}
+              disabled={listFailed || !localLoginEnabled}
+              title={
+                listFailed
+                  ? failedTitle
+                  : !localLoginEnabled
+                    ? LOCAL_LOGIN_DISABLED_HINT
+                    : undefined
+              }
             >
               <Plus className="mr-1 h-4 w-4" />
               New user
@@ -443,6 +460,11 @@ export default function UsersPage() {
       </div>
 
       <div className="space-y-4">
+          {!localLoginEnabled && (
+            <Alert>
+              <AlertDescription>{LOCAL_LOGIN_DISABLED_HINT}</AlertDescription>
+            </Alert>
+          )}
           {deleteError && (
             <Alert variant="destructive">
               <AlertDescription>{deleteError}</AlertDescription>
@@ -506,7 +528,7 @@ export default function UsersPage() {
               bordered
               emptyText={
                 users.isError ? (
-                  (users.error?.message ?? "Failed to load users.")
+                  errorText(users.error, "Failed to load users.")
                 ) : (
                   <EmptyState
                     icon={Users}
@@ -514,7 +536,12 @@ export default function UsersPage() {
                     description="Add a local account, or invite people to sign in with SSO."
                     action={
                       canCreate ? (
-                        <Button size="sm" onClick={() => setCreateOpen(true)}>
+                        <Button
+                          size="sm"
+                          onClick={() => setCreateOpen(true)}
+                          disabled={!localLoginEnabled}
+                          title={!localLoginEnabled ? LOCAL_LOGIN_DISABLED_HINT : undefined}
+                        >
                           <Plus className="mr-1 h-4 w-4" />
                           New user
                         </Button>
@@ -549,7 +576,7 @@ export default function UsersPage() {
           )}
       </div>
 
-      <CreateUserDialog open={createOpen} onOpenChange={setCreateOpen} />
+      {localLoginEnabled && <CreateUserDialog open={createOpen} onOpenChange={setCreateOpen} />}
       <EditUserDialog
         user={editTarget}
         onOpenChange={(o) => {
@@ -562,12 +589,14 @@ export default function UsersPage() {
           if (!o) setRolesTarget(null);
         }}
       />
-      <ResetPasswordDialog
-        user={resetTarget}
-        onOpenChange={(o) => {
-          if (!o) setResetTarget(null);
-        }}
-      />
+      {localLoginEnabled && (
+        <ResetPasswordDialog
+          user={resetTarget}
+          onOpenChange={(o) => {
+            if (!o) setResetTarget(null);
+          }}
+        />
+      )}
       {impersonateTarget && (
         <ImpersonateDialog
           open
@@ -762,7 +791,7 @@ function CreateUserDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create user.");
+      setError(errorText(err, "Failed to create user."));
     }
   }
 
@@ -894,7 +923,7 @@ function EditUserDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to update user.");
+      setError(errorText(err, "Failed to update user."));
     }
   }
 
@@ -989,7 +1018,7 @@ function ResetPasswordDialog({
       await resetMutation.mutateAsync(password);
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to reset password.");
+      setError(errorText(err, "Failed to reset password."));
     }
   }
 
@@ -1090,7 +1119,7 @@ function AssignRolesDialog({
       }
     } catch (err) {
       failed = true;
-      setError((err as ApiError).message ?? "Failed to update roles.");
+      setError(errorText(err, "Failed to update roles."));
     } finally {
       queryClient.invalidateQueries({ queryKey: usersQueryKey });
       setSaving(false);

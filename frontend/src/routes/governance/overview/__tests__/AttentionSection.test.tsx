@@ -354,7 +354,7 @@ describe("Needs attention", () => {
       return calls === 1 ? { status: 500, body: { error: "the snapshot failed" } } : { status: 200, body: response() };
     });
     openOverview();
-    expect(await screen.findByText(/The server had a problem\./)).toBeVisible();
+    expect(await screen.findByText(/Something went wrong on the server\./)).toBeVisible();
     expect(screen.getByText(/the snapshot failed/)).not.toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Nothing needs attention.")).toBeInTheDocument();

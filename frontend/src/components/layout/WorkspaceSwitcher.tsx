@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { UserPlus } from "lucide-react";
+import { FolderKanban, UserPlus } from "lucide-react";
 import { useMyWorkspaces } from "@/api/hooks";
 import { appForPath, isSharedWorkspace, qualifiesForPipelines } from "@/auth/appAccess";
 import { pipelinesPathAfterSwitch } from "@/lib/pipelinesRoutes";
@@ -22,11 +22,20 @@ const REQUEST_ACCESS_VALUE = "__request-access__";
 
 /** `className` overrides the trigger's default fixed width. It exists for the narrow-viewport
  *  header, where a `w-56` trigger cannot shrink and drives the whole row past the viewport;
- *  `cn` is tailwind-merge, so a `w-*` passed here replaces `w-56` rather than fighting it. */
-export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
+ *  `cn` is tailwind-merge, so a `w-*` passed here replaces `w-56` rather than fighting it.
+ *
+ *  `compact` is for a phone-width header (below 640 px), where even the truncated name has no
+ *  room beside the app switcher: the trigger collapses to a workspace icon whose accessible name
+ *  and tooltip carry the current workspace's name, and the dropdown still opens from it. */
+export function WorkspaceSwitcher({
+  className,
+  compact = false,
+}: { className?: string; compact?: boolean } = {}) {
   const navigate = useNavigate();
   const { workspace } = useParams();
   const { data: workspaces } = useMyWorkspaces(true);
+  const currentName =
+    (workspaces ?? []).find((w) => w.slug === workspace)?.name ?? workspace ?? "Workspace";
   const [requestOpen, setRequestOpen] = useState(false);
   const { pathname } = useLocation();
   const inPipelines = appForPath(pathname) === "pipelines";
@@ -64,8 +73,27 @@ export function WorkspaceSwitcher({ className }: { className?: string } = {}) {
           navigate(`/explore/${v}`);
         }}
       >
-        <SelectTrigger className={cn("w-56", className)} aria-label="Workspace">
-          <SelectValue placeholder="Select a workspace" />
+        <SelectTrigger
+          className={cn(
+            "w-56",
+            compact && "w-10 shrink-0 justify-center gap-0 px-0 [&>svg]:hidden",
+            className,
+          )}
+          aria-label={compact ? `Workspace: ${currentName}` : "Workspace"}
+          title={compact ? `Workspace: ${currentName}` : undefined}
+        >
+          {compact && (
+            <span className="flex shrink-0 items-center justify-center" aria-hidden>
+              <FolderKanban className="h-4 w-4 text-muted-foreground" />
+            </span>
+          )}
+          {compact ? (
+            <span className="sr-only">
+              <SelectValue placeholder={currentName} />
+            </span>
+          ) : (
+            <SelectValue placeholder="Select a workspace" />
+          )}
         </SelectTrigger>
         <SelectContent>
           {own.map((w) => (

@@ -80,6 +80,9 @@ egret-dataapi-api.workspace = true
 # both) and self-skips without `DATABASE_URL` the same way every other
 # DB-gated suite in the tree does.
 egret-test-db.workspace = true
+# `tests/request_id_tracing.rs` captures `tracing` output to assert the request
+# id is a field of the request span, rather than leaving that as prose.
+tracing-subscriber.workspace = true
 # S1-2: `apps_pod_mounted.rs` and `apps_api_mounted.rs` build an `AppStore` by
 # hand (with a `MemStore` test-only fixture), mirroring `egret-apps`'s own HTTP
 # tests. The `test-util` feature enables `egret_storage::MemStore`.

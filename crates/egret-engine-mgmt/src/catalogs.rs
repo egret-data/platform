@@ -597,13 +597,17 @@ async fn reapply_registry_catalog(
 ) -> Result<Json<Vec<ApplyOutcomeDto>>, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "catalog_registry:update").await?;
     let row = load(&st, id).await?;
-    Ok(Json(
-        propagate(&st, &row)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-    ))
+    let outcomes = propagate(&st, &row).await?;
+    // KI-401: ids and names only; the catalog config never reaches `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_REAPPLY,
+        egret_audit::platform::resource::CATALOG,
+        Some(id.to_string()),
+        serde_json::json!({ "name": &row.name, "kind": &row.kind }),
+    ));
+    Ok(Json(outcomes.into_iter().map(Into::into).collect()))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -869,6 +873,19 @@ pub(crate) async fn attach_catalog(
     attach_to_engine(&st, &engine, &catalog, None)
         .await
         .map_err(CatalogOpError::into_registry)?;
+    // KI-401: ids and name only; the catalog config can hold credentials.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_ATTACH,
+        egret_audit::platform::resource::CATALOG,
+        Some(cid.to_string()),
+        serde_json::json!({
+            "engine_id": engine.id,
+            "catalog_id": cid,
+            "name": catalog.name,
+        }),
+    ));
     Ok((
         StatusCode::CREATED,
         Json(attachment_dto(&st, engine.id, cid).await?),
@@ -906,6 +923,18 @@ async fn registry_attach_catalog(
     attach_to_engine(&st, &engine, &catalog, None)
         .await
         .map_err(CatalogOpError::into_registry)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_ATTACH,
+        egret_audit::platform::resource::CATALOG,
+        Some(id.to_string()),
+        serde_json::json!({
+            "engine_id": engine.id,
+            "catalog_id": id,
+            "name": catalog.name,
+        }),
+    ));
     Ok((
         StatusCode::CREATED,
         Json(attachment_dto(&st, engine.id, id).await?),
@@ -943,6 +972,18 @@ async fn detach_catalog(
     detach_from_engine(&st, &engine, &catalog)
         .await
         .map_err(CatalogOpError::into_registry)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_DETACH,
+        egret_audit::platform::resource::CATALOG,
+        Some(id.to_string()),
+        serde_json::json!({
+            "engine_id": engine.id,
+            "catalog_id": id,
+            "name": catalog.name,
+        }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -981,6 +1022,19 @@ async fn retry_catalog_apply(
     retry_apply(&st, &engine, cid)
         .await
         .map_err(CatalogOpError::into_registry)?;
+    // KI-401: ids and names only.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_APPLY,
+        egret_audit::platform::resource::CATALOG,
+        Some(cid.to_string()),
+        serde_json::json!({
+            "name": &engine.name,
+            "engine_id": engine.id,
+            "catalog_id": cid,
+        }),
+    ));
     Ok(Json(ApplyOutcomeDto {
         engine_id: engine.id,
         engine_name: engine.name,
@@ -1051,7 +1105,7 @@ async fn set_catalog_workspaces(
     Json(b): Json<SetCatalogWorkspacesBody>,
 ) -> Result<Json<Vec<CatalogWorkspaceDto>>, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "catalog_registry:update").await?;
-    load(&st, id).await?;
+    let catalog = load(&st, id).await?;
     let mut ids = b.workspace_ids;
     ids.sort();
     ids.dedup();
@@ -1085,6 +1139,17 @@ async fn set_catalog_workspaces(
             .await?;
     }
     tx.commit().await.map_err(crate::http_error::db_error)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::CATALOG_SET_WORKSPACES,
+        egret_audit::platform::resource::CATALOG,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": catalog.name,
+            "workspace_ids": ids,
+        }),
+    ));
     Ok(Json(workspace_dtos(&st, id).await?))
 }
 

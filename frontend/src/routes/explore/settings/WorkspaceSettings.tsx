@@ -142,11 +142,11 @@ export default function WorkspaceSettings() {
         }
       />
 
-      {/* Below 1024px: one scrolling tab strip (group headings dropped, the
-          pane needs the width more than the grouping does), with a shade on
-          the clipped edge (KI-233). */}
+      {/* Below 1024px: the section strip wraps onto as many rows as it needs
+          (group headings dropped, the pane needs the width more than the
+          grouping does), so no section is clipped at 390px (KI-397). */}
       <ScrollStrip
-        className={`mb-5 lg:hidden ${tabsListClass("underline")}`}
+        className={`mb-5 lg:hidden ${tabsListClass("underline")} flex-wrap`}
         aria-label="Workspace settings sections"
       >
         {groups.flatMap((g) => g.items).map((item) => (

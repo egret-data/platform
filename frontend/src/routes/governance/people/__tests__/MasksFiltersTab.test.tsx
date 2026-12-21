@@ -258,7 +258,7 @@ describe("a principal's Rules tab", () => {
     open("/governance/people/users/u-ana?tab=masks");
 
     const panel = await screen.findByRole("tabpanel");
-    expect(await within(panel).findByText("The rules could not be loaded. Retry, or reload the page. The server had a problem.")).toBeInTheDocument();
+    expect(await within(panel).findByText("The rules could not be loaded. Retry, or reload the page. Something went wrong on the server. Try again; if it keeps failing, contact your admin.")).toBeInTheDocument();
     expect(within(panel).queryByText(/No rule exempts/)).not.toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: "Retry" }));
     expect(await within(panel).findByRole("table", { name: "Directly" })).toBeInTheDocument();

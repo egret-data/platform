@@ -23,6 +23,7 @@ import { useStorageUser } from "./useStorageUser";
 import { useStudioGit } from "./useStudioGit";
 import { useStudioLint } from "./useStudioLint";
 import { useStudioRuns } from "./useStudioRuns";
+import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 
 const GUTTER = "bg-border transition-colors hover:bg-primary/60 active:bg-primary";
 
@@ -64,7 +65,10 @@ function StudioShellBody({
   restarting: boolean;
 }) {
   // Below the lg breakpoint the file tree starts wider, so names are not cut; the gutter still resizes it.
-  const [narrow] = useState(() => window.innerWidth < 1024);
+  const narrow = useIsNarrowViewport(1024);
+  // A phone stacks the explorer above the editor: side by side, 38% of 390px left the tree
+  // ~120px and truncated every name (KI-439).
+  const phone = useIsNarrowViewport(PHONE_VIEWPORT_PX);
   const branch = session.branch ?? session.git?.branch ?? "";
   const filesRef = useRef<ReturnType<typeof useStudioFiles> | null>(null);
   const git = useStudioGit(ws, projectId, () => filesRef.current?.reloadClean());
@@ -243,8 +247,8 @@ function StudioShellBody({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border bg-background" data-testid="dbt-studio">
       <SessionWarning warning={session.warning} onRestart={onRestart} busy={restarting || runs.starting} />
-      <Group orientation="horizontal" className="min-h-0 flex-1">
-        <Panel defaultSize={narrow ? "38%" : "24%"} minSize="16%" maxSize="50%">
+      <Group orientation={phone ? "vertical" : "horizontal"} className="min-h-0 flex-1">
+        <Panel defaultSize={phone ? "35%" : narrow ? "38%" : "24%"} minSize={phone ? "18%" : "16%"} maxSize={phone ? "55%" : "50%"}>
           <div className="flex h-full min-h-0 flex-col">
             <GitPanel git={git} summary={session.git ?? null} onOpenDiff={setDiffPath} activeDiff={diffPath} />
             <div className="min-h-0 flex-1 overflow-auto border-t">
@@ -252,8 +256,8 @@ function StudioShellBody({
             </div>
           </div>
         </Panel>
-        <Separator className={`w-1.5 ${GUTTER}`} />
-        <Panel defaultSize={narrow ? "62%" : "76%"} minSize="30%">
+        <Separator className={phone ? `h-1.5 ${GUTTER}` : `w-1.5 ${GUTTER}`} />
+        <Panel defaultSize={phone ? "65%" : narrow ? "62%" : "76%"} minSize={phone ? "40%" : "30%"}>
           <div className="flex h-full min-h-0 flex-col">
             <Toolbar
               activePath={activePath}

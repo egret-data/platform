@@ -12,7 +12,9 @@ use egret_core::UserId;
 use egret_metastore::Db;
 use egret_workspace::members::MemberRepo;
 use egret_workspace::rbac::Authorizer;
-use egret_workspace::routes::{admin_workspace_router, me_router, WorkspaceState};
+use egret_workspace::routes::{
+    admin_workspace_router, me_router, ws_member_router, WorkspaceState,
+};
 use egret_workspace::workspaces::WorkspaceRepo;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -86,8 +88,10 @@ async fn login_cookie(user: UserId, sessions: &SessionService) -> String {
 /// `egret-controlplane/tests/routes_api.rs`'s `Fixture::audit_rx`).
 struct Fixture {
     app: axum::Router,
+    db: Db,
     cookie: String,
     ws_id: Uuid,
+    ws_slug: String,
     audit_rx: tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>,
 }
 
@@ -115,11 +119,14 @@ impl Fixture {
         let app = axum::Router::new()
             .nest("/admin", admin_workspace_router())
             .nest("/me", me_router())
+            .nest("/api/ws", ws_member_router())
             .with_state(st);
         Some(Fixture {
             app,
+            db,
             cookie,
             ws_id: ws.id.0,
+            ws_slug: ws.slug,
             audit_rx,
         })
     }
@@ -297,8 +304,9 @@ async fn a_duplicate_slug_leaves_no_event() {
     assert!(drain(&mut f).is_empty());
 }
 
-/// The repo's UPDATE touches zero rows for an unknown id, and the routes still
-/// answer 200. Auditing that would record a change that never happened.
+/// KI-404: the repo's UPDATE touches zero rows for an unknown id, and the
+/// archive/restore routes now answer 404 (not 200) and record nothing. PUT
+/// stays 200-unchanged (not in KI scope) and still records nothing.
 #[tokio::test]
 async fn an_unknown_or_unchanged_workspace_is_not_audited() {
     let Some(mut f) = Fixture::new().await else {
@@ -306,37 +314,164 @@ async fn an_unknown_or_unchanged_workspace_is_not_audited() {
     };
     let ghost = Uuid::new_v4();
     drain(&mut f);
-    for (m, u, b) in [
-        (
+    let r = f
+        .request(
             "PUT",
-            format!("/admin/workspaces/{ghost}"),
+            &format!("/admin/workspaces/{ghost}"),
             Some(r#"{"name":"x"}"#),
-        ),
-        ("DELETE", format!("/admin/workspaces/{ghost}"), None),
-        (
-            "POST",
-            format!("/admin/workspaces/{ghost}/restore"),
-            Some("{}"),
-        ),
-    ] {
-        let _ = f.request(m, &u, b).await;
-    }
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "PUT unknown stays unchanged");
+    let r = f
+        .request("DELETE", &format!("/admin/workspaces/{ghost}"), None)
+        .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::NOT_FOUND,
+        "archiving an unknown id is 404"
+    );
+    let r = f
+        .post(&format!("/admin/workspaces/{ghost}/restore"), "{}")
+        .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::NOT_FOUND,
+        "restoring an unknown id is 404"
+    );
     assert!(drain(&mut f).is_empty(), "an unknown workspace was audited");
 
     let id = f.ws_id;
     // already active: restore changes nothing
-    let _ = f
+    let r = f
         .post(&format!("/admin/workspaces/{id}/restore"), "{}")
         .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::OK,
+        "restoring an active workspace stays 200"
+    );
     assert!(drain(&mut f).is_empty());
     // archive twice: one event
-    let _ = f
+    let r = f
         .request("DELETE", &format!("/admin/workspaces/{id}"), None)
         .await;
-    let _ = f
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = f
         .request("DELETE", &format!("/admin/workspaces/{id}"), None)
         .await;
+    assert_eq!(r.status(), StatusCode::OK);
     let ev = drain(&mut f);
     assert_eq!(ev.len(), 1, "{ev:?}");
     assert_eq!(ev[0].0, "workspace:archive");
+}
+
+/// KI-403: the `default` workspace cannot be archived (409, unchanged, no
+/// mutation audit). A non-default workspace still archives with 200 and its
+/// event.
+#[tokio::test]
+async fn ki403_default_workspace_cannot_be_archived() {
+    let Some(mut f) = Fixture::new().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO workspaces (slug, name) VALUES ('default', 'Default') \
+         ON CONFLICT (slug) DO NOTHING",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let default_id: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = 'default'")
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE workspaces SET status = 'active' WHERE id = $1")
+        .bind(default_id)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    drain(&mut f);
+
+    let r = f
+        .request("DELETE", &format!("/admin/workspaces/{default_id}"), None)
+        .await;
+    let status = r.status();
+    let body = f.json(r).await;
+    assert_eq!(status, StatusCode::CONFLICT, "body={body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("the default workspace cannot be archived"),
+        "the 409 names the refusal; body={body}"
+    );
+    let current: String = sqlx::query_scalar("SELECT status FROM workspaces WHERE id = $1")
+        .bind(default_id)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(current, "active", "the default workspace must stay active");
+    assert!(
+        drain(&mut f).is_empty(),
+        "a refused default archive records no mutation"
+    );
+
+    // Control: a non-default workspace still archives and is audited.
+    let r = f
+        .request("DELETE", &format!("/admin/workspaces/{}", f.ws_id), None)
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let ev = drain(&mut f);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0].0, "workspace:archive");
+}
+
+/// KI-404: removing a principal who is not a member is 404 with no mutation
+/// audit; removing a real member is still 200 with its audit entry.
+#[tokio::test]
+async fn ki404_unknown_member_remove_is_404_without_audit() {
+    let Some(mut f) = Fixture::new().await else {
+        return;
+    };
+    let ghost = Uuid::new_v4();
+    drain(&mut f);
+    let r = f
+        .request(
+            "DELETE",
+            &format!("/api/ws/{}/members/user/{ghost}", f.ws_slug),
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::NOT_FOUND,
+        "removing a non-member is 404"
+    );
+    assert!(
+        drain(&mut f).is_empty(),
+        "a no-op member remove records no mutation"
+    );
+
+    // Control: a real member removes with 200 and one member:remove event.
+    let member = seed_user(&f.db).await;
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = 'ws_viewer'",
+    )
+    .bind(f.ws_id)
+    .bind(member.0)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let r = f
+        .request(
+            "DELETE",
+            &format!("/api/ws/{}/members/user/{}", f.ws_slug, member.0),
+            None,
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "removing a real member is 200");
+    let ev = drain(&mut f);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0].0, "member:remove");
 }

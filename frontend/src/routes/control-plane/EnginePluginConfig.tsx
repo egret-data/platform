@@ -14,6 +14,7 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { downloadTextFile } from "@/lib/downloadTextFile";
+import { errorText } from "@/lib/errorText";
 import { UnmodelledVersionNote, WarningCallout } from "./externalEngine";
 
 /** The words for each `authMode` the server can report; the credential's password is never sent. */
@@ -130,7 +131,7 @@ function OpaEnginePluginConfig({ engineId, onReload }: { engineId: string; onRel
   if (q.isError)
     return (
       <Alert variant="destructive" data-testid="plugin-config-error">
-        <AlertDescription>{q.error?.message ?? "Could not read the plugin configuration."}</AlertDescription>
+        <AlertDescription>{errorText(q.error, "Could not read the plugin configuration.")}</AlertDescription>
       </Alert>
     );
   if (q.isLoading || !q.data) return <ListSkeleton rows={4} cols={2} />;
@@ -201,7 +202,7 @@ function RangerEnginePluginConfig({ engineId, onOpenSettings, onReload }: { engi
   if (q.isError)
     return (
       <Alert variant="destructive" data-testid="plugin-config-error">
-        <AlertDescription>{q.error?.message ?? "Could not read the plugin configuration."}</AlertDescription>
+        <AlertDescription>{errorText(q.error, "Could not read the plugin configuration.")}</AlertDescription>
       </Alert>
     );
   if (q.isLoading || !q.data) return <ListSkeleton rows={4} cols={2} />;

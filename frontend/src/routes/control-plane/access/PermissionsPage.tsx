@@ -124,6 +124,9 @@ export default function PermissionsPage() {
       label: "Granted to",
       sortable: true,
       className: "text-right tabular-nums",
+      // KI-398: pinned to the table box's right edge so the drill-in stays reachable when
+      // a long Description makes the table scroll sideways on a narrow screen.
+      pinEnd: true,
       value: (r) => r.roles.length,
       cell: (r) =>
         r.roles.length === 0 ? (

@@ -880,8 +880,33 @@ async fn serve_post(
     serve(state, path, query, method, headers, trial).await
 }
 
-/// The outer half of a served call: mint the correlation id, run the chain,
-/// render the answer, and record the row.
+/// Longest inbound `x-request-id` adopted as the serving `request_id`; the
+/// same bound the platform's `egret-server` accepts.
+const MAX_REQUEST_ID_LEN: usize = 64;
+
+fn is_valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_REQUEST_ID_LEN
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Reuse the platform server's `x-request-id` when it is a single valid value,
+/// so the response header, error body, access-log row and tracing lines all
+/// carry the SAME id; otherwise (this router driven directly in tests) mint one.
+fn request_id_from_headers(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all("x-request-id").iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let value = first.to_str().ok()?;
+    is_valid_request_id(value).then(|| value.to_string())
+}
+
+/// The outer half of a served call: take the platform's correlation id (or
+/// mint one), run the chain, render the answer, and record the row.
 ///
 /// # Why the id is minted here and not where a response is built
 ///
@@ -928,7 +953,8 @@ async fn serve(
     // step cannot make a cache entry immortal, refill every bucket at once, or
     // record a negative duration.
     let started = Instant::now();
-    let request_id = Uuid::new_v4().to_string();
+    let request_id =
+        request_id_from_headers(&headers).unwrap_or_else(|| Uuid::new_v4().to_string());
     let mut entry = AccessLogStore::entry(&request_id, &headers);
 
     // Recorded BEFORE `run`, because `run` is what may fail to resolve an
@@ -3376,6 +3402,35 @@ mod tests {
                 "a repeated parameter must not downgrade this"
             );
         }
+    }
+
+    /// The serving path adopts the platform's `x-request-id` when it is a valid
+    /// single value, so the response header, error body, access log and tracing
+    /// lines name one id; an invalid value must not be echoed or logged.
+    #[test]
+    fn a_valid_inbound_x_request_id_is_used_and_an_invalid_one_is_ignored() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-request-id", "platform-id.ABC_09-x".parse().unwrap());
+        assert_eq!(
+            request_id_from_headers(&headers).as_deref(),
+            Some("platform-id.ABC_09-x")
+        );
+
+        headers.insert("x-request-id", "has space".parse().unwrap());
+        assert_eq!(request_id_from_headers(&headers), None);
+
+        headers.insert("x-request-id", "a".repeat(65).parse().unwrap());
+        assert_eq!(request_id_from_headers(&headers), None);
+
+        let mut duplicate = HeaderMap::new();
+        duplicate.append("x-request-id", "one".parse().unwrap());
+        duplicate.append("x-request-id", "two".parse().unwrap());
+        assert_eq!(request_id_from_headers(&duplicate), None);
+
+        // CR/LF cannot be represented in an HTTP `HeaderValue` at all; the
+        // alphabet check is what rejects it if a raw value ever got here.
+        assert!("abc\r\nx: y".parse::<axum::http::HeaderValue>().is_err());
+        assert!(!is_valid_request_id("abc\r\nx: y"));
     }
 
     /// The naming transforms are pure and cheap to pin here; the routing

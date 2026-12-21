@@ -339,6 +339,7 @@ function OrphanProfiles({ rows, canDelete }: { rows: ProfileDto[]; canDelete: bo
             key: "actions",
             label: "",
             className: "text-right",
+            pinEnd: true,
             cell: (p: ProfileDto) => (
               <Button
                 size="sm"

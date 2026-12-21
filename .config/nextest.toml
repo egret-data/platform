@@ -9,6 +9,10 @@
 [profile.default]
 fail-fast = false
 
+[[profile.default.overrides]]
+filter = 'binary_id(egret-dbt) & test(/^git::tests::/)'
+test-group = 'git-tmp'
+
 [profile.ci]
 # `cargo test --no-fail-fast`: every failure of a run is reported, not only the first.
 fail-fast = false
@@ -39,6 +43,11 @@ oracle = { max-threads = 2 }
 # CI profile (`cargo nextest run --profile ci`) the binary's tests run one at a
 # time. A plain `cargo nextest run` uses the default profile and does not.
 view-hold = { max-threads = 1 }
+# `git::tests` count the shared `/tmp/egret-dbt-*` temp dirs they create, which
+# only works when they run one at a time. Nextest gives every test its own
+# process, so the in-process mutex is a no-op: the binary's tests run serially
+# in both profiles.
+git-tmp = { max-threads = 1 }
 
 [[profile.ci.overrides]]
 filter = 'binary_id(egret-auth::oidc_keycloak) | binary_id(egret-auth::backchannel_logout)'
@@ -52,6 +61,10 @@ test-group = 'oracle'
 [[profile.ci.overrides]]
 filter = 'binary_id(egret-catalog-engine::view_hold_db)'
 test-group = 'view-hold'
+
+[[profile.ci.overrides]]
+filter = 'binary_id(egret-dbt) & test(/^git::tests::/)'
+test-group = 'git-tmp'
 
 [[profile.ci.overrides]]
 filter = '''

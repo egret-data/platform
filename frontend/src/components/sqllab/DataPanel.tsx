@@ -296,11 +296,6 @@ export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPrevi
   const searchMode = debounced.trim().length >= 2;
   const search = useSearchObjects(ws, dbId, debounced);
 
-  // Auto-select the only available database (improves UX + makes tests deterministic).
-  useEffect(() => {
-    if (!dbId && databases && databases.length === 1) onDb(databases[0].id);
-  }, [databases, dbId, onDb]);
-
   // Accumulate the schema the tree has loaded so far, feeding both the flat
   // autocomplete word list and the structured index. Ref-backed so the `sink`
   // is stable (tree effects depend on it) and callbacks stay fresh.

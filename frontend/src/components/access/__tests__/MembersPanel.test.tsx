@@ -190,4 +190,44 @@ describe("MembersPanel", () => {
       }),
     );
   });
+
+  test("keeps Type, Added by and Added visible under the member where their columns hide", async () => {
+    vi.mocked(members.useWorkspaceMembers).mockReturnValue({
+      data: [{ ...MEMBERS[0], granted_by_name: "admin@example.com" }],
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof members.useWorkspaceMembers>);
+    renderPanel();
+    const email = await screen.findByText("alice@example.com");
+    const row = email.closest("tr") as HTMLElement;
+
+    // The Type column drops below sm and Added by/Added below lg; the same facts stay
+    // inline under the identity cell at exactly those breakpoints.
+    expect(within(row).getByText("Type: User")).toHaveClass("sm:hidden");
+    expect(within(row).getByText(/Added by admin@example\.com/)).toHaveClass("lg:hidden");
+  });
+
+  test("stacks the platform admin badge below the name on a narrow member cell", async () => {
+    vi.mocked(members.useWorkspaceMembers).mockReturnValue({
+      data: [
+        {
+          ...MEMBERS[0],
+          principal_name: "admin@example.com",
+          is_platform_admin: true,
+        },
+      ],
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof members.useWorkspaceMembers>);
+    renderPanel();
+    const name = await screen.findByText("admin@example.com");
+    const badge = screen.getByText("platform admin");
+    const wrapper = name.parentElement as HTMLElement;
+
+    // At 390 px the identity cell is 10rem wide; the badge must not squeeze the name
+    // down to "ad…", so below sm it sits on its own line and the name gets the width.
+    expect(wrapper).toBe(badge.parentElement);
+    expect(wrapper).toHaveClass("flex-col", "sm:flex-row");
+    expect(name).toHaveClass("truncate");
+  });
 });

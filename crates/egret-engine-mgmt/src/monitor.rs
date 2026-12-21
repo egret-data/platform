@@ -442,6 +442,15 @@ async fn kill_query(
     if !(200..300).contains(&code) {
         return Err(CpError::BadGateway);
     }
+    // KI-401: the engine and the query id only.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_KILL_QUERY,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": &engine.name, "qid": &qid }),
+    ));
     Ok(StatusCode::OK)
 }
 

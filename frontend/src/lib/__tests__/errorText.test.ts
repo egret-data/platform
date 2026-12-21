@@ -1,27 +1,123 @@
 import { expect, test } from "vitest";
 import { ApiError } from "@/api/client";
-import { errorText } from "@/lib/errorText";
+import { errorText, looksRaw, SERVER_ERROR_TEXT } from "@/lib/errorText";
 
-test("403 and 5xx get plain words, not the raw status text", () => {
-  expect(errorText(new ApiError(403, "Forbidden"))).toMatch(/permission/);
-  expect(errorText(new ApiError(500, ""))).toMatch(/server had a problem/);
-});
-test("a 4xx or 5xx keeps the server's sentence, with no 'Error:' prefix", () => {
-  expect(errorText(new ApiError(409, "A dataset with this name exists."))).toBe("A dataset with this name exists.");
-  expect(errorText(new ApiError(500, "the database is unavailable"))).toBe("the database is unavailable");
-});
-test("unknown values fall back", () => {
-  expect(errorText(undefined)).toBe("Something went wrong. Try again.");
-  expect(errorText({}, "x")).toBe("x");
+test("a 403 with an empty or bare 'forbidden' message gets the plain sentence", () => {
+  for (const m of ["", "  ", "forbidden", "Forbidden", "FORBIDDEN"]) {
+    expect(errorText(new ApiError(403, m))).toMatch(/permission/);
+  }
 });
 
 test("a 403 keeps a specific reason from the server", () => {
   expect(errorText(new ApiError(403, "requires ws_admin"))).toBe("requires ws_admin");
 });
-test("a 403 with an empty or bare 'forbidden' message gets the plain sentence", () => {
-  for (const m of ["", "  ", "forbidden", "Forbidden", "FORBIDDEN"]) {
+
+test("a 403 with a raw message falls back to the plain permission sentence", () => {
+  for (const m of [
+    "<html><body>Forbidden</body></html>",
+    '{"error":"forbidden"}',
+    "SELECT * FROM users",
+    "at Object.foo (/app/x.js:1:2)",
+    "Cannot read /srv/egret/secret.key",
+    'ERROR: duplicate key value violates unique constraint "users_pkey"',
+  ]) {
+    expect(looksRaw(m)).toBe(true);
     expect(errorText(new ApiError(403, m))).toMatch(/permission/);
   }
+});
+
+test("a 500 never echoes the response body: one sentence, plus the request id when the API sent one", () => {
+  for (const e of [
+    new ApiError(500, "boom (simulated)"),
+    new ApiError(500, "the database is unavailable"),
+    new ApiError(500, "<html><body>Internal Server Error</body></html>"),
+    new ApiError(500, ""),
+  ]) {
+    expect(errorText(e)).toBe(SERVER_ERROR_TEXT);
+  }
+  expect(errorText(new ApiError(500, "boom", undefined, { request_id: "req-123" }))).toBe(
+    `${SERVER_ERROR_TEXT} (Request id: req-123)`,
+  );
+  expect(errorText(new ApiError(500, "boom", undefined, undefined, "rid-9"))).toBe(
+    `${SERVER_ERROR_TEXT} (Request id: rid-9)`,
+  );
+  expect(errorText(new ApiError(500, "boom (simulated)"))).not.toContain("boom");
+});
+
+test("a 502/503/504 keeps a readable upstream sentence and appends the request id; raw text falls back", () => {
+  for (const status of [502, 503, 504]) {
+    expect(errorText(new ApiError(status, "warehouse unavailable"))).toBe("warehouse unavailable");
+    expect(errorText(new ApiError(status, "warehouse unavailable", undefined, undefined, "rid-9"))).toBe(
+      "warehouse unavailable (Request id: rid-9)",
+    );
+    expect(errorText(new ApiError(status, "<html><body>Bad Gateway</body></html>"))).toBe(SERVER_ERROR_TEXT);
+    expect(errorText(new ApiError(status, ""))).toBe(SERVER_ERROR_TEXT);
+  }
+  expect(errorText(new ApiError(502, "bad gateway"))).toBe("bad gateway");
+});
+
+test("a 4xx keeps the server's short sentence, with no 'Error:' prefix", () => {
+  expect(errorText(new ApiError(409, "A dataset with this name exists."))).toBe("A dataset with this name exists.");
+  expect(errorText(new ApiError(404, "catalog not found"))).toBe("catalog not found");
+});
+
+test("a 4xx sentence that merely contains SQL words or starts with 'At' stays visible", () => {
+  for (const m of [
+    "At least one column is required",
+    "At most 5 owners allowed",
+    "Select at least one column from the list",
+    "Create table failed: name taken",
+    "At least one format version is required",
+  ]) {
+    expect(looksRaw(m)).toBe(false);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe(m);
+  }
+});
+
+test("real stack frames and statement-shaped SQL are raw", () => {
+  for (const m of [
+    "at Object.foo (/app/x.js:1:2)",
+    "at x.y(File.java:12)",
+    "at fn (C:\\egret\\app.js:12:3)",
+    "TypeError: x\n    at Object.foo (/app/x.js:1:2)",
+    "Traceback (most recent call last)",
+    'File "x.py", line 12',
+    "SELECT * FROM users WHERE id = 1",
+    "SELECT 1",
+    "INSERT INTO users VALUES (1)",
+    "UPDATE users SET name = 'x' WHERE id = 1",
+    "DELETE FROM users WHERE id = 1",
+    "CREATE TABLE foo (id int)",
+    "DROP TABLE foo",
+    "WITH x AS (SELECT 1) SELECT * FROM x",
+    "GRANT SELECT ON orders TO analyst",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+  }
+});
+
+test("a 4xx raw body (HTML, JSON, stack trace, SQL, path, Postgres driver error) falls back to the caller's sentence", () => {
+  for (const m of [
+    "<html><body>Bad Gateway</body></html>",
+    '{"error":"x"}',
+    "at Object.foo (/app/x.js:1:2)",
+    "SELECT * FROM secrets WHERE id = 1",
+    "Cannot open /srv/egret/warehouse/orders.csv",
+    "/srv/egret/warehouse/orders.csv",
+    "C:\\Program Files\\egret\\config.yaml",
+    'ERROR: duplicate key value violates unique constraint "orders_pkey"',
+    'SQLSTATE 23505: duplicate key value violates unique constraint "orders_pkey"',
+    "SELECT 1",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "Could not load this page.")).toBe("Could not load this page.");
+  }
+  expect(errorText(new ApiError(400, "Bad Request"), "Could not load this page.")).toBe("Could not load this page.");
+});
+
+test("unknown values fall back", () => {
+  expect(errorText(undefined)).toBe("Something went wrong. Try again.");
+  expect(errorText({}, "x")).toBe("x");
 });
 
 test("a request that never got an answer says so, not the browser's 'Failed to fetch'", () => {
