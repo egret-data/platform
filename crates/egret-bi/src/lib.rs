@@ -18,6 +18,7 @@ mod schema;
 pub mod shares;
 mod snippet;
 pub mod tags;
+mod trash;
 mod typegen;
 mod validation;
 
