@@ -91,6 +91,9 @@ jobs:
           filters: |
             helm:
               - 'deploy/helm/**'
+              - 'deploy/test-images-workflow.sh'
+              - '.github/workflows/images.yml'
+              - '.github/workflows/ghcr-cleanup.yml'
               - '.github/workflows/ci.yml'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: opa
@@ -149,6 +152,25 @@ jobs:
         run: helm lint deploy/helm/egret
       - name: Render the external Postgres/S3 variants (KI-150)
         run: deploy/helm/test-external-deps-render.sh
+      # Static (yq) checks that images.yml publishes egret-backend-demo-dbt like
+      # egret-backend-demo and ghcr-cleanup.yml keeps it. ubuntu-latest ships yq; the self-hosted
+      # runner image (apt packages only) does not, so fetch the pinned release when it is missing.
+      # Checksums are the sha256 of the v4.54.3 release binaries (also in its `checksums` file).
+      - name: Install yq when the runner lacks it
+        run: |
+          if command -v yq >/dev/null; then exit 0; fi
+          case "$(uname -m)" in
+            x86_64)  arch=amd64; sum=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973 ;;
+            aarch64) arch=arm64; sum=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67 ;;
+            *) echo "no pinned yq for $(uname -m)" >&2; exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/bin/yq" "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_${arch}"
+          echo "${sum}  $RUNNER_TEMP/bin/yq" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/yq"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check the image publishing workflow
+        run: deploy/test-images-workflow.sh
 
   rust:
     needs: changes
