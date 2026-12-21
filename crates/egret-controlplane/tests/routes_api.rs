@@ -64,6 +64,7 @@ fn build_app(
     sessions: &SessionService,
     pdp: std::sync::Arc<dyn egret_core::authz::Pdp>,
     audit: egret_audit::AuditSink,
+    local_login: egret_config::LocalLoginMode,
 ) -> axum::Router {
     let crypto =
         egret_secrets::Crypto::new(b"0123456789abcdef0123456789abcdef").expect("build test crypto");
@@ -79,6 +80,7 @@ fn build_app(
         access_resolver: egret_auth::effective::AccessResolver::new(db.clone()),
         secrets: workspace_secrets,
         sessions: sessions.clone(),
+        local_login,
         browser: None,
         pdp,
         audit,
@@ -121,6 +123,7 @@ async fn attach_real_pdp(f: &mut Fixture) {
         &f.sessions,
         pdp,
         egret_audit::AuditSink::new(16).0,
+        egret_config::LocalLoginMode::Enabled,
     );
 }
 
@@ -134,6 +137,10 @@ async fn into_json(resp: Response) -> (StatusCode, serde_json::Value) {
 }
 
 async fn setup() -> Option<Fixture> {
+    setup_for_local_login(egret_config::LocalLoginMode::Enabled).await
+}
+
+async fn setup_for_local_login(local_login: egret_config::LocalLoginMode) -> Option<Fixture> {
     let dsn = egret_test_db::url().await?;
     let db = Db::connect(&dsn, 5).await.expect("connect");
     db.migrate().await.expect("migrate");
@@ -152,6 +159,7 @@ async fn setup() -> Option<Fixture> {
         &sessions,
         std::sync::Arc::new(AllowAllPdp),
         audit,
+        local_login,
     );
 
     Some(Fixture {
@@ -692,6 +700,7 @@ async fn setup_isolated_schema(iso_db: &str) -> Option<Fixture> {
         access_resolver: egret_auth::effective::AccessResolver::new(db.clone()),
         secrets: workspace_secrets,
         sessions: sessions.clone(),
+        local_login: egret_config::LocalLoginMode::Enabled,
         browser: None,
         pdp: std::sync::Arc::new(AllowAllPdp),
         audit,
@@ -2792,6 +2801,95 @@ async fn cannot_disable_the_last_platform_admin() {
     );
 }
 
+/// KI-143: while `auth.local_login = "disabled"`, the admin endpoints that
+/// create a local user or reset a local password are refused with 403
+/// `local_login_disabled` before any write (the Users page hides/disables
+/// those controls too).
+#[tokio::test]
+async fn local_password_create_and_reset_are_403_when_local_login_disabled() {
+    let Some(f) = setup_for_local_login(egret_config::LocalLoginMode::Disabled).await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let admin_token = session_for(&f, "local_login_off_admin", true).await;
+
+    let email = format!("blocked_{}@egret.local", Uuid::new_v4().simple());
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/users",
+            &admin_token,
+            Some(serde_json::json!({
+                "email": email,
+                "name": "Blocked",
+                "password": "S3curePassw0rd!",
+            })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create user; body={j}");
+    assert_eq!(j["code"], "local_login_disabled", "body={j}");
+    assert_eq!(j["error"], "local sign-in is disabled; use SSO", "body={j}");
+    assert!(
+        f.users.find_by_email(&email).await.unwrap().is_none(),
+        "no local account may be created while local sign-in is disabled"
+    );
+
+    let target = f
+        .users
+        .insert_local(
+            &format!("blocked_reset_{}@egret.local", Uuid::new_v4().simple()),
+            "Reset Target",
+            "old-hash-placeholder",
+        )
+        .await
+        .expect("insert target user");
+    let issued = f
+        .sessions
+        .create(target, "test-agent", "127.0.0.1")
+        .await
+        .expect("create a live session for the target user");
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &format!("/users/{}/password", target.0),
+            &admin_token,
+            Some(serde_json::json!({ "password": "N3wSecurePassw0rd!" })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "reset password; body={j}");
+    assert_eq!(j["code"], "local_login_disabled", "body={j}");
+    assert_eq!(j["error"], "local sign-in is disabled; use SSO", "body={j}");
+
+    let stored = f
+        .users
+        .find_by_id(target)
+        .await
+        .unwrap()
+        .expect("target exists");
+    assert_eq!(
+        stored.password_hash.as_deref(),
+        Some("old-hash-placeholder"),
+        "a refused reset must leave the password hash unchanged"
+    );
+    assert!(
+        f.sessions
+            .validate(&issued.token)
+            .await
+            .expect("validate")
+            .is_some(),
+        "a refused reset must not revoke the user's live session"
+    );
+}
+
 /// `POST /users/{id}/password` (Task 2): an admin reset rehashes a LOCAL
 /// user's password and immediately revokes their live sessions — mirroring
 /// the disable branch's `revoke_all_for_user` call — so a session issued
@@ -3926,6 +4024,7 @@ async fn an_unreferenced_group_rename_and_delete_do_not_ask_for_policy_read() {
         &f.sessions,
         pdp.clone(),
         egret_audit::AuditSink::new(16).0,
+        egret_config::LocalLoginMode::Enabled,
     );
 
     // Act: rename, then delete.

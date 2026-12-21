@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRef, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -29,6 +30,24 @@ use egret_audit::{AuditEvent, AuditSink};
 use egret_core::{UserId, WorkspaceId};
 
 static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+
+/// Machine-readable `code` of the 403 the local-password routes answer while
+/// `auth.local_login = "disabled"` (KI-143).
+pub const LOCAL_LOGIN_DISABLED_CODE: &str = "local_login_disabled";
+/// `error` of that same 403.
+pub const LOCAL_LOGIN_DISABLED_MESSAGE: &str = "local sign-in is disabled; use SSO";
+
+fn local_login_disabled() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorBody {
+            error: LOCAL_LOGIN_DISABLED_MESSAGE.into(),
+            code: Some(LOCAL_LOGIN_DISABLED_CODE.into()),
+            details: None,
+        }),
+    )
+        .into_response()
+}
 
 #[derive(Clone)]
 pub struct AuthState {
@@ -111,8 +130,8 @@ pub struct OidcStepUp {
 pub struct AuthConfig {
     pub oidc_enabled: bool,
     /// False when `auth.local_login = "disabled"`: the sign-in page hides the
-    /// local form and the break-glass link, and `POST /api/auth/login` answers
-    /// 403.
+    /// local form and the break-glass link, the Users page hides or disables
+    /// local password controls, and the local-password APIs answer 403.
     pub local_login: bool,
 }
 
@@ -164,7 +183,7 @@ async fn auth_config(State(st): State<AuthState>) -> Json<serde_json::Value> {
     responses(
         (status = 200, description = "Logged in; sets session + CSRF cookies", body = MeResponse),
         (status = 401, description = "Invalid email or password", body = ErrorBody),
-        (status = 403, description = "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO", body = ErrorBody),
+        (status = 403, description = "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO. Checked before the request body is parsed, so every request gets the same 403 with `code: \"local_login_disabled\"`", body = ErrorBody),
         (status = 429, description = "Too many failed attempts; `Retry-After` says when to try again", body = RateLimited,
             headers(("Retry-After" = u64, description = "Seconds until a new attempt is accepted"))),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -174,22 +193,20 @@ async fn login(
     State(st): State<AuthState>,
     headers: HeaderMap,
     jar: CookieJar,
-    Json(body): Json<LoginRequest>,
+    body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Response, AuthError> {
     // KI-143: when local sign-in is disabled the endpoint refuses before any
-    // lookup, password check or rate-limit accounting, with the same body for
-    // every identity (so it reveals nothing about whether the user exists).
+    // body parsing, lookup, password check or rate-limit accounting, with the
+    // same body for every identity (so it reveals nothing about whether the
+    // user exists). Reading the body as a `Result` keeps a malformed JSON body
+    // from being rejected by the `Json` extractor ahead of this check.
     if st.config.auth.local_login == LocalLoginMode::Disabled {
-        return Ok((
-            StatusCode::FORBIDDEN,
-            Json(ErrorBody {
-                error: "local sign-in is disabled; use SSO".into(),
-                code: None,
-                details: None,
-            }),
-        )
-            .into_response());
+        return Ok(local_login_disabled());
     }
+    let Json(body) = match body {
+        Ok(json) => json,
+        Err(rejection) => return Ok(rejection.into_response()),
+    };
     let ip = client_ip(&headers);
     let rl_key = format!("{ip}:{}", body.email.to_lowercase());
     // Only failed attempts cost budget (KI-144); a success forgives them.

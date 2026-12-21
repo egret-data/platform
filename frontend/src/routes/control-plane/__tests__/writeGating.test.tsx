@@ -96,6 +96,9 @@ beforeEach(() => {
   vi.mocked(access.listUsers).mockResolvedValue([USER]);
   vi.mocked(access.listRoles).mockResolvedValue([]);
   vi.mocked(hooks.useMyWorkspaces).mockReturnValue({ data: [] } as unknown as ReturnType<typeof hooks.useMyWorkspaces>);
+  vi.mocked(hooks.useAuthConfig).mockReturnValue({
+    data: { oidc_enabled: false, local_login: true },
+  } as unknown as ReturnType<typeof hooks.useAuthConfig>);
 });
 
 describe("Secrets list", () => {

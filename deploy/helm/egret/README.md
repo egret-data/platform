@@ -2,9 +2,11 @@
 
 Deploys the full egret stack into a local **kind** cluster for development.
 
-> **Dev only — NOT for production.** This chart bundles Postgres and RustFS,
-> ships an insecure local-admin login, and targets NodePorts on `localhost`. It
-> is meant for a single-developer kind cluster, not a real deployment.
+> **Evaluation defaults.** By default this chart bundles Postgres and RustFS,
+> ships an insecure local-admin login, and targets NodePorts on `localhost`; that
+> default is meant for a local kind cluster. For a real deployment, turn the
+> bundled dependencies off and point egret at your own Postgres and S3 (see
+> [External Postgres and S3](#external-postgres-and-s3)).
 
 ## Prerequisites
 

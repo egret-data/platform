@@ -6,10 +6,15 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import UsersPage from "@/routes/control-plane/access/UsersPage";
 import * as api from "@/api/access";
+import * as hooks from "@/api/hooks";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
 
 vi.mock("@/api/access");
+vi.mock("@/api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/hooks")>()),
+  useAuthConfig: vi.fn(),
+}));
 
 // Role assignment is platform_admin-only; default to a platform_admin `me`
 // so existing assertions (which exercise "Assign roles") keep passing.
@@ -68,6 +73,38 @@ describe("UsersPage", () => {
   beforeEach(() => {
     vi.mocked(api.listUsers).mockResolvedValue(USERS);
     vi.mocked(api.listRoles).mockResolvedValue(ROLES);
+    vi.mocked(hooks.useAuthConfig).mockReturnValue({
+      data: { oidc_enabled: false, local_login: true },
+    } as unknown as ReturnType<typeof hooks.useAuthConfig>);
+  });
+
+  test("local_login false: New user is disabled with a hint and Reset password is hidden", async () => {
+    vi.mocked(hooks.useAuthConfig).mockReturnValue({
+      data: { oidc_enabled: true, local_login: false },
+    } as unknown as ReturnType<typeof hooks.useAuthConfig>);
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("alice@example.com");
+
+    expect(screen.getByText(/Local sign-in is disabled/i)).toBeInTheDocument();
+    const newUser = screen.getByRole("button", { name: /New user/i });
+    expect(newUser).toBeDisabled();
+    expect(newUser).toHaveAttribute("title", expect.stringMatching(/Local sign-in is disabled/i));
+
+    await user.click(screen.getByRole("button", { name: /Actions for alice@example.com/i }));
+    expect(await screen.findByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Reset password" })).not.toBeInTheDocument();
+  });
+
+  test("local_login true: New user is enabled and Reset password is offered", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("alice@example.com");
+
+    expect(screen.getByRole("button", { name: /New user/i })).toBeEnabled();
+    expect(screen.queryByText(/Local sign-in is disabled/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Actions for alice@example.com/i }));
+    expect(await screen.findByRole("menuitem", { name: "Reset password" })).toBeInTheDocument();
   });
 
   test("renders rows from the mocked user list", async () => {

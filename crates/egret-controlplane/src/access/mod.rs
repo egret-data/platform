@@ -38,6 +38,18 @@ use crate::CpState;
 /// surfaces; not paginated in the UI yet).
 const LIST_LIMIT: i64 = 1000;
 
+/// 403 of the admin endpoints that set a local password (create user / reset
+/// password) while `auth.local_login = "disabled"` (KI-143).
+fn local_login_disabled() -> CpError {
+    CpError::Coded(
+        StatusCode::FORBIDDEN,
+        serde_json::json!({
+            "error": egret_auth::routes::LOCAL_LOGIN_DISABLED_MESSAGE,
+            "code": egret_auth::routes::LOCAL_LOGIN_DISABLED_CODE,
+        }),
+    )
+}
+
 pub fn router() -> Router<CpState> {
     Router::new()
         .route("/users", get(list_users).post(create_user))
@@ -284,7 +296,7 @@ async fn list_users(
         (status = 201, description = "Local user created", body = UserDto),
         (status = 400, description = "Invalid input", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing user:create permission", body = ErrorBody),
+        (status = 403, description = "Missing user:create permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)", body = ErrorBody),
         (status = 409, description = "A user with this email already exists", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -295,6 +307,9 @@ async fn create_user(
     Json(body): Json<CreateUserInput>,
 ) -> Result<(StatusCode, Json<UserDto>), CpError> {
     egret_core::authz::require(&*st.pdp, &p, "user:create").await?;
+    if st.local_login == egret_config::LocalLoginMode::Disabled {
+        return Err(local_login_disabled());
+    }
     let hash = egret_auth::password::hash_password(&body.password)?;
     // The username is minted on the insert's transaction, so a grant can name
     // the new user at once (spec 2026-10-31-local-user-username).
@@ -483,7 +498,7 @@ struct ResetPasswordInput {
         (status = 204, description = "Password reset; the user's live sessions are revoked"),
         (status = 400, description = "Empty password, or the target is not a local account", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing user:update permission", body = ErrorBody),
+        (status = 403, description = "Missing user:update permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)", body = ErrorBody),
         (status = 404, description = "No such user", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -495,6 +510,9 @@ async fn reset_password(
     Json(body): Json<ResetPasswordInput>,
 ) -> Result<StatusCode, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "user:update").await?;
+    if st.local_login == egret_config::LocalLoginMode::Disabled {
+        return Err(local_login_disabled());
+    }
     refuse_service_account_profile(&st, UserId(id)).await?;
     let user_id = UserId(id);
     let user = st
