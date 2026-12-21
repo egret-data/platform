@@ -1,6 +1,7 @@
 //! HTTP composition root: shared application state, the router, and health endpoints.
 
 pub mod metrics;
+mod request_id;
 
 pub use metrics::install_recorder as install_metrics_recorder;
 pub use metrics::set_scrape_token as set_metrics_token;
@@ -256,7 +257,8 @@ pub fn openapi_doc() -> utoipa::openapi::OpenApi {
     #[openapi(info(
         title = "egret API",
         version = "0.1.0",
-        description = "egret unified data portal HTTP API."
+        description = "egret unified data portal HTTP API. Every HTTP response carries a \
+                       `x-request-id` header; quote it when reporting errors."
     ))]
     struct BaseApiDoc;
 
@@ -701,9 +703,13 @@ pub fn build_router(state: AppState) -> Router {
     // Outermost, so it runs before every route and every other layer: a request a
     // sibling host (the apps origin) made with the viewer's cookies never reaches a
     // handler. See `egret_auth::fetch_meta`.
-    router.with_state(state).layer(axum::middleware::from_fn(
+    let router = router.with_state(state).layer(axum::middleware::from_fn(
         egret_auth::fetch_meta::refuse_same_site,
-    ))
+    ));
+    // Outermost again: every response, including the same-site 403 above and
+    // the 404 fallback, carries `x-request-id`, and every request runs inside a
+    // span carrying that id as `request_id`.
+    request_id::with_request_id(router)
 }
 
 /// The OPA decision surface (governance SP2b), served on its own listener
@@ -718,11 +724,13 @@ pub fn build_router(state: AppState) -> Router {
 /// in [`build_router`] is kept. `None` when the gate is off.
 pub fn opa_router(state: &AppState) -> Option<Router> {
     state.opa.clone().map(|opa| {
-        egret_perm_compile::opa_surface(opa)
-            .with_state(())
-            .layer(axum::middleware::from_fn(
-                egret_auth::fetch_meta::refuse_same_site,
-            ))
+        let router =
+            egret_perm_compile::opa_surface(opa)
+                .with_state(())
+                .layer(axum::middleware::from_fn(
+                    egret_auth::fetch_meta::refuse_same_site,
+                ));
+        request_id::with_request_id(router)
     })
 }
 
