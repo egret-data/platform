@@ -36,8 +36,11 @@ const SQL_TEXT = new RegExp(
 const PATH_TOKEN =
   /(?:^|[\s"'(:=])(\/(?:[\w.@+-]+\/)+[\w.@+-]+|[a-zA-Z]:[\\/][^\s"')]+)/g;
 const API_ROUTE_VERB = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/i;
+const API_ROUTE_PREFIX = /^\/(?:api|perm|data-api|ranger|oauth|api-docs)\//;
+const FILESYSTEM_ROOT = /^\/(?:srv|var|etc|home|tmp|usr|opt|root|data|mnt|bin|sbin|lib|lib64|proc|sys|dev|run|boot|media|private|volumes|users|applications|exports)\//i;
+const WINDOWS_DRIVE = /^[a-z]:[\\/]/i;
 
-/** A filesystem path is raw, except an API route after an HTTP verb and a quoted path inside an ordinary sentence. */
+/** A filesystem path is raw, except an API route after an HTTP verb and a quoted logical name inside an ordinary sentence. */
 function hasRawPath(message: string): boolean {
   PATH_TOKEN.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -45,10 +48,14 @@ function hasRawPath(message: string): boolean {
     const path = match[1];
     const start = match.index + match[0].length - path.length;
     const end = start + path.length;
-    if (API_ROUTE_VERB.test(message.slice(0, start))) continue;
+    if (API_ROUTE_VERB.test(message.slice(0, start)) && API_ROUTE_PREFIX.test(path)) continue;
     const before = message[start - 1];
     const after = message[end];
-    if ((before === "'" && after === "'") || (before === '"' && after === '"')) {
+    if (
+      ((before === "'" && after === "'") || (before === '"' && after === '"')) &&
+      !FILESYSTEM_ROOT.test(path) &&
+      !WINDOWS_DRIVE.test(path)
+    ) {
       const outside = message.slice(0, start - 1) + message.slice(end + 1);
       if (/[a-z]{2,}\s+[a-z]{2,}/i.test(outside)) continue;
     }

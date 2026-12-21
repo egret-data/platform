@@ -23,6 +23,21 @@ test("a 4xx sentence that mentions an API route after an HTTP verb or a quoted p
   }
 });
 
+test("filesystem paths stay raw even after an HTTP verb or inside quotes", () => {
+  for (const m of [
+    "Cannot open '/srv/egret/warehouse/orders.csv' for reading",
+    'failed to read "/var/lib/egret/data/x.parquet" from disk',
+    "error: POST /var/lib/egret/secret/key.pem refused",
+    ...["srv", "var", "etc", "home", "tmp", "usr", "opt", "root", "data", "mnt"].map(
+      (root) => `Cannot open '/${root}/egret/file.csv' for reading`,
+    ),
+    "failed to read 'C:\\egret\\config.yaml' from disk",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+});
+
 test("real filesystem leaks stay raw", () => {
   for (const m of [
     "No such file /srv/egret/data/x.parquet",
