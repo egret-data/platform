@@ -113,13 +113,25 @@ async fn files_and_git_through_the_real_session_server() {
 
     let (s, _) = fx.send("POST", &sess, Some(&dev), true).await;
     assert_eq!(s, StatusCode::OK);
-    for _ in 0..400 {
-        let (_, v) = fx.send("GET", &sess, Some(&dev), false).await;
+    let ready_budget = Duration::from_secs(60);
+    let awaited = std::time::Instant::now();
+    loop {
+        let (s, v) = fx.send("GET", &sess, Some(&dev), false).await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "GET session while waiting for ready: {v}"
+        );
         if v["state"] == "ready" {
             break;
         }
         assert_ne!(v["state"], "failed", "{v}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            awaited.elapsed() < ready_budget,
+            "step 'wait for dbt session ready': state={} after {ready_budget:?}; body={v}",
+            v["state"]
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     // The project's URL is https://git.example.test (not reachable); put the real working copy
