@@ -36,7 +36,7 @@ const SQL_TEXT = new RegExp(
 const PATH_TOKEN =
   /(?:^|[\s"'(:=])(\/(?:[\w.@+%-]+\/)+[\w.@+%-]+|[a-zA-Z]:[\\/][^\s"')]+)/g;
 const API_ROUTE_PREFIX = /^\/(?:api|perm|data-api|ranger|oauth|api-docs)\//;
-const PATH_TRAVERSAL = /(?:^|\/)\.\.(?:\/|$)|%2e/i;
+const PATH_TRAVERSAL = /(?:^|[\s/"'(=:])\.\.(?:[/\\]|$)|%2e/i;
 
 /** Any absolute path is raw, except an API route and a quoted namespace-file logical name. */
 function hasRawPath(message: string): boolean {
