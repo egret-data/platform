@@ -52,14 +52,20 @@ vi.mock("react-resizable-panels", () => ({
 // AccessSection.test.tsx / EndpointDetail.test.tsx).
 vi.mock("@/api/generated/data-api/data-api");
 
-// The permission hook is stubbed with a controllable predicate so each test can
-// say which workspace permissions the reader holds. The real hook's own
-// `/me/workspaces` wiring is exercised at the page level in
-// `EndpointDetail.test.tsx`.
+// The permission gate is stubbed with a controllable predicate and state so
+// each test can say what the reader holds and whether `/me/workspaces` has
+// resolved. The real hook's own `/me/workspaces` wiring is exercised at the
+// page level in `EndpointDetail.test.tsx` and in
+// `useWorkspaceFeatures.test.tsx`.
 const allowedMock = vi.fn((_perm?: string) => true);
+const permissionStateMock = { loading: false, revision: 1 };
 vi.mock("@/hooks/useWorkspaceFeatures", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useWorkspaceFeatures")>()),
-  useWorkspacePermission: () => allowedMock,
+  useWorkspacePermissionState: () => ({
+    loading: permissionStateMock.loading,
+    revision: permissionStateMock.revision,
+    allowed: allowedMock,
+  }),
 }));
 
 import * as api from "@/api/generated/data-api/data-api";
@@ -168,34 +174,38 @@ function ContextProvider({ ctx }: { ctx: Partial<EndpointDetailContext> }) {
 function renderTryIt(
   opts: { endpoint?: DataApiEndpointDto; search?: string; trashed?: boolean; fieldset?: boolean } = {},
 ) {
-  const endpoint = opts.endpoint ?? makeEndpoint();
-  const search = opts.search ?? `?service_account=${SA_1.id}`;
-  const ctx: Partial<EndpointDetailContext> = {
-    ws: "eng",
-    id: endpoint.id,
-    endpoint,
-    trashed: opts.trashed ?? false,
-  };
-
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (
-    <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[`/try${search}`]}>
-        <Routes>
-          <Route path="/try" element={<ContextProvider ctx={ctx} />}>
-            <Route index element={<TryIt />} />
-          </Route>
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
-  const utils = render(opts.fieldset ? <fieldset disabled>{tree}</fieldset> : tree);
-  return { ...utils, qc };
+  function tree(over: typeof opts = opts) {
+    const endpoint = over.endpoint ?? makeEndpoint();
+    const search = over.search ?? `?service_account=${SA_1.id}`;
+    const ctx: Partial<EndpointDetailContext> = {
+      ws: "eng",
+      id: endpoint.id,
+      endpoint,
+      trashed: over.trashed ?? false,
+    };
+    const inner = (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/try${search}`]}>
+          <Routes>
+            <Route path="/try" element={<ContextProvider ctx={ctx} />}>
+              <Route index element={<TryIt />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return over.fieldset ? <fieldset disabled>{inner}</fieldset> : inner;
+  }
+  const utils = render(tree());
+  return { ...utils, qc, rerenderTryIt: (over: typeof opts) => utils.rerender(tree(over)) };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   allowedMock.mockImplementation(() => true);
+  permissionStateMock.loading = false;
+  permissionStateMock.revision = 1;
   // The shell reads the version history on EVERY tab now: the header names the
   // version a consumer is actually receiving, and says when the saved draft has
   // moved past it. Automocked, that hook hands back `undefined`, so this default
@@ -1231,6 +1241,99 @@ describe("TryIt — a trial needs both permission keys", () => {
     expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
     expect(screen.getByLabelText("Service account")).toBeDisabled();
     expect(screen.getByLabelText(/^region/)).toBeDisabled();
+  });
+});
+
+describe("TryIt — workspace permission loading and refusal resets", () => {
+  function permitOnly(held: string[]) {
+    allowedMock.mockImplementation((perm?: string) => perm === undefined || held.includes(perm));
+  }
+
+  it("disables the trial with a neutral state while workspace permissions are loading", () => {
+    permissionStateMock.loading = true;
+    // While loading, the gate hook reports no permission as held.
+    allowedMock.mockImplementation(() => false);
+    renderTryIt({ endpoint: makeEndpoint({ params: TWO_PARAMS }) });
+
+    const run = screen.getByRole("button", { name: /^run$/i });
+    expect(run).toBeDisabled();
+    expect(run).toHaveAttribute("title", "Checking permissions…");
+    expect(screen.getByLabelText("Service account")).toBeDisabled();
+    expect(screen.getByLabelText(/^region/)).toBeDisabled();
+    // No missing-permission notice flashes while the answer is still unknown.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/service_account:manage/)).toBeNull();
+    expect(screen.queryByText(/data_api_endpoint:manage/)).toBeNull();
+  });
+
+  it("enables the trial once permissions finish loading and both are held", () => {
+    permissionStateMock.loading = true;
+    allowedMock.mockImplementation(() => false);
+    const endpoint = makeEndpoint({ params: TWO_PARAMS });
+    const { rerenderTryIt } = renderTryIt({ endpoint });
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+
+    permissionStateMock.loading = false;
+    permissionStateMock.revision = 2;
+    permitOnly(["service_account:manage", "data_api_endpoint:manage"]);
+    rerenderTryIt({ endpoint });
+
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeEnabled();
+    expect(screen.getByLabelText("Service account")).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a server permission refusal until workspace permissions are refetched", async () => {
+    permissionStateMock.revision = 1;
+    permitOnly(["service_account:manage", "data_api_endpoint:manage"]);
+    mockTryRejects(new ApiError(403, "raw server refusal words", "forbidden"));
+    const endpoint = makeEndpoint({ params: TWO_PARAMS });
+    const { rerenderTryIt } = renderTryIt({ endpoint });
+
+    await userEvent.click(screen.getByRole("button", { name: /^run$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("service_account:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+
+    // Same permission snapshot (no refetch): re-rendering must not clear the
+    // server's refusal, even though the client-side check reads as allowed.
+    rerenderTryIt({ endpoint });
+    expect(screen.getByRole("alert")).toHaveTextContent("service_account:manage");
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+  });
+
+  it("clears a server permission refusal when workspace permissions are refetched and now held", async () => {
+    permissionStateMock.revision = 1;
+    permitOnly(["service_account:manage", "data_api_endpoint:manage"]);
+    mockTryRejects(new ApiError(403, "raw server refusal words", "forbidden"));
+    const endpoint = makeEndpoint({ params: TWO_PARAMS });
+    const { rerenderTryIt } = renderTryIt({ endpoint });
+
+    await userEvent.click(screen.getByRole("button", { name: /^run$/i }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+    permissionStateMock.revision = 2;
+    rerenderTryIt({ endpoint });
+
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeEnabled();
+  });
+
+  it("clears a server permission refusal when the endpoint changes", async () => {
+    permissionStateMock.revision = 1;
+    permitOnly(["service_account:manage", "data_api_endpoint:manage"]);
+    mockTryRejects(new ApiError(403, "raw server refusal words", "forbidden"));
+    const { rerenderTryIt } = renderTryIt({ endpoint: makeEndpoint({ id: "ep-1", params: TWO_PARAMS }) });
+
+    await userEvent.click(screen.getByRole("button", { name: /^run$/i }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeDisabled();
+
+    // Same permission snapshot, different endpoint: the old endpoint's refusal
+    // must not gate the new one.
+    mockTry(OK);
+    rerenderTryIt({ endpoint: makeEndpoint({ id: "ep-2", params: TWO_PARAMS }) });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByRole("button", { name: /^run$/i })).toBeEnabled();
   });
 });
 
