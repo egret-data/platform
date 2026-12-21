@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { errorStatus } from "@/lib/httpStatus";
+import { errorText } from "@/lib/errorText";
 import { Forbidden } from "@/routes/Forbidden";
 import { SettingsNote } from "@/routes/explore/settings/SettingsNote";
 
@@ -188,7 +189,7 @@ export default function RolesPermissions() {
         <Forbidden level="section" reason="Only a workspace admin can view the workspace roles." />
       ) : q.isError ? (
         <p className="py-6 text-sm text-destructive" role="alert">
-          Couldn&apos;t load roles. {String(q.error)}
+          Couldn&apos;t load roles. {errorText(q.error, "The request failed.")}
         </p>
       ) : roles.length === 0 ? (
         <p className="rounded-md border bg-muted/40 px-4 py-6 text-sm text-muted-foreground">

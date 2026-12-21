@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 
 const request = vi.fn();
 vi.mock("@/api/mutator", () => ({ customInstance: (...a: unknown[]) => request(...a) }));
@@ -39,7 +40,7 @@ describe("useFlowSchema", () => {
     const { result } = renderHook(() => useFlowSchema("ws1"), { wrapper });
     await waitFor(() => expect(result.current.status).toBe("error"));
     expect(result.current.schema).toBeNull();
-    expect(result.current.error).toBe("internal error");
+    expect(result.current.error).toBe(SERVER_ERROR_TEXT);
 
     request.mockResolvedValue({ status: 200, data: SCHEMA, headers: new Headers({ etag: '"e2"' }) });
     act(() => result.current.retry());

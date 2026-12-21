@@ -21,6 +21,7 @@ import {
   updateEngine,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import {
   type Kv,
   type SessionRuleForm,
@@ -1308,7 +1309,7 @@ export function useEngineConfigForm(
     try {
       await saveMutation.mutateAsync(input);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to update engine.");
+      setError(errorText(err, "Failed to update engine."));
     }
   }
 

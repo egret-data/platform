@@ -383,7 +383,7 @@ function ResetPasswordDialog({
       toast.success("Password reset");
       onOpenChange(false);
     } catch (err) {
-      toast.error((err as ApiError).message ?? "Failed to reset password.");
+      toast.error(errorText(err, "Failed to reset password."));
     }
   }
 

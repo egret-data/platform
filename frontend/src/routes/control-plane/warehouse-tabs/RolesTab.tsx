@@ -344,7 +344,7 @@ function AddRoleDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create role.");
+      setError(errorText(err, "Failed to create role."));
     }
   }
 
@@ -469,7 +469,7 @@ function AddGrantDialog({
       await create.mutateAsync({ securableType, namespace, tableName, privilege });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to add grant.");
+      setError(errorText(err, "Failed to add grant."));
     }
   }
 

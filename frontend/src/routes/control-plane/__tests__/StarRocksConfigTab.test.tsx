@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { Engine } from "@/api/controlPlane";
 import * as api from "@/api/controlPlane";
+import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { StarRocksConfigTab } from "@/routes/control-plane/StarRocksConfigTab";
 import {
   DEFAULT_SR_CN_IMAGE,
@@ -220,6 +222,21 @@ describe("StarRocksConfigTab", () => {
   test("Save is disabled until a field changes", async () => {
     renderTab();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  test("a 500 on Save shows the shared sentence, never the raw body", async () => {
+    vi.mocked(api.updateEngine).mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+    const user = userEvent.setup();
+    renderTab();
+
+    await user.click(screen.getByRole("button", { name: /^Compute & Resources/ }));
+    const feReplicas = screen.getByLabelText("FE replicas");
+    await user.clear(feReplicas);
+    await fill(user, feReplicas, "2");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/pq: boom/)).not.toBeInTheDocument();
   });
 
   test("dirty resets after save + refetch returns the submitted spec", async () => {

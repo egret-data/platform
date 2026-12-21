@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import GroupsPage from "@/routes/control-plane/access/GroupsPage";
 import * as api from "@/api/access";
+import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
 
@@ -116,6 +118,21 @@ describe("GroupsPage", () => {
     await user.click(create);
 
     await waitFor(() => expect(api.createGroup).toHaveBeenCalledWith({ name: "Data" }));
+  });
+
+  test("New group dialog shows the shared sentence on a 500 and never the raw body", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createGroup).mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+
+    renderPage();
+    await screen.findByText("Engineering");
+    await user.click(screen.getByRole("button", { name: /New group/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "Data");
+    await user.click(within(dialog).getByRole("button", { name: /^Create$/i }));
+
+    expect(await within(dialog).findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/pq: boom/)).not.toBeInTheDocument();
   });
 
   test("Assign roles dialog diffs the selection into assign/unassign calls", async () => {

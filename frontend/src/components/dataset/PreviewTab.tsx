@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { errorText } from "@/lib/errorText";
 import { ChartTable, type ResultColumn } from "@/components/chart/ChartTable";
 import { datasetColumnDefaults } from "@/components/dataset/columnDefaults";
 import type { DatasetColumn } from "@/api/datasets";
@@ -85,7 +86,7 @@ export function PreviewTab({ ws, datasetId, columns = [] }: Props) {
       <div>
         {header}
         <Alert variant="destructive">
-          <AlertDescription>{(preview.error as unknown as Error)?.message ?? "Failed to load preview."}</AlertDescription>
+          <AlertDescription>{errorText(preview.error, "Failed to load preview.")}</AlertDescription>
         </Alert>
       </div>
     );

@@ -18,6 +18,7 @@ import {
 import type { ColumnSpec, TransformSpec } from "@/api/generated/model";
 import { useEndpointDetail } from "../EndpointDetail";
 import { DownloadOpenApiDialog } from "../DownloadOpenApiDialog";
+import { errorText } from "@/lib/errorText";
 
 /**
  * `crates/egret-dataapi/src/lifecycle.rs`'s `MAX_TRANSFORM_SCRIPT_BYTES` — no
@@ -784,7 +785,7 @@ export default function ResponseSection() {
                 <Alert variant="destructive">
                   <AlertDescription>
                     Could not load the published contract.{" "}
-                    {(versionsQuery.error as unknown as Error)?.message ?? "Try again in a moment."}
+                    {errorText(versionsQuery.error, "Try again in a moment.")}
                   </AlertDescription>
                 </Alert>
               </TableCell>
@@ -1099,7 +1100,7 @@ export default function ResponseSection() {
           <Alert variant="destructive">
             <AlertDescription>
               {oaError?.status === 409
-                ? oaError.message
+                ? errorText(oaError, "Could not generate a preview of the served request.")
                 : "Could not generate a preview of the served request."}
             </AlertDescription>
           </Alert>

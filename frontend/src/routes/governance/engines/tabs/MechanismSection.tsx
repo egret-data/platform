@@ -60,7 +60,7 @@ function partialOf(e: unknown): PartialSwitch {
     no_tag_service_warning?: string | null;
   };
   return {
-    error: err.message,
+    error: errorText(err, "The switch was partially applied."),
     reconfigured: body.engines_reconfigured ?? [],
     unchanged: body.external_engines_unchanged ?? [],
     failed: body.engines_failed ?? [],

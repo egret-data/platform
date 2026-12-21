@@ -126,7 +126,7 @@ export default function AccessRequests() {
         <Forbidden level="section" reason="Only a workspace admin can review access requests." />
       ) : q.isError ? (
         <p className="py-6 text-sm text-destructive" role="alert">
-          Couldn&apos;t load requests. {String(q.error)}
+          Couldn&apos;t load requests. {errorText(q.error, "The request failed.")}
         </p>
       ) : requests.length === 0 ? (
         <p className="rounded-md border bg-muted/40 px-4 py-6 text-sm text-muted-foreground">

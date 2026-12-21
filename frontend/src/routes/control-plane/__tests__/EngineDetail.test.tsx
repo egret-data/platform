@@ -356,6 +356,23 @@ describe("EngineDetail — an engine Docker runs", () => {
     expect(body.trinoConfig?.auth).toEqual({ jwt: {} });
     expect(body.trinoConfig?.ingress).toMatchObject({ enabled: true, host: "b6.example.com" });
   });
+
+  test("a 500 on Save shows the shared sentence, never the raw body", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateEngine).mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+    mockRuntime("kubernetes", JWT_ONLY);
+    renderDetail(`/control-plane/engines/${ENGINE.id}?tab=settings&section=security`);
+    await screen.findByRole("heading", { name: "analytics-trino" });
+
+    await user.click(await screen.findByRole("switch", { name: /expose via ingress/i }));
+    await fill(user, screen.getByRole("textbox", { name: "Host" }), "b6.example.com");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Review changes" });
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/pq: boom/)).not.toBeInTheDocument();
+  });
 });
 
 describe("EngineDetail — Workspaces tab", () => {

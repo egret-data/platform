@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { errorStatus } from "@/lib/httpStatus";
+import { errorText } from "@/lib/errorText";
 import { Forbidden } from "@/routes/Forbidden";
 import { fullTimestamp } from "@/lib/relativeTime";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -194,7 +195,7 @@ export default function SharedObjects() {
         <Forbidden level="section" reason="Only a workspace admin can view the shared objects." />
       ) : q.isError ? (
         <p className="py-6 text-sm text-destructive" role="alert">
-          Couldn&apos;t load shares. {String(q.error)}
+          Couldn&apos;t load shares. {errorText(q.error, "The request failed.")}
         </p>
       ) : rows.length === 0 ? (
         <p className="rounded-md border bg-muted/40 px-4 py-6 text-sm text-muted-foreground">

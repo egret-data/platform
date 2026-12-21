@@ -409,7 +409,7 @@ export default function TryIt() {
                   <Alert variant="destructive">
                     <AlertDescription>
                       Could not load this workspace&apos;s service accounts.{" "}
-                      {(accountsQuery.error as unknown as Error)?.message ?? "Try again in a moment."}
+                      {errorText(accountsQuery.error, "Try again in a moment.")}
                     </AlertDescription>
                   </Alert>
                 ) : (

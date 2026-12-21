@@ -7,6 +7,7 @@ import { Caveat } from "./Caveat";
 import { useDataApiPreviewEndpoint } from "@/api/generated/data-api/data-api";
 import type { DataApiPreviewDto, StatementSource } from "@/api/generated/model";
 import { useEndpointDetail } from "../EndpointDetail";
+import { errorText } from "@/lib/errorText";
 
 /** The cap the backend applies (`preview::PREVIEW_MAX_ROWS`). Named so the copy
  *  below and the server cannot disagree about the number on screen. */
@@ -172,8 +173,10 @@ export const PreviewBlock = forwardRef<PreviewHandle, PreviewBlockProps>(functio
       // this set state, cleared the previous rows, and rendered NOTHING, which
       // is indistinguishable from a dead button. `TryIt` guards this the same way.
       setError(
-        (e instanceof Error ? e.message : String(e)) ||
+        errorText(
+          e,
           "Could not run the preview. Your session may have expired — reload the page and try again.",
+        ),
       );
     }
   }

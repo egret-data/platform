@@ -102,7 +102,7 @@ describe("UsageTab dashboards (KI-108)", () => {
     renderUi(<UsageTab ws="eng" datasetId="ds1" />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("forbidden");
+    expect(alert).toHaveTextContent(/permission/i);
     expect(screen.queryByText("No charts use this dataset yet.")).toBeNull();
     expect(screen.queryByText("No dashboards use this dataset yet.")).toBeNull();
   });

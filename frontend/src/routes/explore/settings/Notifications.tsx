@@ -23,6 +23,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { SettingsNote } from "@/routes/explore/settings/SettingsNote";
 import { Forbidden } from "@/routes/Forbidden";
 import { errorStatus } from "@/lib/httpStatus";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Workspace SMTP settings.
@@ -426,6 +427,5 @@ function SlackSection({ ws }: { ws: string }) {
 
 /** Prefer the server's own message: it names the field or the relay's refusal. */
 function messageOf(err: unknown, fallback: string): string {
-  const body = (err as { body?: { error?: string } }).body;
-  return body?.error ?? (err as Error)?.message ?? fallback;
+  return errorText(err, fallback);
 }

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useWorkflowGetFlowSchema } from "@/api/generated/workflow/workflow";
+import { errorText } from "@/lib/errorText";
 import type { FlowSchema } from "@/components/workflows/editor/flowSchema";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
@@ -28,7 +29,7 @@ export function useFlowSchema(workspace: string): FlowSchemaState {
     const retry = () => void refetch();
     // Error first (FE-STATE-1): a failed refetch must not leave a stale "ready".
     if (isError) {
-      return { status: "error", schema: null, etag: null, error: error instanceof Error ? error.message : "The request failed.", retry };
+      return { status: "error", schema: null, etag: null, error: errorText(error, "The request failed."), retry };
     }
     if (!data) return { status: "loading", schema: null, etag: null, error: null, retry };
     return {

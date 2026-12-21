@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { dbtFreshnessSnippet } from "@/api/generated/dbt/dbt";
 import type { DbtCatalogNode, DbtFreshnessMeasure, DbtFreshnessSnippet } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 
 const UNITS = { m: 60, h: 3600, d: 86400 } as const;
 type Unit = keyof typeof UNITS;
@@ -131,7 +132,7 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
             ) : null}
             {m.isError ? (
               <Alert variant="destructive">
-                <AlertDescription>{m.error instanceof ApiError && m.error.status === 501 ? "Freshness policies cannot be built on this server yet." : (m.error as Error).message}</AlertDescription>
+                <AlertDescription>{m.error instanceof ApiError && m.error.status === 501 ? "Freshness policies cannot be built on this server yet." : errorText(m.error, "Freshness policies could not be built.")}</AlertDescription>
               </Alert>
             ) : null}
           </div>

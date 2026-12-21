@@ -406,7 +406,7 @@ function CreateGroupDialog({
       await createMutation.mutateAsync({ name: name.trim() });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create group.");
+      setError(errorText(err, "Failed to create group."));
     }
   }
 
@@ -494,7 +494,7 @@ function RenameGroupDialog({
       await renameMutation.mutateAsync(name.trim());
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to rename group.");
+      setError(errorText(err, "Failed to rename group."));
     }
   }
 
@@ -616,7 +616,7 @@ function ManageMembersDialog({
       }
     } catch (err) {
       failed = true;
-      setError((err as ApiError).message ?? "Failed to update members.");
+      setError(errorText(err, "Failed to update members."));
     } finally {
       queryClient.invalidateQueries({ queryKey: groupMembersQueryKey(group.id) });
       queryClient.invalidateQueries({ queryKey: groupsQueryKey });
@@ -782,7 +782,7 @@ function AssignGroupRolesDialog({
       }
     } catch (err) {
       failed = true;
-      setError((err as ApiError).message ?? "Failed to update roles.");
+      setError(errorText(err, "Failed to update roles."));
     } finally {
       queryClient.invalidateQueries({ queryKey: groupsQueryKey });
       queryClient.invalidateQueries({ queryKey: usersQueryKey });

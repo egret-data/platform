@@ -317,7 +317,7 @@ export default function EngineCreate() {
       }
       setCreated(engine);
     } catch (err) {
-      setError(explain((err as ApiError).message));
+      setError(explain(errorText(err, "Failed to provision engine.")));
     }
   }
 

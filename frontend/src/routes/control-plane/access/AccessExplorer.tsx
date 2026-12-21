@@ -26,6 +26,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Column, FilterableTable } from "@/components/explore/FilterableTable";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { errorStatus } from "@/lib/httpStatus";
+import { errorText } from "@/lib/errorText";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 
@@ -164,7 +165,7 @@ function PrincipalDirection() {
       ) : q.isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {(q.error as Error)?.message ?? "Failed to load effective access."}
+            {errorText(q.error, "Failed to load effective access.")}
           </AlertDescription>
         </Alert>
       ) : data ? (
@@ -506,7 +507,7 @@ function ObjectDirection() {
       ) : q.isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {(q.error as Error)?.message ?? "Failed to load access."}
+            {errorText(q.error, "Failed to load access.")}
           </AlertDescription>
         </Alert>
       ) : data ? (

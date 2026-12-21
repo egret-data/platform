@@ -820,7 +820,7 @@ describe("Alerts & Reports editor page", () => {
   it("surfaces the server's validation message instead of a generic failure", async () => {
     const user = userEvent.setup();
     createMutate.mockRejectedValueOnce(
-      Object.assign(new Error("bad"), { body: { error: "invalid crontab: bad expression" } }),
+      new ApiError(422, "invalid crontab: bad expression"),
     );
     renderEditor();
     await fill(user, screen.getByLabelText(/^name$/i), "x");
@@ -841,7 +841,7 @@ describe("Alerts & Reports editor page", () => {
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
     const user = userEvent.setup();
     createMutate.mockRejectedValueOnce(
-      Object.assign(new Error("bad"), { body: { error: "webhook url must be http(s)" } }),
+      new ApiError(422, "webhook url must be http(s)"),
     );
     renderEditor();
     await fill(user, screen.getByLabelText(/^name$/i), "x");

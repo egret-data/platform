@@ -377,7 +377,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
         <Forbidden level="section" reason="Only a workspace admin can manage members." />
       ) : membersQ.isError ? (
         <p className="py-6 text-sm text-destructive" role="alert">
-          Couldn&apos;t load members. {String(membersQ.error)}
+          Couldn&apos;t load members. {errorText(membersQ.error, "The request failed.")}
         </p>
       ) : (
         <>

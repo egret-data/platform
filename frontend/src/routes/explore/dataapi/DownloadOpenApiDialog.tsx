@@ -105,7 +105,7 @@ export function DownloadOpenApiDialog({ ws, open, onOpenChange, endpointId }: {
           {accountsError ? (
             <p className="text-xs text-destructive">
               Could not load service accounts.{" "}
-              {(accountsQueryError as unknown as Error)?.message ?? "Try again in a moment."}
+              {errorText(accountsQueryError, "Try again in a moment.")}
             </p>
           ) : (
             !accountsLoading &&

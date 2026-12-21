@@ -263,7 +263,7 @@ export default function VersionsSection() {
                   <Alert variant="destructive">
                     <AlertDescription>
                       Could not load versions.{" "}
-                      {(versionsQuery.error as unknown as Error)?.message ?? "Try again in a moment."}
+                      {errorText(versionsQuery.error, "Try again in a moment.")}
                     </AlertDescription>
                   </Alert>
                 </TableCell>
@@ -559,7 +559,7 @@ function PublishDialog({
         if (cancelled) return;
         setPreflight({
           phase: "failed",
-          message: e instanceof Error ? e.message : String(e),
+          message: errorText(e, "Could not check this draft."),
         });
       }
     })();
@@ -635,7 +635,7 @@ function PublishDialog({
           {preflight.phase === "failed" && (
             <Alert variant="destructive">
               <AlertDescription>
-                Could not check what this changes for existing callers: {preflight.message}. Publishing
+                Could not check what this changes for existing callers: {preflight.message.replace(/\.$/, "")}. Publishing
                 is still refused by the server if it breaks them.
               </AlertDescription>
             </Alert>

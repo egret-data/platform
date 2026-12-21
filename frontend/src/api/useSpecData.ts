@@ -2,6 +2,7 @@ import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { chartsChRunSpec } from "@/api/generated/charts/charts";
 import type { ChartDataBody, ChartRunResponse } from "@/api/generated/model";
 import type { QuerySpec } from "@/api/charts";
+import { errorText } from "@/lib/errorText";
 
 export interface SpecData {
   columns: { name: string; type: string }[];
@@ -71,7 +72,7 @@ export function useSpecData(
     // refetch and defeat that. First-ever load (no data yet) is unaffected:
     // isPending is true until the first response lands.
     isLoading: q.isLoading,
-    error: q.error ? String(q.error) : null,
+    error: q.error ? errorText(q.error, "The chart data could not be loaded.") : null,
     hasResult: q.data !== undefined,
   };
 }

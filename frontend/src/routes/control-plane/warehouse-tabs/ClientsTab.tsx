@@ -242,7 +242,7 @@ function AddClientDialog({
       });
       setCreated(result);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create client.");
+      setError(errorText(err, "Failed to create client."));
     }
   }
 

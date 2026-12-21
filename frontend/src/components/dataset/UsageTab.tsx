@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { BarChart3, ExternalLink, LayoutDashboard } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { errorText } from "@/lib/errorText";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { useDatasetUsage } from "@/api/datasets";
@@ -25,7 +26,7 @@ export function UsageTab({ ws, datasetId, canCreateChart = true }: Props) {
   if (isError) {
     return (
       <Alert variant="destructive">
-        <AlertDescription>{(error as Error)?.message ?? "Failed to load usage."}</AlertDescription>
+        <AlertDescription>{errorText(error, "Failed to load usage.")}</AlertDescription>
       </Alert>
     );
   }

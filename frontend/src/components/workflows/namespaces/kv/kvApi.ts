@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { upstreamErrorText } from "@/lib/errorText";
 import { getWorkflowGetKvValueUrl, workflowGetKvValue, workflowPutKvValue } from "@/api/generated/workflow/workflow";
 import { customInstance, rawText } from "@/api/mutator";
 import { isKvType, type KvType } from "./kvValue";
@@ -91,6 +92,13 @@ export function isKvExists(e: unknown): boolean {
 export function kvErrorMessage(e: unknown, what: string): string {
   const server = e instanceof Error && e.message ? e.message.replace(/\.$/, "") : "";
   if (e instanceof ApiError) {
+    if (e.status >= 500) {
+      const sentence = upstreamErrorText(e, e.status);
+      const base = sentence.endsWith(".") ? sentence.slice(0, -1) : sentence;
+      return e.status === 503
+        ? `${what}: ${base}. The store is unavailable; try again in a moment.`
+        : `${what}: ${sentence}`;
+    }
     switch (e.status) {
       case 403:
         return `${what}: ${server || "permission denied"}. Changing KV keys needs the workflow:manage permission; ask a workspace admin for it.`;
@@ -102,8 +110,6 @@ export function kvErrorMessage(e: unknown, what: string): string {
         return `${what}: ${server}. Another change to this key is in progress; try again in a moment.`;
       case 413:
         return `${what}: ${server}. Make it smaller and try again.`;
-      case 503:
-        return `${what}: ${server}. The store is unavailable; try again in a moment.`;
       default:
         return `${what}: ${server || `the server answered ${e.status}`}. Try again.`;
     }

@@ -325,7 +325,7 @@ function AddSecretDialog({
       await createMutation.mutateAsync(input);
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to save secret.");
+      setError(errorText(err, "Failed to save secret."));
     }
   }
 

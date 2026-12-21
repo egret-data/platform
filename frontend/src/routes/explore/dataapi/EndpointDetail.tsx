@@ -463,7 +463,7 @@ function EndpointDetailInner({ ws, id }: { ws: string; id: string }) {
         <h1 className="sr-only">{headingName}</h1>
         <Alert variant="destructive">
           <AlertDescription>
-            {(error as unknown as Error)?.message ?? "Could not load this endpoint."}
+            {errorText(error, "Could not load this endpoint.")}
           </AlertDescription>
         </Alert>
         <div className="mt-3">

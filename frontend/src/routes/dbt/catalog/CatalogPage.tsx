@@ -17,6 +17,7 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtListCatalog } from "@/api/generated/dbt/dbt";
 import type { DbtCatalogPage, DbtListCatalogParams, DbtNodeHealth, DbtResourceType } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { ProjectPicker } from "@/routes/dbt/deploy/useProjectScope";
@@ -163,14 +164,14 @@ export default function CatalogPage() {
         </div>
       ) : projectsError ? (
         <Alert variant="destructive">
-          <AlertDescription>{(projectsErr as unknown as Error | null)?.message || "Could not load projects."}</AlertDescription>
+          <AlertDescription>{errorText(projectsErr, "Could not load projects.")}</AlertDescription>
         </Alert>
       ) : !project ? (
         <EmptyState icon={Library} variant="dashed" title="No dbt project yet" description="The catalog lists what a project's releases run." action={<Button asChild><Link to={`/pipelines/${ws}/projects/new`}>Create a project</Link></Button>} />
       ) : list.isError ? (
         <Alert variant="destructive" data-testid="catalog-error">
           <AlertDescription className="flex items-center justify-between gap-3">
-            <span>{notImplemented ? "The catalog is not available on this server yet." : (list.error as unknown as Error).message || "Could not load the catalog."}</span>
+            <span>{notImplemented ? "The catalog is not available on this server yet." : errorText(list.error, "Could not load the catalog.")}</span>
             <Button size="sm" variant="outline" onClick={() => void list.refetch()}>
               Retry
             </Button>

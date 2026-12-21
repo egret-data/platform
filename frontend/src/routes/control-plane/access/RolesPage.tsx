@@ -486,7 +486,7 @@ function CreateRoleDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create role.");
+      setError(errorText(err, "Failed to create role."));
     }
   }
 

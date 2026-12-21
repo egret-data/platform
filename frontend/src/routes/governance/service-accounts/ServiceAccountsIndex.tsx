@@ -40,14 +40,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { TabError } from "@/routes/governance/tabParts";
 import { serviceAccountUrl, type SaScope } from "@/routes/governance/service-accounts/serviceAccountsUrl";
+import { errorText } from "@/lib/errorText";
 
 const ALL = "all";
 
 const SCOPE_LABEL: Record<SaScope, string> = { platform: "Platform", workspace: "Workspace" };
-
-function errorText(e: unknown): string {
-  return e instanceof Error && e.message ? e.message : "The request failed.";
-}
 
 /**
  * `/governance/service-accounts` (SA3): the service accounts, with a scope
@@ -103,7 +100,7 @@ export default function ServiceAccountsIndex() {
       await invalidate();
       toast.success(sa.status === "active" ? "Service account disabled." : "Service account enabled.");
     },
-    onError: (e) => setActionError(errorText(e)),
+    onError: (e) => setActionError(errorText(e, "The request failed.")),
   });
   const remove = useMutation({
     mutationFn: (sa: ServiceAccountDto) => deleteServiceAccount(sa.user_id),
@@ -112,7 +109,7 @@ export default function ServiceAccountsIndex() {
       await invalidate();
       toast.success("Service account deleted.");
     },
-    onError: (e) => setActionError(errorText(e)),
+    onError: (e) => setActionError(errorText(e, "The request failed.")),
   });
   const [deleting, setDeleting] = useState<ServiceAccountDto | null>(null);
 
@@ -296,7 +293,7 @@ function CreateDialog({
       onOpenChange(false);
       if (sa && "user_id" in sa) navigate(serviceAccountUrl(sa.user_id));
     },
-    onError: (e) => setServerError(errorText(e)),
+    onError: (e) => setServerError(errorText(e, "The request failed.")),
   });
 
   const nameMissing = name.trim() === "";
