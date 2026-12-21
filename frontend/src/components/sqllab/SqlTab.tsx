@@ -79,6 +79,14 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   const canRunQueries = held === undefined || held.includes("query:run");
   const db = databases?.find((d) => d.id === tab.dbId) ?? null;
   const engine = db?.engine ?? null;
+  // Auto-select the only available connection here, not in DataPanel: at phone widths the
+  // explorer is inside a closed sheet and DataPanel is not mounted, so a fresh tab
+  // showed "No connection" and Run refused until the Data drawer opened (KI-442).
+  const patchRef = useRef(patch);
+  patchRef.current = patch;
+  useEffect(() => {
+    if (!tab.dbId && databases && databases.length === 1) patchRef.current({ dbId: databases[0].id });
+  }, [databases, tab.dbId]);
   const [queryId, setQueryId] = useState<string | null>(null);
   const [words, setWords] = useState<string[]>([]);
   const [schema, setSchema] = useState<SchemaIndex>(emptySchemaIndex);

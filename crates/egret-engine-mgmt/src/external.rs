@@ -427,6 +427,19 @@ async fn update_external_engine(
         .ranger_plugin_version
         .clone()
         .or(engine.ranger_plugin_version.clone());
+    let mut fields: Vec<&str> = Vec::new();
+    if b.host.is_some() {
+        fields.push("host");
+    }
+    if b.port.is_some() {
+        fields.push("port");
+    }
+    if b.ranger_plugin_version.is_some() {
+        fields.push("ranger_plugin_version");
+    }
+    if b.authz_service_id.is_some() {
+        fields.push("authz_service_id");
+    }
 
     let mut tx = st
         .engine_mgmt
@@ -492,6 +505,19 @@ async fn update_external_engine(
         .await?;
     }
     tx.commit().await.map_err(crate::http_error::db_error)?;
+    // KI-401: field names only, never their values.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_UPDATE,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": &updated.name,
+            "kind": &updated.r#type,
+            "fields": fields,
+        }),
+    ));
     tracing::info!(engine = %updated.name, "external engine updated; nothing was sent to the cluster");
     Ok(Json(EngineDto::from(updated).with_runtime(&st)))
 }
@@ -579,6 +605,21 @@ async fn register_external_engine(
             return Err(e);
         }
     };
+    // KI-401: ids and names only; the Ranger credential in the response never
+    // reaches `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_CREATE,
+        egret_audit::platform::resource::ENGINE,
+        Some(engine.id.to_string()),
+        serde_json::json!({
+            "name": &engine.name,
+            "kind": &engine.r#type,
+            "origin": "external",
+            "catalog_ids": &b.catalogs,
+        }),
+    ));
     tracing::info!(
         engine = %engine.name,
         engine_type = %engine.r#type,

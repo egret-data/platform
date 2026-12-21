@@ -173,6 +173,21 @@ pub(crate) async fn security_upgrade(
             }
             ApplyBuiltError::Failed(msg) => CpError::ClusterApplyFailed(msg),
         })?;
+    // KI-401: the engine and the flags only; the root password never reaches
+    // `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_SECURITY_UPGRADE,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": &engine.name,
+            "kind": &engine.r#type,
+            "image_changed": image_changed,
+            "root_password_set": root_password_set,
+        }),
+    ));
     // The FE restarts, possibly onto an image that ships the audit plugin:
     // set the query log up again once it answers. Not awaited; a failure is
     // only logged.

@@ -87,6 +87,7 @@ async fn setup_with(pdp: std::sync::Arc<dyn egret_core::authz::Pdp>) -> Option<F
         catalog_lister: std::sync::Arc::new(egret_controlplane::UnwiredCatalogLister),
         browse_timeout: std::time::Duration::from_secs(15),
         audit_retention_days: Some(90),
+        local_login: egret_config::LocalLoginMode::Enabled,
         storage_scope: egret_controlplane::StorageScope::s3(
             egret_controlplane::SystemPrefixes::default(),
         ),

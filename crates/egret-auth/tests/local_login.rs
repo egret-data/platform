@@ -69,6 +69,28 @@ async fn post_login(
     (status, headers, json)
 }
 
+/// Post a raw body to `/api/auth/login` so a test can send JSON the `Json`
+/// extractor would reject before a handler runs.
+async fn post_login_raw(
+    app: &axum::Router,
+    body: &[u8],
+    content_type: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = HttpRequest::builder().method("POST").uri("/api/auth/login");
+    if let Some(ct) = content_type {
+        builder = builder.header("content-type", ct);
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_vec())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
 fn disabled_config() -> Config {
     let mut cfg = Config::default();
     cfg.oidc.enabled = true;
@@ -100,7 +122,10 @@ async fn disabled_login_is_403_same_body_for_existing_and_unknown_user() {
     assert_eq!(existing_status, StatusCode::FORBIDDEN);
     assert_eq!(
         existing_json,
-        serde_json::json!({"error": "local sign-in is disabled; use SSO"})
+        serde_json::json!({
+            "error": "local sign-in is disabled; use SSO",
+            "code": "local_login_disabled"
+        })
     );
     assert_eq!(
         existing_headers.get_all("set-cookie").iter().count(),
@@ -128,6 +153,74 @@ async fn disabled_login_is_403_same_body_for_existing_and_unknown_user() {
     assert_eq!(
         sessions, 0,
         "no session created while local sign-in is disabled"
+    );
+}
+
+#[tokio::test]
+async fn disabled_login_refuses_before_parsing_the_body() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let app = app_with(
+        &db,
+        disabled_config(),
+        egret_core::ratelimit::RateLimiter::new(5, 300, 300),
+    );
+    for (body, content_type) in [
+        (&b"{not json"[..], Some("application/json")),
+        (&b"{}"[..], Some("application/json")),
+        (
+            &b"{\"email\": 42, \"password\": \"pw\"}"[..],
+            Some("application/json"),
+        ),
+        (&b""[..], Some("application/json")),
+        (&b"anything"[..], None),
+    ] {
+        let (status, json) = post_login_raw(&app, body, content_type).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "body {:?} with content-type {content_type:?} must still answer 403",
+            String::from_utf8_lossy(body)
+        );
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "error": "local sign-in is disabled; use SSO",
+                "code": "local_login_disabled"
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn enabled_login_still_rejects_malformed_json_with_its_own_status() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let app = app_with(
+        &db,
+        Config::default(),
+        egret_core::ratelimit::RateLimiter::new(5, 300, 300),
+    );
+    let (status, _) = post_login_raw(&app, b"{not json", Some("application/json")).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a JSON syntax error stays 400 while local sign-in is enabled"
+    );
+    let (status, _) = post_login_raw(
+        &app,
+        br#"{"email": "someone@test.local"}"#,
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a missing required field stays 422 while local sign-in is enabled"
     );
 }
 

@@ -36,7 +36,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PINNED_HOVER_CELL, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { TabError } from "@/routes/governance/tabParts";
 import { serviceAccountUrl, type SaScope } from "@/routes/governance/service-accounts/serviceAccountsUrl";
@@ -194,7 +194,7 @@ export default function ServiceAccountsIndex() {
                 <TableHead>Workspace</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Created</TableHead>
-                <TableHead className="sticky right-0 z-10 border-l bg-background">
+                <TableHead className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
@@ -215,7 +215,7 @@ export default function ServiceAccountsIndex() {
                     <StatusBadge tone={sa.status === "active" ? "success" : "inactive"}>{sa.status}</StatusBadge>
                   </TableCell>
                   <TableCell className="tabular-nums">{new Date(sa.created_at).toLocaleDateString()}</TableCell>
-                  <TableCell className="sticky right-0 z-10 border-l bg-background">
+                  <TableCell className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
                     <div className="flex justify-end gap-2">
                       {canUpdate && (
                         <Button

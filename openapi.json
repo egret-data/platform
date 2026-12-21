@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "egret API",
-    "description": "egret unified data portal HTTP API.",
+    "description": "egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -1039,6 +1039,26 @@
               }
             }
           },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The default workspace cannot be archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -1554,6 +1574,16 @@
               }
             }
           },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -1872,7 +1902,7 @@
             }
           },
           "403": {
-            "description": "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO",
+            "description": "Local sign-in is disabled (`auth.local_login = \"disabled\"`); use SSO. Checked before the request body is parsed, so every request gets the same 403 with `code: \"local_login_disabled\"`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2982,6 +3012,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed `cursor`: expected `<rfc3339>,<id>`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -13715,7 +13755,7 @@
             "description": "Rule created AND the enforcement points it affects recompiled, in one transaction"
           },
           "400": {
-            "description": "The rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects",
+            "description": "The rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), names a tag selector key no tag has, is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects",
             "content": {
               "application/json": {
                 "schema": {
@@ -14059,7 +14099,7 @@
             }
           },
           "400": {
-            "description": "The patched rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects",
+            "description": "The patched rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), names a tag selector key no tag has, is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects",
             "content": {
               "application/json": {
                 "schema": {
@@ -19036,6 +19076,16 @@
               }
             }
           },
+          "404": {
+            "description": "No such tag",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "`code` is `expansion_ceiling` or `rule_overlap` (the gate cannot be compiled), or `profile_set_changed` with `retryable: true`: an engine was bound, or an enforcement point created, while this write ran (#792); nothing was written, and the same request succeeds when retried",
             "content": {
@@ -19109,6 +19159,16 @@
           },
           "403": {
             "description": "Missing tag:manage permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such tag, or the tag has no access policy",
             "content": {
               "application/json": {
                 "schema": {
@@ -19249,7 +19309,7 @@
             }
           },
           "403": {
-            "description": "Missing user:create permission",
+            "description": "Missing user:create permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19552,7 +19612,7 @@
             }
           },
           "403": {
-            "description": "Missing user:update permission",
+            "description": "Missing user:update permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25713,7 +25773,7 @@
             }
           },
           "403": {
-            "description": "Missing chart:read permission",
+            "description": "Missing chart:read permission, or chart:manage when `?trashed=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -25923,7 +25983,7 @@
             }
           },
           "404": {
-            "description": "Referenced dataset not in this workspace",
+            "description": "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -25933,7 +25993,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26036,7 +26096,7 @@
             }
           },
           "404": {
-            "description": "Referenced dataset not in this workspace",
+            "description": "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -26046,7 +26106,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -26156,7 +26216,7 @@
             }
           },
           "404": {
-            "description": "No such chart in this workspace",
+            "description": "No such chart in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -26688,7 +26748,7 @@
             }
           },
           "404": {
-            "description": "No such chart in this workspace, or its dataset is gone",
+            "description": "No such chart in this workspace, its dataset is gone, or the chart or its dataset is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -26698,7 +26758,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27212,7 +27272,7 @@
             }
           },
           "403": {
-            "description": "Missing dashboard:read permission",
+            "description": "Missing dashboard:read permission, or dashboard:manage when `?trashed=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27400,7 +27460,7 @@
             }
           },
           "404": {
-            "description": "No such dashboard in this workspace",
+            "description": "No such dashboard in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -27954,7 +28014,7 @@
             }
           },
           "404": {
-            "description": "No such dashboard, or the card is not on this dashboard",
+            "description": "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -27964,7 +28024,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28497,7 +28557,7 @@
             }
           },
           "404": {
-            "description": "No such dashboard in this workspace",
+            "description": "No such dashboard in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -32611,7 +32671,7 @@
             }
           },
           "403": {
-            "description": "Missing dataset:read permission",
+            "description": "Missing dataset:read permission, or dataset:manage when `?trashed=true`",
             "content": {
               "application/json": {
                 "schema": {
@@ -32709,7 +32769,7 @@
             }
           },
           "422": {
-            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32809,7 +32869,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -33480,7 +33540,7 @@
             }
           },
           "422": {
-            "description": "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column",
+            "description": "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33736,7 +33796,7 @@
             }
           },
           "422": {
-            "description": "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "description": "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33963,7 +34023,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -33973,7 +34033,7 @@
             }
           },
           "422": {
-            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)",
+            "description": "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34093,7 +34153,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash",
             "content": {
               "application/json": {
                 "schema": {
@@ -34353,7 +34413,7 @@
             }
           },
           "422": {
-            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34503,7 +34563,7 @@
             }
           },
           "422": {
-            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column",
+            "description": "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34860,7 +34920,7 @@
             }
           },
           "422": {
-            "description": "The source table does not exist (`source_table_missing`, with `table`)",
+            "description": "The source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -35159,7 +35219,7 @@
             }
           },
           "404": {
-            "description": "No such dataset in this workspace",
+            "description": "No such dataset in this workspace, or it is in the trash and you cannot manage it",
             "content": {
               "application/json": {
                 "schema": {
@@ -58304,6 +58364,26 @@
               }
             }
           },
+          "404": {
+            "description": "No such member in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The workspace must keep at least one admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -58447,6 +58527,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No Slack app configured for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -58573,6 +58663,16 @@
         "responses": {
           "200": {
             "description": "Removed"
+          },
+          "404": {
+            "description": "No SMTP settings configured for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -59102,7 +59202,7 @@
             }
           },
           "404": {
-            "description": "No such object in this workspace",
+            "description": "No such object in this workspace, or it is a trashed dataset, chart or dashboard you cannot manage",
             "content": {
               "application/json": {
                 "schema": {
@@ -79309,7 +79409,7 @@
           },
           "local_login": {
             "type": "boolean",
-            "description": "False when `auth.local_login = \"disabled\"`: the sign-in page hides the\nlocal form and the break-glass link, and `POST /api/auth/login` answers\n403."
+            "description": "False when `auth.local_login = \"disabled\"`: the sign-in page hides the\nlocal form and the break-glass link, the Users page hides or disables\nlocal password controls, and the local-password APIs answer 403."
           }
         }
       },

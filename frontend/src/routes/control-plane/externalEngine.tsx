@@ -13,6 +13,7 @@ import { Link } from "react-router-dom";
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import {
   type controlPlaneEnginesListModelledRangerPluginsResponse,
   useControlPlaneEnginesListModelledRangerPlugins,
@@ -163,10 +164,7 @@ const KIND_LABEL: Record<string, string> = { mask: "mask", row_filter: "row filt
  * the operator knows which to change; any other error is its sentence alone.
  */
 export function ServerRefusal({ error, testId }: { error: unknown; testId?: string }) {
-  const message =
-    error instanceof Error && error.message
-      ? error.message
-      : "The request failed. Try again, or reload the page if it keeps failing.";
+  const message = errorText(error, "The request failed. Try again, or reload the page if it keeps failing.");
   const overlap = overlapFrom(error);
   return (
     <Alert variant="destructive" data-testid={testId}>

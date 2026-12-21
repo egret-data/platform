@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { vi } from "vitest";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { ListStates } from "@/components/explore/ListStates";
 
 const empty = <p>No endpoints yet</p>;
@@ -79,7 +80,7 @@ describe("ListStates plain-word errors", () => {
     const { rerender } = render(<ListStates {...props} error={new ApiError(403, "forbidden")}>x</ListStates>);
     expect(screen.getByText(/don’t have permission/)).toBeInTheDocument();
     rerender(<ListStates {...props} error={new ApiError(500, "")}>x</ListStates>);
-    expect(screen.getByText(/server had a problem/)).toBeInTheDocument();
+    expect(screen.getByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
   });
 
   it("offers Retry on an error when onRetry is given", () => {

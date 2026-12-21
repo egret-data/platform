@@ -38,6 +38,18 @@ use crate::CpState;
 /// surfaces; not paginated in the UI yet).
 const LIST_LIMIT: i64 = 1000;
 
+/// 403 of the admin endpoints that set a local password (create user / reset
+/// password) while `auth.local_login = "disabled"` (KI-143).
+fn local_login_disabled() -> CpError {
+    CpError::Coded(
+        StatusCode::FORBIDDEN,
+        serde_json::json!({
+            "error": egret_auth::routes::LOCAL_LOGIN_DISABLED_MESSAGE,
+            "code": egret_auth::routes::LOCAL_LOGIN_DISABLED_CODE,
+        }),
+    )
+}
+
 pub fn router() -> Router<CpState> {
     Router::new()
         .route("/users", get(list_users).post(create_user))
@@ -284,7 +296,7 @@ async fn list_users(
         (status = 201, description = "Local user created", body = UserDto),
         (status = 400, description = "Invalid input", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing user:create permission", body = ErrorBody),
+        (status = 403, description = "Missing user:create permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)", body = ErrorBody),
         (status = 409, description = "A user with this email already exists", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -295,6 +307,9 @@ async fn create_user(
     Json(body): Json<CreateUserInput>,
 ) -> Result<(StatusCode, Json<UserDto>), CpError> {
     egret_core::authz::require(&*st.pdp, &p, "user:create").await?;
+    if st.local_login == egret_config::LocalLoginMode::Disabled {
+        return Err(local_login_disabled());
+    }
     let hash = egret_auth::password::hash_password(&body.password)?;
     // The username is minted on the insert's transaction, so a grant can name
     // the new user at once (spec 2026-10-31-local-user-username).
@@ -357,6 +372,7 @@ async fn update_user(
         .await?
         .ok_or(CpError::NotFound)?;
 
+    let mut fields: Vec<&str> = Vec::new();
     if let Some(name) = &body.name {
         // Only the profile edit is refused for a service account — see
         // `refuse_service_account_profile`. `status` below stays reachable
@@ -365,6 +381,7 @@ async fn update_user(
         st.users
             .update_profile(user_id, &existing.email, name)
             .await?;
+        fields.push("name");
     }
     if let Some(status) = &body.status {
         if status != "active" && status != "disabled" {
@@ -387,6 +404,7 @@ async fn update_user(
                 .await
                 .map_err(CpError::from)?;
         }
+        fields.push("status");
     }
 
     let updated = st
@@ -394,6 +412,21 @@ async fn update_user(
         .find_by_id(user_id)
         .await?
         .ok_or(CpError::NotFound)?;
+    if !fields.is_empty() {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            None,
+            egret_audit::platform::action::USER_UPDATE,
+            egret_audit::platform::resource::USER,
+            Some(id.to_string()),
+            serde_json::json!({
+                "email": updated.email,
+                "name": updated.name,
+                "status": updated.status,
+                "fields": fields,
+            }),
+        ));
+    }
     let roles = st
         .roles
         .roles_of("user", id)
@@ -483,7 +516,7 @@ struct ResetPasswordInput {
         (status = 204, description = "Password reset; the user's live sessions are revoked"),
         (status = 400, description = "Empty password, or the target is not a local account", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing user:update permission", body = ErrorBody),
+        (status = 403, description = "Missing user:update permission, or local sign-in is disabled (`auth.local_login = \"disabled\"`; `code: \"local_login_disabled\"`)", body = ErrorBody),
         (status = 404, description = "No such user", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -495,6 +528,9 @@ async fn reset_password(
     Json(body): Json<ResetPasswordInput>,
 ) -> Result<StatusCode, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "user:update").await?;
+    if st.local_login == egret_config::LocalLoginMode::Disabled {
+        return Err(local_login_disabled());
+    }
     refuse_service_account_profile(&st, UserId(id)).await?;
     let user_id = UserId(id);
     let user = st
@@ -513,6 +549,15 @@ async fn reset_password(
     let hash = egret_auth::password::hash_password(&body.password)?;
     st.users.set_password(user_id, &hash).await?;
     st.sessions.revoke_all_for_user(user_id).await?;
+    // KI-401: target user id only; never the password or its hash.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::USER_RESET_PASSWORD,
+        egret_audit::platform::resource::USER,
+        Some(id.to_string()),
+        serde_json::json!({ "user_id": id.to_string() }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import { useControlPlaneTagsGetViewExposure } from "@/api/generated/control-plane-tags/control-plane-tags";
 import type { TrinoViewItem } from "@/api/generated/model/trinoViewItem";
 import type { ViewExposureDto } from "@/api/generated/model/viewExposureDto";
+import { errorText } from "@/lib/errorText";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -96,9 +97,7 @@ export default function ViewExposureSection({
       ) : query.isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            Could not load the materialized views:{" "}
-            {(query.error as { message?: string } | null)?.message ?? "unknown error"}. Reload the
-            page to try again.
+            Could not load the materialized views. {errorText(query.error, "Reload the page to try again.")}
           </AlertDescription>
         </Alert>
       ) : !Array.isArray(views) ? (

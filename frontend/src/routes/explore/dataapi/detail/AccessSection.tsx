@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PINNED_HOVER_CELL, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Caveat } from "./Caveat";
 import {
   getDataApiGetOpenapiQueryKey,
@@ -420,7 +420,7 @@ export default function AccessSection() {
                   change. Widening only the identity column at `xl` and letting
                   this one keep its width everywhere is what makes the row
                   shorter at 900, 1024 and 1100 as well as at 1600. */}
-              <TableHead className="sticky right-0 z-10 w-52 border-l bg-background text-right">
+              <TableHead className={`sticky right-0 z-10 w-52 border-l bg-background text-right ${PINNED_HOVER_CELL}`}>
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -705,7 +705,7 @@ function AccessRow({
         </div>
       </TableCell>
 
-      <TableCell className="sticky right-0 z-10 border-l bg-background py-3 text-right">
+      <TableCell className={`sticky right-0 z-10 border-l bg-background py-3 text-right ${PINNED_HOVER_CELL}`}>
         {/* One ROW of actions, not a stack.
 
             Measured at seven accounts before this change: every row was 79px,

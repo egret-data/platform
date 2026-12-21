@@ -859,7 +859,7 @@ async fn introspect(
         (status = 400, description = "Invalid source or introspection failed", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dataset:manage permission (or the database is not granted)", body = ErrorBody),
-        (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -877,7 +877,11 @@ async fn ds_create(
             schema,
             table,
         } => SourceSpec::Physical {
-            catalog,
+            catalog: resolve_physical_catalog(
+                spec.engine,
+                catalog.as_deref(),
+                spec.options.catalog.as_deref(),
+            )?,
             schema,
             table,
         },
@@ -916,7 +920,7 @@ async fn ds_create(
     responses(
         (status = 200, description = "Datasets in the workspace", body = Vec<DatasetSummaryDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:read permission", body = ErrorBody),
+        (status = 403, description = "Missing dataset:read permission, or dataset:manage when `?trashed=true`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -928,6 +932,11 @@ async fn ds_list(
     egret_core::authz::require(&*st.pdp, &ctx, DS_READ)
         .await
         .map_err(BiApiError::from)?;
+    if q.trashed {
+        egret_core::authz::require(&*st.pdp, &ctx, DS_MANAGE)
+            .await
+            .map_err(BiApiError::from)?;
+    }
     let rows = st
         .datasets
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
@@ -1090,7 +1099,7 @@ async fn ds_bookmark_remove(
         (status = 200, description = "Dataset detail (columns + metrics)", body = DatasetDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dataset:read permission", body = ErrorBody),
-        (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 404, description = "No such dataset in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1100,10 +1109,25 @@ async fn ds_get(
     Path((_w, id)): Path<(String, Uuid)>,
 ) -> Result<Json<DatasetDetailDto>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dataset", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, DS_READ, obj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, DS_READ, obj.clone())
         .await
         .map_err(BiApiError::from)?;
-    Ok(Json(load_detail(&st, id).await?))
+    let ds = st
+        .datasets
+        .get(id)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dataset".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "dataset",
+        DS_MANAGE,
+        &obj,
+        ds.deleted_at.is_some(),
+    )
+    .await?;
+    Ok(Json(detail_from(&st, ds).await?))
 }
 
 #[utoipa::path(
@@ -1156,7 +1180,7 @@ async fn ds_update(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
-        (status = 422, description = "The source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "The source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1176,7 +1200,22 @@ async fn ds_refresh(
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
     let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
-    let source = source_of(&ds);
+    let source = match source_of(&ds) {
+        SourceSpec::Physical {
+            catalog,
+            schema,
+            table,
+        } => SourceSpec::Physical {
+            catalog: resolve_physical_catalog(
+                spec.engine,
+                catalog.as_deref(),
+                spec.options.catalog.as_deref(),
+            )?,
+            schema,
+            table,
+        },
+        other => other,
+    };
     let new_columns = introspect(&st, &spec, &source).await?;
     let changes = st
         .datasets
@@ -1205,7 +1244,7 @@ async fn ds_refresh(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`)", body = ErrorBody),
         (status = 403, description = "No dataset:read on the source, or no dataset:manage (or the database is not granted)", body = ErrorBody),
-        (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 404, description = "No such dataset in this workspace, or it is in the trash", body = ErrorBody),
         (status = 409, description = "A dataset with this name already exists", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1228,6 +1267,9 @@ async fn ds_duplicate(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
+    if ds.deleted_at.is_some() {
+        return Err(Error::NotFound("dataset".into()).into());
+    }
     conn_spec_perm(&st, &ctx, ds.database_id, DS_MANAGE).await?;
     let name = crate::validation::validate_name("dataset", "dataset", &b.name)?;
     let copy = st
@@ -1299,6 +1341,14 @@ async fn load_detail(st: &BiState, id: Uuid) -> Result<DatasetDetailDto, BiApiEr
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
+    detail_from(st, ds).await
+}
+
+async fn detail_from(
+    st: &BiState,
+    ds: crate::dataset::Dataset,
+) -> Result<DatasetDetailDto, BiApiError> {
+    let id = ds.id;
     let cols = st.datasets.columns(id).await.map_err(BiApiError::from)?;
     let metrics = st.datasets.metrics(id).await.map_err(BiApiError::from)?;
     Ok(crate::model::detail_dto(ds, cols, metrics))
@@ -1312,6 +1362,64 @@ fn source_of(ds: &crate::dataset::Dataset) -> SourceSpec {
             schema: ds.schema_name.clone().unwrap_or_default(),
             table: ds.table_name.clone().unwrap_or_default(),
         },
+    }
+}
+
+/// KI-441: the physical source's catalog. The OpenAPI contract makes `catalog` optional, so
+/// on Trino an omitted source catalog falls back to the workspace connection's default catalog
+/// (`options.catalog`). StarRocks has no catalog level; an empty catalog is how its describe
+/// runs. When Trino has neither a source catalog nor a connection default there is no catalog
+/// to query, so refuse with a 422 naming the field (instead of a 502 on `""`).
+fn resolve_physical_catalog(
+    engine: egret_query_api::Engine,
+    source_catalog: Option<&str>,
+    connection_catalog: Option<&str>,
+) -> Result<Option<String>, crate::BiError> {
+    let non_empty = |v: Option<&str>| {
+        v.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(catalog) = non_empty(source_catalog) {
+        return Ok(Some(catalog));
+    }
+    if matches!(engine, egret_query_api::Engine::StarRocks) {
+        return Ok(None);
+    }
+    if let Some(catalog) = non_empty(connection_catalog) {
+        return Ok(Some(catalog));
+    }
+    Err(crate::BiError::coded(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "source_catalog_missing",
+        "source catalog is missing: the physical source names no catalog and the connection has no default catalog",
+        serde_json::json!({ "field": "catalog" }),
+    ))
+}
+
+fn resolve_source(
+    ds: &crate::dataset::Dataset,
+    database: &egret_query_api::Database,
+) -> Result<SourceSpec, crate::BiError> {
+    resolve_source_for(ds, database.engine, database.options.catalog.as_deref())
+}
+
+fn resolve_source_for(
+    ds: &crate::dataset::Dataset,
+    engine: egret_query_api::Engine,
+    connection_catalog: Option<&str>,
+) -> Result<SourceSpec, crate::BiError> {
+    match source_of(ds) {
+        SourceSpec::Physical {
+            catalog,
+            schema,
+            table,
+        } => Ok(SourceSpec::Physical {
+            catalog: resolve_physical_catalog(engine, catalog.as_deref(), connection_catalog)?,
+            schema,
+            table,
+        }),
+        other => Ok(other),
     }
 }
 
@@ -1345,8 +1453,8 @@ pub struct DatasetDataBody {
         (status = 400, description = "Malformed request body", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dataset:read grant on this dataset", body = ErrorBody),
-        (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 404, description = "No such dataset in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1367,7 +1475,7 @@ async fn ds_data(
     // Object-scoped read gate: a non-granted dataset is denied here (403) BEFORE
     // anything is loaded or run.
     let obj = crate::shares::resolve(&st, &ctx, "dataset", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, DS_READ, obj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, DS_READ, obj.clone())
         .await
         .map_err(BiApiError::from)?;
 
@@ -1388,6 +1496,15 @@ async fn ds_data(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "dataset",
+        DS_MANAGE,
+        &obj,
+        ds.deleted_at.is_some(),
+    )
+    .await?;
     let database = st
         .databases
         .get(ds.database_id)
@@ -1399,8 +1516,9 @@ async fn ds_data(
     // a virtual dataset's saved SQL is wrapped as a subquery. NEVER hand-built. The SELECT list
     // is every dataset column in order, with calculated columns expanded, so the preview shows
     // the same columns (physical + calculated) as the dataset detail.
+    let source = resolve_source(&ds, &database).map_err(BiApiError::from)?;
     let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
-    let sql = chartquery::build_preview(database.engine, &source_of(&ds), &columns, limit)
+    let sql = chartquery::build_preview(database.engine, &source, &columns, limit)
         .map_err(BiApiError::from)?;
 
     let (session_user, bearer) = resolve_delegation(&st, &ctx, ds.database_id).await?;
@@ -1455,7 +1573,7 @@ async fn require_metric_in_dataset(
     responses(
         (status = 200, description = "Metric added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
-        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
+        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
@@ -1480,9 +1598,11 @@ async fn ds_add_metric(
         .ok_or(Error::NotFound("dataset".into()))?;
     let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
     let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+    let source = resolve_source_for(&ds, spec.engine, spec.options.catalog.as_deref())
+        .map_err(BiApiError::from)?;
     let d = validate_metric_expression_on_dataset(
         &spec,
-        &source_of(&ds),
+        &source,
         &columns,
         &b.metric_name,
         &b.expression,
@@ -1519,7 +1639,7 @@ async fn ds_add_metric(
     responses(
         (status = 200, description = "Metric updated (expression validated). A rename rewrites the charts that use the metric in the same transaction.", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
-        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
+        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset, or metric not in this dataset", body = ErrorBody),
@@ -1586,9 +1706,11 @@ async fn ds_update_metric(
         .ok_or(Error::NotFound("dataset".into()))?;
     let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
     let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
+    let source = resolve_source_for(&ds, spec.engine, spec.options.catalog.as_deref())
+        .map_err(BiApiError::from)?;
     let d = validate_metric_expression_on_dataset(
         &spec,
-        &source_of(&ds),
+        &source,
         &columns,
         &b.metric_name,
         &b.expression,
@@ -1795,7 +1917,7 @@ async fn ds_delete_metric(
     responses(
         (status = 200, description = "Calculated column added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Empty column name, or invalid column expression", body = ErrorBody),
-        (status = 422, description = "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column", body = ErrorBody),
+        (status = 422, description = "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
@@ -1828,15 +1950,11 @@ async fn ds_add_column(
     if columns.iter().any(|c| c.column_name == b.column_name) {
         return Err(crate::BiError::Conflict("column name already exists".into()).into());
     }
-    let d = validate_calculated_column(
-        &spec,
-        &source_of(&ds),
-        &columns,
-        &b.column_name,
-        &b.expression,
-    )
-    .await
-    .map_err(BiApiError::from)?;
+    let source = resolve_source_for(&ds, spec.engine, spec.options.catalog.as_deref())
+        .map_err(BiApiError::from)?;
+    let d = validate_calculated_column(&spec, &source, &columns, &b.column_name, &b.expression)
+        .await
+        .map_err(BiApiError::from)?;
     st.datasets
         .add_calc_column(
             id,
@@ -1867,7 +1985,7 @@ async fn ds_add_column(
     responses(
         (status = 200, description = "Column updated", body = DatasetDetailDto),
         (status = 400, description = "Cannot set an expression on a physical column, or invalid expression", body = ErrorBody),
-        (status = 422, description = "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
+        (status = 422, description = "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset or column in this workspace", body = ErrorBody),
@@ -1918,15 +2036,11 @@ async fn ds_update_column(
                     .ok_or(Error::NotFound("dataset".into()))?;
                 let spec = conn_spec_granted(&st, &ctx, ds.database_id).await?;
                 let columns = st.datasets.columns(id).await.map_err(BiApiError::from)?;
-                let d = validate_calculated_column(
-                    &spec,
-                    &source_of(&ds),
-                    &columns,
-                    &column_name,
-                    expr,
-                )
-                .await
-                .map_err(BiApiError::from)?;
+                let source = resolve_source_for(&ds, spec.engine, spec.options.catalog.as_deref())
+                    .map_err(BiApiError::from)?;
+                let d = validate_calculated_column(&spec, &source, &columns, &column_name, expr)
+                    .await
+                    .map_err(BiApiError::from)?;
                 Some((expr.to_string(), d.data_type, d.type_generic, d.is_temporal))
             }
             Some(false) => {
@@ -1974,7 +2088,7 @@ async fn ds_update_column(
     responses(
         (status = 200, description = "Charts built on this dataset and the live dashboards showing them", body = DatasetUsageResponse),
         (status = 403, description = "Missing dataset:read permission", body = ErrorBody),
-        (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 404, description = "No such dataset in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
     ),
 )]
 async fn ds_usage(
@@ -1987,6 +2101,7 @@ async fn ds_usage(
     egret_core::authz::require_object(&*st.pdp, &ctx, DS_READ, obj)
         .await
         .map_err(BiApiError::from)?;
+    crate::trash::require_dataset_visible_when_trashed(&st, &ctx, id).await?;
     let items = if q.include_trashed {
         st.datasets.charts_on(id).await
     } else {
@@ -2210,6 +2325,12 @@ async fn ch_duplicate(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    if src.deleted_at.is_some() {
+        return Err(Error::NotFound("chart".into()).into());
+    }
+    if crate::trash::object_trashed(&st, "dataset", src.dataset_id, ctx.workspace_id.0).await? {
+        return Err(Error::NotFound("dataset".into()).into());
+    }
     crate::blocked::require_dataset_not_blocked(&st, &ctx, src.dataset_id).await?;
     let copy = st
         .charts
@@ -2232,7 +2353,7 @@ async fn ch_duplicate(
     responses(
         (status = 200, description = "Charts in the workspace", body = Vec<ChartDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:read permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:read permission, or chart:manage when `?trashed=true`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2244,6 +2365,11 @@ async fn ch_list(
     egret_core::authz::require(&*st.pdp, &ctx, CH_READ)
         .await
         .map_err(BiApiError::from)?;
+    if q.trashed {
+        egret_core::authz::require(&*st.pdp, &ctx, CH_MANAGE)
+            .await
+            .map_err(BiApiError::from)?;
+    }
     let rows = st
         .charts
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
@@ -2332,7 +2458,7 @@ async fn ch_create(
         (status = 200, description = "Chart detail", body = ChartDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission", body = ErrorBody),
-        (status = 404, description = "No such chart in this workspace", body = ErrorBody),
+        (status = 404, description = "No such chart in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2342,7 +2468,7 @@ async fn ch_get(
     Path((_w, id)): Path<(String, Uuid)>,
 ) -> Result<Json<crate::model::ChartDto>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "chart", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, CH_READ, obj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, CH_READ, obj.clone())
         .await
         .map_err(BiApiError::from)?;
     let c = st
@@ -2351,6 +2477,15 @@ async fn ch_get(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "chart",
+        CH_MANAGE,
+        &obj,
+        c.deleted_at.is_some(),
+    )
+    .await?;
     // KI-389 (S3): no column names of a Blocked dataset through `params.spec`.
     let mut dto = [crate::model::chart_dto(c)];
     crate::blocked::redact_blocked_chart_params(&st, &ctx, &mut dto).await?;
@@ -2461,10 +2596,10 @@ async fn ch_remove(
     responses(
         (status = 200, description = "Compiled SQL + target database id (the client submits it to the query seam)", body = ChartDataResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, or the dataset is Blocked for the caller (per-object dataset:read)", body = ErrorBody),
-        (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
+        (status = 404, description = "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2478,6 +2613,7 @@ async fn ch_data(
         .map_err(BiApiError::from)?;
     // KI-389: per-object `dataset:read` on the dataset the spec runs against.
     crate::blocked::require_dataset_read(&st, &ctx, b.dataset_id).await?;
+    crate::trash::require_dataset_visible_when_trashed(&st, &ctx, b.dataset_id).await?;
     let (sql, database_id) = compile_chart_sql(
         &st.datasets,
         &st.databases,
@@ -2528,7 +2664,7 @@ pub async fn compile_chart_sql(
         .metrics(dataset_id)
         .await
         .map_err(BiApiError::from)?;
-    let source = source_of(&ds);
+    let source = resolve_source(&ds, &database).map_err(BiApiError::from)?;
     let sql = chartquery::build(database.engine, &source, &cols, &metrics, spec)
         .map_err(BiApiError::from)?;
     Ok((sql, ds.database_id))
@@ -2593,10 +2729,10 @@ pub async fn resolve_delegation(
     responses(
         (status = 200, description = "The chart's SAVED query, executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Chart has no runnable query, or its saved spec is invalid", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No chart:read grant on this chart, or the chart's dataset is Blocked for the caller", body = ErrorBody),
-        (status = 404, description = "No such chart in this workspace, or its dataset is gone", body = ErrorBody),
+        (status = 404, description = "No such chart in this workspace, its dataset is gone, or the chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2613,7 +2749,7 @@ async fn ch_run(
     // Object-scoped read gate: object guests reach execution; a non-granted
     // chart is denied here (403) BEFORE anything is loaded or run.
     let obj = crate::shares::resolve(&st, &ctx, "chart", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, CH_READ, obj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, CH_READ, obj.clone())
         .await
         .map_err(BiApiError::from)?;
 
@@ -2623,8 +2759,18 @@ async fn ch_run(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "chart",
+        CH_MANAGE,
+        &obj,
+        chart.deleted_at.is_some(),
+    )
+    .await?;
     // KI-389: the chart grant is the authority, but not over a dataset Blocked for the caller.
     crate::blocked::require_dataset_not_blocked(&st, &ctx, chart.dataset_id).await?;
+    crate::trash::require_dataset_visible_when_trashed(&st, &ctx, chart.dataset_id).await?;
     // Extract ONLY the chart's saved query spec (params.spec). The endpoint
     // accepts no request body, so a guest can run nothing but this.
     let spec: chartquery::QuerySpec = serde_json::from_value(
@@ -2675,10 +2821,10 @@ async fn ch_run(
     responses(
         (status = 200, description = "The client-supplied spec, compiled + executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, the dataset is Blocked for the caller (per-object dataset:read), or the charts module is disabled", body = ErrorBody),
-        (status = 404, description = "Referenced dataset not in this workspace", body = ErrorBody),
+        (status = 404, description = "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2706,6 +2852,7 @@ async fn ch_run_spec(
         .map_err(BiApiError::from)?;
     // KI-389: per-object `dataset:read` on the dataset the spec runs against.
     crate::blocked::require_dataset_read(&st, &ctx, b.dataset_id).await?;
+    crate::trash::require_dataset_visible_when_trashed(&st, &ctx, b.dataset_id).await?;
 
     let (sql, database_id) = compile_chart_sql(
         &st.datasets,
@@ -2944,10 +3091,10 @@ pub struct CardRunBody {
     responses(
         (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller", body = ErrorBody),
-        (status = 404, description = "No such dashboard, or the card is not on this dashboard", body = ErrorBody),
+        (status = 404, description = "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2983,9 +3130,24 @@ async fn db_card_run(
     // Object-scoped read gate on the DASHBOARD. A non-granted dashboard is denied
     // here (403) BEFORE any card lookup or execution.
     let dobj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, DB_READ, dobj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, DB_READ, dobj.clone())
         .await
         .map_err(BiApiError::from)?;
+    let dash = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "dashboard",
+        DB_MANAGE,
+        &dobj,
+        dash.deleted_at.is_some(),
+    )
+    .await?;
 
     // The card must belong to THIS dashboard (a foreign / random card_id → 404).
     // The row's chart_id may be NULL for a virtual card (heading/text/link).
@@ -3009,8 +3171,19 @@ async fn db_card_run(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    let cobj = crate::shares::resolve(&st, &ctx, "chart", chart_id).await?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "chart",
+        CH_MANAGE,
+        &cobj,
+        chart.deleted_at.is_some(),
+    )
+    .await?;
     // KI-389: the dashboard grant is the authority, but not over a dataset Blocked for the caller.
     crate::blocked::require_dataset_not_blocked(&st, &ctx, chart.dataset_id).await?;
+    crate::trash::require_dataset_visible_when_trashed(&st, &ctx, chart.dataset_id).await?;
     let mut spec: chartquery::QuerySpec = serde_json::from_value(
         chart
             .params
@@ -3149,7 +3322,7 @@ struct ListQuery {
     responses(
         (status = 200, description = "Dashboards in the workspace", body = Vec<DashboardSummaryDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dashboard:read permission", body = ErrorBody),
+        (status = 403, description = "Missing dashboard:read permission, or dashboard:manage when `?trashed=true`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3161,6 +3334,11 @@ async fn db_list(
     egret_core::authz::require(&*st.pdp, &ctx, DB_READ)
         .await
         .map_err(BiApiError::from)?;
+    if q.trashed {
+        egret_core::authz::require(&*st.pdp, &ctx, DB_MANAGE)
+            .await
+            .map_err(BiApiError::from)?;
+    }
     let rows = st
         .dashboards
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
@@ -3234,7 +3412,7 @@ async fn db_create(
         (status = 200, description = "Dashboard detail (tabs + cards)", body = DashboardDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dashboard:read permission", body = ErrorBody),
-        (status = 404, description = "No such dashboard in this workspace", body = ErrorBody),
+        (status = 404, description = "No such dashboard in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3244,10 +3422,25 @@ async fn db_get(
     Path((_w, id)): Path<(String, Uuid)>,
 ) -> Result<Json<DashboardDetailDto>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, DB_READ, obj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, DB_READ, obj.clone())
         .await
         .map_err(BiApiError::from)?;
-    Ok(Json(load_dashboard(&st, id, &ctx).await?))
+    let d = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "dashboard",
+        DB_MANAGE,
+        &obj,
+        d.deleted_at.is_some(),
+    )
+    .await?;
+    Ok(Json(dashboard_detail(&st, id, &ctx, d).await?))
 }
 
 #[utoipa::path(
@@ -3496,7 +3689,7 @@ async fn db_update(
         (status = 200, description = "Revision history, newest first (at most 20 — see migration 0107)", body = Vec<DashboardRevisionDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dashboard:read permission", body = ErrorBody),
-        (status = 404, description = "No such dashboard in this workspace", body = ErrorBody),
+        (status = 404, description = "No such dashboard in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3509,9 +3702,24 @@ async fn db_revisions(
     Path((_w, id)): Path<(String, Uuid)>,
 ) -> Result<Json<Vec<crate::model::DashboardRevisionDto>>, BiApiError> {
     let obj = crate::shares::resolve(&st, &ctx, "dashboard", id).await?;
-    egret_core::authz::require_object(&*st.pdp, &ctx, DB_READ, obj)
+    egret_core::authz::require_object(&*st.pdp, &ctx, DB_READ, obj.clone())
         .await
         .map_err(BiApiError::from)?;
+    let d = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        "dashboard",
+        DB_MANAGE,
+        &obj,
+        d.deleted_at.is_some(),
+    )
+    .await?;
     let revs = st
         .dashboards
         .list_revisions(id, 20)
@@ -3732,6 +3940,15 @@ async fn db_duplicate(
     egret_core::authz::require_object(&*st.pdp, &ctx, DB_MANAGE, obj)
         .await
         .map_err(BiApiError::from)?;
+    let src = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    if src.deleted_at.is_some() {
+        return Err(Error::NotFound("dashboard".into()).into());
+    }
     let copy = st
         .dashboards
         .duplicate(id, ctx.workspace_id.0, Some(ctx.principal.user_id.0))
@@ -3820,13 +4037,22 @@ async fn load_dashboard(
     id: Uuid,
     ctx: &egret_core::WorkspaceContext,
 ) -> Result<DashboardDetailDto, BiApiError> {
-    let user = ctx.principal.user_id.0;
     let d = st
         .dashboards
         .get(id, ctx.workspace_id.0)
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dashboard".into()))?;
+    dashboard_detail(st, id, ctx, d).await
+}
+
+async fn dashboard_detail(
+    st: &BiState,
+    id: Uuid,
+    ctx: &egret_core::WorkspaceContext,
+    d: crate::dashboard::Dashboard,
+) -> Result<DashboardDetailDto, BiApiError> {
+    let user = ctx.principal.user_id.0;
     let tabs = st.dashboards.tabs(id).await.map_err(BiApiError::from)?;
     let cards = st.dashboards.cards(id).await.map_err(BiApiError::from)?;
     let bookmarked = st
@@ -4253,8 +4479,34 @@ pub struct BiDashboardApi;
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_unique_column_names;
+    use super::{ensure_unique_column_names, resolve_physical_catalog};
     use axum::response::IntoResponse;
+    use egret_query_api::Engine;
+
+    #[test]
+    fn physical_catalog_defaults_only_where_the_engine_has_catalogs() {
+        assert_eq!(
+            resolve_physical_catalog(Engine::Trino, None, Some("tpch")).unwrap(),
+            Some("tpch".to_string())
+        );
+        assert_eq!(
+            resolve_physical_catalog(Engine::Trino, Some("memory"), Some("tpch")).unwrap(),
+            Some("memory".to_string())
+        );
+        // Blank source/connection values count as absent.
+        assert_eq!(
+            resolve_physical_catalog(Engine::Trino, Some("  "), Some("tpch")).unwrap(),
+            Some("tpch".to_string())
+        );
+        // StarRocks has no catalog level: an omitted catalog stays omitted.
+        assert_eq!(
+            resolve_physical_catalog(Engine::StarRocks, None, None).unwrap(),
+            None
+        );
+        let err = resolve_physical_catalog(Engine::Trino, None, None).unwrap_err();
+        assert_eq!(err.code(), Some("source_catalog_missing"));
+        assert!(err.to_string().contains("catalog"), "{err}");
+    }
 
     fn cols(names: &[&str]) -> Vec<(String, String)> {
         names

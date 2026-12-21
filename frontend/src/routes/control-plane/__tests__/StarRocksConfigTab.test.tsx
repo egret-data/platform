@@ -162,6 +162,15 @@ describe("StarRocksConfigTab", () => {
     } as unknown as Engine);
   });
 
+  test("stacks the section nav above the pane below lg so the Image table fits at 768 (KI-440)", () => {
+    renderTab();
+    const nav = screen.getByRole("button", { name: "Image" }).parentElement!;
+    expect(nav.className).toContain("lg:w-48");
+    expect(nav.className).not.toContain("md:w-48");
+    expect(nav.parentElement!.className).toContain("lg:flex-row");
+    expect(nav.parentElement!.className).not.toContain("md:flex-row");
+  });
+
   test("merges Compute + Resources into one 'Compute & Resources' nav section", () => {
     renderTab();
     const nav = screen.getByRole("navigation");

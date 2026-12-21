@@ -2503,6 +2503,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
         workspace_secrets: workspace_secrets.clone(),
+        audit: audit_sink.clone(),
     });
 
     // Who egret IS, and where it is DIALLED from — three answers derived
@@ -3752,6 +3753,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         },
         // KI-206: Storage Browse and Download keep the prefixes egret writes
         // in its own bucket closed to anyone but a platform admin.
+        local_login: config.auth.local_login,
         storage_scope: storage_scope_of(&config),
     });
 

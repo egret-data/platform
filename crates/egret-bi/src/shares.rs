@@ -605,7 +605,7 @@ async fn grant_list(
         (status = 400, description = "Unknown kind", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing <kind>:read on the object", body = egret_core::http::ErrorBody),
-        (status = 404, description = "No such object in this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "No such object in this workspace, or it is a trashed dataset, chart or dashboard you cannot manage", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -615,9 +615,26 @@ async fn object_tags_list(
     Path((_w, kind, id)): Path<(String, String, Uuid)>,
 ) -> Result<Json<Vec<TagDto>>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
-    require_object(&*st.pdp, &ctx, read_action_for(&st, &kind, id).await?, obj)
-        .await
-        .map_err(BiApiError::from)?;
+    require_object(
+        &*st.pdp,
+        &ctx,
+        read_action_for(&st, &kind, id).await?,
+        obj.clone(),
+    )
+    .await
+    .map_err(BiApiError::from)?;
+    // KI-394: a trashed object's tags are part of its detail — hidden from a reader who cannot
+    // manage the object, like the detail read itself.
+    let trashed = crate::trash::object_trashed(&st, &kind, id, ctx.workspace_id.0).await?;
+    crate::trash::require_visible_when_trashed(
+        &st,
+        &ctx,
+        &kind,
+        manage_action_for(&st, &kind, id).await?,
+        &obj,
+        trashed,
+    )
+    .await?;
     let tags = crate::tags::TagRepo::new(st.db.clone())
         .tags_for_object(&kind, id)
         .await

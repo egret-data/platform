@@ -65,6 +65,41 @@ describe("ControlPlaneSecrets", () => {
     );
   });
 
+  test("a long system secret name has no fixed width cap and keeps the full name in the title (KI-437)", async () => {
+    const longName = "engine-ranger-bfbc120e-3f0a-4d2b-9c1e-8e1b36627fb34f10bf2ef549e060d507";
+    vi.mocked(api.listSecrets).mockResolvedValue([
+      { ...SECRET, id: "sys-long", name: longName, system_managed: true },
+    ]);
+    renderPage();
+    const link = await screen.findByRole("link", { name: longName });
+    expect(link).toHaveAttribute("title", longName);
+    expect(link.className).toMatch(/\btruncate\b/);
+    expect(link.parentElement?.className).toMatch(/\bmin-w-0\b/);
+    // No artificial max-w caps the Name column; the fixed table gives it the leftover width.
+    expect(link.closest("td")?.className).not.toMatch(/\bmax-w-/);
+    // The fixed table layout gives the Name column the leftover width so the long token truncates.
+    expect(screen.getByRole("table")).toHaveClass("table-fixed");
+  });
+
+  test("hides Type, Description and Created below sm while keeping their values searchable on the detail page", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("prod-s3-secret");
+    for (const label of ["Type", "Description", "Created"]) {
+      expect(screen.getByRole("columnheader", { name: label })).toHaveClass("hidden", "sm:table-cell");
+    }
+    expect(screen.getByRole("columnheader", { name: "Name" })).not.toHaveClass("hidden");
+    expect(screen.getByRole("columnheader", { name: "Used by" })).not.toHaveClass("hidden");
+
+    // The hidden columns still feed the search, and the row links to the detail page that shows them.
+    await user.type(screen.getByPlaceholderText("Search secrets…"), "Opaque");
+    expect(screen.getByText("prod-s3-secret")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "prod-s3-secret" })).toHaveAttribute(
+      "href",
+      "/control-plane/secrets/sec-1",
+    );
+  });
+
   test("marks a system secret and does not offer to delete it (KI-207)", async () => {
     vi.mocked(api.listSecrets).mockResolvedValue([
       SECRET,

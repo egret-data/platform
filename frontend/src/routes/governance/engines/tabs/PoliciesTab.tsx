@@ -246,6 +246,7 @@ export function PoliciesTab({ ctx }: { ctx: TabContext }) {
       key: "actions",
       label: "Actions",
       className: "text-right",
+      pinEnd: true,
       cell: (r) =>
         sourceOf(r) === "operator" ? (
           <span className="inline-flex items-center gap-1">

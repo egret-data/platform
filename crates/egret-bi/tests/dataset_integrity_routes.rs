@@ -926,7 +926,12 @@ async fn usage_names_each_charts_type_and_detail_says_when_trashed() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let (_, d) = req(&fx, &fx.viewer, "GET", &ds_path(&fx), None).await;
+    // KI-394: a Viewer cannot read a trashed dataset by id; a manager still does and sees
+    // `deleted_at` (so the detail/Trash view can say it is trashed).
+    let (st, _) = req(&fx, &fx.viewer, "GET", &ds_path(&fx), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, d) = req(&fx, &fx.editor, "GET", &ds_path(&fx), None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
     assert!(d["deleted_at"].is_string(), "{d}");
 }
 

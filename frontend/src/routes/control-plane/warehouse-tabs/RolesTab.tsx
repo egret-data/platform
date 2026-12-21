@@ -21,6 +21,7 @@ import {
   revokeGrant,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { useCan } from "@/auth/useAuth";
@@ -138,7 +139,7 @@ export function RolesTab({ warehouseId }: { warehouseId: string }) {
                           persona. */}
                       {roles.error?.status === 403
                         ? "Couldn't load catalog roles: this needs the catalog_registry:read permission. A platform administrator can grant it."
-                        : (roles.error?.message ?? "Couldn't load roles.")}
+                        : errorText(roles.error, "Couldn't load roles.")}
                     </span>
                   ) : roles.isLoading ? (
                     <ListSkeleton rows={3} cols={4} />

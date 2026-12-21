@@ -11,6 +11,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { computeGate } from "./fakeReviewGate";
 
@@ -138,7 +139,8 @@ describe("merge status bar", () => {
   it("shows a loading state, then the error with a retry when the gate cannot be read", async () => {
     setup(crPath(13), MERGER, (s) => { s.rg.gateReply = { status: 500, body: { error: "gate store down" } }; });
     expect(await screen.findByTestId("gate-error", undefined, LONG)).toBeTruthy();
-    expect(screen.getByText("gate store down")).toBeTruthy();
+    expect(screen.getByText(SERVER_ERROR_TEXT)).toBeTruthy();
+    expect(screen.queryByText("gate store down")).toBeNull();
     server.rg.gateReply = null;
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("gate-bar", undefined, LONG)).toBeTruthy();
@@ -383,7 +385,8 @@ describe("policy", () => {
     expect((await screen.findByTestId("policy-source", undefined, LONG)).textContent).toContain("no egret.yml");
     cleanup();
     setup(`${PROJECT}?tab=policy`, READ, (s) => { s.rg.policyError = { status: 500, body: { error: "policy store down" } }; });
-    expect(await screen.findByText("policy store down", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText(SERVER_ERROR_TEXT, undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("policy store down")).toBeNull();
   });
 });
 

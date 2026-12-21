@@ -58,6 +58,16 @@ import RolesPermissions from "@/routes/explore/settings/RolesPermissions";
 import SharedObjects from "@/routes/explore/settings/SharedObjects";
 import AccessRequests from "@/routes/explore/settings/AccessRequests";
 
+describe("WorkspaceSettings section strip (KI-397)", () => {
+  it("wraps the narrow section strip so no section is clipped", () => {
+    renderAt("/explore/demo/settings/general");
+    const strip = screen
+      .getAllByRole("navigation", { name: "Workspace settings sections" })
+      .find((n) => n.className.includes("lg:hidden"))!;
+    expect(strip.className).toMatch(/\bflex-wrap\b/);
+  });
+});
+
 // ── Render helper ─────────────────────────────────────────────────────────────
 
 function renderAt(path: string) {

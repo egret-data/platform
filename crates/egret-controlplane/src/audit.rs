@@ -79,6 +79,7 @@ fn parse_cursor(s: &str) -> Option<(chrono::DateTime<chrono::Utc>, i64)> {
     params(AuditQueryParams),
     responses(
         (status = 200, description = "Audit entries (newest first)", body = AuditPage),
+        (status = 400, description = "Malformed `cursor`: expected `<rfc3339>,<id>`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Requires platform_admin", body = egret_core::http::ErrorBody),
     ),
@@ -93,6 +94,14 @@ async fn list_audit(
     // governance role like `data_steward` (which holds `role:read`) is denied.
     egret_core::authz::require(&*st.pdp, &p, "audit:read").await?;
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let before = match q.cursor.as_deref() {
+        Some(s) => Some(parse_cursor(s).ok_or_else(|| {
+            CpError::BadRequest(format!(
+                "malformed audit cursor {s:?}: expected <rfc3339>,<id>"
+            ))
+        })?),
+        None => None,
+    };
     let query = egret_audit::AuditQuery {
         actor: q.actor,
         action: q.action,
@@ -102,7 +111,7 @@ async fn list_audit(
         workspace: q.workspace,
         from: q.from,
         to: q.to,
-        before: q.cursor.as_deref().and_then(parse_cursor),
+        before,
         limit,
     };
     let rows = st.audit_store.query(&query).await.map_err(|e| {

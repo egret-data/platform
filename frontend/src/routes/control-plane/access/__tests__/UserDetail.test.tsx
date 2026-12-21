@@ -6,10 +6,15 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import UserDetail from "@/routes/control-plane/access/UserDetail";
 import * as api from "@/api/access";
+import * as hooks from "@/api/hooks";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
 
 vi.mock("@/api/access");
+vi.mock("@/api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/hooks")>()),
+  useAuthConfig: vi.fn(),
+}));
 
 const ADMIN_ME: Me = {
   user_id: "1",
@@ -100,6 +105,29 @@ describe("UserDetail", () => {
     vi.mocked(api.assignUserRole).mockResolvedValue(undefined);
     vi.mocked(api.unassignUserRole).mockResolvedValue(undefined);
     vi.mocked(api.deleteUser).mockResolvedValue(undefined);
+    vi.mocked(hooks.useAuthConfig).mockReturnValue({
+      data: { oidc_enabled: false, local_login: true },
+    } as unknown as ReturnType<typeof hooks.useAuthConfig>);
+  });
+
+  test("local_login false hides Reset password for a local user and says why", async () => {
+    vi.mocked(hooks.useAuthConfig).mockReturnValue({
+      data: { oidc_enabled: true, local_login: false },
+    } as unknown as ReturnType<typeof hooks.useAuthConfig>);
+    renderDetail("u1");
+
+    expect(await screen.findByRole("heading", { name: "Alice" })).toBeInTheDocument();
+    expect(screen.getByText(/Local sign-in is disabled/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Reset password/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("local_login true offers Reset password for a local user", async () => {
+    renderDetail("u1");
+
+    expect(await screen.findByRole("heading", { name: "Alice" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Reset password/i })).toBeInTheDocument();
   });
 
   test("renders identity, the assigned role, and group membership", async () => {

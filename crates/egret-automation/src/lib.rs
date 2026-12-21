@@ -18,6 +18,7 @@ mod routes;
 pub mod runner;
 pub mod scheduler;
 pub mod subject;
+mod trash;
 pub mod validator;
 
 pub use error::{AutomationApiError, AutomationError};
