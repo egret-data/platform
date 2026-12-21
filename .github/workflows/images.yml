@@ -193,6 +193,9 @@ jobs:
       # the same BuildKit instance, so its layers are cache hits and no Rust is compiled again.
       # A registry reference to the pushed digest would not do: nothing is pushed on a pull
       # request, and a pull of the multi-GB demo image would be added on every push.
+      # Same commit as the demo image, but not guaranteed the same base: if the BuildKit cache
+      # misses, the `demo` stage is rebuilt here, so demo-dbt's base can differ by digest from the
+      # pushed egret-backend-demo of the same run (same sources, not necessarily the same bytes).
       - name: Build egret-backend-demo-dbt
         id: build-demo-dbt
         if: matrix.image == 'egret-backend'
