@@ -1,6 +1,6 @@
 # R5 Egret Sheets: technical research (S0, before the plan)
 
-Status: **draft for the owner's review** (Hoang Quoc Viet). Written by Egret Lead on 2026-12-21. No plan or code starts until the owner approves the recommendations in §9 and answers the questions in §10.
+Status: **approved by the owner on 2026-12-21** (Hoang Quoc Viet). Written by Egret Lead on 2026-12-21. No plan or code starts until the owner approves the recommendations in §9 and answers the questions in §10.
 Product design this answers: `docs/en/specs/2026-12-12-egret-sheets-product-design.md` (PO, provisionally approved 2026-12-12). Roadmap: `docs/en/plans/2026-12-11-product-roadmap.md` §3a.
 
 Sources: the platform code on `origin/main` 116c222b6 (file:line refs below), library and vendor pages read on 2026-12-21 (links inline), and small measurements on the local demo stack (§7). Anything marked *unverified* was not confirmed.
@@ -172,7 +172,9 @@ Rough size (Lead's estimate, to be refined in the plan): S1 workbook + data tabs
 - **Q2 Freshness:** live (see §6).
 - **Q3 Per-viewer values:** approved; each viewer sees totals over the rows they may see.
 - **Q4 Scale:** approved; scaled scrollbar + "go to row", first screen without sort < 2 s, sorted cold views show progress + Cancel.
-- **Q5 Function list:** not answered; default ~60 functions first, ~120 later.
+- **Q5 Function list:** approved: ~60 functions first, each with a parity test; ~120 later.
+- **Grid direction (R5):** approved: vendored Glide fork + Egret Excel layer; fallback IronCalc UI for sheet tabs.
+- Next: S0 prototype, spec `2026-12-21-r5-sheets-s0-design.md`, plan `docs/en/plans/2026-12-21-r5-sheets-s0.md`.
 - New ask: deep frontend research on an Excel-like interaction set → `2026-12-21-r5-sheets-frontend-research.md`.
 
 ## 11. Kế hoạch dọn dẹp (S0 prototype)
