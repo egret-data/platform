@@ -65,6 +65,7 @@ import {
 } from "@/components/workflows/executions/timing";
 import { TriggerLabel } from "@/components/workflows/executions/trigger";
 import { fullTimestamp } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 import { Forbidden } from "@/routes/Forbidden";
 import ExecutionOverview from "@/routes/workflows/ExecutionOverview";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
@@ -90,8 +91,6 @@ const ExecutionMetricsTab = lazy(() => import("@/components/workflows/executions
 export const EXECUTION_TABS = ["overview", "topology", "gantt", "logs", "outputs", "metrics"] as const;
 type ExecutionTab = (typeof EXECUTION_TABS)[number];
 const isExecutionTab = (t: string | undefined): t is ExecutionTab => (EXECUTION_TABS as readonly string[]).includes(t ?? "");
-
-const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
 /**
  * `executions/:id/:tab` (W7b spec §4, §5): the execution's header, its
@@ -158,7 +157,7 @@ function ExecutionLoader({ ws, id, tab }: { ws: string; id: string; tab: Executi
         ) : (
           <Alert variant="destructive">
             <AlertDescription className="flex flex-wrap items-center gap-3">
-              <span>The execution could not be loaded: {errorMessage(query.error, "the request failed")}. Try again.</span>
+              <span>The execution could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
               <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
                 <RotateCw aria-hidden />
                 Retry
@@ -184,7 +183,7 @@ function ExecutionLoader({ ws, id, tab }: { ws: string; id: string; tab: Executi
           <Alert variant="destructive">
             <AlertDescription className="flex flex-wrap items-center gap-3">
               <span>
-                The execution could not be refreshed: {errorMessage(query.error, "the request failed")}.{" "}
+                The execution could not be refreshed: {errorText(query.error, "the request failed")}.{" "}
                 {staleNote(query.dataUpdatedAt)}
               </span>
               <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
@@ -633,7 +632,7 @@ function ConfirmAction({
       await onConfirm();
       onOpenChange(false);
     } catch (e) {
-      setError(errorMessage(e, fallbackError));
+      setError(errorText(e, fallbackError));
     } finally {
       setPending(false);
     }

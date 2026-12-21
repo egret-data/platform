@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { fqnOf, useCatalogs, useColumns, useDatabases, useSchemas, useSearchObjects, useTables } from "@/api/sqllab";
 import { emptySchemaIndex, type SchemaIndex, type SchemaSink } from "./schemaIndex";
 import { sqlLabRefusalMessage } from "./permissionMessage";
@@ -382,7 +383,7 @@ export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPrevi
             <AlertTriangle className="h-5 w-5" />
             {(dbsErr as ApiError | null)?.status === 403
               ? "You can't list this workspace's connections. Ask a workspace admin for a role that can run queries."
-              : `Couldn't load this workspace's connections: ${dbsErr?.message || "request failed"}.`}
+              : `Couldn't load this workspace's connections: ${errorText(dbsErr, "request failed")}.`}
           </div>
         ) : databases?.length === 0 ? (
           <div role="status" className="flex h-full flex-col items-center justify-center gap-1 px-4 text-center text-xs text-muted-foreground">

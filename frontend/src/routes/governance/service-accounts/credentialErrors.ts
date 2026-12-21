@@ -1,4 +1,5 @@
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 
 /**
  * What a refused credential call says. The server's own sentence wins
@@ -8,6 +9,7 @@ import { ApiError } from "@/api/client";
  */
 export function credentialErrorText(e: unknown): string {
   if (e instanceof ApiError) {
+    if (e.status >= 500) return errorText(e);
     const bare = ["Forbidden", "Conflict", "Bad Request", ""].includes(e.message);
     if (!bare) return e.message;
     if (e.status === 403) return "You don't have permission to create or rotate credentials for this audience. Ask a workspace admin or platform admin.";

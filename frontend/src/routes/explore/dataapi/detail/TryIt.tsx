@@ -13,6 +13,7 @@ import { Caveat } from "./Caveat";
 import { useDataApiListServiceAccounts, useDataApiTryEndpoint } from "@/api/generated/data-api/data-api";
 import type { DataApiServiceAccountDto, TryRequestParams, TryResponse } from "@/api/generated/model";
 import { LeaveGuardLink, useEndpointDetail } from "../EndpointDetail";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Best-effort extraction of the refusal's machine-readable code/message from
@@ -253,7 +254,7 @@ export default function TryIt() {
         // back — not a failure of the trial, which still ran for real.
         setTooLarge(true);
       } else {
-        setRunError(err.message || "Could not run the trial.");
+        setRunError(errorText(e, "Could not run the trial."));
       }
     }
   }
@@ -408,7 +409,7 @@ export default function TryIt() {
                   <Alert variant="destructive">
                     <AlertDescription>
                       Could not load this workspace&apos;s service accounts.{" "}
-                      {(accountsQuery.error as unknown as Error)?.message ?? "Try again in a moment."}
+                      {errorText(accountsQuery.error, "Try again in a moment.")}
                     </AlertDescription>
                   </Alert>
                 ) : (

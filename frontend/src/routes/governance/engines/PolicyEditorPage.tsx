@@ -20,6 +20,7 @@ import {
   updatePolicy,
 } from "@/api/policies";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useTags } from "@/api/tags";
 import {
   Accordion,
@@ -608,9 +609,10 @@ export default function PolicyEditorPage({ service, subject }: { service: string
     );
   }
   if (loadError) {
-    const msg =
-      (!!id && policyQuery.error?.message) ||
-      "Couldn't load this policy's definition.";
+    const msg = errorText(
+      id ? policyQuery.error : undefined,
+      "Couldn't load this policy's definition.",
+    );
     return (
       <div className="space-y-5">
         {backLink}

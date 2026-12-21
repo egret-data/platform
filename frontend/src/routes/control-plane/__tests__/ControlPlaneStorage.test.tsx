@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import ControlPlaneStorage from "@/routes/control-plane/ControlPlaneStorage";
 import * as api from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { AsUser } from "@/test/asUser";
 
 vi.mock("@/api/controlPlane");
@@ -70,5 +71,22 @@ describe("ControlPlaneStorage", () => {
         screen.getByRole("heading", { name: /Add storage connection/i }),
       ).toBeInTheDocument(),
     );
+  });
+
+  test("Add connection shows the shared sentence on a 500 and never the raw body", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.createStorage).mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+    renderPage();
+    await screen.findByText("prod-lakehouse");
+    await user.click(screen.getByRole("button", { name: /Add connection/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "lake");
+    await user.type(within(dialog).getByLabelText("Region"), "us-east-1");
+    await user.type(within(dialog).getByLabelText("Bucket"), "bucket");
+    await user.type(within(dialog).getByLabelText("Access key"), "AKIA");
+    await user.click(within(dialog).getByRole("button", { name: "Add connection" }));
+
+    expect(await within(dialog).findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/pq: boom/)).not.toBeInTheDocument();
   });
 });

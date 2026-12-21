@@ -17,11 +17,10 @@ import { namespaceHref, OWN_COUNTS_NOTE, type NamespaceTabProps } from "@/compon
 import { ExecutionRow } from "@/routes/workflows/ExecutionsList";
 import { LIST_POLL_MS } from "@/routes/workflows/executionsListModel";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 
 /** How many executions the Overview shows (W7d spec §4.2). */
 export const RECENT_EXECUTIONS = 10;
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 /**
  * The namespace's Overview (W7d spec §4.2; §2 records why it is not Kestra's
@@ -97,7 +96,7 @@ function RecentExecutions({ ws, namespace }: { ws: string; namespace: string }) 
     body = (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center gap-3">
-          <span>The executions could not be loaded: {errorMessage(query.error)}. Try again.</span>
+          <span>The executions could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
             <RotateCw aria-hidden />
             Retry
@@ -167,7 +166,7 @@ function ChildNamespaces({ ws, namespace }: { ws: string; namespace: string }) {
     body = (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center gap-3">
-          <span>The child namespaces could not be loaded: {errorMessage(query.error)}. Try again.</span>
+          <span>The child namespaces could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
             <RotateCw aria-hidden />
             Retry

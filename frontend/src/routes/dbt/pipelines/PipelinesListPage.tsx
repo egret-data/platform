@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { dbtGetPipeline, dbtListEnvironments, dbtListPipelines, dbtPausePipeline, dbtResumePipeline, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineListItem, DbtPipelineStatus } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { PARTITION_CLASS, PARTITION_LABEL, envOfKind } from "./pipelineModel";
 
@@ -182,7 +183,7 @@ export default function PipelinesListPage() {
                         {item.name}
                       </Link>
                       {projects.length > 1 ? <div className="text-xs text-muted-foreground">{project.name}</div> : null}
-                      {item.error ? <div className="text-xs text-destructive">{item.error.message}</div> : null}
+                      {item.error ? <div className="text-xs text-destructive">{errorText(item.error, "The pipeline could not be read.")}</div> : null}
                     </TableCell>
                     <TableCell><StatusBadge tone={st.tone}>{st.label}</StatusBadge></TableCell>
                     <TableCell>

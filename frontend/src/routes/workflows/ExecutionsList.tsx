@@ -46,6 +46,7 @@ import {
 import { useNow } from "@/components/workflows/executions/polling";
 import { TriggerLabel } from "@/components/workflows/executions/trigger";
 import { timeAgo } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 import {
   clearedFilters,
   EXECUTION_STATE_NAMES,
@@ -89,8 +90,6 @@ async function fetchPage(
   if (res.status !== 200) throw new Error("The executions could not be loaded.");
   return { rows: res.data.rows, total: res.data.total, workerEnabled: res.data.worker_enabled };
 }
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 /** `SUCCESS` → `Success`, the chip's own word. */
 const stateWord = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
@@ -267,7 +266,7 @@ export default function ExecutionsList({
       return (
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-3">
-            <span>The executions could not be loaded: {errorMessage(query.error)}. Try again.</span>
+            <span>The executions could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
               <RotateCw aria-hidden />
               Retry
@@ -282,7 +281,7 @@ export default function ExecutionsList({
       <Alert variant="destructive" className="mb-3">
         <AlertDescription className="flex flex-wrap items-center gap-3">
           <span>
-            The executions could not be refreshed: {errorMessage(query.error)}. What is shown was read at{" "}
+            The executions could not be refreshed: {errorText(query.error, "the request failed")}. What is shown was read at{" "}
             {new Date(query.dataUpdatedAt).toLocaleTimeString()}.
           </span>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>

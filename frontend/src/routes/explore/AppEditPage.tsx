@@ -9,6 +9,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { describeFailure } from "@/lib/apps/failures";
+import { errorText } from "@/lib/errorText";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink } from "@/components/layout/DetailHeader";
 
@@ -102,7 +103,7 @@ export default function AppEditPage() {
           ? "Nothing to publish yet: the draft is still the new-app starter. Change it, save (Ctrl/⌘+S), then publish."
           : err.status === 409
             ? "The draft changed while you were publishing. Save in the editor, then publish again."
-            : String((e as Error)?.message ?? e),
+            : errorText(e, "Publishing failed. Try again."),
       );
     }
   }

@@ -1,5 +1,5 @@
 import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
-import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useWorkflowGetFlow, useWorkflowListFlowTriggers } from "@/api/generated/workflow/workflow";
 import { TriggerDetailsDrawer } from "@/components/workflows/triggers/TriggerDetailsDrawer";
 import { triggerBlock } from "@/components/workflows/triggers/triggerYaml";
@@ -9,7 +9,7 @@ import { workflowsKeys } from "@/routes/workflows/queryKeys";
 export const DETAILS_UNREADABLE = "The trigger's details could not be loaded: ";
 
 const readError = (e: unknown) =>
-  e instanceof ApiError && e.message ? `${e.message.replace(/\.+$/, "")}.` : "the request failed. Check your connection and try again.";
+  `${errorText(e, "the request failed. Check your connection and try again.").replace(/\.+$/, "")}.`;
 
 /**
  * The details drawer of the workspace's Triggers page (W7e spec §4.4, §4.2),

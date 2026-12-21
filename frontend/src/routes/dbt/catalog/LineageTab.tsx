@@ -6,6 +6,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { dbtCatalogLineage } from "@/api/generated/dbt/dbt";
 import type { DbtCatalogLineage, DbtCatalogNode } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { NODE_HEALTH_VIEW } from "@/routes/dbt/observability/obsModel";
 
 const LineageGraph = lazy(() => import("@/components/dbt/studio/LineageGraph"));
@@ -25,7 +26,7 @@ export default function LineageTab({ ws, projectId, envId, node, onOpen }: { ws:
   if (q.isError || !q.data) {
     return (
       <Alert variant="destructive">
-        <AlertDescription>{(q.error as unknown as Error | null)?.message || "Could not load the lineage."}</AlertDescription>
+        <AlertDescription>{errorText(q.error, "Could not load the lineage.")}</AlertDescription>
       </Alert>
     );
   }

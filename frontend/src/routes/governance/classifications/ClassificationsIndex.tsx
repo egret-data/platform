@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/explore/EmptyState";
 import { FilterableTable, type Column } from "@/components/explore/FilterableTable";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { errorText } from "@/lib/errorText";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -444,7 +445,7 @@ function NewClassificationDialog({
           } else if (keyInvalid) {
             setServerKeyError(keyInvalid.error);
           } else {
-            setError(err.message || "The classification could not be created. Try again.");
+            setError(errorText(err, "The classification could not be created. Try again."));
           }
         },
       },

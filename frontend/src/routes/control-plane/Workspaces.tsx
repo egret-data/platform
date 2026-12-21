@@ -239,7 +239,7 @@ export default function Workspaces() {
           bordered
           emptyText={
             listQ.isError ? (
-              String(listQ.error ?? "Failed to load workspaces.")
+              errorText(listQ.error, "Failed to load workspaces.")
             ) : (
               <EmptyState
                 icon={FolderKanban}
@@ -343,7 +343,7 @@ function CreateWorkspaceDialog({
       onCreated();
       onOpenChange(false);
     } catch (err) {
-      setError(String(err) || "Failed to create workspace.");
+      setError(errorText(err, "Failed to create workspace."));
     }
   }
 
@@ -447,7 +447,7 @@ function RenameWorkspaceDialog({
       onRenamed();
       onOpenChange(false);
     } catch (err) {
-      setError(String(err) || "Failed to rename workspace.");
+      setError(errorText(err, "Failed to rename workspace."));
     }
   }
 

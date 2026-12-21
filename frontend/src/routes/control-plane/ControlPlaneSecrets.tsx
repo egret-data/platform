@@ -48,6 +48,7 @@ import { PageTitle } from "@/components/layout/PageTitle";
 import { toast } from "sonner";
 import { SecretInUseDialog, isInUseConflict } from "@/routes/control-plane/SecretConsumers";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
+import { errorText } from "@/lib/errorText";
 
 export const secretsQueryKey = ["control-plane", "secrets"] as const;
 
@@ -75,7 +76,7 @@ export default function ControlPlaneSecrets() {
       const target = (secrets.data ?? []).find((x) => x.id === id) ?? null;
       if (e.status !== 409) return;
       if (!isInUseConflict(e, target?.system_managed)) {
-        toast.error(e.message);
+        toast.error(errorText(e, "Failed to delete the secret."));
         return;
       }
       setBlocked(target);
@@ -360,7 +361,7 @@ function AddSecretDialog({
       await createMutation.mutateAsync(input);
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to save secret.");
+      setError(errorText(err, "Failed to save secret."));
     }
   }
 

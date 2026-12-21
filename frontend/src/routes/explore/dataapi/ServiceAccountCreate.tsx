@@ -17,6 +17,7 @@ import { useCreateServiceAccount } from "@/api/dataApi";
 import { BackLink } from "@/components/layout/DetailHeader";
 import { Forbidden } from "@/routes/Forbidden";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Create a service account on a page with a URL
@@ -109,7 +110,7 @@ export default function ServiceAccountCreate() {
       // page that resets itself on failure loses work the author cannot get
       // back — so the server's own message goes inline above the form the
       // author already filled in, and every field keeps its value.
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e, "Could not create service account. Try again."));
     }
   }
 

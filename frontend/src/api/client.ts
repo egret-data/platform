@@ -32,6 +32,9 @@ export class ApiError extends Error {
       const j = await res.json();
       body = j;
       if (typeof j?.error === "string" && j.error) msg = j.error;
+      if (j?.error && typeof j.error === "object" && typeof j.error.message === "string" && j.error.message) {
+        msg = j.error.message;
+      }
       if (j?.code) code = j.code;
       if (!requestId && typeof j?.request_id === "string") requestId = j.request_id;
       if (!requestId && j?.error && typeof j.error === "object" && typeof j.error.request_id === "string") {

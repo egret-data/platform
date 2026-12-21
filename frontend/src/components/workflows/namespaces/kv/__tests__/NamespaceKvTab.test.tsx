@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NamespaceKvTab from "@/components/workflows/namespaces/NamespaceKvTab";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import type { KvEntryDto } from "@/api/generated/model";
 import { headerUtf8, KV_WS, kvDetail, kvEntry, serveKv, type KvRequest, type KvWorld } from "./fakeKvServer";
 
@@ -743,6 +744,20 @@ describe("errors", () => {
     expect(alert).toHaveTextContent("invalid input: namespace 'a..b' has an empty segment");
     expect(alert).toHaveTextContent(/cannot hold KV keys/);
     expect(screen.queryByTestId("kv-table")).not.toBeInTheDocument();
+  });
+
+  it("never composes a 500 body into the message", async () => {
+    renderTab({ world: { listReply: { status: 500, body: { error: '{"error":"pq: boom"}' } } } });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`The KV keys could not be loaded: ${SERVER_ERROR_TEXT}`);
+    expect(alert).not.toHaveTextContent("pq: boom");
+  });
+
+  it("replaces a raw 503 body with the shared sentence", async () => {
+    renderTab({ world: { listReply: { status: 503, body: { error: "<html>503 Service Unavailable</html>" } } } });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`The KV keys could not be loaded: ${SERVER_ERROR_TEXT} The store is unavailable; try again in a moment.`);
+    expect(alert).not.toHaveTextContent("html");
   });
 
   it("offers a retry when the store is unavailable", async () => {

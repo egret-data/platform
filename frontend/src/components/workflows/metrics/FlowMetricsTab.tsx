@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import dayjs from "dayjs";
 import { ChartLine, RotateCw } from "lucide-react";
-import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import {
   useWorkflowAggregateFlowMetric,
   useWorkflowAggregateTaskMetric,
@@ -22,7 +22,7 @@ import { workflowsKeys } from "@/routes/workflows/queryKeys";
 
 /** A failed read, in words: the server's sentence, ending once, or what to do. */
 const readError = (e: unknown) =>
-  e instanceof ApiError && e.message ? `${e.message.replace(/\.+$/, "")}.` : "the request failed. Check your connection and try again.";
+  `${errorText(e, "the request failed. Check your connection and try again.").replace(/\.+$/, "")}.`;
 
 const AGGREGATIONS = ["sum", "avg", "min", "max"] as const;
 type Aggregation = (typeof AGGREGATIONS)[number];

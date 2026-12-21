@@ -198,7 +198,7 @@ function RoleRow({
       onError(null);
       queryClient.invalidateQueries({ queryKey: grantsKey(role.id) });
     },
-    onError: (e) => onError(e.message ?? "Failed to revoke grant."),
+    onError: (e) => onError(errorText(e, "Failed to revoke grant.")),
   });
   const del = useMutation<void, ApiError, void>({
     mutationFn: () => deleteRole(role.id),
@@ -206,7 +206,7 @@ function RoleRow({
       onError(null);
       queryClient.invalidateQueries({ queryKey: rolesKey(warehouseId) });
     },
-    onError: (e) => onError(e.message ?? "Failed to delete role."),
+    onError: (e) => onError(errorText(e, "Failed to delete role.")),
   });
   // `POST /roles/{id}/grants` is catalog_registry:create; revoking a grant or deleting a role is :delete.
   const canGrant = useCan("catalog_registry:create");
@@ -344,7 +344,7 @@ function AddRoleDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create role.");
+      setError(errorText(err, "Failed to create role."));
     }
   }
 
@@ -469,7 +469,7 @@ function AddGrantDialog({
       await create.mutateAsync({ securableType, namespace, tableName, privilege });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to add grant.");
+      setError(errorText(err, "Failed to add grant."));
     }
   }
 

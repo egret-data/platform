@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 
 // ── Mock factories ────────────────────────────────────────────────────────────
 const secretsMock = vi.hoisted(() => vi.fn());
@@ -472,6 +473,30 @@ describe("DatabasesPage", () => {
     await waitFor(() => {
       expect(screen.getByText("connection refused")).toBeInTheDocument();
     });
+  });
+
+  it("never shows a raw 500 body when Test connection fails", async () => {
+    testMutateAsync.mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+    renderAt();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /test connection for prod-trino/i }),
+    );
+
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/pq: boom/)).not.toBeInTheDocument();
+  });
+
+  it("shows the shared sentence when saving a connection fails on a 500", async () => {
+    updateMutateAsync.mockRejectedValue(new ApiError(500, '{"error":"pq: boom"}'));
+    renderAt();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^edit/i })[0]);
+    await waitFor(() => screen.getByText("Edit connection"));
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/pq: boom/)).not.toBeInTheDocument();
   });
 
   // ── Delete ────────────────────────────────────────────────────────────────

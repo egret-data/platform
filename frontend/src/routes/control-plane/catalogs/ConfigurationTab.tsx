@@ -9,6 +9,7 @@ import {
 } from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import type { RegistryCatalogDto } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { ConfigSection } from "@/components/form/ConfigSection";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -195,7 +196,7 @@ export function ConfigurationTab({ catalog }: { catalog: RegistryCatalogDto }) {
         setIssues([]);
       },
       onError: (e) => {
-        const message = e.message || "Failed to save the configuration.";
+        const message = errorText(e, "Failed to save the configuration.");
         setError(message);
         const issue = parseAdvancedIssue(message);
         setIssues(issue ? [issue] : []);

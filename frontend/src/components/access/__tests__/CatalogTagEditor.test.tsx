@@ -282,14 +282,16 @@ describe("CatalogTagEditor", () => {
     expect(alert403).toHaveAttribute("role", "alert");
     forbidden.unmount();
 
-    // Arm 2: anything else shows the backend's own sentence, unparaphrased.
+    // Arm 2: a 5xx never echoes its raw body (KI-434); a readable 4xx sentence is shown.
+    const serverText = "recompiling the bound enforcement points failed";
     unassignState = {
       isError: true,
-      error: new ApiError(500, "recompiling the bound enforcement points failed"),
+      error: new ApiError(500, serverText),
     };
     renderEditor();
     const alert500 = screen.getByTestId("catalog-tag-unassign-error");
-    expect(alert500).toHaveTextContent("recompiling the bound enforcement points failed");
+    expect(alert500).toHaveTextContent(/something went wrong on the server/i);
+    expect(alert500).not.toHaveTextContent(serverText);
     expect(alert500).not.toHaveTextContent("catalog_registry:update");
   });
 

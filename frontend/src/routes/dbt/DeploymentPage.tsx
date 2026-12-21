@@ -30,6 +30,7 @@ import {
 import type { DbtDeploymentDetailDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+import { errorText } from "@/lib/errorText";
 import { dbtErrorKind, dbtErrorMessage, deploymentFailureText } from "@/components/dbt/dbtErrors";
 import PhaseStepper from "@/routes/dbt/deploy/PhaseStepper";
 import {
@@ -174,7 +175,7 @@ export default function DeploymentPage() {
       <PageContainer>
         <DetailHeader back={back} title="Deployment" />
         <Alert variant="destructive">
-          <AlertDescription>{gone ? "This deployment does not exist." : (query.error as Error | null)?.message || "Could not load the deployment."}</AlertDescription>
+          <AlertDescription>{gone ? "This deployment does not exist." : errorText(query.error, "Could not load the deployment.")}</AlertDescription>
         </Alert>
       </PageContainer>
     );

@@ -4,6 +4,7 @@ import { Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 
 import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import type { Engine } from "@/api/controlPlane";
 import { useControlPlaneEnginesSecurityUpgrade } from "@/api/generated/control-plane-engines/control-plane-engines";
 import type { SecurityUpgradeDto, SecurityUpgradeReason } from "@/api/generated/model";
@@ -125,7 +126,7 @@ export function SecurityUpgradeWarning({ engine }: { engine: Posture }) {
       onError: (e) => {
         setOpen(false);
         settle();
-        toast.error(e.message || "The security upgrade failed. Try again.");
+        toast.error(errorText(e, "The security upgrade failed. Try again."));
       },
     },
   });

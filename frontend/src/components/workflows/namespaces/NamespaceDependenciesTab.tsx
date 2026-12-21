@@ -10,11 +10,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { DependenciesView } from "@/components/workflows/namespaces/dependencies/DependenciesView";
 import { namespaceHref, type NamespaceTabProps } from "@/components/workflows/namespaces/namespaceTabs";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 
 /** The code of the 422 a workspace over the server's flow limit (2,000) answers (W7d spec §3.4). */
 const TOO_LARGE = "dependencies_too_large";
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 /** The workspace-wide count of drafts that do not parse, with its own plural. */
 export function unparsableNote(n: number): string {
@@ -57,7 +56,7 @@ export default function NamespaceDependenciesTab({ ws, namespace }: NamespaceTab
           {tooLarge ? (
             <>
               <span>
-                The dependencies graph cannot be drawn: {errorMessage(query.error)}. The Flows tab still lists this namespace's flows.
+                The dependencies graph cannot be drawn: {errorText(query.error, "the request failed")}. The Flows tab still lists this namespace's flows.
               </span>
               <Button asChild variant="outline" size="sm">
                 <Link to={namespaceHref(ws, namespace, "flows")}>Open the Flows tab</Link>
@@ -65,7 +64,7 @@ export default function NamespaceDependenciesTab({ ws, namespace }: NamespaceTab
             </>
           ) : (
             <>
-              <span>The dependencies could not be loaded: {errorMessage(query.error)}. Try again.</span>
+              <span>The dependencies could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
               <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
                 <RotateCw aria-hidden />
                 Retry

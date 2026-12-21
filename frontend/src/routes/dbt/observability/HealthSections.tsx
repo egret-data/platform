@@ -51,7 +51,7 @@ function RerunButton({ ws, projectId, f }: { ws: string; projectId: string; f: D
       toast.success(`Rerun of ${f.name} started.`);
       void qc.invalidateQueries({ queryKey: ["dbt", ws] });
     },
-    onError: (e) => toast.error(isDbtNotConfigured(e) ? DBT_NOT_CONFIGURED_MESSAGE : e instanceof ApiError && e.status === 501 ? "Rerun is not available on this server yet." : (e as Error).message),
+    onError: (e) => toast.error(isDbtNotConfigured(e) ? DBT_NOT_CONFIGURED_MESSAGE : e instanceof ApiError && e.status === 501 ? "Rerun is not available on this server yet." : errorText(e, "The rerun could not be started.")),
   });
   const blocked = !f.rerun.can;
   const why = f.rerun.reason ? RERUN_WHY[f.rerun.reason] : undefined;

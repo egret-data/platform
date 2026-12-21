@@ -446,9 +446,10 @@ export default function AccessSection() {
                 <TableCell colSpan={3} className="whitespace-normal">
                   <Alert variant="destructive">
                     <AlertDescription>
-                      {(accountsQuery.error as unknown as Error)?.message ??
-                        (grantsQuery.error as unknown as Error)?.message ??
-                        "Could not load who can call this endpoint."}
+                      {errorText(
+                        accountsQuery.error ?? grantsQuery.error,
+                        "Could not load who can call this endpoint.",
+                      )}
                     </AlertDescription>
                   </Alert>
                 </TableCell>

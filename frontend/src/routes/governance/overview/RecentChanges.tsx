@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { EmptyState } from "@/components/explore/EmptyState";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { fullTimestamp, timeAgo } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { TERM } from "@/routes/governance/glossary";
 import { TabError } from "@/routes/governance/tabParts";
@@ -101,7 +102,7 @@ export function RecentChanges() {
         }));
       }
     } catch (e) {
-      setOlderError((e as Error).message || "Could not load older changes.");
+      setOlderError(errorText(e, "Could not load older changes."));
     } finally {
       setLoadingOlder(false);
     }

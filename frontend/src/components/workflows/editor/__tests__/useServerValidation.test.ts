@@ -124,7 +124,7 @@ describe("useServerValidation", () => {
     await act(async () => { vi.advanceTimersByTime(600); });
     await flush();
     expect(result.current.status).toBe("error");
-    expect(result.current.error).toBe("Failed to fetch");
+    expect(result.current.error).toMatch(/Could not reach the server/);
     await act(async () => { result.current.retry(); });
     await act(async () => { vi.advanceTimersByTime(0); });
     await flush();

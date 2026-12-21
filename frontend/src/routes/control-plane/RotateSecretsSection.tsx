@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { rotateEngineSecrets } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
 import { useCan } from "@/auth/useAuth";
+import { errorText } from "@/lib/errorText";
 import { ConfigSection } from "@/components/form/ConfigSection";
 import {
   AlertDialog,
@@ -43,7 +44,7 @@ export function RotateSecretsSection({ engineId }: { engineId: string }) {
       toast.success("Secrets rotated. The engine's pods are restarting.");
     },
     onError: (e) =>
-      toast.error(e.message ?? "Failed to rotate the engine's secrets."),
+      toast.error(errorText(e, "Failed to rotate the engine's secrets.")),
   });
 
   if (!canUpdate) return null;

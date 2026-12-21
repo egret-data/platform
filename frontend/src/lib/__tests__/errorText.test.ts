@@ -12,6 +12,54 @@ test("a 403 keeps a specific reason from the server", () => {
   expect(errorText(new ApiError(403, "requires ws_admin"))).toBe("requires ws_admin");
 });
 
+test("a 4xx sentence that mentions an API route after an HTTP verb or a quoted path stays visible", () => {
+  for (const m of [
+    "engine {} is provisioned: update it with PUT /api/control-plane/engines/{id}",
+    "a user is explained by POST /perm/explain; this route takes a group or a role",
+    "namespace file '/fu/nope.txt' does not exist in namespace 'w9b.fn'",
+  ]) {
+    expect(looksRaw(m)).toBe(false);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe(m);
+  }
+});
+
+test("filesystem paths stay raw even after an HTTP verb or inside quotes", () => {
+  for (const m of [
+    "Cannot open '/srv/egret/warehouse/orders.csv' for reading",
+    'failed to read "/var/lib/egret/data/x.parquet" from disk',
+    "error: POST /var/lib/egret/secret/key.pem refused",
+    ...["srv", "var", "etc", "home", "tmp", "usr", "opt", "root", "data", "mnt"].map(
+      (root) => `Cannot open '/${root}/egret/file.csv' for reading`,
+    ),
+    "failed to read 'C:\\egret\\config.yaml' from disk",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+});
+
+test("real filesystem leaks stay raw", () => {
+  for (const m of [
+    "No such file /srv/egret/data/x.parquet",
+    "Cannot open /srv/egret/warehouse/orders.csv",
+    "/srv/egret/warehouse/orders.csv",
+    "C:\\Program Files\\egret\\config.yaml",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+});
+
+test("errorText reads a nested body.error.request_id for the request id", () => {
+  expect(
+    errorText(
+      new ApiError(500, "boom", undefined, {
+        error: { code: "internal", message: "boom", request_id: "req-nested-1" },
+      }),
+    ),
+  ).toBe(`${SERVER_ERROR_TEXT} (Request id: req-nested-1)`);
+});
+
 test("a 403 with a raw message falls back to the plain permission sentence", () => {
   for (const m of [
     "<html><body>Forbidden</body></html>",

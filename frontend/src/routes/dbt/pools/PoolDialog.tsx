@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDbtCreatePool, useDbtUpdatePool } from "@/api/generated/dbt/dbt";
 import type { DbtPoolDto } from "@/api/generated/model";
+import { errorText } from "@/lib/errorText";
 import { errCode } from "@/routes/dbt/pipelines/pipelineModel";
 
 const NAME = /^[a-z][a-z0-9_]{0,40}$/;
@@ -36,7 +37,7 @@ export function PoolDialog({ ws, pool, onClose, onSaved }: { ws: string; pool?: 
       onClose();
     } catch (e) {
       const c = errCode(e);
-      setError(c === "pool_exists" ? "A pool with this name already exists." : c === "slots_invalid" ? "Slots are whole numbers from 1 to 256." : c === "pool_not_found" ? "This pool was deleted meanwhile." : e instanceof Error ? e.message : "Could not save the pool.");
+      setError(c === "pool_exists" ? "A pool with this name already exists." : c === "slots_invalid" ? "Slots are whole numbers from 1 to 256." : c === "pool_not_found" ? "This pool was deleted meanwhile." : errorText(e, "Could not save the pool."));
     }
   };
 

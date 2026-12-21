@@ -11,6 +11,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { dbtGetCatalogNode } from "@/api/generated/dbt/dbt";
 import type { DbtCatalogNode } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { AlertMeButton } from "@/components/dbt/alerts/AlertMeButton";
@@ -86,7 +87,7 @@ export default function CatalogNodePage() {
         <DetailHeader back={back} title={node.split(".").pop() ?? node} />
         <Alert variant="destructive" data-testid="node-error">
           <AlertDescription className="flex items-center justify-between gap-3">
-            <span>{dbtErrorKind(q.error) === "not_implemented" ? "The catalog is not available on this server yet." : gone ? "This node is not in the release this environment runs." : (q.error as unknown as Error)?.message || "Could not load the node."}</span>
+            <span>{dbtErrorKind(q.error) === "not_implemented" ? "The catalog is not available on this server yet." : gone ? "This node is not in the release this environment runs." : errorText(q.error, "Could not load the node.")}</span>
             {gone ? null : (
               <Button size="sm" variant="outline" onClick={() => void q.refetch()}>
                 Retry

@@ -1,3 +1,5 @@
+import { errorText } from "@/lib/errorText";
+
 /**
  * Turns a ticket-request failure into something a person can read, shared by the editor
  * (`AppEditPage`) and the viewer (`AppViewPage`) — the ticket-lifecycle logic is identical
@@ -27,7 +29,7 @@ export function describeFailure(err: unknown, mode: "edit" | "run" = "edit"): { 
           message: "There is no version to open. Ask the author to publish one, then open the app again.",
         };
       }
-      return { title: "This app can't be opened right now", message: detail || "It is in the trash." };
+      return { title: "This app can't be opened right now", message: errorText(err, "It is in the trash.") };
     case 503:
       return {
         title: "Apps are not set up on this deployment",
@@ -36,7 +38,7 @@ export function describeFailure(err: unknown, mode: "edit" | "run" = "edit"): { 
     default:
       return {
         title: `Couldn't open the ${mode === "edit" ? "editor" : "app"}`,
-        message: detail || "Something went wrong asking for the app.",
+        message: errorText(err, "Something went wrong asking for the app."),
       };
   }
 }

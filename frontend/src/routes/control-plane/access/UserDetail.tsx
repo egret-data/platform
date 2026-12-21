@@ -17,6 +17,7 @@ import {
 } from "@/api/access";
 import { ApiError } from "@/api/client";
 import { useAuthConfig } from "@/api/hooks";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { RolesEditor } from "@/components/access/RolesEditor";
 import { lastActiveAdminReason } from "@/components/access/lastActiveAdmin";
@@ -102,7 +103,7 @@ export default function UserDetail() {
       invalidate();
       toast.success("Role assigned");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to assign role."),
+    onError: (e) => toast.error(errorText(e, "Failed to assign role.")),
   });
   const unassignMut = useMutation<void, ApiError, string>({
     mutationFn: (roleId) => unassignUserRole(id, roleId),
@@ -110,7 +111,7 @@ export default function UserDetail() {
       invalidate();
       toast.success("Role removed");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to remove role."),
+    onError: (e) => toast.error(errorText(e, "Failed to remove role.")),
   });
   const deleteMut = useMutation<void, ApiError, void>({
     mutationFn: () => deleteUser(id),
@@ -119,7 +120,7 @@ export default function UserDetail() {
       toast.success("User deleted");
       navigate("/control-plane/users");
     },
-    onError: (e) => toast.error(e.message ?? "Failed to delete user."),
+    onError: (e) => toast.error(errorText(e, "Failed to delete user.")),
   });
 
   function saveName() {
@@ -128,7 +129,7 @@ export default function UserDetail() {
         { name: name.trim() },
         {
           onSuccess: () => toast.success("User updated"),
-          onError: (e) => toast.error(e.message ?? "Failed to update user."),
+          onError: (e) => toast.error(errorText(e, "Failed to update user.")),
         },
       );
     }
@@ -139,7 +140,7 @@ export default function UserDetail() {
       { status: next },
       {
         onSuccess: () => toast.success(next === "active" ? "User enabled" : "User disabled"),
-        onError: (e) => toast.error(e.message ?? "Failed to update status."),
+        onError: (e) => toast.error(errorText(e, "Failed to update status.")),
       },
     );
   }
@@ -158,7 +159,7 @@ export default function UserDetail() {
         <BackLink to="/control-plane/users">Users</BackLink>
         <Alert variant="destructive">
           <AlertDescription>
-            {usersQ.error?.message ?? "User not found."}
+            {errorText(usersQ.error, "User not found.")}
           </AlertDescription>
         </Alert>
       </PageContainer>
@@ -396,7 +397,7 @@ function ResetPasswordDialog({
       toast.success("Password reset");
       onOpenChange(false);
     } catch (err) {
-      toast.error((err as ApiError).message ?? "Failed to reset password.");
+      toast.error(errorText(err, "Failed to reset password."));
     }
   }
 

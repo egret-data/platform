@@ -8,6 +8,7 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { errorText } from "@/lib/errorText";
 import {
   buildRows,
   EXECUTION_GROUP,
@@ -82,8 +83,6 @@ export function downloadParams(f: LogFilters): WorkflowDownloadExecutionLogsPara
   if (f.minLevel !== undefined) params.min_level = f.minLevel;
   return params;
 }
-
-const errorMessage = (e: unknown) => (e instanceof Error && e.message ? e.message : "the request failed");
 
 export interface LogViewProps {
   ws: string;
@@ -166,7 +165,7 @@ export function LogView({
     body = (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center gap-3">
-          <span>The logs could not be loaded: {errorMessage(follow.error)}. Try again.</span>
+          <span>The logs could not be loaded: {errorText(follow.error, "the request failed")}. Try again.</span>
           <Button variant="outline" size="sm" onClick={follow.retry}>
             <RotateCw aria-hidden />
             Retry
@@ -211,7 +210,7 @@ export function LogView({
           <Alert variant="destructive" className="mb-2">
             <AlertDescription className="flex flex-wrap items-center gap-3">
               <span>
-                The logs could not be refreshed: {errorMessage(follow.error)}. The lines shown are kept, and it keeps trying on
+                The logs could not be refreshed: {errorText(follow.error, "the request failed")}. The lines shown are kept, and it keeps trying on
                 its own.
               </span>
               <Button variant="outline" size="sm" onClick={follow.retry}>
@@ -231,7 +230,7 @@ export function LogView({
             ) : null}
             <span className="text-muted-foreground">
               {follow.earlierError
-                ? `Earlier lines could not be loaded: ${errorMessage(follow.earlierError)}. Try again.`
+                ? `Earlier lines could not be loaded: ${errorText(follow.earlierError, "the request failed")}. Try again.`
                 : "Older lines were set aside to keep the view fast."}
             </span>
           </div>

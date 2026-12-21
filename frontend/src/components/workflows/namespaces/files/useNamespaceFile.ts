@@ -5,6 +5,7 @@ import { ApiError } from "@/api/client";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { classifyBytes, fileKindFor, imageMime, languageFor } from "./nsFilePaths";
 import { fileErrorMessage, isFileChanged, readLatest, writeFile } from "./nsFilesApi";
+import { errorText } from "@/lib/errorText";
 
 /** The largest file opened in the page (text or image); a larger one is offered for download only. */
 export const MAX_OPEN_BYTES = 5 * 1024 * 1024;
@@ -159,7 +160,7 @@ export function useNamespaceFile(ws: string, namespace: string, path: string, { 
       void refreshRevisions();
       return true;
     } catch (e) {
-      if (isFileChanged(e)) setConflict(e.message);
+      if (isFileChanged(e)) setConflict(errorText(e, "The file changed since you opened it."));
       else setSaveError(fileErrorMessage(e, "The file was not saved"));
       return false;
     } finally {

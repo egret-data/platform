@@ -12,6 +12,7 @@ import {
   listRoles,
 } from "@/api/access";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { RoleImpactNotice } from "@/components/access/RoleImpactNotice";
 import { FacetSelect, FACET_ALL } from "@/components/explore/FacetSelect";
@@ -204,7 +205,7 @@ export default function RolesPage() {
       queryClient.invalidateQueries({ queryKey: rolesQueryKey });
       setDeleteError(null);
     },
-    onError: (err) => setDeleteError(err.message ?? "Failed to delete role."),
+    onError: (err) => setDeleteError(errorText(err, "Failed to delete role.")),
   });
 
   const nameById = useMemo(() => new Map(rows.map((r) => [r.id, r.name])), [rows]);
@@ -380,7 +381,7 @@ export default function RolesPage() {
               bordered
               emptyText={
                 roles.isError ? (
-                  (roles.error?.message ?? "Failed to load roles.")
+                  errorText(roles.error, "Failed to load roles.")
                 ) : (
                   <EmptyState
                     icon={UserCog}
@@ -485,7 +486,7 @@ function CreateRoleDialog({
       });
       handleOpenChange(false);
     } catch (err) {
-      setError((err as ApiError).message ?? "Failed to create role.");
+      setError(errorText(err, "Failed to create role."));
     }
   }
 
@@ -595,7 +596,7 @@ function RoleAssigneesDialog({
             <p className="text-sm text-muted-foreground">Loading…</p>
           ) : assignees.isError ? (
             <p className="text-sm text-destructive">
-              {assignees.error?.message ?? "Failed to load assignees."}
+              {errorText(assignees.error, "Failed to load assignees.")}
             </p>
           ) : rows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No assignees.</p>

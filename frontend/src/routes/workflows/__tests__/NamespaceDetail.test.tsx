@@ -152,7 +152,7 @@ describe("NamespaceDetail: the frame", () => {
   });
 
   it("shows the server's message and a retry when the namespace cannot be read", async () => {
-    renderAt(at("company.team", "overview"), { detailReply: { status: 500, body: { error: "the database is unavailable" } } });
+    renderAt(at("company.team", "overview"), { detailReply: { status: 502, body: { error: "the database is unavailable" } } });
     expect(await screen.findByText(/the database is unavailable/, {}, LAZY)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Namespace not found" })).toBeNull();

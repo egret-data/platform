@@ -88,7 +88,7 @@ export function WorkspacesTab({ catalogId }: { catalogId: string }) {
         void queryClient.invalidateQueries({ queryKey: catalogsQueryKey });
         setDraft(null);
       },
-      onError: (e) => toast.error(e.message || "Failed to save the assignments."),
+      onError: (e) => toast.error(errorText(e, "Failed to save the assignments.")),
     },
   });
 

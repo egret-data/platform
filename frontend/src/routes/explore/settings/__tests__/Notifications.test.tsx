@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ApiError } from "@/api/client";
 
 const smtpMock = vi.fn();
 const saveMutate = vi.fn().mockResolvedValue({});
@@ -140,9 +141,7 @@ describe("Workspace settings — Notifications", () => {
     // 'configured correctly', so its failure has to be legible.
     const user = userEvent.setup();
     testMutate.mockRejectedValueOnce(
-      Object.assign(new Error("bad"), {
-        body: { error: "smtp transport: connection refused" },
-      }),
+      new ApiError(400, "smtp transport: connection refused"),
     );
     renderPage();
     await user.click(screen.getByRole("button", { name: /send test/i }));

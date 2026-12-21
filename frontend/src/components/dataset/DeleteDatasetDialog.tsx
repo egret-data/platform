@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { useDatasetUsage, useDeleteDataset } from "@/api/datasets";
+import { errorText } from "@/lib/errorText";
 import { ChartList } from "@/components/dataset/ChartList";
 
 /**
@@ -52,7 +53,7 @@ export function DeleteDatasetDialog({ ws, dataset, onOpenChange, onDeleted, toas
               if (toastOnSuccess) toast.success(n > 0 ? `Deleted the dataset and ${n} ${n === 1 ? "chart" : "charts"}` : "Deleted");
               onDeleted?.();
             },
-            onError: (e) => toast.error(e.message),
+            onError: (e) => toast.error(errorText(e, "The dataset could not be deleted. Try again.")),
           },
         );
       }}

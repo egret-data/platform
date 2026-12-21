@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { listGroups, listRoles } from "@/api/access";
 import {
   addServiceAccountGroup,
@@ -28,6 +29,7 @@ import { Section } from "@/routes/governance/tabParts";
  */
 export function membershipErrorText(e: unknown): string {
   if (e instanceof ApiError) {
+    if (e.status >= 500) return errorText(e);
     if (e.message && e.message !== "Conflict" && e.message !== "Bad Request" && e.message !== "Forbidden") {
       return e.message;
     }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { workflowGetFlowGraph, workflowGraphUnsavedFlow } from "@/api/generated/workflow/workflow";
 import type { FlowGraph } from "@/api/generated/model";
 import type { EditorContext } from "@/components/workflows/editor/EditorContext";
@@ -21,7 +22,7 @@ type Answer = { key: string } & ({ kind: "ok" } | { kind: "unparsable" | "error"
 let remembered: { owner: string; graph: FlowGraph | null; expanded: string[] } | null = null;
 
 function messageOf(err: unknown): string {
-  return err instanceof Error && err.message ? err.message : "The request did not complete.";
+  return errorText(err, "The request did not complete.");
 }
 
 /**

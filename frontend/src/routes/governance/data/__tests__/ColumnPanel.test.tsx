@@ -504,7 +504,7 @@ describe("Who can read?", () => {
   });
 
   it("shows the server's refusal and keeps the user typed", async () => {
-    serveData(fixture({ explain: { status: 500, body: { error: "The policy artifact could not be built." } } }));
+    serveData(fixture({ explain: { status: 400, body: { error: "The policy artifact could not be built." } } }));
     const user = userEvent.setup();
     renderPage("/governance/data/ice/sales/orders");
     await user.click(await screen.findByRole("button", { name: "Who can read?" }));
@@ -533,7 +533,7 @@ describe("Who can read?", () => {
 
     // A refusal for one user is gone once the field names another.
     await user.click(within(dialog).getByRole("button", { name: "Explain" }));
-    answer({ status: 500, body: { error: "The policy artifact could not be built." } });
+    answer({ status: 400, body: { error: "The policy artifact could not be built." } });
     expect(await within(dialog).findByText("The policy artifact could not be built.")).toBeInTheDocument();
     await user.type(field, "3");
     expect(within(dialog).queryByText("The policy artifact could not be built.")).not.toBeInTheDocument();

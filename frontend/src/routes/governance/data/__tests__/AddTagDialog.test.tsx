@@ -84,7 +84,8 @@ describe("Add classification on a whole table", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "id" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "email" }));
     await userEvent.click(screen.getByRole("button", { name: "Attach to 2 columns" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Something went wrong on the server/);
+    expect(screen.queryByText("internal error")).not.toBeInTheDocument();
     // Stopped after the first (`id`, in the table's order).
     expect(served.bodies["PUT /warehouses/wh-1/resource-tags"]).toEqual([{ schema: "sales", table: "orders", column: "id", tag_id: "t-pii" }]);
     expect(screen.getByRole("checkbox", { name: "id" })).toBeChecked();
@@ -170,7 +171,7 @@ describe("Add classification on a whole table", () => {
   });
 
   it("keeps a failed write's server sentence beside the field", async () => {
-    serve({ "/tags": ok([PII]), "/perm/rules": ok([]), "PUT /warehouses/wh-1/resource-tags": fail(500, "internal error") });
+    serve({ "/tags": ok([PII]), "/perm/rules": ok([]), "PUT /warehouses/wh-1/resource-tags": fail(422, "internal error") });
     open({ ...TABLE, column: "email" }, me(["tag:read", "policy:read", "catalog_registry:update"]));
     await pick("PII");
     await userEvent.click(screen.getByRole("button", { name: "Add classification" }));
@@ -217,9 +218,9 @@ describe("Add classification on a whole table", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Attach to columns instead" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "email" }));
     await userEvent.click(screen.getByRole("button", { name: "Attach to 1 column" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Something went wrong on the server/);
     await userEvent.click(screen.getByRole("button", { name: "Attach to the whole table instead" }));
-    expect(screen.queryByText("internal error")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Something went wrong on the server/)).not.toBeInTheDocument();
     await pick("Secret");
     await userEvent.click(await screen.findByRole("button", { name: "Attach to columns instead" }));
     expect(screen.getByRole("checkbox", { name: "email" })).not.toBeChecked();

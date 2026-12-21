@@ -17,13 +17,13 @@ import { RevisionDiff, type DiffSide } from "@/components/workflows/RevisionDiff
 import { versionSourceOf } from "@/components/workflows/draftState";
 import { useIsDark } from "@/hooks/useIsDark";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+import { errorText } from "@/lib/errorText";
 
 /** `?compare=` value naming the saved draft rather than a version. */
 export const COMPARE_DRAFT = "draft";
 /** The compare picker's "no comparison" item; never written to the URL. */
 const COMPARE_NONE = "none";
 
-const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 const parseVersion = (s: string | null): number | null => (s !== null && /^[1-9]\d*$/.test(s) ? Number(s) : null);
 
 /**
@@ -62,7 +62,7 @@ export function FlowRevisions({
     return (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center gap-3">
-          <span>The versions could not be loaded: {errorMessage(query.error, "the request failed")}. Try again.</span>
+          <span>The versions could not be loaded: {errorText(query.error, "the request failed")}. Try again.</span>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
             <RotateCw aria-hidden />
             Retry

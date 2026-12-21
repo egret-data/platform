@@ -11,6 +11,7 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtGetCatalogNodeFreshness, dbtGetCatalogNodeHistory, dbtGetCatalogNodeTests } from "@/api/generated/dbt/dbt";
 import type { DbtCatalogNode, DbtModelRunStatus, DbtNodeFreshness, DbtNodeHistory, DbtNodeTests } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { FRESHNESS_VIEW, countText, policyText, runPath, secondsText } from "@/routes/dbt/observability/obsModel";
 import { Spark } from "@/routes/dbt/observability/Spark";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -44,7 +45,7 @@ function Failed({ error, retry }: { error: unknown; retry: () => void }) {
   return (
     <Alert variant="destructive" data-testid="tab-error">
       <AlertDescription className="flex items-center justify-between gap-3">
-        <span>{(error as Error | null)?.message || "Could not load this tab."}</span>
+        <span>{errorText(error, "Could not load this tab.")}</span>
         <Button size="sm" variant="outline" onClick={retry}>
           Retry
         </Button>
