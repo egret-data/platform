@@ -6225,6 +6225,9 @@ async fn run_detached<T: Send + 'static>(
 /// [`rematerialize_or_400`], and keep the test
 /// `an_engine_update_whose_rematerialize_fails_after_the_apply_is_still_audited`
 /// green: a mismatch silently drops the audit row of an applied update.
+///
+/// The follow-up read of the engine can fail too (`CpError::UpdateApplied`,
+/// KI-401); [`update_engine`] audits that case the same way.
 const REMATERIALIZE_FAILED: &str =
     "engine updated but re-materializing workspace connections failed: ";
 
@@ -6591,12 +6594,16 @@ async fn update_engine(
 ) -> Result<Json<EngineDto>, CpError> {
     let fields = sent_fields(&b);
     let out = update_engine_inner(State(st.clone()), Auth(p.clone()), Path(id), Json(b)).await;
-    // The change stood when it succeeded, and also when only the follow-up
-    // re-materialize failed after the cluster apply: audit both. The name and
-    // kind of the second case are read back, the response being an error.
+    // The change stood when it succeeded, and also when only a follow-up step
+    // failed after the cluster apply: audit both. The name and kind of the
+    // second case are read back, the response being an error.
+    let applied_error = matches!(
+        &out,
+        Err(CpError::BadRequest(m)) if m.starts_with(REMATERIALIZE_FAILED)
+    ) || matches!(&out, Err(CpError::UpdateApplied(_)));
     let (name, kind) = match &out {
         Ok(resp) => (Some(resp.0.name.clone()), Some(resp.0.r#type.clone())),
-        Err(CpError::BadRequest(m)) if m.starts_with(REMATERIALIZE_FAILED) => {
+        _ if applied_error => {
             let e = st.engine_mgmt.get_engine(id).await.ok().flatten();
             (
                 e.as_ref().map(|e| e.name.clone()),
@@ -6877,11 +6884,11 @@ async fn update_trino_engine(
         // previous partial re-materialization, which a diff against the
         // already-persisted spec cannot see. Idempotent and cheap when unchanged.
         rematerialize_or_400(&st, id).await?;
-        let engine = st
-            .engine_mgmt
-            .get_engine(id)
-            .await?
-            .ok_or(CpError::NotFound)?;
+        let engine = match st.engine_mgmt.get_engine(id).await {
+            Ok(Some(e)) => e,
+            Ok(None) => return Err(CpError::NotFound),
+            Err(e) => return Err(CpError::UpdateApplied(e.to_string())),
+        };
         Ok(Json(EngineDto::from(engine).with_runtime(&st)))
     })
     .await
@@ -7609,6 +7616,15 @@ async fn rotate_engine_secrets(
             }
             ApplyBuiltError::Failed(msg) => CpError::ClusterApplyFailed(msg),
         })?;
+    // KI-401: ids and names only; new secrets stay out of `detail`.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_ROTATE_SECRETS,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": &engine.name, "kind": &engine.r#type }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -7673,6 +7689,19 @@ async fn rotate_ranger_credential(
             crate::ranger_credential::RangerCredentialStore::from_state(&st)
                 .rotate_external(&engine)
                 .await?;
+        // KI-401: never the credential or its vault id.
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            None,
+            egret_audit::platform::action::ENGINE_ROTATE_RANGER_CREDENTIAL,
+            egret_audit::platform::resource::ENGINE,
+            Some(id.to_string()),
+            serde_json::json!({
+                "name": &engine.name,
+                "kind": &engine.r#type,
+                "origin": "external",
+            }),
+        ));
         tracing::info!(engine = %engine.name,
             "external engine's ranger credential rotated; the previous one stays valid until \
              the operator retires it");
@@ -7722,6 +7751,18 @@ async fn rotate_ranger_credential(
             }
             ApplyBuiltError::Failed(msg) => CpError::ClusterApplyFailed(msg),
         })?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_ROTATE_RANGER_CREDENTIAL,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": &engine.name,
+            "kind": &engine.r#type,
+            "origin": "provisioned",
+        }),
+    ));
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -7788,6 +7829,15 @@ async fn retire_previous_ranger_credential(
     crate::ranger_credential::RangerCredentialStore::from_state(&st)
         .retire_previous_confirmed(&engine, b.installed)
         .await?;
+    // KI-401: the engine only; the credential id is not audit detail.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_RETIRE_RANGER_CREDENTIAL,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({ "name": &engine.name, "kind": &engine.r#type }),
+    ));
     tracing::info!(engine = %engine.name,
         "external engine's previous ranger credential retired on the operator's confirmation");
     Ok(StatusCode::NO_CONTENT)
@@ -7961,6 +8011,17 @@ async fn set_engine_workspaces(
     }
 
     let ws = st.engine_mgmt.list_workspaces_for_engine(id).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_SET_WORKSPACES,
+        egret_audit::platform::resource::ENGINE,
+        Some(id.to_string()),
+        serde_json::json!({
+            "name": engine.name,
+            "workspace_ids": ws.iter().map(|w| w.workspace_id).collect::<Vec<_>>(),
+        }),
+    ));
     Ok(Json(ws.into_iter().map(Into::into).collect()))
 }
 
@@ -8029,6 +8090,14 @@ async fn assign_workspace_engine(
         "assign it to a workspace (egret holds no credentials for it)",
     )?;
     st.assignment.assign(b.engine_id, id, p.user_id.0).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_ASSIGN_WORKSPACE,
+        egret_audit::platform::resource::ENGINE,
+        Some(b.engine_id.to_string()),
+        serde_json::json!({ "name": engine.name, "workspace_id": id }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -8074,6 +8143,14 @@ async fn unassign_workspace_engine(
         return Err(CpError::HasDependents(dependents));
     }
     st.assignment.unassign(engine_id, id).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::ENGINE_UNASSIGN_WORKSPACE,
+        egret_audit::platform::resource::ENGINE,
+        Some(engine_id.to_string()),
+        serde_json::json!({ "workspace_id": id }),
+    ));
     Ok(StatusCode::NO_CONTENT)
 }
 

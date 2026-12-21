@@ -39,6 +39,8 @@ struct Fixture {
     members: MemberRepo,
     sessions: SessionService,
     workspace_secrets: egret_secrets::WorkspaceSecretStore,
+    audit: egret_audit::AuditSink,
+    audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
     slug_a: String,
     slug_b: String,
     ws_a: WorkspaceId,
@@ -104,6 +106,7 @@ async fn setup() -> Option<Fixture> {
             .expect("build CedarPdp"),
     );
     let repo = DatabaseRepo::new(db.clone(), secrets, workspace_secrets.clone());
+    let (audit, audit_rx) = egret_audit::AuditSink::new(64);
     let app = workspace_database_router().with_state(DatabaseState {
         repo: repo.clone(),
         authz: Authorizer::new(db.clone()),
@@ -111,6 +114,7 @@ async fn setup() -> Option<Fixture> {
         sessions: sessions.clone(),
         workspaces,
         workspace_secrets: workspace_secrets.clone(),
+        audit: audit.clone(),
     });
 
     Some(Fixture {
@@ -121,6 +125,8 @@ async fn setup() -> Option<Fixture> {
         members: MemberRepo::new(db.clone()),
         sessions,
         workspace_secrets,
+        audit,
+        audit_rx: tokio::sync::Mutex::new(audit_rx),
         slug_a,
         slug_b,
         ws_a: ws_a.id,
@@ -296,6 +302,7 @@ async fn fresh_app(f: &Fixture) -> axum::Router {
         sessions: f.sessions.clone(),
         workspaces: WorkspaceRepo::new(f.db.clone()),
         workspace_secrets: f.workspace_secrets.clone(),
+        audit: f.audit.clone(),
     })
 }
 
@@ -1523,4 +1530,148 @@ async fn platform_grant_never_satisfies_workspace_scope_check() {
         "a platform-scope grant of catalog:read must not satisfy the workspace-scope \
          catalog:read check on a specific workspace (B1b-2 anti-leak)"
     );
+}
+
+/// KI-401: workspace database mutations land in the audit trail with the target
+/// and no connection secret, and a refused call writes nothing.
+async fn drain_audit(f: &Fixture) -> Vec<egret_audit::AuditEvent> {
+    let mut rx = f.audit_rx.lock().await;
+    let mut out = vec![];
+    while let Ok(e) = rx.try_recv() {
+        out.push(e);
+    }
+    out
+}
+
+type DbMutation = (
+    String,
+    String,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<String>,
+    serde_json::Value,
+);
+
+fn db_mutations(evs: Vec<egret_audit::AuditEvent>) -> Vec<DbMutation> {
+    evs.into_iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation {
+                action,
+                resource_type,
+                workspace_id,
+                actor,
+                resource_id,
+                detail,
+                ..
+            } => Some((
+                action,
+                resource_type,
+                workspace_id,
+                actor,
+                resource_id,
+                detail,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn database_mutations_are_audited_and_refused_calls_write_nothing() {
+    let Some(f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let admin = add_member(&f, f.ws_a, "ki401admin", "ws_admin").await;
+    let viewer = add_member(&f, f.ws_a, "ki401viewer", "ws_viewer").await;
+    let base = format!("/ws/{}/databases", f.slug_a);
+    drain_audit(&f).await;
+
+    let canary = "DB-SECRET-CANARY-401";
+    let create_body = serde_json::json!({
+        "name": "conn-401",
+        "engine": "trino",
+        "host": "trino.local",
+        "port": 8080,
+        "new_secret": { "name": "ki401-creds", "value": canary },
+    });
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req("POST", &base, &admin, Some(create_body)))
+        .await
+        .unwrap();
+    let (status, json) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "create; body={json}");
+    let id = json["id"].as_str().expect("id in body").to_string();
+    let evs = drain_audit(&f).await;
+    let dbg = format!("{evs:?}");
+    assert!(!dbg.contains(canary), "connection secret leaked: {dbg}");
+    let muts = db_mutations(evs);
+    assert_eq!(muts.len(), 1, "exactly one mutation: {muts:?}");
+    let (action, rt, ws, actor, rid, detail) = &muts[0];
+    assert_eq!(action, "database:create");
+    assert_eq!(rt, "database");
+    assert_eq!(*ws, Some(f.ws_a.0));
+    assert!(actor.is_some(), "actor missing");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], "conn-401");
+    assert_eq!(detail["workspace_id"], f.ws_a.0.to_string());
+
+    // update
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "PUT",
+            &format!("{base}/{id}"),
+            &admin,
+            Some(db_body("conn-401-renamed")),
+        ))
+        .await
+        .unwrap();
+    let (status, json) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "update; body={json}");
+    let muts = db_mutations(drain_audit(&f).await);
+    assert_eq!(muts.len(), 1, "exactly one mutation: {muts:?}");
+    assert_eq!(muts[0].0, "database:update");
+    assert_eq!(muts[0].1, "database");
+    assert_eq!(muts[0].2, Some(f.ws_a.0));
+    assert!(muts[0].3.is_some(), "actor missing");
+    assert_eq!(muts[0].4.as_deref(), Some(id.as_str()));
+    assert_eq!(muts[0].5["name"], "conn-401-renamed");
+
+    // delete
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req("DELETE", &format!("{base}/{id}"), &admin, None))
+        .await
+        .unwrap();
+    let (status, json) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "delete; body={json}");
+    let muts = db_mutations(drain_audit(&f).await);
+    assert_eq!(muts.len(), 1, "exactly one mutation: {muts:?}");
+    assert_eq!(muts[0].0, "database:delete");
+    assert_eq!(muts[0].1, "database");
+    assert_eq!(muts[0].2, Some(f.ws_a.0));
+    assert!(muts[0].3.is_some(), "actor missing");
+    assert_eq!(muts[0].4.as_deref(), Some(id.as_str()));
+    assert_eq!(muts[0].5["name"], "conn-401-renamed");
+
+    // A member without workspace:manage_members is refused and writes nothing.
+    for (method, uri, body) in [
+        ("POST", base.clone(), Some(db_body("denied"))),
+        ("PUT", format!("{base}/{id}"), Some(db_body("denied"))),
+        ("DELETE", format!("{base}/{}", Uuid::new_v4()), None),
+    ] {
+        let resp = f
+            .app
+            .clone()
+            .oneshot(req(method, &uri, &viewer, body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    assert!(db_mutations(drain_audit(&f).await).is_empty());
 }

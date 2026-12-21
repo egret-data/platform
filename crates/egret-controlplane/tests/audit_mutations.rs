@@ -667,6 +667,28 @@ async fn audit_actions_lists_the_vocabulary_for_admins_only() {
         "catalog:delete",
         "warehouse:create",
         "warehouse:delete",
+        "user:update",
+        "user:reset_password",
+        "tag:create",
+        "tag:update",
+        "tag:delete",
+        "catalog:attach",
+        "catalog:detach",
+        "catalog:set_workspaces",
+        "engine:set_workspaces",
+        "engine:assign_workspace",
+        "engine:unassign_workspace",
+        "engine:rotate_secrets",
+        "engine:rotate_ranger_credential",
+        "engine:retire_ranger_credential",
+        "engine:security_upgrade",
+        "engine:query_log_setup",
+        "engine:kill_query",
+        "catalog:reapply",
+        "catalog:apply",
+        "database:create",
+        "database:update",
+        "database:delete",
     ] {
         assert!(names.contains(&a), "{a} missing from {names:?}");
     }
@@ -795,5 +817,238 @@ async fn refused_group_member_calls_emit_nothing() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(mutations(drain(&d).await).is_empty());
+}
+
+#[tokio::test]
+async fn user_update_and_password_reset_are_audited_without_the_password() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "ki401useradmin", true).await;
+    let email = format!("{}@egret.local", uniq("ki401u"));
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/users",
+        &t,
+        Some(serde_json::json!({
+            "email": email, "name": "Before", "password": "PW-CREATE-CANARY-401"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let uid = j["id"].as_str().unwrap().to_string();
+    drain(&f).await;
+
+    let (s, j) = call(
+        &f,
+        "PATCH",
+        &format!("/users/{uid}"),
+        &t,
+        Some(serde_json::json!({ "name": "After", "status": "active" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let evs = drain(&f).await;
+    let actor_ok = evs.iter().any(|e| {
+        matches!(e, egret_audit::AuditEvent::Mutation { action, actor: Some(_), impersonator: None, .. } if action == "user:update")
+    });
+    assert!(actor_ok, "actor missing: {evs:?}");
+    let (_, rt, rid, detail) = only(evs, "user:update");
+    assert_eq!(rt, "user");
+    assert_eq!(rid.as_deref(), Some(uid.as_str()));
+    assert_eq!(detail["email"], email);
+    assert_eq!(detail["name"], "After");
+    assert_eq!(detail["status"], "active");
+    let fields: Vec<&str> = detail["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(fields, vec!["name", "status"]);
+
+    // password reset: exactly one entry, target user id only, never the password
+    let canary = "PW-RESET-CANARY-401";
+    let (s, j) = call(
+        &f,
+        "POST",
+        &format!("/users/{uid}/password"),
+        &t,
+        Some(serde_json::json!({ "password": canary })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{j}");
+    let evs = drain(&f).await;
+    let dbg = format!("{evs:?}");
+    assert!(!dbg.contains(canary), "password leaked into audit: {dbg}");
+    let actor_ok = evs.iter().any(|e| {
+        matches!(e, egret_audit::AuditEvent::Mutation { action, actor: Some(_), impersonator: None, .. } if action == "user:reset_password")
+    });
+    assert!(actor_ok, "actor missing: {evs:?}");
+    let (_, rt, rid, detail) = only(evs, "user:reset_password");
+    assert_eq!(rt, "user");
+    assert_eq!(rid.as_deref(), Some(uid.as_str()));
+    assert_eq!(detail, serde_json::json!({ "user_id": uid }));
+}
+
+#[tokio::test]
+async fn tag_crud_is_audited() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "ki401tag", true).await;
+    let key = format!("ki401{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/tags",
+        &t,
+        Some(serde_json::json!({
+            "key": key, "name": "KI401 Tag", "description": "d", "color": "#fff"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap().to_string();
+    let evs = drain(&f).await;
+    let actor_ok = evs.iter().any(|e| {
+        matches!(e, egret_audit::AuditEvent::Mutation { action, actor: Some(_), impersonator: None, .. } if action == "tag:create")
+    });
+    assert!(actor_ok, "actor missing: {evs:?}");
+    let (_, rt, rid, detail) = only(evs, "tag:create");
+    assert_eq!(rt, "tag");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["key"], key);
+    assert_eq!(detail["name"], "KI401 Tag");
+
+    let (s, j) = call(
+        &f,
+        "PATCH",
+        &format!("/tags/{id}"),
+        &t,
+        Some(serde_json::json!({ "name": "KI401 Tag Renamed" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let (_, rt, rid, detail) = only(drain(&f).await, "tag:update");
+    assert_eq!(rt, "tag");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["key"], key);
+    assert_eq!(detail["name"], "KI401 Tag Renamed");
+
+    let (s, _) = call(&f, "DELETE", &format!("/tags/{id}"), &t, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, rt, rid, detail) = only(drain(&f).await, "tag:delete");
+    assert_eq!(rt, "tag");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["key"], key);
+    assert_eq!(detail["name"], "KI401 Tag Renamed");
+
+    // a delete that matched no tag changed nothing: no row
+    let (s, _) = call(&f, "DELETE", &format!("/tags/{}", Uuid::new_v4()), &t, None).await;
+    assert!(s.is_success(), "{s}");
+    assert!(mutations(drain(&f).await).is_empty());
+}
+
+#[tokio::test]
+async fn tag_access_policy_is_recorded_as_a_clearance_change() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "ki401taclear", true).await;
+    let key = format!("ki401ap{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (s, j) = call(
+        &f,
+        "POST",
+        "/tags",
+        &t,
+        Some(serde_json::json!({ "key": key, "name": "KI401 Access Policy" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap().to_string();
+    drain(&f).await;
+
+    let (s, j) = call(
+        &f,
+        "PUT",
+        &format!("/tags/{id}/access-policy"),
+        &t,
+        Some(serde_json::json!({
+            "required_roles": ["data_steward"], "required_groups": []
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let rows: Vec<(String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT kind, resource_type, resource_id, actor_user_id FROM audit.audit_log \
+          WHERE action = 'tag_clearance:set' AND resource_id = $1",
+    )
+    .bind(&id)
+    .fetch_all(&f.db.pool)
+    .await
+    .expect("query clearance set rows");
+    assert_eq!(rows.len(), 1, "one tag_clearance:set row: {rows:?}");
+    assert_eq!(rows[0].0, "mutation");
+    assert_eq!(rows[0].1, "tag");
+    assert_eq!(rows[0].2.as_deref(), Some(id.as_str()));
+    assert!(rows[0].3.is_some(), "actor recorded");
+    assert!(mutations(drain(&f).await).is_empty());
+
+    let (s, j) = call(&f, "DELETE", &format!("/tags/{id}/access-policy"), &t, None).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let rows: Vec<(String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT kind, resource_type, resource_id, actor_user_id FROM audit.audit_log \
+          WHERE action = 'tag_clearance:clear' AND resource_id = $1",
+    )
+    .bind(&id)
+    .fetch_all(&f.db.pool)
+    .await
+    .expect("query clearance clear rows");
+    assert_eq!(rows.len(), 1, "one tag_clearance:clear row: {rows:?}");
+    assert_eq!(rows[0].0, "mutation");
+    assert_eq!(rows[0].1, "tag");
+    assert_eq!(rows[0].2.as_deref(), Some(id.as_str()));
+    assert!(rows[0].3.is_some(), "actor recorded");
+    assert!(mutations(drain(&f).await).is_empty());
+}
+
+#[tokio::test]
+async fn refused_user_and_tag_mutations_emit_nothing() {
+    let Some(d) = setup_with(std::sync::Arc::new(DenyAllPdp)).await else {
+        return;
+    };
+    let t = session_for(&d, "ki401deny", false).await;
+    let uid = Uuid::new_v4();
+    let tid = Uuid::new_v4();
+    let calls: [(&str, String, Option<serde_json::Value>); 7] = [
+        (
+            "PATCH",
+            format!("/users/{uid}"),
+            Some(serde_json::json!({ "name": "Denied" })),
+        ),
+        (
+            "POST",
+            format!("/users/{uid}/password"),
+            Some(serde_json::json!({ "password": "PW-DENIED-401" })),
+        ),
+        (
+            "POST",
+            "/tags".to_string(),
+            Some(serde_json::json!({ "key": "denied401", "name": "Denied" })),
+        ),
+        (
+            "PATCH",
+            format!("/tags/{tid}"),
+            Some(serde_json::json!({ "name": "Denied" })),
+        ),
+        ("DELETE", format!("/tags/{tid}"), None),
+        (
+            "PUT",
+            format!("/tags/{tid}/access-policy"),
+            Some(serde_json::json!({ "required_roles": ["data_steward"] })),
+        ),
+        ("DELETE", format!("/tags/{tid}/access-policy"), None),
+    ];
+    for (method, uri, body) in calls {
+        let (s, j) = call(&d, method, &uri, &t, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {j}");
+    }
     assert!(mutations(drain(&d).await).is_empty());
 }

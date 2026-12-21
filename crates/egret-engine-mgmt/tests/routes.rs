@@ -306,6 +306,22 @@ impl egret_core::authz::Pdp for AllowAllPdp {
     }
 }
 
+struct DenyAllPdp;
+#[async_trait::async_trait]
+impl egret_core::authz::Pdp for DenyAllPdp {
+    async fn authorize(
+        &self,
+        _s: &egret_core::authz::Subject,
+        _a: &str,
+        _r: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        Ok(egret_core::authz::Decision {
+            allow: false,
+            reasons: vec![],
+        })
+    }
+}
+
 /// Build the engine-mgmt `Router` for a given db + provisioner + kube + PDP +
 /// StarRocks DDL fake. Shared by `setup_full` (allow-all PDP) and
 /// `attach_real_pdp` (real Cedar PDP) so the two only differ in the injected
@@ -20354,4 +20370,629 @@ async fn an_engine_update_whose_rematerialize_fails_after_the_apply_is_still_aud
     assert_eq!(rt, "engine");
     assert_eq!(rid.as_deref(), Some(id.to_string().as_str()));
     assert_eq!(detail["name"], name);
+}
+
+// ── KI-401: catalog attachment/workspace and engine workspace mutations ────────
+
+#[tokio::test]
+async fn catalog_attach_detach_and_workspace_assignment_are_audited() {
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_full(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_cat_admin", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let engine_name = format!("trino-{}", Uuid::new_v4().simple());
+    let (status, j) =
+        create_engine_via_api(&f, &token, &engine_name, wh_id, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let engine_id = j["id"].as_str().unwrap().to_string();
+    let cat_name = unique_catalog_name("ki401");
+    let (status, j) = call(
+        &f,
+        "POST",
+        "/catalogs",
+        &token,
+        Some(serde_json::json!({ "name": cat_name, "kind": "tpch", "config": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let cid = j["id"].as_str().unwrap().to_string();
+    drain_audit();
+
+    // Attach via the engine-first route.
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{engine_id}/catalogs/{cid}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let evs = drain_audit();
+    let actor_ok = evs.iter().any(|e| {
+        matches!(e, egret_audit::AuditEvent::Mutation { action, actor: Some(_), impersonator: None, .. } if action == "catalog:attach")
+    });
+    assert!(actor_ok, "actor missing: {evs:?}");
+    let (_, rt, _, rid, detail) = only_audit(evs, "catalog:attach");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(cid.as_str()));
+    assert_eq!(detail["engine_id"], engine_id);
+    assert_eq!(detail["catalog_id"], cid);
+    assert_eq!(detail["name"], cat_name);
+
+    // Already attached: refused 409, nothing emitted.
+    let (status, _) = call(
+        &f,
+        "POST",
+        &format!("/engines/{engine_id}/catalogs/{cid}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(audit_mutations(drain_audit()).is_empty());
+
+    // Detach via the catalog-first route.
+    let (status, j) = call(
+        &f,
+        "DELETE",
+        &format!("/catalogs/{cid}/engines/{engine_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "catalog:detach");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(cid.as_str()));
+    assert_eq!(detail["engine_id"], engine_id);
+    assert_eq!(detail["catalog_id"], cid);
+    assert_eq!(detail["name"], cat_name);
+
+    // Attach via the catalog-first route.
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/catalogs/{cid}/engines/{engine_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "catalog:attach");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(cid.as_str()));
+    assert_eq!(detail["engine_id"], engine_id);
+
+    // Replace the catalog's workspace assignment set.
+    let ws = seed_workspace(&f).await;
+    drain_audit();
+    let (status, j) = call(
+        &f,
+        "PUT",
+        &format!("/catalogs/{cid}/workspaces"),
+        &token,
+        Some(serde_json::json!({ "workspaceIds": [ws] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "catalog:set_workspaces");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(cid.as_str()));
+    assert_eq!(detail["name"], cat_name);
+    assert_eq!(detail["workspace_ids"], serde_json::json!([ws]));
+}
+
+#[tokio::test]
+async fn engine_workspace_assignment_is_audited() {
+    let Some(f) = setup_full(
+        Some(Arc::new(FakeEnginePort::default())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_ws_admin", true).await;
+    let _wh_id = seed_provisioned_warehouse(&f).await;
+    let engine_id = seed_jwt_engine(&f).await;
+    let ws = seed_workspace(&f).await;
+    drain_audit();
+
+    // Set the full workspace list for the engine.
+    let (status, j) = call(
+        &f,
+        "PUT",
+        &format!("/engines/{engine_id}/workspaces"),
+        &token,
+        Some(serde_json::json!({ "workspaceIds": [ws] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let evs = drain_audit();
+    let actor_ok = evs.iter().any(|e| {
+        matches!(e, egret_audit::AuditEvent::Mutation { action, actor: Some(_), impersonator: None, .. } if action == "engine:set_workspaces")
+    });
+    assert!(actor_ok, "actor missing: {evs:?}");
+    let (_, rt, _, rid, detail) = only_audit(evs, "engine:set_workspaces");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(engine_id.to_string().as_str()));
+    assert_eq!(detail["name"], engine_name_of(&f, engine_id).await);
+    assert_eq!(detail["workspace_ids"], serde_json::json!([ws]));
+
+    // Assign from the workspace side.
+    let ws2 = seed_workspace(&f).await;
+    drain_audit();
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/workspaces/{ws2}/engines"),
+        &token,
+        Some(serde_json::json!({ "engineId": engine_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:assign_workspace");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(engine_id.to_string().as_str()));
+    assert_eq!(detail["workspace_id"], serde_json::json!(ws2));
+    assert_eq!(detail["name"], engine_name_of(&f, engine_id).await);
+
+    // Unassign from the workspace side.
+    let (status, j) = call(
+        &f,
+        "DELETE",
+        &format!("/workspaces/{ws2}/engines/{engine_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:unassign_workspace");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(engine_id.to_string().as_str()));
+    assert_eq!(detail["workspace_id"], serde_json::json!(ws2));
+
+    // Refusals (403): every route answers without writing a mutation entry.
+    let deny_app = build_app(
+        &f.db,
+        &f.sessions,
+        None,
+        None,
+        Arc::new(DenyAllPdp),
+        false,
+        f.starrocks_ddl.clone(),
+        None,
+    );
+    drain_audit();
+    let cid = Uuid::new_v4();
+    for (method, uri, body) in [
+        (
+            "PUT",
+            format!("/engines/{engine_id}/workspaces"),
+            Some(serde_json::json!({ "workspaceIds": [ws] })),
+        ),
+        (
+            "POST",
+            format!("/workspaces/{ws}/engines"),
+            Some(serde_json::json!({ "engineId": engine_id })),
+        ),
+        (
+            "DELETE",
+            format!("/workspaces/{ws}/engines/{engine_id}"),
+            None,
+        ),
+        ("POST", format!("/engines/{engine_id}/catalogs/{cid}"), None),
+        ("POST", format!("/catalogs/{cid}/engines/{engine_id}"), None),
+        (
+            "DELETE",
+            format!("/catalogs/{cid}/engines/{engine_id}"),
+            None,
+        ),
+        (
+            "PUT",
+            format!("/catalogs/{cid}/workspaces"),
+            Some(serde_json::json!({ "workspaceIds": [ws] })),
+        ),
+        (
+            "POST",
+            "/engines/external".to_string(),
+            Some(register_body("ki401deny", "trino", "2.8.0", None, &[])),
+        ),
+        (
+            "PATCH",
+            format!("/engines/{engine_id}/external"),
+            Some(serde_json::json!({ "host": "example.com" })),
+        ),
+        ("POST", format!("/engines/{engine_id}/rotate-secrets"), None),
+        (
+            "POST",
+            format!("/engines/{engine_id}/rotate-ranger-credential"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/engines/{engine_id}/retire-previous-ranger-credential"),
+            Some(serde_json::json!({ "installed": Uuid::new_v4() })),
+        ),
+        (
+            "POST",
+            format!("/engines/{engine_id}/security-upgrade"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/engines/{engine_id}/query-log/setup"),
+            None,
+        ),
+        ("DELETE", format!("/engines/{engine_id}/queries/q1"), None),
+        ("POST", format!("/catalogs/{cid}/reapply"), None),
+        (
+            "POST",
+            format!("/engines/{engine_id}/catalogs/{cid}/apply"),
+            None,
+        ),
+    ] {
+        let (status, j) = into_json(
+            deny_app
+                .clone()
+                .oneshot(req(method, &uri, &token, body))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {j}");
+    }
+    assert!(audit_mutations(drain_audit()).is_empty());
+}
+
+async fn engine_name_of(f: &Fixture, id: Uuid) -> String {
+    sqlx::query_scalar::<_, String>("SELECT name FROM engine_mgmt.engines WHERE id = $1")
+        .bind(id)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("engine name")
+}
+
+#[tokio::test]
+async fn external_engine_mutations_are_audited_without_credentials() {
+    let Some((f, _port)) = setup_external().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_ext_admin", true).await;
+    let name = external_name("ki401ext");
+    drain_audit();
+
+    let (status, j) = call(
+        &f,
+        "POST",
+        "/engines/external",
+        &token,
+        Some(register_body(&name, "trino", "2.8.0", None, &[])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap().to_string();
+    let (_, password) = credential_of(&j);
+    let evs = drain_audit();
+    let dbg = format!("{evs:?}");
+    assert!(!dbg.contains(&password), "ranger password leaked: {dbg}");
+    let (_, rt, _, rid, detail) = only_audit(evs, "engine:create");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["kind"], "trino");
+    assert_eq!(detail["origin"], "external");
+    assert_eq!(detail["catalog_ids"], serde_json::json!([]));
+
+    let (status, j) = call(
+        &f,
+        "PATCH",
+        &format!("/engines/{id}/external"),
+        &token,
+        Some(serde_json::json!({ "host": "new.example.com", "port": 8081 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:update");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["kind"], "trino");
+    assert_eq!(detail["fields"], serde_json::json!(["host", "port"]));
+
+    let (status, r) = call(
+        &f,
+        "POST",
+        &format!("/engines/{id}/rotate-ranger-credential"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let new_password = r["password"].as_str().unwrap().to_string();
+    let new_token = r["credentialId"].clone();
+    let evs = drain_audit();
+    let dbg = format!("{evs:?}");
+    assert!(
+        !dbg.contains(&new_password),
+        "rotated ranger password leaked: {dbg}"
+    );
+    let (_, rt, _, rid, detail) = only_audit(evs, "engine:rotate_ranger_credential");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["origin"], "external");
+
+    let (status, b) = call(
+        &f,
+        "POST",
+        &format!("/engines/{id}/retire-previous-ranger-credential"),
+        &token,
+        installed(&new_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{b}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:retire_ranger_credential");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.as_str()));
+    assert_eq!(detail["name"], name);
+}
+
+#[tokio::test]
+async fn engine_settings_routes_are_audited() {
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_full(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_settings_admin", true).await;
+
+    // rotate-secrets on a provisioned Trino engine.
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let name = format!("trino-{}", Uuid::new_v4().simple());
+    let (status, j) = create_engine_via_api(
+        &f,
+        &token,
+        &name,
+        wh_id,
+        serde_json::json!({ "delegationMode": "impersonate", "auth": {} }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let id = Uuid::parse_str(j["id"].as_str().unwrap()).unwrap();
+    drain_audit();
+
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{id}/rotate-secrets"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:rotate_secrets");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.to_string().as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(audit_keys(&detail), vec!["kind", "name"]);
+
+    // security-upgrade on a legacy StarRocks engine.
+    let (sr_id, _) = create_starrocks_via_api(&f, &token).await;
+    let sr = Uuid::parse_str(&sr_id).unwrap();
+    make_legacy_starrocks(&f, sr, LEGACY_SR_FE_IMAGE, LEGACY_SR_CN_IMAGE).await;
+    drain_audit();
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{sr_id}/security-upgrade"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:security_upgrade");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(sr_id.as_str()));
+    assert_eq!(detail["name"], engine_name_of(&f, sr).await);
+    assert_eq!(detail["image_changed"], true);
+    assert_eq!(detail["root_password_set"], true);
+
+    // query-log setup.
+    let ql = seed_query_log_engine(&f, "starrocks").await;
+    drain_audit();
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{ql}/query-log/setup"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:query_log_setup");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(ql.to_string().as_str()));
+    assert_eq!(detail["name"], engine_name_of(&f, ql).await);
+}
+
+#[tokio::test]
+async fn provisioned_ranger_rotation_is_audited() {
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_with_ranger_converging(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+        true,
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_ranger_rot_admin", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let name = format!("trino-{}", Uuid::new_v4().simple());
+    let (status, j) = create_engine_via_api(&f, &token, &name, wh_id, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let id = Uuid::parse_str(j["id"].as_str().unwrap()).unwrap();
+    drain_audit();
+
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{id}/rotate-ranger-credential"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:rotate_ranger_credential");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(id.to_string().as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["origin"], "provisioned");
+}
+
+#[tokio::test]
+async fn catalog_reapply_and_apply_are_audited() {
+    let port = FakeEnginePort::default();
+    let Some(f) = setup_full(
+        Some(Arc::new(port.clone())),
+        Some(Arc::new(egret_provisioner::kube_client::FakeKube::default())),
+    )
+    .await
+    else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_cat_ops_admin", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let engine_name = format!("trino-{}", Uuid::new_v4().simple());
+    let (status, j) =
+        create_engine_via_api(&f, &token, &engine_name, wh_id, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let engine_id = j["id"].as_str().unwrap().to_string();
+    let cat_name = unique_catalog_name("ki401op");
+    let (status, j) = call(
+        &f,
+        "POST",
+        "/catalogs",
+        &token,
+        Some(serde_json::json!({ "name": cat_name, "kind": "tpch", "config": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let cid = j["id"].as_str().unwrap().to_string();
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{engine_id}/catalogs/{cid}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    drain_audit();
+
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/catalogs/{cid}/reapply"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "catalog:reapply");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(cid.as_str()));
+    assert_eq!(detail["name"], cat_name);
+    assert_eq!(detail["kind"], "tpch");
+
+    let (status, j) = call(
+        &f,
+        "POST",
+        &format!("/engines/{engine_id}/catalogs/{cid}/apply"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "catalog:apply");
+    assert_eq!(rt, "catalog");
+    assert_eq!(rid.as_deref(), Some(cid.as_str()));
+    assert_eq!(detail["name"], engine_name);
+    assert_eq!(detail["engine_id"], engine_id);
+    assert_eq!(detail["catalog_id"], cid);
+}
+
+#[tokio::test]
+async fn kill_query_is_audited() {
+    struct DeleteTransport;
+    #[async_trait::async_trait]
+    impl egret_engine_mgmt_api::CoordinatorTransport for DeleteTransport {
+        async fn request(
+            &self,
+            _namespace: &str,
+            _service: &str,
+            method: &str,
+            path: &str,
+            _headers: &[(String, String)],
+            _body: Option<Vec<u8>>,
+        ) -> Result<(u16, Vec<u8>), String> {
+            Ok(match (method, path) {
+                ("DELETE", "/v1/query/q1") => (200, b"{}".to_vec()),
+                ("POST", "/v1/statement") => {
+                    (200, br#"{"id":"s1","stats":{"state":"FINISHED"}}"#.to_vec())
+                }
+                _ => (404, b"Not Found".to_vec()),
+            })
+        }
+    }
+    let Some(f) = setup_full(Some(Arc::new(FakeEnginePort::default())), None).await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "ki401_kill_admin", true).await;
+    let wh_id = seed_provisioned_warehouse(&f).await;
+    let name = format!("trino-{}", Uuid::new_v4().simple());
+    let (status, j) = create_engine_via_api(&f, &token, &name, wh_id, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{j}");
+    let engine_id = j["id"].as_str().unwrap().to_string();
+    let app = docker_app(&f, Arc::new(DeleteTransport), FakeMinter::default());
+    drain_audit();
+
+    let (status, j) = into_json(
+        app.oneshot(req(
+            "DELETE",
+            &format!("/engines/{engine_id}/queries/q1"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{j}");
+    let (_, rt, _, rid, detail) = only_audit(drain_audit(), "engine:kill_query");
+    assert_eq!(rt, "engine");
+    assert_eq!(rid.as_deref(), Some(engine_id.as_str()));
+    assert_eq!(detail["name"], name);
+    assert_eq!(detail["qid"], "q1");
 }

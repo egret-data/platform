@@ -2503,6 +2503,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
         workspace_secrets: workspace_secrets.clone(),
+        audit: audit_sink.clone(),
     });
 
     // Who egret IS, and where it is DIALLED from — three answers derived

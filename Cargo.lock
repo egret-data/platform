@@ -3858,6 +3858,7 @@ dependencies = [
  "axum",
  "chrono",
  "egret-analytics-api",
+ "egret-audit",
  "egret-auth",
  "egret-core",
  "egret-events",
