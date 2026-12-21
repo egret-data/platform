@@ -1205,7 +1205,9 @@ async fn a_save_succeeds_when_the_subdirectory_probe_times_out() {
     });
     let fx = Fixture::new()
         .await
-        .with_subdirectories(std::sync::Arc::new(egret_dbt::GitSubdirectoryProbe));
+        .with_subdirectories(std::sync::Arc::new(
+            egret_dbt::GitSubdirectoryProbeWithTimeout(std::time::Duration::from_millis(300)),
+        ));
     fx.set_feature(true).await;
     let admin = fx.member("dbt_secret_manager").await;
     let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
