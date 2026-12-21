@@ -4867,3 +4867,229 @@ async fn ki389_the_scheduled_tick_stops_a_report_for_a_blocked_owner() {
         "{runs:?}"
     );
 }
+
+// ── KI-394 (S4): an automation that targets a trashed item is refused ──────
+
+async fn trash_chart_for_test(db: &Db, id: Uuid) {
+    sqlx::query("UPDATE analytics.charts SET deleted_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+async fn trash_dashboard_for_test(db: &Db, id: Uuid) {
+    sqlx::query("UPDATE analytics.dashboards SET deleted_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+async fn trash_dataset_for_test(db: &Db, id: Uuid) {
+    sqlx::query("UPDATE analytics.datasets SET deleted_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+fn assert_trashed_run(run: &serde_json::Value) {
+    assert_eq!(run["state"], "error", "{run}");
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(
+        msg.to_lowercase().contains("trash"),
+        "the reason must name the trash: {msg}"
+    );
+}
+
+/// A chart (and dataset) with unique names, so one test can build several in the same
+/// workspace: [`mk_chart`] always uses the same names and workspace names are unique.
+async fn mk_unique_chart(db: &Db, ws: Uuid, owner: Uuid, tag: &str) -> Uuid {
+    let id = mk_chart(db, ws, owner).await;
+    sqlx::query("UPDATE analytics.charts SET name = $2 WHERE id = $1")
+        .bind(id)
+        .bind(format!("chart {tag}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE analytics.datasets SET name = $2 WHERE id = $1")
+        .bind(dataset_of(db, id).await)
+        .bind(format!("dataset {tag}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn ki394_a_report_run_on_a_trashed_chart_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, made) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_chart_for_test(&fx.db, chart).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}
+
+#[tokio::test]
+async fn ki394_a_report_run_on_a_chart_with_a_trashed_dataset_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let (s, made) = create_report(&fx, chart, "csv").await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_dataset_for_test(&fx.db, dataset_of(&fx.db, chart).await).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}
+
+#[tokio::test]
+async fn ki394_a_dashboard_report_run_on_a_trashed_dashboard_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let dash = mk_dashboard(&fx.db, fx.ws, editor).await;
+    let (s, made) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(report_json(
+            "ki394 dash trash",
+            "png",
+            None,
+            Some(dash),
+            &[],
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_dashboard_for_test(&fx.db, dash).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(
+        !msg.contains("render") && !msg.contains("smtp") && !msg.contains("email"),
+        "must stop before rendering and delivery: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn ki394_an_alert_targeting_a_trashed_chart_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let mut body: serde_json::Value =
+        serde_json::from_str(&alert_json(&fx, "ki394 alert")).unwrap();
+    body["chart_id"] = serde_json::json!(chart);
+    let (s, made) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(body.to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_chart_for_test(&fx.db, chart).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}
+
+/// KI-394 (S4): a LIVE dashboard with a chart card pointing at a TRASHED chart refuses the run.
+/// The dashboard itself is live; only the chart behind a `card_type = "chart"` card is trashed.
+#[tokio::test]
+async fn ki394_a_report_run_on_a_live_dashboard_with_a_trashed_chart_card_is_refused() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let chart = mk_chart(&fx.db, fx.ws, editor).await;
+    let dash = mk_dashboard(&fx.db, fx.ws, editor).await;
+    sqlx::query(
+        "INSERT INTO analytics.dashboard_cards \
+           (dashboard_id, chart_id, card_type, grid_col, grid_row, size_x, size_y, options, ordinal) \
+         VALUES ($1, $2, 'chart', 0, 0, 4, 4, '{}'::jsonb, 0)",
+    )
+    .bind(dash)
+    .bind(chart)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let (s, made) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(report_json(
+            "ki394 live dash trashed card",
+            "png",
+            None,
+            Some(dash),
+            &[],
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    trash_chart_for_test(&fx.db, chart).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+    let msg = run["error"].as_str().unwrap_or_default();
+    assert!(
+        !msg.contains("render") && !msg.contains("smtp") && !msg.contains("email"),
+        "must stop before rendering and delivery: {msg}"
+    );
+}
+
+/// KI-394 (S4): a schedule with several saved `schedule_targets` where only one is trashed
+/// refuses the run: the stored targets are checked, not only the primary chart/dashboard ids.
+#[tokio::test]
+async fn ki394_a_report_run_refuses_when_one_of_several_saved_targets_is_trashed() {
+    let fx = fixture!();
+    let editor = editor_id(&fx).await;
+    let primary = mk_unique_chart(&fx.db, fx.ws, editor, "primary").await;
+    let target_live_a = mk_unique_chart(&fx.db, fx.ws, editor, "live a").await;
+    let target_trashed = mk_unique_chart(&fx.db, fx.ws, editor, "trashed").await;
+    let target_live_b = mk_unique_chart(&fx.db, fx.ws, editor, "live b").await;
+    let (s, made) = req(
+        &fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(report_json(
+            "ki394 multi target trash",
+            "csv",
+            Some(primary),
+            None,
+            &[
+                ("chart", target_live_a),
+                ("chart", target_trashed),
+                ("chart", target_live_b),
+            ],
+        )),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let schedule_id = Uuid::parse_str(&id).unwrap();
+    let saved: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT kind, object_id FROM automation.schedule_targets WHERE schedule_id = $1",
+    )
+    .bind(schedule_id)
+    .fetch_all(&fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved.len(),
+        3,
+        "the schedule must have several saved targets: {saved:?}"
+    );
+    trash_chart_for_test(&fx.db, target_trashed).await;
+    let run = run_now(&fx, &id).await;
+    assert_trashed_run(&run);
+}

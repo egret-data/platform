@@ -920,7 +920,7 @@ async fn ds_create(
     responses(
         (status = 200, description = "Datasets in the workspace", body = Vec<DatasetSummaryDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:read permission", body = ErrorBody),
+        (status = 403, description = "Missing dataset:read permission, or dataset:manage when `?trashed=true`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -932,6 +932,11 @@ async fn ds_list(
     egret_core::authz::require(&*st.pdp, &ctx, DS_READ)
         .await
         .map_err(BiApiError::from)?;
+    if q.trashed {
+        egret_core::authz::require(&*st.pdp, &ctx, DS_MANAGE)
+            .await
+            .map_err(BiApiError::from)?;
+    }
     let rows = st
         .datasets
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
@@ -1239,7 +1244,7 @@ async fn ds_refresh(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 422, description = "The name is blank or over 255 characters (`dataset_name_blank` / `dataset_name_too_long`)", body = ErrorBody),
         (status = 403, description = "No dataset:read on the source, or no dataset:manage (or the database is not granted)", body = ErrorBody),
-        (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
+        (status = 404, description = "No such dataset in this workspace, or it is in the trash", body = ErrorBody),
         (status = 409, description = "A dataset with this name already exists", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1262,6 +1267,9 @@ async fn ds_duplicate(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("dataset".into()))?;
+    if ds.deleted_at.is_some() {
+        return Err(Error::NotFound("dataset".into()).into());
+    }
     conn_spec_perm(&st, &ctx, ds.database_id, DS_MANAGE).await?;
     let name = crate::validation::validate_name("dataset", "dataset", &b.name)?;
     let copy = st
@@ -1446,7 +1454,7 @@ pub struct DatasetDataBody {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dataset:read grant on this dataset", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 502, description = "Query engine error", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1565,7 +1573,7 @@ async fn require_metric_in_dataset(
     responses(
         (status = 200, description = "Metric added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
-        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
+        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
@@ -1631,7 +1639,7 @@ async fn ds_add_metric(
     responses(
         (status = 200, description = "Metric updated (expression validated). A rename rewrites the charts that use the metric in the same transaction.", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
-        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
+        (status = 422, description = "Calculated-column reference error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset, or metric not in this dataset", body = ErrorBody),
@@ -1909,7 +1917,7 @@ async fn ds_delete_metric(
     responses(
         (status = 200, description = "Calculated column added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Empty column name, or invalid column expression", body = ErrorBody),
-        (status = 422, description = "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column", body = ErrorBody),
+        (status = 422, description = "Formula error: `calculated_column_invalid` (unknown column / invalid formula) or `calculated_column_cycle` (cycle or depth > 8), naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
@@ -1977,7 +1985,7 @@ async fn ds_add_column(
     responses(
         (status = 200, description = "Column updated", body = DatasetDetailDto),
         (status = 400, description = "Cannot set an expression on a physical column, or invalid expression", body = ErrorBody),
-        (status = 422, description = "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column", body = ErrorBody),
+        (status = 422, description = "Formula error: `calculated_column_invalid` or `calculated_column_cycle`, naming the column, or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset or column in this workspace", body = ErrorBody),
@@ -2317,6 +2325,12 @@ async fn ch_duplicate(
         .await
         .map_err(BiApiError::from)?
         .ok_or(Error::NotFound("chart".into()))?;
+    if src.deleted_at.is_some() {
+        return Err(Error::NotFound("chart".into()).into());
+    }
+    if crate::trash::object_trashed(&st, "dataset", src.dataset_id, ctx.workspace_id.0).await? {
+        return Err(Error::NotFound("dataset".into()).into());
+    }
     crate::blocked::require_dataset_not_blocked(&st, &ctx, src.dataset_id).await?;
     let copy = st
         .charts
@@ -2339,7 +2353,7 @@ async fn ch_duplicate(
     responses(
         (status = 200, description = "Charts in the workspace", body = Vec<ChartDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing chart:read permission", body = ErrorBody),
+        (status = 403, description = "Missing chart:read permission, or chart:manage when `?trashed=true`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -2351,6 +2365,11 @@ async fn ch_list(
     egret_core::authz::require(&*st.pdp, &ctx, CH_READ)
         .await
         .map_err(BiApiError::from)?;
+    if q.trashed {
+        egret_core::authz::require(&*st.pdp, &ctx, CH_MANAGE)
+            .await
+            .map_err(BiApiError::from)?;
+    }
     let rows = st
         .charts
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
@@ -2577,7 +2596,7 @@ async fn ch_remove(
     responses(
         (status = 200, description = "Compiled SQL + target database id (the client submits it to the query seam)", body = ChartDataResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, or the dataset is Blocked for the caller (per-object dataset:read)", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
@@ -2710,7 +2729,7 @@ pub async fn resolve_delegation(
     responses(
         (status = 200, description = "The chart's SAVED query, executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Chart has no runnable query, or its saved spec is invalid", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No chart:read grant on this chart, or the chart's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such chart in this workspace, its dataset is gone, or the chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),
@@ -2802,7 +2821,7 @@ async fn ch_run(
     responses(
         (status = 200, description = "The client-supplied spec, compiled + executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Invalid query spec (unknown column/metric, bad filter, …)", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing chart:read permission, the dataset is Blocked for the caller (per-object dataset:read), or the charts module is disabled", body = ErrorBody),
         (status = 404, description = "Referenced dataset not in this workspace, or it is in the trash and you cannot manage it", body = ErrorBody),
@@ -3072,7 +3091,7 @@ pub struct CardRunBody {
     responses(
         (status = 200, description = "The card's chart SAVED query (with dashboard filters), executed: columns + rows", body = ChartRunResponse),
         (status = 400, description = "Card has no chart, its saved spec is invalid, or a filter references an unknown column", body = ErrorBody),
-        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), or the source table does not exist (`source_table_missing`, with `table`)", body = ErrorBody),
+        (status = 422, description = "A calculated column formula cannot be expanded (`calculated_column_invalid` / `calculated_column_cycle`), the source table does not exist (`source_table_missing`, with `table`), or a Trino physical source names no catalog and the connection has no default catalog (`source_catalog_missing`, with `field`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No dashboard:read grant on this dashboard, or the card's dataset is Blocked for the caller", body = ErrorBody),
         (status = 404, description = "No such dashboard or card, the card is not on this dashboard, or the dashboard, card's chart or its dataset is in the trash and you cannot manage it", body = ErrorBody),
@@ -3303,7 +3322,7 @@ struct ListQuery {
     responses(
         (status = 200, description = "Dashboards in the workspace", body = Vec<DashboardSummaryDto>),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dashboard:read permission", body = ErrorBody),
+        (status = 403, description = "Missing dashboard:read permission, or dashboard:manage when `?trashed=true`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -3315,6 +3334,11 @@ async fn db_list(
     egret_core::authz::require(&*st.pdp, &ctx, DB_READ)
         .await
         .map_err(BiApiError::from)?;
+    if q.trashed {
+        egret_core::authz::require(&*st.pdp, &ctx, DB_MANAGE)
+            .await
+            .map_err(BiApiError::from)?;
+    }
     let rows = st
         .dashboards
         .list_by_workspace_for(ctx.workspace_id.0, ctx.principal.user_id.0, q.trashed)
@@ -3916,6 +3940,15 @@ async fn db_duplicate(
     egret_core::authz::require_object(&*st.pdp, &ctx, DB_MANAGE, obj)
         .await
         .map_err(BiApiError::from)?;
+    let src = st
+        .dashboards
+        .get(id, ctx.workspace_id.0)
+        .await
+        .map_err(BiApiError::from)?
+        .ok_or(Error::NotFound("dashboard".into()))?;
+    if src.deleted_at.is_some() {
+        return Err(Error::NotFound("dashboard".into()).into());
+    }
     let copy = st
         .dashboards
         .duplicate(id, ctx.workspace_id.0, Some(ctx.principal.user_id.0))

@@ -574,3 +574,418 @@ async fn trashed_objects_read_only_by_managers() {
 
     stub.abort();
 }
+
+struct TrashListFx {
+    db: Db,
+    ws: Uuid,
+    slug: String,
+    app: axum::Router,
+    viewer: String,
+    editor: String,
+    admin: String,
+    ds_live: Uuid,
+    ds_trashed: Uuid,
+    ch_live: Uuid,
+    ch_trashed: Uuid,
+    ch_on_trashed_ds: Uuid,
+    dash_live: Uuid,
+    dash_trashed: Uuid,
+}
+
+async fn trash_list_fx() -> Option<TrashListFx> {
+    let url = egret_test_db::url().await?;
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+
+    let owner = seed_user(&db).await;
+    let slug = format!("ki394fu-{}", Uuid::new_v4().simple());
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'KI-394 follow-ups', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .expect("workspace");
+    let db_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+         VALUES ($1, 'trino', '127.0.0.1', 8080, $2) RETURNING id",
+    )
+    .bind(format!("db-{}", Uuid::new_v4().simple()))
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .expect("database");
+
+    let viewer = seed_user(&db).await;
+    add_member(&db, ws, viewer, "ws_viewer").await;
+    let editor = seed_user(&db).await;
+    add_member(&db, ws, editor, "ws_editor").await;
+    let admin = seed_user(&db).await;
+    add_member(&db, ws, admin, "ws_admin").await;
+
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("CedarPdp"),
+    );
+    let st = build_state(db.clone(), pdp);
+    let sessions = st.sessions.clone();
+    let v = session_for(&sessions, viewer).await;
+    let e = session_for(&sessions, editor).await;
+    let a = session_for(&sessions, admin).await;
+
+    let col = NewColumn {
+        column_name: "a".into(),
+        data_type: "bigint".into(),
+        type_generic: "numeric".into(),
+        is_temporal: false,
+    };
+    let mk_ds = |name: &str| {
+        let st = st.clone();
+        let name = name.to_string();
+        let col = col.clone();
+        async move {
+            st.datasets
+                .create(
+                    ws,
+                    db_id,
+                    &name,
+                    "",
+                    &SourceSpec::Virtual {
+                        sql: "SELECT 1 AS a".into(),
+                    },
+                    &[col],
+                    Some(egret_core::UserId(owner)),
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let ds_live = mk_ds("live_ds").await;
+    let ds_trashed = mk_ds("trashed_ds").await;
+    let mk_chart = |ds: Uuid, name: &str| {
+        let st = st.clone();
+        let name = name.to_string();
+        async move {
+            st.charts
+                .create(
+                    ws,
+                    ds,
+                    &name,
+                    "",
+                    "table",
+                    &json!({"spec": {"columns": ["a"], "row_limit": 5}}),
+                    Some(owner),
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let ch_live = mk_chart(ds_live, "live_chart").await;
+    let ch_trashed = mk_chart(ds_live, "trashed_chart").await;
+    let ch_on_trashed_ds = mk_chart(ds_trashed, "chart_on_trashed_ds").await;
+    let dash_live = st
+        .dashboards
+        .create(ws, "live_dash", "", Some(owner))
+        .await
+        .unwrap()
+        .id;
+    let dash_trashed = st
+        .dashboards
+        .create(ws, "trashed_dash", "", Some(owner))
+        .await
+        .unwrap()
+        .id;
+
+    st.datasets.set_trashed(ds_trashed, true).await.unwrap();
+    st.charts.set_trashed(ch_trashed, true).await.unwrap();
+    st.dashboards.set_trashed(dash_trashed, true).await.unwrap();
+
+    let app = dataset_router()
+        .merge(chart_router())
+        .merge(dashboard_router())
+        .with_state(st);
+
+    Some(TrashListFx {
+        db,
+        ws,
+        slug,
+        app,
+        viewer: v,
+        editor: e,
+        admin: a,
+        ds_live,
+        ds_trashed,
+        ch_live,
+        ch_trashed,
+        ch_on_trashed_ds,
+        dash_live,
+        dash_trashed,
+    })
+}
+
+fn ids_of(body: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<serde_json::Value>>(body)
+        .expect("list json")
+        .into_iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// KI-394 (S3): the trash bin (`?trashed=true`) is for managers only; a read-only Viewer gets
+/// 403, while Editors and Admins still list the trash. Normal listing is unchanged.
+#[tokio::test]
+async fn ki394_trashed_list_requires_manage() {
+    let Some(fx) = trash_list_fx().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let u = |p: &str| format!("/ws/{}{}", fx.slug, p);
+
+    for endpoint in ["/datasets", "/charts", "/dashboards"] {
+        let (status, body) = call(
+            &fx.app,
+            "GET",
+            u(&format!("{endpoint}?trashed=true")),
+            &fx.viewer,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "a Viewer must get 403 on {endpoint}?trashed=true; body={body}"
+        );
+    }
+
+    // Normal listing is unchanged: the Viewer still reads the live list, and trashed rows are
+    // absent from it.
+    for (endpoint, live, trashed) in [
+        ("/datasets", fx.ds_live, fx.ds_trashed),
+        ("/charts", fx.ch_live, fx.ch_trashed),
+        ("/dashboards", fx.dash_live, fx.dash_trashed),
+    ] {
+        let (status, body) = call(&fx.app, "GET", u(endpoint), &fx.viewer, None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "Viewer live list {endpoint}: {body}"
+        );
+        let ids = ids_of(&body);
+        assert!(
+            ids.contains(&live.to_string()),
+            "{endpoint}: live row must stay listed: {body}"
+        );
+        assert!(
+            !ids.contains(&trashed.to_string()),
+            "{endpoint}: trashed row must not be in the live list: {body}"
+        );
+    }
+
+    // Controls: both Editor and Admin may read the trash bin.
+    for (role, tok) in [("editor", &fx.editor), ("admin", &fx.admin)] {
+        for (endpoint, trashed, live) in [
+            ("/datasets", fx.ds_trashed, fx.ds_live),
+            ("/charts", fx.ch_trashed, fx.ch_live),
+            ("/dashboards", fx.dash_trashed, fx.dash_live),
+        ] {
+            let (status, body) = call(
+                &fx.app,
+                "GET",
+                u(&format!("{endpoint}?trashed=true")),
+                tok,
+                None,
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{role} must read {endpoint}?trashed=true; body={body}"
+            );
+            let ids = ids_of(&body);
+            assert!(
+                ids.contains(&trashed.to_string()),
+                "{role} {endpoint} trash list must show the trashed row: {body}"
+            );
+            assert!(
+                !ids.contains(&live.to_string()),
+                "{role} {endpoint} trash list must not show live rows: {body}"
+            );
+        }
+    }
+
+    let _ = (&fx.db, fx.ws);
+}
+
+/// KI-394 (S4): duplicating a trashed dataset is refused with the same 404 `NotFound` used
+/// elsewhere for trashed items, and no copy is written.
+#[tokio::test]
+async fn ki394_duplicate_refuses_trashed_dataset() {
+    let Some(fx) = trash_list_fx().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let count = || {
+        let db = fx.db.clone();
+        let ws = fx.ws;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM analytics.datasets WHERE workspace_id = $1",
+            )
+            .bind(ws)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        }
+    };
+    let before = count().await;
+
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        format!("/ws/{}/datasets/{}/duplicate", fx.slug, fx.ds_trashed),
+        &fx.editor,
+        Some(json!({"name": "copy of trashed"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "duplicating a trashed dataset must be refused with 404; body={body}"
+    );
+    assert_eq!(
+        count().await,
+        before,
+        "a refused duplicate must write no dataset"
+    );
+
+    // Control: a live dataset still duplicates for the same Editor.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        format!("/ws/{}/datasets/{}/duplicate", fx.slug, fx.ds_live),
+        &fx.editor,
+        Some(json!({"name": "copy of live"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "duplicating a live dataset must still work; body={body}"
+    );
+    assert_eq!(count().await, before + 1, "the live copy was written");
+}
+
+/// KI-394 (S4): duplicating a trashed chart or dashboard is refused with the same 404 used
+/// elsewhere for trashed items, and so is duplicating a live chart whose dataset is trashed.
+/// No copy is written; live sources still duplicate for the same Editor.
+#[tokio::test]
+async fn ki394_duplicate_refuses_trashed_chart_and_dashboard() {
+    let Some(fx) = trash_list_fx().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let count_charts = || {
+        let db = fx.db.clone();
+        let ws = fx.ws;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM analytics.charts WHERE workspace_id = $1",
+            )
+            .bind(ws)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        }
+    };
+    let count_dashboards = || {
+        let db = fx.db.clone();
+        let ws = fx.ws;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM analytics.dashboards WHERE workspace_id = $1",
+            )
+            .bind(ws)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        }
+    };
+    let charts_before = count_charts().await;
+    let dashes_before = count_dashboards().await;
+
+    for (what, uri) in [
+        (
+            "trashed chart",
+            format!("/ws/{}/charts/{}/duplicate", fx.slug, fx.ch_trashed),
+        ),
+        (
+            "chart on a trashed dataset",
+            format!("/ws/{}/charts/{}/duplicate", fx.slug, fx.ch_on_trashed_ds),
+        ),
+        (
+            "trashed dashboard",
+            format!("/ws/{}/dashboards/{}/duplicate", fx.slug, fx.dash_trashed),
+        ),
+    ] {
+        let (status, body) = call(&fx.app, "POST", uri, &fx.editor, None).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "duplicating a {what} must be refused with 404; body={body}"
+        );
+    }
+    assert_eq!(
+        count_charts().await,
+        charts_before,
+        "a refused duplicate must write no chart"
+    );
+    assert_eq!(
+        count_dashboards().await,
+        dashes_before,
+        "a refused duplicate must write no dashboard"
+    );
+
+    // Controls: live sources still duplicate for the same Editor.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        format!("/ws/{}/charts/{}/duplicate", fx.slug, fx.ch_live),
+        &fx.editor,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "duplicating a live chart must still work; body={body}"
+    );
+    assert_eq!(
+        count_charts().await,
+        charts_before + 1,
+        "the live chart copy was written"
+    );
+
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        format!("/ws/{}/dashboards/{}/duplicate", fx.slug, fx.dash_live),
+        &fx.editor,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "duplicating a live dashboard must still work; body={body}"
+    );
+    assert_eq!(
+        count_dashboards().await,
+        dashes_before + 1,
+        "the live dashboard copy was written"
+    );
+}
