@@ -14,6 +14,7 @@ import {
 } from "@/api/controlPlane";
 import { useMyWorkspaces } from "@/api/hooks";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { useCan } from "@/auth/useAuth";
@@ -126,7 +127,7 @@ export function ClientsTab({ warehouseId }: { warehouseId: string }) {
                           (SP3c-2, Task 7 retired `warehouse:read`), named here instead. */}
                       {clients.error?.status === 403
                         ? "Couldn't load Catalog Clients: this needs the catalog_registry:read permission. A platform administrator can grant it."
-                        : (clients.error?.message ?? "Couldn't load clients.")}
+                        : errorText(clients.error, "Couldn't load clients.")}
                     </span>
                   ) : clients.isLoading ? (
                     <ListSkeleton rows={3} cols={4} />

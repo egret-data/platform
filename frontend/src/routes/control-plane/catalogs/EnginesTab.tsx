@@ -11,6 +11,7 @@ import type {
   RegistryCatalogDto,
 } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { useAuth } from "@/auth/useAuth";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -302,10 +303,9 @@ export function EnginesTab({ catalog }: { catalog: RegistryCatalogDto }) {
             </div>
           ) : (
             // The documented 400: the stored configuration does not parse, so
-            // there was no target to decide and nothing to test. The message
-            // names the field, and it is the one thing the operator can act
-            // on, so it is rendered rather than replaced by a generic sentence.
-            <p>{test.error?.message ?? "The test could not be run."}</p>
+            // there was no target to decide and nothing to test. Its message
+            // names the field and is kept; a 5xx shows the shared sentence.
+            <p>{errorText(test.error, "The test could not be run.")}</p>
           )}
         </div>
       )}
@@ -473,9 +473,7 @@ export function EnginesTab({ catalog }: { catalog: RegistryCatalogDto }) {
               <AlertDescription>
                 {!canReadEngines || enginesQ.error?.status === 403
                   ? "Attaching needs the list of this platform's engines, which requires the engine:read permission. Your account does not have it, so egret cannot offer you a picker here. A platform administrator can grant engine:read; until then this catalog can only be attached by someone who holds it."
-                  : `Couldn't list the engines to attach to: ${
-                      enginesQ.error?.message ?? "the request failed"
-                    }. Detach and Retry above are unaffected.`}
+                  : `Couldn't list the engines to attach to. ${errorText(enginesQ.error, "The request failed.")} Detach and Retry above are unaffected.`}
               </AlertDescription>
             </Alert>
           ) : (

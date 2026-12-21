@@ -110,7 +110,7 @@ describe("AuditLog", () => {
     });
     renderPage();
     expect(await screen.findByText(/The audit log could not be loaded\./)).toBeVisible();
-    expect(screen.getByText(/The server had a problem\./)).toBeVisible();
+    expect(screen.getByText(/Something went wrong on the server\./)).toBeVisible();
     expect(screen.getByText(/pq: connection refused/)).not.toBeVisible();
     await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalled();

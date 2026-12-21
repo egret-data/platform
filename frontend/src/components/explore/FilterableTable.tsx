@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  PINNED_HOVER_CELL,
   Table,
   TableBody,
   TableCell,
@@ -30,7 +31,7 @@ export interface Column<T> {
   cell: (row: T) => ReactNode;
 }
 
-const PIN_END = "sticky right-0 z-10 border-l bg-background";
+const PIN_END = `sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`;
 
 const colClass = <T,>(c: Column<T>) => cn(c.className, c.pinEnd && PIN_END);
 
@@ -47,6 +48,7 @@ export function FilterableTable<T>({
   onDrawnChange,
   pageSize,
   bordered,
+  tableClassName,
   hideSearch,
 }: {
   rows: T[];
@@ -104,6 +106,10 @@ export function FilterableTable<T>({
   /** Wrap the table in a rounded border so it reads as a contained block
    * (for card-less pages). */
   bordered?: boolean;
+  /** Extra classes on the `<table>` itself, for a page that needs a fixed
+   * column geometry (`table-fixed`) so one column can take the remaining
+   * width. Opt-in — omitted, the shared table is unchanged. */
+  tableClassName?: string;
   /**
    * Suppress this component's own search box, for a page that owns its search
    * in its toolbar and hands `rows` in already filtered (see `Clients.tsx`).
@@ -203,7 +209,7 @@ export function FilterableTable<T>({
         </div>
       )}
       <div className={cn("overflow-x-auto", bordered && "rounded-md border")}>
-        <Table>
+        <Table className={tableClassName}>
           <TableHeader>
             <TableRow>
               {selection && (() => {

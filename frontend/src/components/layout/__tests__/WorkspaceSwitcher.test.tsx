@@ -208,3 +208,55 @@ test("in Pipelines a share-only workspace is not offered", async () => {
   await screen.findByRole("option", { name: "Acme" });
   expect(screen.queryByRole("option", { name: "Partner" })).not.toBeInTheDocument();
 });
+
+test("the compact trigger names the current workspace and still opens the menu", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify([
+        { id: "1", slug: "acme", name: "Acme" },
+        { id: "2", slug: "globex", name: "Globex" },
+      ]),
+      { status: 200 },
+    ),
+  );
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/explore/acme"]}>
+        <Routes>
+          <Route path="/explore/:workspace/*" element={<WorkspaceSwitcher compact />} />
+          <Route path="*" element={<WorkspaceSwitcher compact />} />
+        </Routes>
+        <Routes>
+          <Route path="*" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  const trigger = await screen.findByRole("combobox", { name: "Workspace: Acme" });
+  expect(trigger).toHaveAttribute("title", "Workspace: Acme");
+  // The phone trigger is an icon-only control: visible icon, label visually hidden.
+  expect(trigger.querySelector("svg")).not.toBeNull();
+  expect(trigger.querySelector(".sr-only")).not.toBeNull();
+
+  await user.click(trigger);
+  await user.click(await screen.findByRole("option", { name: "Globex" }));
+  await waitFor(() => expect(screen.getByTestId("loc")).toHaveTextContent("/explore/globex"));
+});
+
+test("the compact trigger falls back to the slug while the workspace list is loading", async () => {
+  vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={["/explore/acme"]}>
+        <Routes>
+          <Route path="/explore/:workspace/*" element={<WorkspaceSwitcher compact />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole("combobox", { name: "Workspace: acme" })).toBeInTheDocument();
+});

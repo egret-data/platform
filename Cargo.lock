@@ -3394,6 +3394,7 @@ dependencies = [
  "egret-auth",
  "egret-bi",
  "egret-catalog-engine",
+ "egret-config",
  "egret-core",
  "egret-dataapi",
  "egret-events",
@@ -3857,6 +3858,7 @@ dependencies = [
  "axum",
  "chrono",
  "egret-analytics-api",
+ "egret-audit",
  "egret-auth",
  "egret-core",
  "egret-events",
@@ -3978,6 +3980,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
  "uuid",
 ]

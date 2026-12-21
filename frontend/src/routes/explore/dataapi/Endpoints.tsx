@@ -456,7 +456,7 @@ export default function Endpoints() {
   const renderRow = (e: DataApiEndpointListItemDto) => {
     const pending = pendingRoute(e, e.method, e.path);
     return (
-      <tr key={e.id} className="border-t hover:bg-accent">
+      <tr key={e.id} className="group border-t hover:bg-accent">
         {bulk.bulkMode && !showTrash && (
           <td className="py-1">
             <Checkbox
@@ -506,7 +506,7 @@ export default function Endpoints() {
             ? (e.deleted_at ? <RelativeTime iso={e.deleted_at} className="block" /> : "—")
             : <RelativeTime iso={e.updated_at} className="block" />}
         </td>
-        <td className="sticky right-0 z-10 border-l bg-background">
+        <td className="sticky right-0 z-10 border-l bg-background group-hover:bg-accent">
           <EndpointActionsMenu
             ws={ws}
             endpoint={e}

@@ -144,6 +144,7 @@ export default function SharedObjects() {
       key: "actions",
       label: "",
       className: "text-right",
+      pinEnd: true,
       cell: (r) => (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

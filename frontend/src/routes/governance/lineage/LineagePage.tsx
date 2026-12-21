@@ -3,7 +3,6 @@ import { useSearchParams } from "react-router-dom";
 import { LayoutList, Network } from "lucide-react";
 import { useControlPlaneGovernanceListCatalogs } from "@/api/generated/control-plane-governance/control-plane-governance";
 import type { GovernanceCatalog } from "@/api/generated/model";
-import { ApiError } from "@/api/client";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -58,7 +57,7 @@ export default function LineagePage() {
     ) : (
       <TabError
         what="catalogs"
-        detail={catalogsQ.error instanceof ApiError ? catalogsQ.error.message : undefined}
+        error={catalogsQ.error}
         onRetry={() => void catalogsQ.refetch()}
       />
     );
@@ -159,8 +158,7 @@ function Walk({ root, ids }: { root: NodeRef; ids: ReadonlyMap<string, string> }
 
   if (rootRead.read.state === "error") {
     if (isForbidden(rootRead.read.error)) return <Forbidden reason="Data Lineage needs the policy:read or tag:read permission." />;
-    const detail = rootRead.read.error instanceof ApiError ? rootRead.read.error.message : undefined;
-    return <TabError what="lineage" detail={detail} onRetry={rootRead.refetch} />;
+    return <TabError what="lineage" error={rootRead.read.error} onRetry={rootRead.refetch} />;
   }
   if (rootRead.read.state === "loading") {
     return (

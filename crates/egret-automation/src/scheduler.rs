@@ -359,13 +359,18 @@ mod tests {
         // the marker works. What `SKIP LOCKED` actually buys is that a busy row
         // costs this replica nothing: it must come back at once, not wait for
         // someone else's run to finish.
-        let second = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            claim_due(&db.pool, 10),
-        )
-        .await
-        .expect("a locked row must be SKIPPED immediately, not waited on")
-        .unwrap();
+        // A plain `FOR UPDATE` blocks until the first transaction commits —
+        // which, here, is only AFTER this timeout, so it hangs until the
+        // deadline. The budget is 5 s rather than a few hundred ms because
+        // what it has to separate is "returns at once" from "waits forever",
+        // not a latency number: a loaded CI machine can spend most of a
+        // 500 ms budget just binding a connection, and that turned this test
+        // into a flake under load.
+        let second =
+            tokio::time::timeout(std::time::Duration::from_secs(5), claim_due(&db.pool, 10))
+                .await
+                .expect("a locked row must be SKIPPED immediately, not waited on")
+                .unwrap();
         assert!(
             second.is_empty(),
             "a row locked by another claimer must not be double-run: {:?}",

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Header } from "../Header";
 import { AuthContext } from "@/auth/useAuth";
@@ -35,7 +35,9 @@ const renderHeader = () =>
     <QueryClientProvider client={new QueryClient()}>
       <AuthContext.Provider value={{ me, isLoading: false }}>
         <MemoryRouter initialEntries={["/explore/demo/dashboards/d1"]}>
-          <Header />
+          <Routes>
+            <Route path="/explore/:workspace/*" element={<Header />} />
+          </Routes>
         </MemoryRouter>
       </AuthContext.Provider>
     </QueryClientProvider>,
@@ -73,10 +75,28 @@ describe("Header on a narrow viewport", () => {
     expect(screen.getByRole("link", { name: "Control Plane" })).toHaveAttribute("title", "Control Plane");
   });
 
-  it("lets the workspace switcher shrink instead of holding a fixed 224px", () => {
+  it("renders the workspace switcher as a compact icon naming the workspace at phone width", () => {
     // `w-56` cannot shrink; it is what pushes the theme toggle and the avatar past the right
-    // edge of a 390px viewport.
+    // edge of a 390px viewport. At phone width the switcher is a fixed icon whose accessible
+    // name and tooltip carry the workspace, so the name is not lost in an empty box.
     stubMatchMedia(true);
+    renderHeader();
+    const trigger = screen.getByRole("combobox", { name: "Workspace: demo" });
+    expect(trigger.className).not.toContain("w-56");
+    expect(trigger).toHaveAttribute("title", "Workspace: demo");
+  });
+
+  it("keeps a shrinking named switcher between phone and desktop widths", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 1023px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
     renderHeader();
     const trigger = screen.getByLabelText("Workspace");
     expect(trigger.className).not.toContain("w-56");
@@ -91,6 +111,25 @@ describe("Header on a narrow viewport", () => {
     expect(screen.getByText("Governance")).toBeInTheDocument();
     expect(screen.getByText("Explorer")).toBeInTheDocument();
     expect(screen.getByLabelText("Workspace").className).toContain("w-56");
+  });
+
+  it("collapses at the sidebar-rail breakpoint so admin fits at 768 (KI-418, KI-438)", () => {
+    const queries: string[] = [];
+    vi.stubGlobal("matchMedia", (query: string) => {
+      queries.push(query);
+      return {
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      };
+    });
+    renderHeader();
+    expect(queries).toContain("(max-width: 1023px)");
   });
 
   it("groups the three switcher entries under an Apps navigation landmark", () => {

@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  PINNED_HOVER_CELL,
   Table,
   TableBody,
   TableCell,
@@ -351,7 +352,7 @@ export default function ActivityCallList({
                 <TableHead>Cache</TableHead>
                 <TableHead>Client</TableHead>
                 <TableHead>Request ID</TableHead>
-                <TableHead className="sticky right-0 z-10 border-l bg-background">Copy</TableHead>
+                <TableHead className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>Copy</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -443,7 +444,7 @@ function CallRow({ call }: { call: ActivityCallDto }) {
       <TableCell className="font-mono text-xs">
         <span>{call.request_id}</span>
       </TableCell>
-      <TableCell className="sticky right-0 z-10 border-l bg-background">
+      <TableCell className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
         <span className="inline-flex items-center gap-1">
           {!isTrial && call.client_id && (
             <CopyIdButton value={call.client_id} label={`Copy client id ${call.client_id}`} />

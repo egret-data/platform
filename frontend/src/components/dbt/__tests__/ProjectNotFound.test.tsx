@@ -10,6 +10,7 @@ vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() })
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 
 vi.setConfig({ testTimeout: 20000 });
@@ -47,8 +48,9 @@ describe("a project that cannot be opened", () => {
     expect(screen.getByRole("link", { name: /dbt projects/i })).toHaveAttribute("href", `/pipelines/${WS}/projects`);
   });
 
-  it("still shows the server's words for other failures", async () => {
+  it("shows the shared server sentence for a 5xx, not the raw response body", async () => {
     open({ status: 500, body: { error: "database unavailable" } });
-    expect(await screen.findByText("database unavailable")).toBeInTheDocument();
+    expect(await screen.findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText("database unavailable")).toBeNull();
   });
 });

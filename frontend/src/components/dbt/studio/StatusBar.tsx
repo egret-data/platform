@@ -37,7 +37,9 @@ export function StatusBar({
 }) {
   const branch = session.branch ?? session.git?.branch ?? "";
   return (
-    <div role="status" aria-label="Session status" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 border-t bg-muted/40 px-3 py-1 text-xs text-muted-foreground" data-testid="dbt-status-bar">
+    // One line at every width: at 390px wrapping produced three rows and ate the editor
+    // (KI-439); the row scrolls sideways instead.
+    <div role="status" aria-label="Session status" className="flex shrink-0 items-center gap-x-4 overflow-x-auto border-t bg-muted/40 px-3 py-1 text-xs whitespace-nowrap text-muted-foreground" data-testid="dbt-status-bar">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button type="button" className="flex items-center gap-1.5 rounded px-1 text-foreground hover:bg-accent" aria-label="Session menu">

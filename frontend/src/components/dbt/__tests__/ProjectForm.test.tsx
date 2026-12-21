@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RequireFeature } from "@/components/explore/RequireFeature";
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { DELETE_WARNING } from "@/routes/dbt/ProjectForm";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
@@ -383,7 +384,7 @@ describe("project form engine support", () => {
     server.failNext.set("POST /test-connection", { status: 500, body: { error: "The engine did not answer." } });
     await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
     const alert = await screen.findByRole("alert", undefined, LONG);
-    expect(alert.textContent).toBe("The engine did not answer.");
+    expect(alert.textContent).toBe(SERVER_ERROR_TEXT);
     expect(screen.queryByRole("status")).toBeNull();
   });
   it("keeps the legacy personal-schema line from test-connection and claims nothing else when flags are absent (old server)", async () => {

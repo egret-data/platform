@@ -89,6 +89,9 @@ pub struct CpState {
     pub secrets: WorkspaceSecretStore,
     /// Session service backing the `Auth` extractor.
     pub sessions: SessionService,
+    /// Value of `auth.local_login`: when `Disabled`, the admin endpoints that
+    /// create a local user or set a local password refuse with 403 (KI-143).
+    pub local_login: egret_config::LocalLoginMode,
     /// Reads catalog structure from the embedded lakekeeper (wired in egret-bin);
     /// `None` in tests. Used by the Storage router's credential-rotation push-down
     /// (the warehouse admin router itself moved to egret-catalog-engine in E3d-3).

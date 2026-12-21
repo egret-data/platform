@@ -158,7 +158,7 @@ impl MemberRepo {
     /// reading the workspace's catalogs through the engine, with egret's own
     /// member list showing them gone. That is why the recompile shares the
     /// transaction rather than following it.
-    pub async fn remove(&self, ws: WorkspaceId, ptype: &str, pid: Uuid) -> Result<()> {
+    pub async fn remove(&self, ws: WorkspaceId, ptype: &str, pid: Uuid) -> Result<bool> {
         let mut tx = self.db.pool.begin().await.map_err(db_err)?;
         // SP4c Task 3: read the roles being removed BEFORE the DELETE — after it
         // there is nothing left to read them from.
@@ -169,7 +169,7 @@ impl MemberRepo {
                 .await
                 .map_err(compile_err)?;
         }
-        sqlx::query(
+        let deleted = sqlx::query(
             "DELETE FROM access_grants \
              WHERE principal_type = $1 AND principal_id = $2 AND scope_type = 'workspace' AND scope_id = $3",
         )
@@ -179,6 +179,10 @@ impl MemberRepo {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        if deleted.rows_affected() == 0 {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(false);
+        }
         // SP3c-3: refresh the managed `ws:<slug> members` group BEFORE the
         // recompile, so a group-ref grant sees the new membership (no-op until the
         // workspace's grant is migrated).
@@ -191,7 +195,7 @@ impl MemberRepo {
                 .map_err(compile_err)?;
         }
         tx.commit().await.map_err(db_err)?;
-        Ok(())
+        Ok(true)
     }
 
     /// The workspace-membership affected set, WIDENED by SP4c Task 3 with the

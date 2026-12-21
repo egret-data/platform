@@ -320,7 +320,7 @@ describe("Recent changes", () => {
       return calls === 1 ? { status: 500, body: { error: "the feed failed" } } : { status: 200, body: page([entry(8)]) };
     });
     openOverview();
-    expect(await screen.findByText(/The server had a problem\./)).toBeVisible();
+    expect(await screen.findByText(/Something went wrong on the server\./)).toBeVisible();
     expect(screen.getByText(/the feed failed/)).not.toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Ana created a grant #8")).toBeInTheDocument();
@@ -337,7 +337,7 @@ describe("Recent changes", () => {
   it("still renders when the attention request fails, and the other way round", async () => {
     serve(() => ({ status: 500, body: { error: "attention failed" } }), () => ({ status: 200, body: page([entry(9)]) }));
     openOverview();
-    expect(await screen.findByText(/The server had a problem\./)).toBeVisible();
+    expect(await screen.findByText(/Something went wrong on the server\./)).toBeVisible();
     expect(screen.getByText(/attention failed/)).not.toBeVisible();
     expect(await screen.findByText("Ana created a grant #9")).toBeInTheDocument();
   });
@@ -345,7 +345,7 @@ describe("Recent changes", () => {
   it("keeps Needs attention when the feed fails", async () => {
     serve(attentionOk, () => ({ status: 500, body: { error: "the feed failed" } }));
     openOverview();
-    expect(await screen.findByText(/The server had a problem\./)).toBeVisible();
+    expect(await screen.findByText(/Something went wrong on the server\./)).toBeVisible();
     expect(screen.getByText(/the feed failed/)).not.toBeVisible();
     expect(screen.getByText("Nothing needs attention.")).toBeInTheDocument();
   });

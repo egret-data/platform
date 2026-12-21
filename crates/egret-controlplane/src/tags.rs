@@ -187,6 +187,15 @@ async fn create_tag(
             Some(p.user_id.0),
         )
         .await?;
+    // KI-401: tag metadata only; no secret can be carried here.
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::TAG_CREATE,
+        egret_audit::platform::resource::TAG,
+        Some(tag.id.to_string()),
+        serde_json::json!({ "key": tag.key, "name": tag.name }),
+    ));
     Ok((StatusCode::CREATED, Json(TagDto::from(tag))))
 }
 
@@ -232,6 +241,14 @@ async fn update_tag(
         )
         .await?
         .ok_or(CpError::NotFound)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &p,
+        None,
+        egret_audit::platform::action::TAG_UPDATE,
+        egret_audit::platform::resource::TAG,
+        Some(id.to_string()),
+        serde_json::json!({ "key": tag.key, "name": tag.name }),
+    ));
     Ok(Json(TagDto::from(tag)))
 }
 
@@ -255,7 +272,20 @@ async fn delete_tag(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "tag:manage").await?;
+    // Read before the row goes so the entry names it; a delete that matched
+    // no tag changed nothing and records nothing.
+    let before = st.tags.get(id).await?;
     st.tags.delete(id).await?;
+    if let Some(tag) = before {
+        st.audit.emit(egret_audit::mutation_for(
+            &p,
+            None,
+            egret_audit::platform::action::TAG_DELETE,
+            egret_audit::platform::resource::TAG,
+            Some(id.to_string()),
+            serde_json::json!({ "key": tag.key, "name": tag.name }),
+        ));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -315,6 +345,7 @@ impl AccessPolicyWritten {
         (status = 200, description = "Classification access policy set", body = AccessPolicyWritten),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing tag:manage permission", body = ErrorBody),
+        (status = 404, description = "No such tag", body = ErrorBody),
         (status = 409, description = "`code` is `expansion_ceiling` or `rule_overlap` (the gate cannot be compiled), or `profile_set_changed` with `retryable: true`: an engine was bound, or an enforcement point created, while this write ran (#792); nothing was written, and the same request succeeds when retried", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -326,6 +357,7 @@ async fn set_access_policy(
     Json(body): Json<SetAccessPolicy>,
 ) -> Result<Json<AccessPolicyWritten>, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "tag:manage").await?;
+    st.tags.get(id).await?.ok_or(CpError::NotFound)?;
     // SECURITY (Access P3.4): parse each group id as a `Uuid` BEFORE it reaches
     // the repo / Cedar policy string. A non-uuid entry is rejected `400` — never
     // splice unvalidated text into a Cedar policy (the P3.3 injection lesson).
@@ -361,6 +393,7 @@ async fn set_access_policy(
         (status = 200, description = "Classification access policy cleared", body = AccessPolicyWritten),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing tag:manage permission", body = ErrorBody),
+        (status = 404, description = "No such tag, or the tag has no access policy", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -370,6 +403,11 @@ async fn clear_access_policy(
     Path(id): Path<Uuid>,
 ) -> Result<Json<AccessPolicyWritten>, CpError> {
     egret_core::authz::require(&*st.pdp, &p, "tag:manage").await?;
+    st.tags.get(id).await?.ok_or(CpError::NotFound)?;
+    st.classification_policies
+        .get_policy(id)
+        .await?
+        .ok_or(CpError::NotFound)?;
     let skipped = st.classification_policies.clear_policy(id, &p).await?;
     Ok(Json(AccessPolicyWritten::from_skips(skipped)))
 }

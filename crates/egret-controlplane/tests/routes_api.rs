@@ -64,6 +64,7 @@ fn build_app(
     sessions: &SessionService,
     pdp: std::sync::Arc<dyn egret_core::authz::Pdp>,
     audit: egret_audit::AuditSink,
+    local_login: egret_config::LocalLoginMode,
 ) -> axum::Router {
     let crypto =
         egret_secrets::Crypto::new(b"0123456789abcdef0123456789abcdef").expect("build test crypto");
@@ -79,6 +80,7 @@ fn build_app(
         access_resolver: egret_auth::effective::AccessResolver::new(db.clone()),
         secrets: workspace_secrets,
         sessions: sessions.clone(),
+        local_login,
         browser: None,
         pdp,
         audit,
@@ -121,6 +123,7 @@ async fn attach_real_pdp(f: &mut Fixture) {
         &f.sessions,
         pdp,
         egret_audit::AuditSink::new(16).0,
+        egret_config::LocalLoginMode::Enabled,
     );
 }
 
@@ -134,6 +137,10 @@ async fn into_json(resp: Response) -> (StatusCode, serde_json::Value) {
 }
 
 async fn setup() -> Option<Fixture> {
+    setup_for_local_login(egret_config::LocalLoginMode::Enabled).await
+}
+
+async fn setup_for_local_login(local_login: egret_config::LocalLoginMode) -> Option<Fixture> {
     let dsn = egret_test_db::url().await?;
     let db = Db::connect(&dsn, 5).await.expect("connect");
     db.migrate().await.expect("migrate");
@@ -152,6 +159,7 @@ async fn setup() -> Option<Fixture> {
         &sessions,
         std::sync::Arc::new(AllowAllPdp),
         audit,
+        local_login,
     );
 
     Some(Fixture {
@@ -692,6 +700,7 @@ async fn setup_isolated_schema(iso_db: &str) -> Option<Fixture> {
         access_resolver: egret_auth::effective::AccessResolver::new(db.clone()),
         secrets: workspace_secrets,
         sessions: sessions.clone(),
+        local_login: egret_config::LocalLoginMode::Enabled,
         browser: None,
         pdp: std::sync::Arc::new(AllowAllPdp),
         audit,
@@ -2792,6 +2801,95 @@ async fn cannot_disable_the_last_platform_admin() {
     );
 }
 
+/// KI-143: while `auth.local_login = "disabled"`, the admin endpoints that
+/// create a local user or reset a local password are refused with 403
+/// `local_login_disabled` before any write (the Users page hides/disables
+/// those controls too).
+#[tokio::test]
+async fn local_password_create_and_reset_are_403_when_local_login_disabled() {
+    let Some(f) = setup_for_local_login(egret_config::LocalLoginMode::Disabled).await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let admin_token = session_for(&f, "local_login_off_admin", true).await;
+
+    let email = format!("blocked_{}@egret.local", Uuid::new_v4().simple());
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/users",
+            &admin_token,
+            Some(serde_json::json!({
+                "email": email,
+                "name": "Blocked",
+                "password": "S3curePassw0rd!",
+            })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create user; body={j}");
+    assert_eq!(j["code"], "local_login_disabled", "body={j}");
+    assert_eq!(j["error"], "local sign-in is disabled; use SSO", "body={j}");
+    assert!(
+        f.users.find_by_email(&email).await.unwrap().is_none(),
+        "no local account may be created while local sign-in is disabled"
+    );
+
+    let target = f
+        .users
+        .insert_local(
+            &format!("blocked_reset_{}@egret.local", Uuid::new_v4().simple()),
+            "Reset Target",
+            "old-hash-placeholder",
+        )
+        .await
+        .expect("insert target user");
+    let issued = f
+        .sessions
+        .create(target, "test-agent", "127.0.0.1")
+        .await
+        .expect("create a live session for the target user");
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &format!("/users/{}/password", target.0),
+            &admin_token,
+            Some(serde_json::json!({ "password": "N3wSecurePassw0rd!" })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "reset password; body={j}");
+    assert_eq!(j["code"], "local_login_disabled", "body={j}");
+    assert_eq!(j["error"], "local sign-in is disabled; use SSO", "body={j}");
+
+    let stored = f
+        .users
+        .find_by_id(target)
+        .await
+        .unwrap()
+        .expect("target exists");
+    assert_eq!(
+        stored.password_hash.as_deref(),
+        Some("old-hash-placeholder"),
+        "a refused reset must leave the password hash unchanged"
+    );
+    assert!(
+        f.sessions
+            .validate(&issued.token)
+            .await
+            .expect("validate")
+            .is_some(),
+        "a refused reset must not revoke the user's live session"
+    );
+}
+
 /// `POST /users/{id}/password` (Task 2): an admin reset rehashes a LOCAL
 /// user's password and immediately revokes their live sessions — mirroring
 /// the disable branch's `revoke_all_for_user` call — so a session issued
@@ -3926,6 +4024,7 @@ async fn an_unreferenced_group_rename_and_delete_do_not_ask_for_policy_read() {
         &f.sessions,
         pdp.clone(),
         egret_audit::AuditSink::new(16).0,
+        egret_config::LocalLoginMode::Enabled,
     );
 
     // Act: rename, then delete.
@@ -3967,4 +4066,189 @@ async fn an_unreferenced_group_rename_and_delete_do_not_ask_for_policy_read() {
         !asked.iter().any(|a| a == "policy:read"),
         "nothing names the group, so policy:read must not be asked; asked: {asked:?}"
     );
+}
+
+// ---------- KI-443 / KI-404 / KI-405 ----------
+
+/// KI-443: `PUT /tags/{unknown}/access-policy` is a 404 naming the missing tag
+/// (not a 500 from the foreign key). KI-404: `DELETE /tags/{id}/access-policy`
+/// on an unknown tag id or on a tag with no policy row is 404 and records no
+/// `tag_clearance:clear` mutation. A real tag and a real policy row behave as
+/// before: PUT 200, DELETE 200 with one mutation entry.
+#[tokio::test]
+async fn ki443_ki404_tag_access_policy_invalid_targets_are_404() {
+    let Some(mut f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let manager = session_for_with_permission(&f, "ki443_manager", "tag:manage").await;
+    attach_real_pdp(&mut f).await;
+
+    let ghost = Uuid::new_v4();
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "PUT",
+            &format!("/tags/{ghost}/access-policy"),
+            &manager,
+            Some(serde_json::json!({ "required_roles": ["clearance_high"] })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "PUT access-policy for an unknown tag id must be 404; body={j}"
+    );
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "DELETE",
+            &format!("/tags/{ghost}/access-policy"),
+            &manager,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "DELETE access-policy for an unknown tag id must be 404; body={j}"
+    );
+
+    // A real tag with no policy row: DELETE is 404 and writes no mutation.
+    let key = format!("ki443-{}", Uuid::new_v4().simple());
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/tags",
+            &manager,
+            Some(serde_json::json!({ "key": key, "name": format!("KI443 {key}") })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::CREATED, "create tag; body={j}");
+    let id = j["id"].as_str().expect("tag id").to_string();
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "DELETE",
+            &format!("/tags/{id}/access-policy"),
+            &manager,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "DELETE access-policy with no policy row must be 404; body={j}"
+    );
+    let cleared: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log \
+         WHERE action = 'tag_clearance:clear' AND resource_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(cleared, 0, "a refused clear must record no mutation entry");
+
+    // Control: PUT on the real tag is 200, and DELETE of the row it creates is
+    // 200 and records exactly one clearance-clear mutation.
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "PUT",
+            &format!("/tags/{id}/access-policy"),
+            &manager,
+            Some(serde_json::json!({ "required_roles": ["clearance_high"] })),
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "PUT on a real tag; body={j}");
+    assert_eq!(j["ok"], true, "body={j}");
+
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req(
+            "DELETE",
+            &format!("/tags/{id}/access-policy"),
+            &manager,
+            None,
+        ))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "DELETE of a real policy; body={j}");
+    let cleared: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log \
+         WHERE action = 'tag_clearance:clear' AND resource_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cleared, 1,
+        "clearing a real policy records one mutation entry"
+    );
+}
+
+/// KI-405: a malformed `cursor` is 400 invalid input rather than silently
+/// returning page 1. Includes an unencoded `+` (decoded to a space), which is
+/// the shape the audit found looping a client on page 1.
+#[tokio::test]
+async fn ki405_malformed_audit_cursor_is_400() {
+    let Some(mut f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    attach_real_pdp(&mut f).await;
+    let admin = session_for(&f, "ki405_admin", true).await;
+
+    for bad in [
+        "not-a-cursor",
+        "2026-01-01T00:00:00Z,abc",
+        "2026-01-01T00:00:00Z",
+        ",",
+        "2026-01-01T00:00:00+00:00,1",
+    ] {
+        let resp = f
+            .app
+            .clone()
+            .oneshot(req("GET", &format!("/audit?cursor={bad}"), &admin, None))
+            .await
+            .unwrap();
+        let (status, j) = into_json(resp).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "malformed cursor {bad:?} must be 400; body={j}"
+        );
+        assert!(
+            j.get("entries").is_none(),
+            "a refused cursor must not return a page; body={j}"
+        );
+        assert!(
+            j["error"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains("cursor")),
+            "the 400 should name the cursor; body={j}"
+        );
+    }
 }

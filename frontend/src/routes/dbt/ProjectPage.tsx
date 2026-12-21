@@ -8,6 +8,7 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { StatePage } from "@/components/layout/StatePage";
 import { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { useDbtGetProject } from "@/api/generated/dbt/dbt";
@@ -53,7 +54,7 @@ export default function ProjectPage() {
     return (
       <PageContainer>
         <Alert variant="destructive">
-          <AlertDescription>{(error as Error | null)?.message || "Could not load this project."}</AlertDescription>
+          <AlertDescription>{errorText(error, "Could not load this project.")}</AlertDescription>
         </Alert>
       </PageContainer>
     );

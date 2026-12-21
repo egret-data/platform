@@ -21,6 +21,7 @@ import { EmptyState } from "@/components/explore/EmptyState";
 import { DashboardActionsMenu } from "@/components/chart/dashboard/DashboardActionsMenu";
 import { ShareDialog } from "@/components/sharing/ShareDialog";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useFolders, useFolderMutations, useSetFolder } from "@/api/folders";
 import { folderCollapseKey, groupByFolder, showFolderSections, useCollapsed, UNCATEGORIZED_KEY } from "@/components/explore/folders";
 import { FolderHeaderRow } from "@/components/explore/FolderHeaderRow";
@@ -99,6 +100,9 @@ export default function Dashboards() {
    * in a fresh workspace, which blocks real work. Wrong-but-recoverable beats blocking.
    */
   const canManage = data && data.length > 0 ? data[0].can_manage !== false : true;
+  // The trashed list is dashboard:manage-only (KI-441); the workspace permission decides the
+  // switch, the same optimistic read the Charts and Datasets lists use.
+  const canSeeTrash = useWorkspacePermission()("dashboard:manage");
 
   const filtering = query.trim() !== "" || onlyBookmarked;
   const groups = useMemo(() => groupByFolder(rows, folders, filtering), [rows, folders, filtering]);
@@ -253,14 +257,17 @@ export default function Dashboards() {
               selects a different server query, and an empty dataset list says
               nothing about whether the trash is empty. Gated, it would be the
               only way OUT of an empty trash and would vanish exactly when it is
-              the only control left. */}
-          <ListToolbarButton
-            icon={Trash2}
-            label="Trash"
-            active={showTrash}
-            filled
-            onClick={() => { const next = !showTrash; setShowTrash(next); if (next) { setOnlyBookmarked(false); bulk.setBulkMode(false); } }}
-          />
+              the only control left. It IS gated on `canSeeTrash`: the trashed
+              list is dashboard:manage-only (KI-441), so a Viewer would only get 403. */}
+          {canSeeTrash && (
+            <ListToolbarButton
+              icon={Trash2}
+              label="Trash"
+              active={showTrash}
+              filled
+              onClick={() => { const next = !showTrash; setShowTrash(next); if (next) { setOnlyBookmarked(false); bulk.setBulkMode(false); } }}
+            />
+          )}
           {!showTrash && canManage && (
             <ListToolbarButton
               icon={FolderPlus}
