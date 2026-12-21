@@ -73,7 +73,7 @@ Edge cases: a tag on a commit that still says `edge` must fail (this is the guar
 **Steps**
 - [ ] 3.1 Write `test-preflight.sh`. It puts a fake `docker` (and `ss`/`lsof` as the script uses) on `PATH` per case, controlled by env vars, and asserts exit code and the exact message from spec §4.2 for each check: Docker down, no Compose v2, 5 GiB memory, 14 GiB disk, port 8080 busy, `EGRET_DEMO_PORT=8090` busy, all pass, `EGRET_DEMO_SKIP_PREFLIGHT=1`. Run; red. Paste.
 - [ ] 3.2 Implement `preflight.sh` (POSIX bash, no python). Report every failed check, not only the first. Green.
-- [ ] 3.3 Edge cases (must be tested): exactly 6 GiB passes; memory reported in bytes (`docker info` MemTotal) not GiB; Docker data root read from `docker info --format '{{.DockerRootDir}}'`, with `df` on that path; port check works when neither `ss` nor `lsof` exists (falls back to `bash /dev/tcp`); macOS `df -k` output format.
+- [ ] 3.3 Edge cases (must be tested): 5.5 GiB passes and 5.4 GiB fails (6 GiB Docker Desktop reports ~5.8); non-numeric or empty MemTotal fails closed; empty DockerRootDir, a DockerRootDir missing on the host, or a failing `df` falls back to `$HOME`; a failing `ss` falls back to `lsof`, then `/dev/tcp`; memory reported in bytes (`docker info` MemTotal) not GiB; Docker data root read from `docker info --format '{{.DockerRootDir}}'`, with `df` on that path; port check works when neither `ss` nor `lsof` exists (falls back to `bash /dev/tcp`); macOS `df -k` output format.
 - [ ] 3.4 Mutations ≥ 2 of your own. Commit `feat(demo): preflight checks before the demo starts`.
 
 ### Task 4: One demo command
