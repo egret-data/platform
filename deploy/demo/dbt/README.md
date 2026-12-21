@@ -21,7 +21,7 @@ If you edit the `dbt-demo-trino` connection in the UI or with `PUT`, `verify` is
 | `deploy/demo/githost-stub/` | Python stub of the GitHub API egret calls (repo check, PRs, reviews, files, contents, merge, statuses, GraphQL draft) and git smart HTTP. Seed repos live in `seed/<owner>__<name>/`. |
 | `deploy/seed-dbt-demo.sql`, `deploy/demo/seed-dbt-engine.sql`, `deploy/demo/seed-dbt.sh` | Workspace `default`: feature `dbt` on; `reviewer@egret.local` / `Reviewer12345!` (`ws_editor`); group `data-team` -> `ws_editor`; a Ranger-profile engine row for the demo Trino; secret `githost-stub`; project `jaffle-shop`; the git host row. |
 
-Roles: `member-sso@egret.local` / `Member12345!` stays `ws_editor` (develop, open CR, review, merge, CI) and gets
+Roles: `member-sso` / `Member12345!` stays `ws_editor` (develop, open CR, review, merge, CI) and gets
 nothing extra. `admin@egret.local` / `Admin12345!` does release, deploy and backfill.
 
 Limits you should know:
