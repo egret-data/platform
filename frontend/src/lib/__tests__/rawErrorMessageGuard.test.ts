@@ -101,6 +101,7 @@ describe("raw API error.message guard", () => {
       "onError: (err) => setError(err.message ?? 'Failed')",
       "{query.error?.message ?? 'the request failed'}",
       "const raw = (e as Error).message;",
+      "setError((err as Error).message);",
       "const issue = parseAdvancedIssue((e as ApiError).message ?? '');",
       "setNotice(error.message);",
     ]) {

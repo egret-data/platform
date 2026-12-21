@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { credentialsQueryKey, type CreatedCredential, type Credential, type ServiceAccountDetailDto } from "@/api/serviceAccounts";
 import { CredentialsPanel } from "@/routes/governance/service-accounts/CredentialsPanel";
 import { AsUser } from "@/test/asUser";
@@ -206,6 +207,27 @@ describe("CredentialsPanel", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create credential" }));
     expect(await within(dialog).findByText(/don't have permission/)).toBeInTheDocument();
     expect(screen.queryByText("This secret won't be shown again")).not.toBeInTheDocument();
+  });
+
+  it("shows the shared sentence for a 500 from create, never the raw body", async () => {
+    const user = userEvent.setup();
+    api.createCredential.mockRejectedValue(new ApiError(500, '{"error":"boom /srv/x"}'));
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "Create credential" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Create credential" }));
+    expect(await within(dialog).findByText(SERVER_ERROR_TEXT)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/boom/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the server's sentence for a 4xx refusal from create", async () => {
+    const user = userEvent.setup();
+    api.createCredential.mockRejectedValue(new ApiError(400, "The audience is not allowed for this account."));
+    renderPanel();
+    await user.click(await screen.findByRole("button", { name: "Create credential" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Create credential" }));
+    expect(await within(dialog).findByText("The audience is not allowed for this account.")).toBeInTheDocument();
   });
 
   it("rotates: shows the new secret once, and the refetch shows the old one revoked", async () => {

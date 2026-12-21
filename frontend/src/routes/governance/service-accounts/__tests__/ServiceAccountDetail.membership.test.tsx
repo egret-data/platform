@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import type { ServiceAccountDetailDto } from "@/api/serviceAccounts";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ServiceAccountsRoutes from "@/routes/governance/service-accounts/ServiceAccountsRoutes";
@@ -171,6 +172,28 @@ describe("ServiceAccountDetail identity and membership", () => {
     await choose(user, "Add to group", "okta-sync");
     await user.click(screen.getByRole("button", { name: "Add group" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("membership owned by the identity provider");
+  });
+
+  it("shows the shared sentence for a 500 from a membership change, never the raw body", async () => {
+    api.addServiceAccountRole.mockRejectedValue(new ApiError(500, '{"error":"boom /srv/x"}'));
+    const user = userEvent.setup();
+    open();
+    await choose(user, "Grant role", "editor");
+    await user.click(screen.getByRole("button", { name: "Add role" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(alert).not.toHaveTextContent("boom");
+  });
+
+  it("keeps the server's sentence for a 4xx membership refusal", async () => {
+    api.addServiceAccountGroup.mockRejectedValue(
+      new ApiError(409, "This identity provider owns the group.", undefined, { error: "This identity provider owns the group." }),
+    );
+    const user = userEvent.setup();
+    open();
+    await choose(user, "Add to group", "analysts");
+    await user.click(screen.getByRole("button", { name: "Add group" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This identity provider owns the group.");
   });
 
   it("shows the platform_admin refusal inline, with a fallback when the body has no message", async () => {

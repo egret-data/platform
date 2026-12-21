@@ -4,6 +4,7 @@ import { render, screen, waitFor, within, configure } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { ApiError } from "@/api/client";
+import { SERVER_ERROR_TEXT } from "@/lib/errorText";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ScheduleRun, ScheduleSummary } from "@/api/alerts";
@@ -1795,5 +1796,59 @@ describe("Alerts & Reports permission gating (KI-410)", () => {
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith("You don't have permission to change this report."),
     );
+  });
+});
+
+describe("ScheduleEditor save errors (QA S3)", () => {
+  function permissions(list: string[]) {
+    return { data: [{ id: "w1", slug: "eng", name: "Eng", features: [], permissions: list }] };
+  }
+  function savedAlert() {
+    scheduleMock.mockReturnValue({
+      data: {
+        ...row(),
+        sql: "SELECT 1",
+        database_id: "db1",
+        validator_type: "not_null",
+        validator_config: {},
+        recipients: [],
+        targets: [],
+      },
+      isLoading: false,
+    });
+  }
+
+  it("shows the shared sentence for a 500 save, never the raw body", async () => {
+    myWorkspacesMock.mockReturnValue(permissions(["alert:manage"]));
+    savedAlert();
+    updateMutate.mockRejectedValueOnce(new ApiError(500, '{"error":"boom /srv/x"}'));
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1");
+    await user.click(await screen.findByRole("button", { name: /^save$/i }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(SERVER_ERROR_TEXT);
+    expect(alert).not.toHaveTextContent("boom");
+  });
+
+  it("shows the permission sentence for a bare 403 save", async () => {
+    myWorkspacesMock.mockReturnValue(permissions(["alert:manage"]));
+    savedAlert();
+    updateMutate.mockRejectedValueOnce(new ApiError(403, "Forbidden"));
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1");
+    await user.click(await screen.findByRole("button", { name: /^save$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You don't have permission to change this alert.",
+    );
+  });
+
+  it("keeps the server's sentence for a 422 save", async () => {
+    myWorkspacesMock.mockReturnValue(permissions(["alert:manage"]));
+    savedAlert();
+    updateMutate.mockRejectedValueOnce(new ApiError(422, "an alert needs sql"));
+    const user = userEvent.setup();
+    renderEditor("/explore/eng/alerts/s1");
+    await user.click(await screen.findByRole("button", { name: /^save$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("an alert needs sql");
   });
 });
