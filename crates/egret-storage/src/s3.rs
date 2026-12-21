@@ -102,6 +102,18 @@ where
     aws_sdk_s3::error::ProvideErrorMetadata::code(e) == Some("NoSuchBucket")
 }
 
+/// A `HeadBucket` refusal that means the bucket is gone: a 404 without a body
+/// is reported by the SDK as `NotFound`, and an XML body as `NoSuchBucket`.
+fn is_missing_bucket_probe<E, R>(e: &aws_sdk_s3::error::SdkError<E, R>) -> bool
+where
+    E: aws_sdk_s3::error::ProvideErrorMetadata,
+{
+    matches!(
+        aws_sdk_s3::error::ProvideErrorMetadata::code(e),
+        Some("NotFound") | Some("NoSuchBucket")
+    )
+}
+
 #[derive(Clone)]
 pub struct S3Store {
     client: aws_sdk_s3::Client,
@@ -133,6 +145,14 @@ impl S3Store {
             client: aws_sdk_s3::Client::from_conf(b.build()),
             bucket: cfg.bucket.clone(),
         })
+    }
+
+    /// Whether a `HeadBucket` says the bucket is missing.
+    async fn bucket_missing(&self, bucket: &str) -> bool {
+        match self.client.head_bucket().bucket(bucket).send().await {
+            Ok(_) => false,
+            Err(e) => is_missing_bucket_probe(&e),
+        }
     }
 
     /// Split `s3://bucket/key` → (bucket, key).
@@ -288,21 +308,31 @@ impl ObjectStore for S3Store {
     }
 
     async fn copy(&self, src: &str, dst: &str) -> Result<(), StorageError> {
-        let (_src_bucket, src_key) = Self::split(src)?;
-        let (_dst_bucket, dst_key) = Self::split(dst)?;
+        let (src_bucket, src_key) = Self::split(src)?;
+        let (dst_bucket, dst_key) = Self::split(dst)?;
         // `copy_source` is `bucket/key`, URL-encoded (S3's CopyObject reads it
-        // percent-decoded); we always copy within this store's configured
-        // bucket.
-        self.client
+        // percent-decoded). The bucket comes from each URI.
+        let result = self
+            .client
             .copy_object()
-            .bucket(&self.bucket)
-            .copy_source(copy_source(&self.bucket, &src_key))
+            .bucket(&dst_bucket)
+            .copy_source(copy_source(&src_bucket, &src_key))
             .key(dst_key)
             .send()
-            .await
-            .map_err(|e| {
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) => {
                 if is_no_such_bucket(&e) {
-                    return StorageError::BucketNotFound(self.bucket.clone());
+                    // NoSuchBucket does not say which side of the copy is
+                    // missing; the destination is the one addressed by the
+                    // request, so only the source needs a probe.
+                    let missing = if self.bucket_missing(&src_bucket).await {
+                        src_bucket
+                    } else {
+                        dst_bucket
+                    };
+                    return Err(StorageError::BucketNotFound(missing));
                 }
                 // `CopyObjectError` has no modeled "no such key" variant the way
                 // `GetObjectError` does (confirmed against the vendored
@@ -316,12 +346,12 @@ impl ObjectStore for S3Store {
                 if let aws_sdk_s3::error::SdkError::ServiceError(se) = &e {
                     if aws_sdk_s3::error::ProvideErrorMetadata::code(se.err()) == Some("NoSuchKey")
                     {
-                        return StorageError::NotFound(src.to_string());
+                        return Err(StorageError::NotFound(src.to_string()));
                     }
                 }
-                StorageError::S3(e.to_string())
-            })?;
-        Ok(())
+                Err(StorageError::S3(e.to_string()))
+            }
+        }
     }
 
     async fn list(&self, prefix: &str, delimiter: Option<&str>) -> Result<Listing, StorageError> {
@@ -527,8 +557,25 @@ impl ObjectStore for S3Store {
         {
             Ok(out) => head_size(uri, out.content_length()).map(Some),
             Err(e) if is_no_such_bucket(&e) => Err(StorageError::BucketNotFound(bucket)),
+            // A HEAD 404 carries no error body, so S3 does not say whether the
+            // bucket or only the key is missing: probe the bucket to tell them apart.
             Err(aws_sdk_s3::error::SdkError::ServiceError(se)) if se.err().is_not_found() => {
-                Ok(None)
+                match self
+                    .client
+                    .head_bucket()
+                    .bucket(bucket.clone())
+                    .send()
+                    .await
+                {
+                    Ok(_) => Ok(None),
+                    Err(he) if is_missing_bucket_probe(&he) => {
+                        Err(StorageError::BucketNotFound(bucket))
+                    }
+                    Err(he) => Err(StorageError::S3(format!(
+                        "{uri}: {}",
+                        aws_sdk_s3::error::DisplayErrorContext(he)
+                    ))),
+                }
             }
             Err(e) => Err(StorageError::S3(format!(
                 "{uri}: {}",

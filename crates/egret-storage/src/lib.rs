@@ -50,8 +50,8 @@ pub trait ObjectStore: Send + Sync {
     async fn put(&self, uri: &str, bytes: Vec<u8>) -> Result<(), StorageError>;
     async fn get(&self, uri: &str) -> Result<Vec<u8>, StorageError>;
     async fn delete(&self, uri: &str) -> Result<(), StorageError>;
-    /// Server-side copy `src` → `dst` (both `s3://bucket/key` URIs, within
-    /// this store's bucket), replacing `dst`. Any key is accepted: the S3 copy
+    /// Server-side copy `src` → `dst` (both `s3://bucket/key` URIs; each
+    /// bucket is taken from its URI), replacing `dst`. Any key is accepted: the S3 copy
     /// source is percent-encoded. One copy moves at most
     /// [`MAX_SINGLE_COPY_BYTES`] (S3's CopyObject limit; larger objects need a
     /// multipart copy, which this method does not do): a caller that copies

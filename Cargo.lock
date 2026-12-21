@@ -3185,6 +3185,7 @@ dependencies = [
  "egret-query",
  "egret-query-api",
  "egret-secrets",
+ "egret-storage",
  "egret-test-db",
  "egret-workspace",
  "http-body-util",
