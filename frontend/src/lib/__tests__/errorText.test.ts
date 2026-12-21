@@ -59,6 +59,49 @@ test("any absolute path is raw except API routes, whichever root it starts under
   }
 });
 
+test("a traversal disguised under an API prefix stays raw", () => {
+  for (const m of [
+    "failed reading /api/../etc/passwd",
+    "Cannot open /api/../../var/lib/egret/secret.key",
+    "open /data-api/../root/.ssh/id_rsa",
+    "failed reading /api/%2e%2e/etc/passwd",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+  for (const m of [
+    "engine {} is provisioned: update it with PUT /api/control-plane/engines/{id}",
+    "a user is explained by POST /perm/explain; this route takes a group or a role",
+  ]) {
+    expect(looksRaw(m)).toBe(false);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe(m);
+  }
+});
+
+test("a message is raw past 160 chars unless allowLong is set", () => {
+  const longValid =
+    "The column could not be found in this dataset because it was removed in a later revision; refresh the page and choose another column that still exists in the schema.";
+  expect(longValid.length).toBeGreaterThan(160);
+  expect(looksRaw("A".repeat(160))).toBe(false);
+  expect(looksRaw("A".repeat(161))).toBe(true);
+  expect(looksRaw(longValid)).toBe(true);
+  expect(looksRaw(longValid, { allowLong: true })).toBe(false);
+  expect(looksRaw("A".repeat(500), { allowLong: true })).toBe(false);
+  expect(looksRaw(`${"A".repeat(200)} /srv/egret/secret.key`, { allowLong: true })).toBe(true);
+  expect(errorText(new ApiError(400, "A".repeat(161)), "fallback")).toBe("fallback");
+});
+
+test("a SQL statement after a prefix label is still raw", () => {
+  for (const m of [
+    "failed: SELECT * FROM b",
+    "query failed: SELECT id FROM orders WHERE id = 1",
+    "boom; DELETE FROM users WHERE id = 1",
+  ]) {
+    expect(looksRaw(m)).toBe(true);
+    expect(errorText(new ApiError(400, m), "fallback")).toBe("fallback");
+  }
+});
+
 test("real filesystem leaks stay raw", () => {
   for (const m of [
     "No such file /srv/egret/data/x.parquet",
