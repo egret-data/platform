@@ -12,7 +12,7 @@ import { ConfigTable, ConfigTableRow } from "@/components/config/ConfigTable";
 import { Caveat } from "./Caveat";
 import { useDataApiListServiceAccounts, useDataApiTryEndpoint } from "@/api/generated/data-api/data-api";
 import type { DataApiServiceAccountDto, TryRequestParams, TryResponse } from "@/api/generated/model";
-import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { useWorkspacePermissionState } from "@/hooks/useWorkspaceFeatures";
 import { isForbidden } from "@/routes/Forbidden";
 import { LeaveGuardLink, useEndpointDetail } from "../EndpointDetail";
 
@@ -188,11 +188,42 @@ export default function TryIt() {
   const [tooLarge, setTooLarge] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [permissionRefused, setPermissionRefused] = useState(false);
+  const refusedPermissionRevision = useRef<number | null>(null);
 
-  const allowed = useWorkspacePermission();
-  const missingPermissions = REQUIRED_TRIAL_PERMISSIONS.filter((perm) => !allowed(perm));
-  const namedPermissions = missingPermissions.length > 0 ? missingPermissions : REQUIRED_TRIAL_PERMISSIONS;
-  const blocked = missingPermissions.length > 0 || permissionRefused;
+  const {
+    allowed,
+    loading: permissionsLoading,
+    revision: permissionsRevision,
+  } = useWorkspacePermissionState();
+  // While `/me/workspaces` is loading, permission is unknown rather than
+  // missing: keep the controls disabled, but do not name permissions that have
+  // not been checked yet (no missing-permission notice flashes while loading).
+  const missingPermissions = permissionsLoading
+    ? []
+    : REQUIRED_TRIAL_PERMISSIONS.filter((perm) => !allowed(perm));
+  const permissionMissing = missingPermissions.length > 0;
+  const namedPermissions = permissionMissing ? missingPermissions : REQUIRED_TRIAL_PERMISSIONS;
+  const showPermissionNotice = !permissionsLoading && (permissionMissing || permissionRefused);
+  const blocked = permissionsLoading || permissionMissing || permissionRefused;
+
+  // A refusal belongs to the endpoint it was given on: moving to another
+  // endpoint starts the section clean.
+  const endpointKey = `${ws}/${id}`;
+  const lastEndpointKey = useRef(endpointKey);
+  useEffect(() => {
+    if (lastEndpointKey.current === endpointKey) return;
+    lastEndpointKey.current = endpointKey;
+    setPermissionRefused(false);
+  }, [endpointKey]);
+
+  // A server 403 is not permanent: once `/me/workspaces` refetches and the
+  // required permissions are held again, the gate opens for a retry. A
+  // re-render on the same snapshot deliberately leaves the refusal standing.
+  useEffect(() => {
+    if (!permissionRefused || permissionsLoading || permissionMissing) return;
+    if (permissionsRevision === refusedPermissionRevision.current) return;
+    setPermissionRefused(false);
+  }, [permissionRefused, permissionsLoading, permissionMissing, permissionsRevision]);
 
   const accessHref = `/explore/${ws}/data-api/endpoints/${id}/access`;
   // Where a service account is CREATED — not Access, which only grants one
@@ -261,6 +292,7 @@ export default function TryIt() {
       setResult(res.data);
     } catch (e) {
       if (isForbidden(e)) {
+        refusedPermissionRevision.current = permissionsRevision;
         setPermissionRefused(true);
         return;
       }
@@ -341,7 +373,7 @@ export default function TryIt() {
         </p>
       </div>
 
-      {blocked && (
+      {showPermissionNotice && (
         <Alert className="mb-3 shrink-0">
           <AlertDescription>
             Try it needs{" "}
@@ -647,7 +679,7 @@ export default function TryIt() {
             size="sm"
             onClick={() => void onRun()}
             disabled={!canRun}
-            title="Run the trial (⌘/Ctrl + ↵)"
+            title={permissionsLoading ? "Checking permissions…" : "Run the trial (⌘/Ctrl + ↵)"}
           >
             {tryMutation.isPending ? "Running…" : "Run"}
           </Button>
