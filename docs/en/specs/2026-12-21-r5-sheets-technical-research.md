@@ -100,9 +100,14 @@ Open technical points for the spike:
 
 ## 6. Freshness: "Data as of"
 
-Recommendation: **pin Iceberg snapshots**. Each data tab whose source is an Iceberg table stores the snapshot id it reads (`FOR VERSION AS OF`). Refresh (manual, on open, scheduled) advances the pin. Benefits: every viewer of a shared workbook sees the same point in time (only their rights differ), "Data as of" is exact, caches stay valid until the pin moves, and paging is consistent while the table changes underneath.
+**Owner decision (2026-12-21): live data.** Every open and every refresh reads the latest data; there is no long-lived pin.
 
-For sources that are views, saved queries or datasets with SQL over several tables, pinning is harder (one pin per referenced table, needs SQL rewriting). v1 proposal: such tabs run **live** and show "Live data, as of the last refresh at …". Spike checks pinning in Trino and StarRocks Iceberg catalogs.
+How live stays consistent:
+- **Pinned only for the session.** When a viewer opens a data tab (or presses Refresh), the server notes the Iceberg snapshot id of each source table and reads it with `FOR VERSION AS OF` until the next refresh. Rows then do not shift while the viewer scrolls, sorts or jumps, and the boundary index and window cache stay valid. The viewer never sees this pin; "Data as of" shows the time of that read. Views and SQL sources run plain live (no pin) and show "Live data, read at …".
+- Two viewers of a shared workbook may see slightly different points in time (each their own open time). Accepted with Q2.
+- Refresh = drop that viewer's session pin and cache, read again. Scheduled refresh only warms the owner's cache and records "last refreshed"; it does not freeze data for others.
+- Cost: every open of a big table pays a cold query (§4) unless the cache key (viewer, policy fingerprint, snapshot, SQL) still matches, which it does when the table has not changed.
+- A later option (not v1): "Freeze data at this point" per workbook, using the same snapshot mechanism.
 
 Scheduling: a managed hidden flow per workbook through the Workflows engine, modelled on `JobFlowPort` (`crates/egret-dbt-api/src/ports.rs:60-82`), task type `RefreshSheet`, runs as the owner, failure → banner + workspace notification (product §5.5).
 
@@ -154,20 +159,21 @@ Rough size (Lead's estimate, to be refined in the plan): S1 workbook + data tabs
 | R1 | Where data-tab formulas run | Engine-first: compile to SQL, run as the viewer (Trino first, StarRocks second) |
 | R2 | Sheet tabs | IronCalc on the server; data-tab references lifted to SQL aggregates; values computed per viewer, never stored |
 | R3 | Paging | First screen without sort; keyset seeks on a sparse boundary index; per-viewer window cache keyed by policy fingerprint and snapshot; Parquet fallback when no tie-breaker |
-| R4 | Freshness | Pin Iceberg snapshots per data tab; SQL/view sources run live in v1 |
-| R5 | Grid | Glide Data Grid (MIT) + Egret's scaled-scroll layer; TanStack Virtual as fallback |
+| R4 | Freshness | **Live** (owner, Q2); snapshot held only for the viewer's session so paging stays consistent |
+| R5 | Grid | Vendored fork of Glide Data Grid + Egret Excel interaction layer over two sources (server windows, IronCalc WASM); see `2026-12-21-r5-sheets-frontend-research.md` |
 | R6 | XLSX | calamine + rust_xlsxwriter on the server; no JS XLSX library |
 | R7 | Schedules | Managed hidden flow on the Workflows engine, dbt pattern |
 | R8 | Collaboration | Postgres edit lease + SSE + `pg_notify` |
 | R9 | Next step | A 1–2 week **S0 prototype** before the S1 plan: (a) boundary index + keyset windows on a 100M-row Iceberg table on the reference install, timing first screen, jump, sort; (b) Glide grid scrolling 100M virtual rows at 60 fps; (c) compiler prototype for 15 functions with golden-file parity on Trino; (d) snapshot pinning on Trino and StarRocks. Exit: measurements table against product §7, PO and owner approve |
 
-## 10. Questions for the owner
+## 10. Owner answers (2026-12-21)
 
-- **Q1 Engines in v1**: Trino only first, StarRocks in a later S-phase? (Recommended: Trino first; the compiler is dialect-pluggable.)
-- **Q2 Freshness**: accept pinned snapshots for table sources and "live" for SQL/view sources in v1?
-- **Q3 Per-viewer values**: in a shared workbook, summary cells show each viewer's own totals (rows they cannot see are excluded). Confirm this is the wanted behaviour, not "everyone sees the owner's numbers".
-- **Q4 Scale target**: accept "smooth scroll + jump to row" with a scaled scrollbar for 100M rows, and the first screen without sort under 2 s, with sorted views taking longer on cold data (progress + Cancel shown)?
-- **Q5 Function list size**: start S2 with ~60 most-used functions with parity tests, grow to ~120 in a follow-up, instead of 120 at once?
+- **Q1 Engines:** Trino first; StarRocks in a later phase.
+- **Q2 Freshness:** live (see §6).
+- **Q3 Per-viewer values:** approved; each viewer sees totals over the rows they may see.
+- **Q4 Scale:** approved; scaled scrollbar + "go to row", first screen without sort < 2 s, sorted cold views show progress + Cancel.
+- **Q5 Function list:** not answered; default ~60 functions first, ~120 later.
+- New ask: deep frontend research on an Excel-like interaction set → `2026-12-21-r5-sheets-frontend-research.md`.
 
 ## 11. Kế hoạch dọn dẹp (S0 prototype)
 
