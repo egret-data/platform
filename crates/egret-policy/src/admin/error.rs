@@ -74,7 +74,9 @@ impl From<egret_core::Error> for PolicyHttpError {
             egret_core::Error::TooManyRequests => {
                 PolicyHttpError::BadRequest("too many requests".to_string())
             }
-            egret_core::Error::Internal(_) => PolicyHttpError::Internal,
+            egret_core::Error::DependencyUnavailable(_) | egret_core::Error::Internal(_) => {
+                PolicyHttpError::Internal
+            }
         }
     }
 }

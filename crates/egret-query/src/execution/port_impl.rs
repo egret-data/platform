@@ -66,9 +66,14 @@ fn describe_error(e: EngineError) -> Error {
         // `Cancelled` is unreachable on this path: `describe_as` never triggers
         // its token. Internal rather than a 400, so if it ever does fire it reads
         // as the bug it would be.
+        EngineError::Storage(e) => match e {
+            egret_storage::StorageError::BucketNotFound(bucket) => Error::DependencyUnavailable(
+                format!("object store bucket '{bucket}' does not exist"),
+            ),
+            _ => Error::Internal(anyhow::anyhow!("query port: {detail}")),
+        },
         EngineError::AuthFailed(_)
         | EngineError::Connect(_)
-        | EngineError::Storage(_)
         | EngineError::Db(_)
         | EngineError::Cancelled => Error::Internal(anyhow::anyhow!("query port: {detail}")),
     }
@@ -137,10 +142,15 @@ fn execute_error(e: EngineError) -> Error {
         // `AuthFailed`: egret's credential to the engine was refused. An operator
         // problem, not the author's SQL and not a policy denial; the engine's
         // reason is in `detail`, which `Internal` logs and redacts on the wire.
-        EngineError::AuthFailed(_)
-        | EngineError::Db(_)
-        | EngineError::Storage(_)
-        | EngineError::Cancelled => Error::Internal(anyhow::anyhow!("query port: {detail}")),
+        EngineError::Storage(e) => match e {
+            egret_storage::StorageError::BucketNotFound(bucket) => Error::DependencyUnavailable(
+                format!("object store bucket '{bucket}' does not exist"),
+            ),
+            _ => Error::Internal(anyhow::anyhow!("query port: {detail}")),
+        },
+        EngineError::AuthFailed(_) | EngineError::Db(_) | EngineError::Cancelled => {
+            Error::Internal(anyhow::anyhow!("query port: {detail}"))
+        }
     }
 }
 
@@ -540,6 +550,32 @@ mod tests {
              the wrong team"
         );
         assert!(matches!(mapped, Error::Internal(_)));
+    }
+
+    #[test]
+    fn a_missing_bucket_is_named_on_both_query_port_paths() {
+        for mapped in [
+            describe_error(EngineError::Storage(
+                egret_storage::StorageError::BucketNotFound("warehouse".into()),
+            )),
+            execute_error(EngineError::Storage(
+                egret_storage::StorageError::BucketNotFound("warehouse".into()),
+            )),
+        ] {
+            assert_eq!(
+                ExecFailure::kind_of(&mapped),
+                None,
+                "a missing bucket is not the query engine being down"
+            );
+            assert_eq!(
+                mapped.to_string(),
+                "object store bucket 'warehouse' does not exist"
+            );
+            assert_eq!(
+                mapped.status_code(),
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
     }
 
     /// **The describe path has a wall clock, not just a per-request one.**

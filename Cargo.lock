@@ -3185,6 +3185,7 @@ dependencies = [
  "egret-query",
  "egret-query-api",
  "egret-secrets",
+ "egret-storage",
  "egret-test-db",
  "egret-workspace",
  "http-body-util",
@@ -3989,6 +3990,7 @@ dependencies = [
 name = "egret-storage"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "aws-config",
  "aws-credential-types",

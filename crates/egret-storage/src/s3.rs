@@ -95,6 +95,25 @@ fn head_size(uri: &str, content_length: Option<i64>) -> Result<u64, StorageError
         .ok_or_else(|| StorageError::S3(format!("{uri}: HEAD returned no valid Content-Length")))
 }
 
+fn is_no_such_bucket<E, R>(e: &aws_sdk_s3::error::SdkError<E, R>) -> bool
+where
+    E: aws_sdk_s3::error::ProvideErrorMetadata,
+{
+    aws_sdk_s3::error::ProvideErrorMetadata::code(e) == Some("NoSuchBucket")
+}
+
+/// A `HeadBucket` refusal that means the bucket is gone: a 404 without a body
+/// is reported by the SDK as `NotFound`, and an XML body as `NoSuchBucket`.
+fn is_missing_bucket_probe<E, R>(e: &aws_sdk_s3::error::SdkError<E, R>) -> bool
+where
+    E: aws_sdk_s3::error::ProvideErrorMetadata,
+{
+    matches!(
+        aws_sdk_s3::error::ProvideErrorMetadata::code(e),
+        Some("NotFound") | Some("NoSuchBucket")
+    )
+}
+
 #[derive(Clone)]
 pub struct S3Store {
     client: aws_sdk_s3::Client,
@@ -126,6 +145,14 @@ impl S3Store {
             client: aws_sdk_s3::Client::from_conf(b.build()),
             bucket: cfg.bucket.clone(),
         })
+    }
+
+    /// Whether a `HeadBucket` says the bucket is missing.
+    async fn bucket_missing(&self, bucket: &str) -> bool {
+        match self.client.head_bucket().bucket(bucket).send().await {
+            Ok(_) => false,
+            Err(e) => is_missing_bucket_probe(&e),
+        }
     }
 
     /// Split `s3://bucket/key` → (bucket, key).
@@ -171,7 +198,13 @@ impl S3Store {
                     )))
                     .send()
                     .await
-                    .map_err(|e| err(&aws_sdk_s3::error::DisplayErrorContext(e)))?;
+                    .map_err(|e| {
+                        if is_no_such_bucket(&e) {
+                            StorageError::BucketNotFound(bucket.to_string())
+                        } else {
+                            err(&aws_sdk_s3::error::DisplayErrorContext(e))
+                        }
+                    })?;
                 parts.push(
                     CompletedPart::builder()
                         .part_number(number)
@@ -196,7 +229,13 @@ impl S3Store {
             )
             .send()
             .await
-            .map_err(|e| err(&aws_sdk_s3::error::DisplayErrorContext(e)))?;
+            .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(bucket.to_string())
+                } else {
+                    err(&aws_sdk_s3::error::DisplayErrorContext(e))
+                }
+            })?;
         Ok(total)
     }
 }
@@ -207,12 +246,18 @@ impl ObjectStore for S3Store {
         let (bucket, key) = Self::split(uri)?;
         self.client
             .put_object()
-            .bucket(bucket)
+            .bucket(bucket.clone())
             .key(key)
             .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
             .send()
             .await
-            .map_err(|e| StorageError::S3(e.to_string()))?;
+            .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(bucket.clone())
+                } else {
+                    StorageError::S3(e.to_string())
+                }
+            })?;
         Ok(())
     }
 
@@ -221,11 +266,14 @@ impl ObjectStore for S3Store {
         let out = self
             .client
             .get_object()
-            .bucket(bucket)
+            .bucket(bucket.clone())
             .key(key)
             .send()
             .await
             .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    return StorageError::BucketNotFound(bucket.clone());
+                }
                 if let aws_sdk_s3::error::SdkError::ServiceError(se) = &e {
                     if se.err().is_no_such_key() {
                         return StorageError::NotFound(uri.to_string());
@@ -245,28 +293,47 @@ impl ObjectStore for S3Store {
         let (bucket, key) = Self::split(uri)?;
         self.client
             .delete_object()
-            .bucket(bucket)
+            .bucket(bucket.clone())
             .key(key)
             .send()
             .await
-            .map_err(|e| StorageError::S3(e.to_string()))?;
+            .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(bucket.clone())
+                } else {
+                    StorageError::S3(e.to_string())
+                }
+            })?;
         Ok(())
     }
 
     async fn copy(&self, src: &str, dst: &str) -> Result<(), StorageError> {
-        let (_src_bucket, src_key) = Self::split(src)?;
-        let (_dst_bucket, dst_key) = Self::split(dst)?;
+        let (src_bucket, src_key) = Self::split(src)?;
+        let (dst_bucket, dst_key) = Self::split(dst)?;
         // `copy_source` is `bucket/key`, URL-encoded (S3's CopyObject reads it
-        // percent-decoded); we always copy within this store's configured
-        // bucket.
-        self.client
+        // percent-decoded). The bucket comes from each URI.
+        let result = self
+            .client
             .copy_object()
-            .bucket(&self.bucket)
-            .copy_source(copy_source(&self.bucket, &src_key))
+            .bucket(&dst_bucket)
+            .copy_source(copy_source(&src_bucket, &src_key))
             .key(dst_key)
             .send()
-            .await
-            .map_err(|e| {
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                if is_no_such_bucket(&e) {
+                    // NoSuchBucket does not say which side of the copy is
+                    // missing; the destination is the one addressed by the
+                    // request, so only the source needs a probe.
+                    let missing = if self.bucket_missing(&src_bucket).await {
+                        src_bucket
+                    } else {
+                        dst_bucket
+                    };
+                    return Err(StorageError::BucketNotFound(missing));
+                }
                 // `CopyObjectError` has no modeled "no such key" variant the way
                 // `GetObjectError` does (confirmed against the vendored
                 // aws-sdk-s3 source: its only modeled variant is
@@ -279,12 +346,12 @@ impl ObjectStore for S3Store {
                 if let aws_sdk_s3::error::SdkError::ServiceError(se) = &e {
                     if aws_sdk_s3::error::ProvideErrorMetadata::code(se.err()) == Some("NoSuchKey")
                     {
-                        return StorageError::NotFound(src.to_string());
+                        return Err(StorageError::NotFound(src.to_string()));
                     }
                 }
-                StorageError::S3(e.to_string())
-            })?;
-        Ok(())
+                Err(StorageError::S3(e.to_string()))
+            }
+        }
     }
 
     async fn list(&self, prefix: &str, delimiter: Option<&str>) -> Result<Listing, StorageError> {
@@ -306,10 +373,13 @@ impl ObjectStore for S3Store {
                 req = req.continuation_token(token);
             }
 
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| StorageError::S3(e.to_string()))?;
+            let resp = req.send().await.map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(self.bucket.clone())
+                } else {
+                    StorageError::S3(e.to_string())
+                }
+            })?;
 
             for cp in resp.common_prefixes() {
                 if let Some(p) = cp.prefix() {
@@ -349,12 +419,18 @@ impl ObjectStore for S3Store {
             let n = buf.len() as u64;
             self.client
                 .put_object()
-                .bucket(bucket)
+                .bucket(bucket.clone())
                 .key(key)
                 .body(aws_sdk_s3::primitives::ByteStream::from(buf))
                 .send()
                 .await
-                .map_err(|e| err(&aws_sdk_s3::error::DisplayErrorContext(e)))?;
+                .map_err(|e| {
+                    if is_no_such_bucket(&e) {
+                        StorageError::BucketNotFound(bucket.clone())
+                    } else {
+                        err(&aws_sdk_s3::error::DisplayErrorContext(e))
+                    }
+                })?;
             return Ok(n);
         }
         let created = self
@@ -364,7 +440,13 @@ impl ObjectStore for S3Store {
             .key(&key)
             .send()
             .await
-            .map_err(|e| err(&aws_sdk_s3::error::DisplayErrorContext(e)))?;
+            .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(bucket.clone())
+                } else {
+                    err(&aws_sdk_s3::error::DisplayErrorContext(e))
+                }
+            })?;
         let upload_id = created
             .upload_id()
             .ok_or_else(|| err(&"no upload id returned"))?
@@ -410,11 +492,14 @@ impl ObjectStore for S3Store {
         let out = self
             .client
             .get_object()
-            .bucket(bucket)
+            .bucket(bucket.clone())
             .key(key)
             .send()
             .await
             .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    return StorageError::BucketNotFound(bucket.clone());
+                }
                 if let aws_sdk_s3::error::SdkError::ServiceError(se) = &e {
                     if se.err().is_no_such_key() {
                         return StorageError::NotFound(uri.to_string());
@@ -441,7 +526,13 @@ impl ObjectStore for S3Store {
             .max_keys(i32::from(max_keys))
             .send()
             .await
-            .map_err(|e| StorageError::S3(e.to_string()))?;
+            .map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(self.bucket.clone())
+                } else {
+                    StorageError::S3(e.to_string())
+                }
+            })?;
         Ok(resp
             .contents()
             .iter()
@@ -459,14 +550,32 @@ impl ObjectStore for S3Store {
         match self
             .client
             .head_object()
-            .bucket(bucket)
+            .bucket(bucket.clone())
             .key(key)
             .send()
             .await
         {
             Ok(out) => head_size(uri, out.content_length()).map(Some),
+            Err(e) if is_no_such_bucket(&e) => Err(StorageError::BucketNotFound(bucket)),
+            // A HEAD 404 carries no error body, so S3 does not say whether the
+            // bucket or only the key is missing: probe the bucket to tell them apart.
             Err(aws_sdk_s3::error::SdkError::ServiceError(se)) if se.err().is_not_found() => {
-                Ok(None)
+                match self
+                    .client
+                    .head_bucket()
+                    .bucket(bucket.clone())
+                    .send()
+                    .await
+                {
+                    Ok(_) => Ok(None),
+                    Err(he) if is_missing_bucket_probe(&he) => {
+                        Err(StorageError::BucketNotFound(bucket))
+                    }
+                    Err(he) => Err(StorageError::S3(format!(
+                        "{uri}: {}",
+                        aws_sdk_s3::error::DisplayErrorContext(he)
+                    ))),
+                }
             }
             Err(e) => Err(StorageError::S3(format!(
                 "{uri}: {}",
@@ -490,10 +599,13 @@ impl ObjectStore for S3Store {
             if let Some(token) = &continuation {
                 req = req.continuation_token(token);
             }
-            let page = req
-                .send()
-                .await
-                .map_err(|e| err(&aws_sdk_s3::error::DisplayErrorContext(e)))?;
+            let page = req.send().await.map_err(|e| {
+                if is_no_such_bucket(&e) {
+                    StorageError::BucketNotFound(bucket.clone())
+                } else {
+                    err(&aws_sdk_s3::error::DisplayErrorContext(e))
+                }
+            })?;
             let ids = page
                 .contents()
                 .iter()
@@ -515,7 +627,13 @@ impl ObjectStore for S3Store {
                     )
                     .send()
                     .await
-                    .map_err(|e| err(&aws_sdk_s3::error::DisplayErrorContext(e)))?;
+                    .map_err(|e| {
+                        if is_no_such_bucket(&e) {
+                            StorageError::BucketNotFound(bucket.clone())
+                        } else {
+                            err(&aws_sdk_s3::error::DisplayErrorContext(e))
+                        }
+                    })?;
                 if let Some(first) = out.errors().first() {
                     return Err(err(&format!(
                         "delete of {} failed: {}",

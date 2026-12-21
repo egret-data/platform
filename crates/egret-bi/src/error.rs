@@ -309,6 +309,16 @@ impl From<egret_query::EngineError> for BiError {
                     None => BiError::Engine(message),
                 }
             }
+            egret_query::EngineError::Storage(egret_storage::StorageError::BucketNotFound(
+                bucket,
+            )) => {
+                let message = format!("object store bucket '{bucket}' does not exist");
+                tracing::error!(error = %message, "dependency unavailable");
+                BiError::Coded {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    body: serde_json::json!({ "error": message }),
+                }
+            }
             other => BiError::Engine(other.to_string()),
         }
     }
@@ -654,6 +664,25 @@ mod tests {
             "line 1:14: mismatched input".into(),
         ));
         assert_eq!(e.to_string(), "engine: line 1:14: mismatched input");
+    }
+
+    #[test]
+    fn a_missing_bucket_on_a_chart_query_is_a_named_500_not_a_502() {
+        let e = BiError::from(egret_query::EngineError::Storage(
+            egret_storage::StorageError::BucketNotFound("warehouse".into()),
+        ));
+        let BiError::Coded { status, body } = &e else {
+            panic!("expected a coded refusal, got {e:?}");
+        };
+        assert_eq!(*status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body["error"],
+            "object store bucket 'warehouse' does not exist"
+        );
+        assert_eq!(
+            e.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 
     /// #792: a profile set that grew under the write is a retryable 409 with
