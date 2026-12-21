@@ -271,7 +271,9 @@ impl From<egret_core::Error> for EngineHttpError {
             egret_core::Error::TooManyRequests => {
                 EngineHttpError::BadRequest("too many requests".to_string())
             }
-            egret_core::Error::Internal(_) => EngineHttpError::Internal,
+            egret_core::Error::DependencyUnavailable(_) | egret_core::Error::Internal(_) => {
+                EngineHttpError::Internal
+            }
         }
     }
 }

@@ -199,7 +199,9 @@ impl From<egret_core::Error> for CatalogHttpError {
             egret_core::Error::TooManyRequests => {
                 CatalogHttpError::BadRequest("too many requests".to_string())
             }
-            egret_core::Error::Internal(_) => CatalogHttpError::Internal,
+            egret_core::Error::DependencyUnavailable(_) | egret_core::Error::Internal(_) => {
+                CatalogHttpError::Internal
+            }
         }
     }
 }

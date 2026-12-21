@@ -167,7 +167,9 @@ impl From<egret_core::Error> for CpError {
             egret_core::Error::TooManyRequests => {
                 CpError::BadRequest("too many requests".to_string())
             }
-            egret_core::Error::Internal(_) => CpError::Internal,
+            egret_core::Error::DependencyUnavailable(_) | egret_core::Error::Internal(_) => {
+                CpError::Internal
+            }
         }
     }
 }
