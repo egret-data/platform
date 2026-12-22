@@ -22,14 +22,11 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::dto::*;
-use crate::index::{
-    ensure_boundary_index, BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP,
-    BUILD_BUDGET,
-};
+use crate::index::{BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP};
 use crate::resolved::TabQueryError;
 use crate::session::{SessionClaims, SessionError, SessionSigner};
 use crate::source::{self, ResolvedSource, SourceError};
-use crate::tab::{ViewerBoundaryFetcher, ViewerExec};
+use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
 use crate::{audit, doc, store};
 use crate::{count, edge, seek, summary, tab};
@@ -1203,7 +1200,7 @@ async fn deep_window(
     req: &WindowRequest,
     data_as_of: chrono::DateTime<chrono::Utc>,
 ) -> SheetsResult<Response> {
-    use crate::deep::{DeepError, WindowCall, WindowOutcome};
+    use crate::deep::{WindowCall, WindowOutcome};
     if src.engine != egret_query_api::Engine::Trino {
         return Err(ValidationError::new(
             "source",
@@ -1230,21 +1227,7 @@ async fn deep_window(
             },
         )
         .await
-        .map_err(|e| match e {
-            DeepError::Invalid(v) => v.into(),
-            DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
-                object: src.object.clone(),
-            }),
-            DeepError::Engine(e) => engine_error(e, src),
-            DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
-            DeepError::Build(msg) => {
-                tracing::warn!(%msg, "sheets window: boundary index unavailable");
-                Error::DependencyUnavailable(
-                    "the row index for this tab could not be built; try again".into(),
-                )
-                .into()
-            }
-        })?;
+        .map_err(|e| deep_error(e, src))?;
     match outcome {
         WindowOutcome::Building { progress } => {
             let mut resp = (
@@ -1282,6 +1265,27 @@ async fn deep_window(
                 data_as_of,
             })
             .into_response())
+        }
+    }
+}
+
+/// A window-service failure as an HTTP error (shared by window, count,
+/// summary and edge).
+fn deep_error(e: crate::deep::DeepError, src: &ResolvedSource) -> ApiError<SheetsHttpError> {
+    use crate::deep::DeepError;
+    match e {
+        DeepError::Invalid(v) => v.into(),
+        DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
+            object: src.object.clone(),
+        }),
+        DeepError::Engine(e) => engine_error(e, src),
+        DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
+        DeepError::Build(msg) => {
+            tracing::warn!(%msg, "sheets window: boundary index unavailable");
+            Error::DependencyUnavailable(
+                "the row index for this tab could not be built; try again".into(),
+            )
+            .into()
         }
     }
 }
@@ -1401,7 +1405,7 @@ async fn summarize_column(
     }
     let index = match &req.rows {
         SummaryRows::All(_) => None,
-        SummaryRows::Range(_) => match ensure_index(&st, &tc).await? {
+        SummaryRows::Range(_) => match ensure_index(&st, &ctx, &tc).await? {
             Ok(index) => Some(index),
             Err(progress) => return Ok(building(progress)),
         },
@@ -1451,7 +1455,7 @@ async fn find_edge(
     let req: EdgeRequest = parse_body(body)?;
     let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
     tc.plan.resolved.column_type("column", &req.column)?;
-    let index = match ensure_index(&st, &tc).await? {
+    let index = match ensure_index(&st, &ctx, &tc).await? {
         Ok(index) => index,
         Err(progress) => return Ok(building(progress)),
     };
@@ -1507,8 +1511,6 @@ async fn refresh_tab(
 
 /// Seconds a client waits before polling a building index again.
 const BUILDING_RETRY_AFTER_SECS: &str = "2";
-/// A boundary index build gets as long as a sorted window may take (S1-6).
-const BOUNDARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// One tab of one session, resolved for the caller.
 struct TabContext {
@@ -1546,6 +1548,11 @@ async fn tab_context(
             let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            // The version row can be rewritten in place: a changed source, sort
+            // or filters ends the session on every route, as on `/window`.
+            if !claims.matches_tab(find_tab(&doc, tab_key)?) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
             (doc, claims.snaps)
         }
         None => (wb.doc.clone(), BTreeMap::new()),
@@ -1569,8 +1576,30 @@ async fn tab_context(
         .await
         .map_err(|e| scrubbed_engine_error(e, &src))?;
     let source_sql = src.from_clause(&pins);
-    let plan = tab::plan_tab(&tab, source_sql.clone(), &columns)?;
-    let index_key = tab::index_key(wb.id, &tab, viewer, &source_sql, &pins, chrono::Utc::now());
+    // The same tie-breaker the window uses, so one index serves every route.
+    let declared: Vec<String> = st
+        .windows
+        .tie_key(
+            &st.exec,
+            ctx.workspace_id.0,
+            src.database_id,
+            ctx.principal.user_id,
+            &source_sql,
+            &columns,
+        )
+        .await
+        .into_iter()
+        .collect();
+    let plan = tab::plan_tab(&tab, source_sql.clone(), &columns, &declared)?;
+    let index_key = tab::index_key(
+        wb.id,
+        &tab,
+        viewer,
+        &source_sql,
+        &pins,
+        &plan.resolved.keys,
+        chrono::Utc::now(),
+    );
     let cache_key = index_key.cache_key();
     let exec = ViewerExec {
         exec: st.exec.clone(),
@@ -1591,6 +1620,7 @@ async fn tab_context(
 /// past the budget (the caller answers `202`).
 async fn ensure_index(
     st: &SheetsApiState,
+    ctx: &WorkspaceContext,
     tc: &TabContext,
 ) -> SheetsResult<Result<Arc<BoundaryIndex>, f32>> {
     let resolved = &tc.plan.resolved;
@@ -1601,26 +1631,27 @@ async fn ensure_index(
         resolved.filter_sql(),
     )
     .map_err(|e| Error::Internal(anyhow::anyhow!("boundary index sql: {e}")))?;
-    st.windows.cache.tag(&tc.cache_key, tc.index_key.scope());
-    let fetcher = Arc::new(ViewerBoundaryFetcher {
-        exec: tc.exec.clone(),
-        key_types: tc.plan.key_types.clone(),
-        step: BOUNDARY_STEP,
-        timeout: BOUNDARY_TIMEOUT,
-    });
-    match ensure_boundary_index(
-        st.windows.cache.clone(),
-        fetcher,
-        tc.cache_key.clone(),
-        sql,
-        resolved.filters.params.clone(),
-        BUILD_BUDGET,
-    )
-    .await
+    // Through the window service: one slot, one tracked engine query and one
+    // cancel for every route that needs the index.
+    match st
+        .windows
+        .ensure_index(
+            &st.exec,
+            crate::deep::IndexBuild {
+                ws: ctx.workspace_id.0,
+                database_id: tc.src.database_id,
+                viewer: ctx.principal.user_id,
+                key: tc.index_key.clone(),
+                sql,
+                params: resolved.filters.params.clone(),
+                key_types: tc.plan.key_types.clone(),
+            },
+        )
+        .await
+        .map_err(|e| deep_error(e, &tc.src))?
     {
-        Ok(BuildOutcome::Ready(index)) => Ok(Ok(index)),
-        Ok(BuildOutcome::Building { progress }) => Ok(Err(progress)),
-        Err(message) => Err(Error::Internal(anyhow::anyhow!("{message}")).into()),
+        BuildOutcome::Ready(index) => Ok(Ok(index)),
+        BuildOutcome::Building { progress } => Ok(Err(progress)),
     }
 }
 

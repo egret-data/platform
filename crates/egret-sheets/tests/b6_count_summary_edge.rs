@@ -850,8 +850,8 @@ async fn expired_or_tampered_sessions_are_410_and_400() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["code"], json!("invalid_session"));
-    // A fresh token for the same claims works.
-    let fresh = f.token(wb, f.owner, chrono::Utc::now());
+    // A freshly opened session works (a hand-signed token has no tab fingerprint).
+    let fresh = f.open(wb, &f.owner_tok).await;
     let (s, v) = f.count(wb, &f.owner_tok, json!({ "session": fresh })).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }

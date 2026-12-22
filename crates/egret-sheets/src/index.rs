@@ -100,6 +100,10 @@ pub struct BoundaryIndexKey {
     pub viewer: Uuid,
     pub policy: PolicyFingerprint,
     pub snapshot_ids: Vec<i64>,
+    /// The full ORDER BY column list (sort, then the tie-breaker): an index is
+    /// only valid for the order it was built in, and the tie-breaker can differ
+    /// between a proven unique key and every column.
+    pub order: Vec<String>,
 }
 
 impl BoundaryIndexKey {
@@ -288,11 +292,18 @@ impl BoundaryIndexCache {
             .filter(|(_, owner)| *owner == scope)
             .map(|(key, _)| key.clone())
             .collect();
+        let mut dropped = 0;
         for key in &keys {
+            // A build in flight keeps its slot: dropping it would let the next
+            // request start a second engine query for the same index.
+            if matches!(map.get(key), Some(Slot::Building(_))) {
+                continue;
+            }
             scopes.remove(key);
             map.remove(key);
+            dropped += 1;
         }
-        keys.len()
+        dropped
     }
 
     fn next_seq(&self) -> u64 {
@@ -536,6 +547,7 @@ mod tests {
             viewer: Uuid::from_u128(2),
             policy: PolicyFingerprint::Evaluator("policy-a".to_string()),
             snapshot_ids: vec![10, 20],
+            order: vec!["shipdate".to_string(), "id".to_string()],
         }
     }
 
@@ -888,7 +900,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_build_evicted_while_running_does_not_come_back() {
+    async fn a_running_build_survives_a_scope_eviction() {
         let cache = Arc::new(BoundaryIndexCache::new());
         let fetcher = Arc::new(SlowFetcher::new());
         cache.tag("k", scope(2, "t1"));
@@ -903,12 +915,16 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(outcome, BuildOutcome::Building { .. }));
-        assert_eq!(cache.evict_scope(&scope(2, "t1")), 1);
+        // Refresh keeps the slot: a second request joins this build instead of
+        // starting a twin engine query, and the next refresh evicts the result.
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 0);
+        assert!(matches!(cache.status("k"), CacheStatus::Building { .. }));
         fetcher.release.notify_one();
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        assert_eq!(cache.status("k"), CacheStatus::Missing);
+        assert!(cache.status("k").is_ready());
+        assert_eq!(cache.evict_scope(&scope(2, "t1")), 1);
     }
 
     #[test]

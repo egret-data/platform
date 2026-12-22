@@ -75,7 +75,11 @@ pub trait BuildEngine: QueryControl {
 }
 
 /// Tie-breaker key found per (database, viewer, pinned source): `None` = keyless.
-type KeyCache = Arc<Mutex<HashMap<String, Option<String>>>>;
+type KeyCache = Arc<Mutex<HashMap<String, (Option<String>, Instant)>>>;
+
+/// How long a key probe's answer is trusted: a widened row filter or a moved
+/// unpinned source can make a proven key non-unique.
+const KEY_TTL: Duration = Duration::from_secs(300);
 
 /// The production [`BuildEngine`]: boundary builds run through a
 /// [`TrackedQueryPort`], which names each engine query, so `DELETE
@@ -152,6 +156,8 @@ pub struct WindowService {
     /// Engine with query ids for cancellable builds; `None` = run through `exec`.
     pub build_engine: Option<Arc<dyn BuildEngine>>,
     pub cancel_policy: CancelPolicy,
+    /// How long a key probe's answer is reused.
+    pub key_ttl: Duration,
     runs: RunMap,
     keys: KeyCache,
 }
@@ -164,6 +170,7 @@ impl Default for WindowService {
             retry_after_secs: 2,
             build_engine: None,
             cancel_policy: CancelPolicy::default(),
+            key_ttl: KEY_TTL,
             runs: Arc::new(Mutex::new(HashMap::new())),
             keys: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -171,6 +178,12 @@ impl Default for WindowService {
 }
 
 impl WindowService {
+    /// Reuse a key probe's answer for `ttl`.
+    pub fn with_key_ttl(mut self, ttl: Duration) -> Self {
+        self.key_ttl = ttl;
+        self
+    }
+
     /// Wait at most `budget` for a cold index before answering `202`.
     pub fn with_build_budget(mut self, budget: Duration, retry_after_secs: u32) -> Self {
         self.build_budget = budget;
@@ -184,6 +197,14 @@ impl WindowService {
         self.cancel_policy = policy;
         self
     }
+}
+
+/// The key-probe cache key: the viewer's view of one pinned source under the
+/// current policy bucket.
+pub fn key_cache_key(database_id: Uuid, viewer: Uuid, source_sql: &str) -> String {
+    let policy = serde_json::to_string(&PolicyFingerprint::fallback(chrono::Utc::now()))
+        .expect("policy fingerprint serialises");
+    format!("{database_id}\n{viewer}\n{policy}\n{source_sql}")
 }
 
 fn scope_key(workbook: Uuid, tab: &str, viewer: Uuid) -> String {
@@ -204,6 +225,19 @@ pub struct WindowCall<'a> {
     pub tab: &'a SheetTab,
     pub offset: u64,
     pub limit: u32,
+}
+
+/// One boundary-index build for [`WindowService::ensure_index`].
+pub struct IndexBuild {
+    pub ws: Uuid,
+    pub database_id: Uuid,
+    pub viewer: UserId,
+    pub key: BoundaryIndexKey,
+    /// The boundary statement ([`seek::boundary_index_sql`]).
+    pub sql: String,
+    pub params: Vec<Param>,
+    /// Engine type of each sort key, in `sql` key order.
+    pub key_types: Vec<String>,
 }
 
 /// What the window route answers.
@@ -357,7 +391,18 @@ impl WindowService {
         // Validate the sort before any engine call, then order by the sort plus
         // the source's unique key when it has one (S1-7), else every column.
         sort_keys(&call.tab.sort, &[], &[], &names)?;
-        let declared: Vec<String> = self.tie_key(&exec, &call).await.into_iter().collect();
+        let declared: Vec<String> = self
+            .tie_key(
+                &exec,
+                call.ws,
+                call.database_id,
+                call.viewer,
+                call.source_sql,
+                call.columns,
+            )
+            .await
+            .into_iter()
+            .collect();
         let keys: Vec<SortKey> = sort_keys(&call.tab.sort, &declared, &[], &names)?;
         let filter_sql = (!clause.is_empty()).then_some(clause.sql.as_str());
 
@@ -379,8 +424,8 @@ impl WindowService {
                 viewer: call.viewer.0,
                 policy: PolicyFingerprint::fallback(chrono::Utc::now()),
                 snapshot_ids: call.pins.values().copied().collect(),
+                order: keys.iter().map(|k| k.column.clone()).collect(),
             };
-            let cache_key = key.cache_key();
             let sql = seek::boundary_index_sql(call.source_sql, &keys, BOUNDARY_STEP, filter_sql)
                 .map_err(|e| DeepError::Build(e.to_string()))?;
             let key_types: Vec<String> = keys
@@ -393,34 +438,25 @@ impl WindowService {
                         .unwrap_or_default()
                 })
                 .collect();
-            let fetcher = Arc::new(ExecFetcher {
-                exec: Arc::clone(&exec),
-                engine: self.build_engine.clone(),
-                ws: call.ws,
-                database_id: call.database_id,
-                viewer: call.viewer,
-                key_types,
-                runs: Arc::clone(&self.runs),
-                scope: scope_key(call.workbook_id, &call.tab.key, call.viewer.0),
-                cache_key: cache_key.clone(),
-            });
-            match ensure_boundary_index(
-                Arc::clone(&self.cache),
-                fetcher,
-                cache_key,
-                sql,
-                clause.params.clone(),
-                self.build_budget,
-            )
-            .await
+            match self
+                .ensure_index(
+                    &exec,
+                    IndexBuild {
+                        ws: call.ws,
+                        database_id: call.database_id,
+                        viewer: call.viewer,
+                        key,
+                        sql,
+                        params: clause.params.clone(),
+                        key_types,
+                    },
+                )
+                .await?
             {
-                Ok(BuildOutcome::Ready(ix)) => index = Some(ix),
-                Ok(BuildOutcome::Building { progress }) => {
+                BuildOutcome::Ready(ix) => index = Some(ix),
+                BuildOutcome::Building { progress } => {
                     return Ok(WindowOutcome::Building { progress })
                 }
-                Err(msg) if msg == BUILD_FORBIDDEN => return Err(DeepError::Forbidden),
-                Err(msg) if msg == BUILD_TOO_LARGE => return Err(DeepError::TooLarge),
-                Err(msg) => return Err(DeepError::Build(msg)),
             }
             let ix = index.as_deref().expect("index set above");
             if call.offset >= ix.total {
@@ -469,36 +505,80 @@ impl WindowService {
         Ok(WindowOutcome::Rows { result, total })
     }
 
-    /// The source's unique non-null key column, probed once per (database,
-    /// viewer, pinned source) and cached. No catalog in S1 declares keys, so a
-    /// candidate is accepted only when the engine proves it unique over the
-    /// rows this viewer sees at the pinned snapshot. A failed probe means
-    /// keyless (every column breaks ties), never a failed window.
-    async fn tie_key(
+    /// The viewer's boundary index for `build.key`: ready, or still building
+    /// past the budget. Every route that needs the index (window, count,
+    /// summary, edge) comes through here, so they share one slot, one engine
+    /// query and one cancel (`DELETE …/window-build`).
+    pub async fn ensure_index(
         &self,
         exec: &Arc<dyn QueryExecPort>,
-        call: &WindowCall<'_>,
+        build: IndexBuild,
+    ) -> Result<BuildOutcome, DeepError> {
+        let cache_key = build.key.cache_key();
+        let scope = build.key.scope();
+        self.cache.tag(&cache_key, scope);
+        let fetcher = Arc::new(ExecFetcher {
+            exec: Arc::clone(exec),
+            engine: self.build_engine.clone(),
+            ws: build.ws,
+            database_id: build.database_id,
+            viewer: build.viewer,
+            key_types: build.key_types,
+            runs: Arc::clone(&self.runs),
+            scope: scope_key(build.key.workbook_id, &build.key.tab, build.viewer.0),
+            cache_key: cache_key.clone(),
+        });
+        match ensure_boundary_index(
+            Arc::clone(&self.cache),
+            fetcher,
+            cache_key,
+            build.sql,
+            build.params,
+            self.build_budget,
+        )
+        .await
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(msg) if msg == BUILD_FORBIDDEN => Err(DeepError::Forbidden),
+            Err(msg) if msg == BUILD_TOO_LARGE => Err(DeepError::TooLarge),
+            Err(msg) => Err(DeepError::Build(msg)),
+        }
+    }
+
+    /// The source's unique non-null key column, probed per (database, viewer,
+    /// pinned source, policy bucket) and cached for `key_ttl`. No catalog in S1
+    /// declares keys, so a candidate is accepted only when the engine proves it
+    /// unique over the rows this viewer sees. A failed probe means keyless for
+    /// this request only (never cached), so a transient engine error cannot pin
+    /// the all-column tie-break until restart.
+    pub async fn tie_key(
+        &self,
+        exec: &Arc<dyn QueryExecPort>,
+        ws: Uuid,
+        database_id: Uuid,
+        viewer: UserId,
+        source_sql: &str,
+        columns: &[EngineColumn],
     ) -> Option<String> {
-        let cache_key = format!(
-            "{}\n{}\n{}",
-            call.database_id, call.viewer.0, call.source_sql
-        );
-        if let Some(hit) = self
+        let cache_key = key_cache_key(database_id, viewer.0, source_sql);
+        if let Some((hit, at)) = self
             .keys
             .lock()
             .expect("key cache poisoned")
             .get(&cache_key)
         {
-            return hit.clone();
+            if at.elapsed() < self.key_ttl {
+                return hit.clone();
+            }
         }
         let mut found = None;
-        for column in key_candidates(call.columns) {
+        for column in key_candidates(columns) {
             let probe = exec
                 .execute_as(
-                    call.ws,
-                    call.database_id,
-                    call.viewer,
-                    &key_probe_sql(call.source_sql, &column),
+                    ws,
+                    database_id,
+                    viewer,
+                    &key_probe_sql(source_sql, &column),
                     Limits {
                         max_rows: 1,
                         timeout: PROBE_TIMEOUT,
@@ -512,8 +592,8 @@ impl WindowService {
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    tracing::warn!(error = %e, "sheets window: key probe failed; treating source as keyless");
-                    break;
+                    tracing::warn!(error = %e, "sheets window: key probe failed; treating source as keyless for this request");
+                    return None;
                 }
             }
         }
@@ -521,7 +601,7 @@ impl WindowService {
         if cache.len() >= MAX_KEY_CACHE {
             cache.clear();
         }
-        cache.insert(cache_key, found.clone());
+        cache.insert(cache_key, (found.clone(), Instant::now()));
         found
     }
 

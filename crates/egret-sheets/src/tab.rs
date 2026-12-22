@@ -19,7 +19,7 @@ use crate::dto::{SheetTab, ValidationError};
 use crate::filters;
 use crate::index::{self, BoundaryFetcher, BoundaryIndex, BoundaryIndexKey, PolicyFingerprint};
 use crate::resolved::{ResolvedTab, TabQuery};
-use crate::seek::{is_valid_decimal, is_valid_double, Literal};
+use crate::seek::{is_valid_decimal, is_valid_double, Literal, SortKey};
 use crate::window::{base_type, column_type};
 
 /// Rows any single count, summary or edge statement may return.
@@ -38,19 +38,20 @@ pub struct TabPlan {
 }
 
 /// Resolve `tab` over `source_sql` (pinned form) with the engine's columns:
-/// the type map, the total sort order (`index::sort_keys`, no declared key in
-/// S1, so every column is a tie-breaker) and the compiled, bound filters.
+/// the type map, the total sort order (`index::sort_keys`, tie-broken by `declared_key`, the
+/// source's proven unique key, else every column) and the compiled, bound filters.
 pub fn plan_tab(
     tab: &SheetTab,
     source_sql: String,
     engine_columns: &[EngineColumn],
+    declared_key: &[String],
 ) -> Result<TabPlan, ValidationError> {
     let columns: HashMap<String, _> = engine_columns
         .iter()
         .map(|c| (c.name.clone(), column_type(&c.ty)))
         .collect();
     let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
-    let keys = index::sort_keys(&tab.sort, &[], &[], &names)?;
+    let keys = index::sort_keys(&tab.sort, declared_key, &[], &names)?;
     let filters = filters::compile(&tab.filters, &columns)?;
     let key_types = keys
         .iter()
@@ -80,6 +81,7 @@ pub fn index_key(
     viewer: Uuid,
     source_sql: &str,
     pins: &BTreeMap<String, i64>,
+    order: &[SortKey],
     now: DateTime<Utc>,
 ) -> BoundaryIndexKey {
     BoundaryIndexKey {
@@ -91,6 +93,7 @@ pub fn index_key(
         viewer,
         policy: PolicyFingerprint::fallback(now),
         snapshot_ids: pins.values().copied().collect(),
+        order: order.iter().map(|k| k.column.clone()).collect(),
     }
 }
 
@@ -298,7 +301,7 @@ mod tests {
                 values: Some(vec!["'; DROP TABLE x; --".into()]),
             }],
         );
-        let plan = plan_tab(&tab, "\"t\"".into(), &cols()).unwrap();
+        let plan = plan_tab(&tab, "\"t\"".into(), &cols(), &[]).unwrap();
         let keys: Vec<(&str, bool)> = plan
             .resolved
             .keys
@@ -325,7 +328,9 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            plan_tab(&bad_sort, "t".into(), &cols()).unwrap_err().field,
+            plan_tab(&bad_sort, "t".into(), &cols(), &[])
+                .unwrap_err()
+                .field,
             "sort[0].column"
         );
         let bad_filter = sheet_tab(
@@ -337,7 +342,7 @@ mod tests {
             }],
         );
         assert_eq!(
-            plan_tab(&bad_filter, "t".into(), &cols())
+            plan_tab(&bad_filter, "t".into(), &cols(), &[])
                 .unwrap_err()
                 .field,
             "filters[0].column"
@@ -356,6 +361,7 @@ mod tests {
             Uuid::from_u128(2),
             "src",
             &pins,
+            &[],
             now,
         );
         assert_eq!(a.snapshot_ids, vec![42]);
@@ -367,6 +373,7 @@ mod tests {
             Uuid::from_u128(3),
             "src",
             &pins,
+            &[],
             now,
         );
         assert_ne!(a.cache_key(), b.cache_key());

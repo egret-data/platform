@@ -73,6 +73,8 @@ struct FakeEngine {
     id_unique: AtomicBool,
     /// Key probes run (`count(DISTINCT …)`).
     probes: AtomicUsize,
+    /// The key probe fails with an engine error (a timeout, say).
+    probe_fail: AtomicBool,
     /// The boundary build fails as the engine running out of memory.
     build_oom: AtomicBool,
     /// Query ids `cancel_query` was called with.
@@ -223,6 +225,9 @@ impl FakeEngine {
         }
         if sql.contains("count(DISTINCT") {
             self.probes.fetch_add(1, Ordering::SeqCst);
+            if self.probe_fail.load(Ordering::SeqCst) {
+                return Err(Error::InvalidInput("probe timed out".into()));
+            }
             let d = if self.id_unique.load(Ordering::SeqCst) {
                 N
             } else {
@@ -420,6 +425,7 @@ impl TrackedQueryPort for FakeEngine {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq)]
 enum Builds {
     /// Through `QueryExecPort`; no engine ids.
@@ -430,6 +436,7 @@ enum Builds {
     Port,
 }
 
+#[allow(dead_code)]
 struct Fixture {
     app: Router,
     slug: String,
@@ -506,6 +513,10 @@ async fn insert_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
 }
 
 async fn fixture_with(builds: Builds) -> Fixture {
+    fixture_full(builds, None).await
+}
+
+async fn fixture_full(builds: Builds, key_ttl: Option<Duration>) -> Fixture {
     let db = connect().await;
     let owner = seed_user(&db).await;
     let viewer = seed_user(&db).await;
@@ -531,6 +542,9 @@ async fn fixture_with(builds: Builds) -> Fixture {
         max: Duration::from_secs(5),
         call_timeout: Duration::from_secs(1),
     };
+    if let Some(ttl) = key_ttl {
+        windows = windows.with_key_ttl(ttl);
+    }
     match builds {
         Builds::Plain => {}
         Builds::Engine => windows = windows.with_build_engine(engine.clone(), policy),
@@ -1035,4 +1049,84 @@ async fn unknown_workbook_other_workspace_and_missing_permission_are_refused() {
         "{:?}",
         f.engine.statements()
     );
+}
+
+// ── refresh evicts an index a plain window built ────────────────────────────
+
+#[tokio::test]
+async fn refresh_evicts_an_index_built_by_a_window_alone() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let s1 = f.open(wb, &f.owner_tok).await;
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &s1, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(f.engine.boundary_calls().len(), 1);
+    let (_, _, r) = f
+        .call(
+            "POST",
+            &format!("/{wb}/tabs/t1/refresh"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    let s2 = r["session"].as_str().map(str::to_string);
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &s2, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        f.engine.boundary_calls().len(),
+        2,
+        "refresh dropped the index"
+    );
+}
+
+// ── key probe: failures and staleness (QA S3 #2, #3) ────────────────────────
+
+#[tokio::test]
+async fn a_failed_key_probe_is_not_cached_as_keyless() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.probe_fail.store(true, Ordering::SeqCst);
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let probes = f.engine.probes.load(Ordering::SeqCst);
+    assert!(f.engine.boundary_calls()[0].1.contains("\"name\" ASC"));
+
+    // The engine recovers and proves `id` unique: the next window re-probes and
+    // orders by the key alone, instead of the all-column fallback until restart.
+    f.engine.probe_fail.store(false, Ordering::SeqCst);
+    f.engine.id_unique.store(true, Ordering::SeqCst);
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(f.engine.probes.load(Ordering::SeqCst) > probes, "re-probed");
+    let last = f.engine.boundary_calls().pop().unwrap().1;
+    assert!(!last.contains("\"name\" ASC"), "{last}");
+}
+
+#[tokio::test]
+async fn a_proven_key_expires_after_the_ttl() {
+    let f = fixture_full(Builds::Plain, Some(Duration::from_millis(1500))).await;
+    f.engine.id_unique.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(f.engine.probes.load(Ordering::SeqCst), 1);
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        f.engine.probes.load(Ordering::SeqCst),
+        1,
+        "cached within the ttl"
+    );
+
+    // The row filter widened: `id` is no longer unique. Past the ttl the proof
+    // is re-checked and the window falls back to a total order.
+    f.engine.id_unique.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(f.engine.probes.load(Ordering::SeqCst), 2, "re-probed");
+    let last = f.engine.boundary_calls().pop().unwrap().1;
+    assert!(last.contains("\"name\" ASC"), "{last}");
 }
