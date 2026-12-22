@@ -190,6 +190,9 @@ pub enum SheetsHttpError {
     TooManyCellsTouched { limit: u64, would: u64 },
     /// 503 `sheet_eval_timeout`: evaluation ran over the time cap.
     SheetEvalTimeout,
+    /// 403 `paste_blocked`: op `index` pastes data-tab values and the workspace has
+    /// `sheets.paste_from_data = block` (decision O2).
+    PasteBlocked { index: usize },
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -365,6 +368,15 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::PasteBlocked { index } => (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: PASTE_BLOCKED_MESSAGE.into(),
+                    code: Some("paste_blocked".into()),
+                    details: Some(serde_json::json!({ "index": index })),
+                }),
+            )
+                .into_response(),
             Self::SheetEvalTimeout => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(ErrorBody {
@@ -386,6 +398,10 @@ impl IntoResponse for SheetsHttpError {
         }
     }
 }
+
+/// The `paste_blocked` message (S2 plan B9).
+pub const PASTE_BLOCKED_MESSAGE: &str = "Your admin does not allow pasting data-tab values into \
+sheet tabs; use SUMIFS or XLOOKUP instead";
 
 /// `213400` → `213,400` for messages.
 fn thousands(n: u64) -> String {
@@ -806,7 +822,7 @@ pub(crate) async fn update_workbook(
         name.as_deref(),
         &doc,
         expected,
-        st.sheets.limits.max_filled_cells,
+        st.sheets.limits.max_filled_cells.min(limits.max_cells),
     )
     .await?;
     match outcome {
@@ -919,6 +935,13 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
         max_tabs: s.max_tabs as u32,
         window_max_rows: s.window_max_rows,
         copy_max_cells: s.copy_max_cells,
+        max_cells: s.max_cells,
+        max_calc_columns: s.max_calc_columns as u32,
+        max_sheet_rows: s.max_sheet_rows,
+        paste_from_data: match s.paste_from_data {
+            settings::PasteFromData::Allow => crate::dto::PasteFromDataMode::Allow,
+            settings::PasteFromData::Block => crate::dto::PasteFromDataMode::Block,
+        },
     }
 }
 

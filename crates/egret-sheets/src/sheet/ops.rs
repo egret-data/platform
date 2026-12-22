@@ -233,6 +233,10 @@ pub struct Env<'a> {
     /// Computed values of the formula cells that `copy` with `mode: values` reads, as inputs to
     /// paste, by tab key then (r, c). See [`value_sources`].
     pub values: &'a BTreeMap<String, BTreeMap<(u32, u32), String>>,
+    /// Rows a sheet tab may use (`sheets.max_sheet_rows`, at most [`MAX_ROWS`]). An op that
+    /// makes a tab's last used row reach it is refused; a tab already past a lowered limit can
+    /// still be edited as long as it does not grow.
+    pub max_rows: u32,
 }
 
 /// Ranges whose computed values `copy` with `mode: values` pastes: (tab key, range).
@@ -262,6 +266,7 @@ pub fn apply(
         data_tabs,
         names: &names,
         values: &values,
+        max_rows: MAX_ROWS,
     };
     apply_in(grids, &env, default_tab, ops)
 }
@@ -290,6 +295,7 @@ pub fn apply_in(
                 format!("No sheet tab `{key}` in this workbook"),
             ));
         }
+        let rows_before = last_rows(grids);
         let inv = match op {
             CellOp::SetAll { .. }
             | CellOp::Copy { .. }
@@ -305,12 +311,84 @@ pub fn apply_in(
                 one_tab(index, op, &key, grid, env, touched)?
             }
         };
+        check_rows(index, grids, &rows_before, env.max_rows)?;
         applied.tabs.insert(key);
         undo.push(inv);
     }
     applied.inverse = undo.into_iter().rev().flatten().collect();
     applied.touched.retain(|_, v| !v.is_empty());
     Ok(applied)
+}
+
+/// The last used row (cell or row height) of every grid, by tab key.
+fn last_rows(grids: &BTreeMap<String, &mut Grid>) -> BTreeMap<String, Option<u32>> {
+    grids
+        .iter()
+        .map(|(k, g)| (k.clone(), last_row(g)))
+        .collect()
+}
+
+fn last_row(g: &Grid) -> Option<u32> {
+    let cell = g.cells.keys().next_back().map(|(r, _)| *r);
+    let height = g.row_heights.keys().next_back().copied();
+    cell.max(height)
+}
+
+/// Refuse op `index` if it made a tab's last used row reach `max_rows`.
+fn check_rows(
+    index: usize,
+    grids: &BTreeMap<String, &mut Grid>,
+    before: &BTreeMap<String, Option<u32>>,
+    max_rows: u32,
+) -> Result<(), OpFailure> {
+    for (key, g) in grids {
+        let Some(last) = last_row(g) else { continue };
+        let grew = before.get(key).copied().flatten().is_none_or(|b| last > b);
+        if last >= max_rows && grew {
+            return Err(invalid(
+                index,
+                format!(
+                    "Row {} is past this workspace's limit of {max_rows} rows per sheet tab",
+                    last + 1
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The index of the first op that pastes data-tab values (`set_range` with `from_data_tab`).
+/// The route refuses it with `403 paste_blocked` before any op applies when the workspace has
+/// `sheets.paste_from_data = block` (decision O2), so a blocked request writes nothing.
+pub fn first_data_paste(ops: &[CellOp]) -> Option<usize> {
+    ops.iter().position(|op| {
+        matches!(
+            op,
+            CellOp::SetRange {
+                from_data_tab: Some(_),
+                ..
+            }
+        )
+    })
+}
+
+/// Every data-tab paste in `ops` as (target tab key, source data tab key, cell count), for the
+/// `sheet.paste` audit events (S2 spec §7.3). Counts cells, never values.
+pub fn data_pastes<'a>(ops: &'a [CellOp], default_tab: &'a str) -> Vec<(&'a str, &'a str, u64)> {
+    ops.iter()
+        .filter_map(|op| match op {
+            CellOp::SetRange {
+                inputs,
+                from_data_tab: Some(from),
+                ..
+            } => Some((
+                op_tab(op, default_tab),
+                from.as_str(),
+                inputs.iter().map(|row| row.len() as u64).sum(),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 fn grid_mut<'g>(grids: &'g mut BTreeMap<String, &mut Grid>, key: &str) -> &'g mut Grid {
@@ -358,8 +436,9 @@ fn one_tab(
             from_data_tab,
             ..
         } => {
-            // TODO(B9): a paste from a data tab is refused with 403 `paste_blocked` when the
-            // `sheets.paste_from_data` switch is off, and audited as `sheet.paste`.
+            // A data-tab paste under `sheets.paste_from_data = block` never gets here: the route
+            // refuses it with 403 `paste_blocked` (see [`first_data_paste`]) and audits an
+            // allowed one as `sheet.paste` (see [`data_pastes`]).
             if let Some(from) = from_data_tab {
                 if !env.data_tabs.contains(from) {
                     return Err(invalid(

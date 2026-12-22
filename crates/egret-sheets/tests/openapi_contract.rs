@@ -528,7 +528,14 @@ fn sheets_settings_update_fields_are_non_nullable_and_at_least_one() {
     let doc = doc();
     let schema = &doc["components"]["schemas"]["SheetsSettingsUpdate"];
     assert!(schema.is_object(), "SheetsSettingsUpdate missing");
-    for field in ["max_tabs", "window_max_rows", "copy_max_cells"] {
+    for field in [
+        "max_tabs",
+        "window_max_rows",
+        "copy_max_cells",
+        "max_cells",
+        "max_calc_columns",
+        "max_sheet_rows",
+    ] {
         let prop = &schema["properties"][field];
         assert_eq!(
             prop["type"],
@@ -537,6 +544,23 @@ fn sheets_settings_update_fields_are_non_nullable_and_at_least_one() {
         );
         assert_eq!(prop["minimum"], json!(1), "{field} minimum 1: {prop}");
         assert!(prop.get("nullable").is_none(), "{field}: {prop}");
+    }
+    let paste = &schema["properties"]["paste_from_data"];
+    assert!(paste.get("nullable").is_none(), "paste_from_data: {paste}");
+    let mode = &doc["components"]["schemas"]["PasteFromDataMode"];
+    assert_eq!(mode["enum"], json!(["allow", "block"]), "{mode}");
+    for field in [
+        "max_cells",
+        "max_calc_columns",
+        "max_sheet_rows",
+        "paste_from_data",
+    ] {
+        assert!(
+            doc["components"]["schemas"]["SheetsSettingsResponse"]["required"]
+                .as_array()
+                .is_some_and(|r| r.contains(&json!(field))),
+            "SheetsSettingsResponse.{field} required"
+        );
     }
     assert!(
         schema.get("required").is_none(),

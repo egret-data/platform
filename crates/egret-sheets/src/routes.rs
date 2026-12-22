@@ -159,6 +159,7 @@ where
         WorkbookList,
         SheetsSettingsResponse,
         SheetsSettingsUpdate,
+        PasteFromDataMode,
         Workbook,
         WorkbookCreate,
         WorkbookUpdate,

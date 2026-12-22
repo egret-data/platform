@@ -8,14 +8,18 @@ use crate::dto::{TabKind, ValidationError, WorkbookDoc};
 pub const MAX_TABS: usize = 20;
 pub const MAX_COLUMNS_PER_TAB: usize = 500;
 pub const MAX_DOC_BYTES: usize = 1_048_576;
+/// Calculated columns per data tab (S2 spec §5, `sheets.max_calc_columns`).
+pub const MAX_CALC_COLUMNS: usize = 50;
 
-/// The limits one save enforces. The tab count is a per-workspace setting
-/// (`sheets.max_tabs`); the rest are fixed by spec §5.
+/// The limits one save enforces. The tab count and the calculated columns per data tab are
+/// per-workspace settings (`sheets.max_tabs`, `sheets.max_calc_columns`); the rest are fixed
+/// by spec §5.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_tabs: usize,
     pub max_columns_per_tab: usize,
     pub max_doc_bytes: usize,
+    pub max_calc_columns: usize,
 }
 
 impl Default for Limits {
@@ -24,6 +28,7 @@ impl Default for Limits {
             max_tabs: MAX_TABS,
             max_columns_per_tab: MAX_COLUMNS_PER_TAB,
             max_doc_bytes: MAX_DOC_BYTES,
+            max_calc_columns: MAX_CALC_COLUMNS,
         }
     }
 }
@@ -153,6 +158,16 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
                 ));
             }
             _ => {}
+        }
+        if tab.calculated.len() > limits.max_calc_columns {
+            return Err(ValidationError::new(
+                format!("tabs[{i}].calculated"),
+                format!(
+                    "at most {} calculated columns per tab (got {})",
+                    limits.max_calc_columns,
+                    tab.calculated.len()
+                ),
+            ));
         }
         if tab.columns.len() > limits.max_columns_per_tab {
             return Err(ValidationError::new(

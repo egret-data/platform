@@ -23626,7 +23626,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23646,7 +23646,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user)",
+            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23686,7 +23686,7 @@
             }
           },
           "413": {
-            "description": "`sheet_too_large` (over the filled-cell limit of the workbook or 100,000 cells touched); `payload_too_large` (body over the limit)",
+            "description": "`sheet_too_large` (over the workbook's filled-cell limit `sheets.max_cells` or 100,000 cells touched); `payload_too_large` (body over the limit)",
             "content": {
               "application/json": {
                 "schema": {
@@ -109159,6 +109159,14 @@
           }
         }
       },
+      "PasteFromDataMode": {
+        "type": "string",
+        "description": "`sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as\n`sheet.paste`; `block` refuses it with `403 paste_blocked`.",
+        "enum": [
+          "allow",
+          "block"
+        ]
+      },
       "PdpDivergence": {
         "type": "object",
         "description": "One point where the legacy and compiled assemblers disagree. Expected to be\nEMPTY (EO2-D1: both reuse the same text formatters), so any entry is a signal.",
@@ -114519,7 +114527,11 @@
         "required": [
           "max_tabs",
           "window_max_rows",
-          "copy_max_cells"
+          "copy_max_cells",
+          "max_cells",
+          "max_calc_columns",
+          "max_sheet_rows",
+          "paste_from_data"
         ],
         "properties": {
           "max_tabs": {
@@ -114539,6 +114551,28 @@
             "format": "int32",
             "description": "Cells one clipboard copy may carry (1–1,000,000, default 100,000).",
             "minimum": 0
+          },
+          "max_cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Filled cells one workbook may hold across its sheet tabs (1–200,000, default 200,000).",
+            "minimum": 0
+          },
+          "max_calc_columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calculated columns one data tab may hold (1–50, default 50).",
+            "minimum": 0
+          },
+          "max_sheet_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows a sheet tab may use (1–100,000, default 100,000).",
+            "minimum": 0
+          },
+          "paste_from_data": {
+            "$ref": "#/components/schemas/PasteFromDataMode",
+            "description": "Whether data-tab values may be pasted into sheet tabs (default `allow`)."
           }
         }
       },
@@ -114563,6 +114597,31 @@
             "format": "int32",
             "description": "Cells one clipboard copy may carry (1–1,000,000). Omit to keep; `null` is refused.",
             "minimum": 1
+          },
+          "max_cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Filled cells per workbook (1–200,000). Omit to keep; `null` is refused.",
+            "maximum": 200000,
+            "minimum": 1
+          },
+          "max_calc_columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calculated columns per data tab (1–50). Omit to keep; `null` is refused.",
+            "maximum": 50,
+            "minimum": 1
+          },
+          "max_sheet_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows per sheet tab (1–100,000). Omit to keep; `null` is refused.",
+            "maximum": 100000,
+            "minimum": 1
+          },
+          "paste_from_data": {
+            "$ref": "#/components/schemas/PasteFromDataMode",
+            "description": "`allow` or `block`. Omit to keep; `null` is refused."
           }
         }
       },

@@ -40,8 +40,21 @@ impl Default for SheetLimits {
 }
 
 /// Shared sheet-tab state: the model cache and the limits.
+///
+/// `limits.max_filled_cells` is the server ceiling; a workspace's `sheets.max_cells` can only
+/// lower it per request.
 #[derive(Clone, Default)]
 pub struct SheetService {
     pub cache: Arc<cache::ModelCache>,
     pub limits: SheetLimits,
+}
+
+impl SheetService {
+    /// Default limits and a model cache capped at `bytes` (`EGRET_SHEETS__MODEL_CACHE_MB`).
+    pub fn with_cache_bytes(bytes: usize) -> Self {
+        Self {
+            cache: Arc::new(cache::ModelCache::new(bytes)),
+            limits: SheetLimits::default(),
+        }
+    }
 }

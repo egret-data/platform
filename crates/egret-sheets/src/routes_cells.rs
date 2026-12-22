@@ -13,6 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::header::ETAG;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use axum::Json;
 use egret_core::authz::require_object;
 use egret_core::http::{ApiError, ErrorBody};
@@ -31,6 +32,7 @@ use crate::routes_workbook::{
     SheetsApiState, SheetsHttpError, SheetsResult, PERM_WRITE,
 };
 use crate::session::SessionClaims;
+use crate::settings;
 use crate::sheet::cache::CacheKey;
 use crate::sheet::content::{self, Grid};
 use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
@@ -215,13 +217,13 @@ enum OpsOutcome {
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`); `invalid_session`", body = ErrorBody),
+        (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user)", body = ErrorBody),
+        (status = 403, description = "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 409, description = "`version_conflict`: the workbook changed since it was read", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
-        (status = 413, description = "`sheet_too_large` (over the filled-cell limit of the workbook or 100,000 cells touched); `payload_too_large` (body over the limit)", body = ErrorBody),
+        (status = 413, description = "`sheet_too_large` (over the workbook's filled-cell limit `sheets.max_cells` or 100,000 cells touched); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
@@ -229,6 +231,7 @@ enum OpsOutcome {
 pub(crate) async fn apply_ops(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(ws_settings): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
@@ -253,7 +256,14 @@ pub(crate) async fn apply_ops(
             current_rev: wb.rev,
         }));
     }
+    if !ws_settings.paste_allowed() {
+        if let Some(index) = ops::first_data_paste(&req.ops) {
+            return Err(domain(SheetsHttpError::PasteBlocked { index }));
+        }
+    }
     let limits = st.sheets.limits;
+    let max_filled_cells = limits.max_filled_cells.min(ws_settings.max_cells);
+    let max_rows = ws_settings.max_sheet_rows.min(content::MAX_ROWS);
     let touched = ops::cells_touched(&req.ops);
     if touched > limits.max_cells_per_request {
         return Err(domain(SheetsHttpError::TooManyCellsTouched {
@@ -291,6 +301,7 @@ pub(crate) async fn apply_ops(
             data_tabs: &data_tabs,
             names: &names,
             values: &values,
+            max_rows,
         };
         let applied = {
             let mut grids = model.grids_mut();
@@ -340,9 +351,9 @@ pub(crate) async fn apply_ops(
         let OpFailure::Invalid { index, reason } = f;
         return Err(domain(SheetsHttpError::InvalidOp { index, reason }));
     };
-    if filled > limits.max_filled_cells {
+    if filled > max_filled_cells {
         return Err(domain(SheetsHttpError::SheetTooLarge {
-            limit: limits.max_filled_cells,
+            limit: max_filled_cells,
             would: filled,
         }));
     }
@@ -384,8 +395,18 @@ pub(crate) async fn apply_ops(
         audit::UPDATE,
         saved.id,
         saved.version,
-        json!({ "tab": tab, "ops": req.ops.len(), "cells": touched }),
+        json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched }),
     );
+    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab) {
+        audit::emit(
+            &st.audit,
+            &ctx,
+            audit::PASTE,
+            saved.id,
+            saved.version,
+            json!({ "tab": paste_tab, "from_data_tab": from, "cells": cells }),
+        );
+    }
 
     let reload = changed.len() > RELOAD_OVER;
     let changed = if reload {

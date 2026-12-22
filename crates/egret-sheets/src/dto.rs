@@ -79,6 +79,23 @@ pub struct SheetsSettingsResponse {
     pub window_max_rows: u32,
     /// Cells one clipboard copy may carry (1–1,000,000, default 100,000).
     pub copy_max_cells: u32,
+    /// Filled cells one workbook may hold across its sheet tabs (1–200,000, default 200,000).
+    pub max_cells: u64,
+    /// Calculated columns one data tab may hold (1–50, default 50).
+    pub max_calc_columns: u32,
+    /// Rows a sheet tab may use (1–100,000, default 100,000).
+    pub max_sheet_rows: u32,
+    /// Whether data-tab values may be pasted into sheet tabs (default `allow`).
+    pub paste_from_data: PasteFromDataMode,
+}
+
+/// `sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as
+/// `sheet.paste`; `block` refuses it with `403 paste_blocked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteFromDataMode {
+    Allow,
+    Block,
 }
 
 /// Partial update of the workspace limits; absent fields are unchanged.
@@ -96,6 +113,22 @@ pub struct SheetsSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, minimum = 1)]
     pub copy_max_cells: Option<u32>,
+    /// Filled cells per workbook (1–200,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 200000)]
+    pub max_cells: Option<u64>,
+    /// Calculated columns per data tab (1–50). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 50)]
+    pub max_calc_columns: Option<u32>,
+    /// Rows per sheet tab (1–100,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1, maximum = 100000)]
+    pub max_sheet_rows: Option<u32>,
+    /// `allow` or `block`. Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub paste_from_data: Option<PasteFromDataMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
