@@ -125,6 +125,13 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
+/// Trino answers a query id it no longer holds with 404, and with 410 once the
+/// query has expired from its history: both mean there is nothing left to read
+/// or cancel.
+fn is_unknown_query(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE
+}
+
 pub struct TrinoConnector {
     base_url: String,
     /// Trino basic-auth principal — always the connection's service user.
@@ -690,7 +697,7 @@ impl Connector for TrinoConnector {
         .send()
         .await
         .map_err(|e| EngineError::Connect(e.to_string()))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if is_unknown_query(resp.status()) {
             return Ok(S::Finished);
         }
         if !resp.status().is_success() {
@@ -732,7 +739,7 @@ impl Connector for TrinoConnector {
         .send()
         .await
         .map_err(|e| EngineError::Connect(e.to_string()))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if is_unknown_query(resp.status()) {
             return Ok(None);
         }
         if !resp.status().is_success() {
@@ -770,7 +777,7 @@ impl Connector for TrinoConnector {
             .send()
             .await
             .map_err(|e| EngineError::Connect(e.to_string()))?;
-        if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if resp.status().is_success() || is_unknown_query(resp.status()) {
             Ok(())
         } else {
             Err(EngineError::Engine(format!(
@@ -1671,6 +1678,9 @@ mod tests {
                         if id == "20261222_000000_00000_gone0" {
                             return Err(StatusCode::NOT_FOUND);
                         }
+                        if id == "20261222_000000_00000_exp10" {
+                            return Err(StatusCode::GONE);
+                        }
                         let stats = match id.as_str() {
                             "20261222_000000_00000_nost0" => serde_json::Value::Null,
                             "20261222_000000_00000_zero0" => {
@@ -1781,11 +1791,23 @@ mod tests {
         assert_eq!(p("20261222_000000_00000_nost0").await, None);
         // A query the coordinator forgot: no stats, not an error.
         assert_eq!(p("20261222_000000_00000_gone0").await, None);
+        // Trino answers 410 for an id that expired from its history.
+        assert_eq!(p("20261222_000000_00000_exp10").await, None);
         // Never above 1, whatever the engine says.
         assert_eq!(p("20261222_000000_00000_over0").await, Some(1.0));
         srv.abort();
         let seen = seen.lock().unwrap().clone();
         assert!(seen.iter().all(|s| s.ends_with(" as alice")), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_410_for_an_expired_query_is_nothing_left_not_an_error() {
+        use egret_query_api::EngineQueryState as S;
+        let (c, _, _, srv) = tracked_server().await;
+        let id = "20261222_000000_00000_exp10";
+        assert_eq!(c.query_state(id).await.unwrap(), S::Finished);
+        assert_eq!(c.query_progress(id).await.unwrap(), None);
+        srv.abort();
     }
 
     #[tokio::test]
