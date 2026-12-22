@@ -375,11 +375,11 @@ export const CASES: readonly PointCase[] = [
     expect: { buffer: "=SUM( A3", caret: 8, pointing: true },
   },
   {
-    name: "after ; ArrowDown inserts the cell below",
+    name: "after ; ArrowDown does not insert a reference (`;` is not a separator)",
     cell: "A2",
     buffer: "=SUM(A1;",
     keys: ["ArrowDown"],
-    expect: { buffer: "=SUM(A1;A3", caret: 10, pointing: true },
+    expect: { mode: "ready", buffer: "", pointing: false, commit: { row: 1, col: 0, value: "=SUM(A1;" }, row: 2, col: 0 },
   },
   {
     name: "after : ArrowDown inserts the cell below",

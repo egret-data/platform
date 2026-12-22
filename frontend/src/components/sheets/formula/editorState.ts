@@ -8,7 +8,7 @@ export interface CompletionContext {
 }
 
 const NAME_CHARS = /[A-Za-z0-9._]/;
-const SEPARATORS = "=(,+-*/^&<>;:%";
+const SEPARATORS = "=(,+-*/^&<>:%";
 
 /** The word being typed at the caret where a function name may start; null in strings, after refs, mid-composition etc. */
 export function completionContext(buffer: string, caret: number): CompletionContext | null {

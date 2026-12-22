@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canPoint, createPointState, reducePointKey, type PointState } from "./pointMode";
+import { completionContext } from "./editorState";
 import {
   CASES,
   parseCell,
@@ -83,5 +84,23 @@ describe("canPoint: brackets escape quotes", () => {
 
   it("still refuses inside an unclosed string", () => {
     expect(canPoint('=SUM("a,', 8)).toBe(false);
+  });
+});
+
+describe("`;` is not a separator (the tokenizer reads it as unknown)", () => {
+  it("canPoint is false after `;`, true after `,`", () => {
+    expect(canPoint("=SUM(A1;", 8)).toBe(false);
+    expect(canPoint("=SUM(A1,", 8)).toBe(true);
+  });
+
+  it("a function name is not completed after `;`, as after any other character that is not a separator", () => {
+    expect(completionContext("=SUM(A1;vl", 10)).toBeNull();
+    expect(completionContext("=SUM(A1,vl", 10)).not.toBeNull();
+  });
+
+  it("ArrowDown after `;` does not insert a reference", () => {
+    const next = reducePointKey(createPointState({ rows: 100, cols: 26, row: 1, col: 0, buffer: "=SUM(A1;", caret: 8, mode: "edit" }), { key: "ArrowDown" });
+    expect(next.buffer).not.toContain("A3");
+    expect(next.pointing).toBe(false);
   });
 });

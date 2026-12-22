@@ -37,7 +37,7 @@ export interface PointStateOptions {
   reference?: PointReference | null;
 }
 
-const POINT_TRIGGER_CHARS = new Set(["=", "+", "-", "*", "/", "^", "&", "<", ">", "(", ",", ";", ":"]);
+const POINT_TRIGGER_CHARS = new Set(["=", "+", "-", "*", "/", "^", "&", "<", ">", "(", ",", ":"]);
 
 const ARROW_DELTAS: Record<string, { dRow: number; dCol: number }> = {
   ArrowUp: { dRow: -1, dCol: 0 },
@@ -80,7 +80,7 @@ const FUNCTION_NAMES: readonly string[] = [
 ].sort();
 
 const REF_TOKEN = /\$?[A-Za-z]{1,3}\$?[0-9]+/g;
-const FUNCTION_SEPARATORS = "=(,+-*/^&<>:;";
+const FUNCTION_SEPARATORS = "=(,+-*/^&<>:";
 const PREFIX_CHARS = /[A-Za-z0-9.]/;
 
 function clamp(value: number, max: number): number {
