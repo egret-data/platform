@@ -21,7 +21,7 @@ describe("headerOps: row and column header menus", () => {
   it("hide sets the size of every selected line to 0; unhide restores a default size", () => {
     expect(headerOps("hide", { axis: "col", from: 3, to: 5 }, frozen)).toEqual([{ op: "resize", cols: { "3": 0, "4": 0, "5": 0 } }]);
     expect(headerOps("hide", { axis: "row", from: 7, to: 7 }, frozen)).toEqual([{ op: "resize", rows: { "7": 0 } }]);
-    expect(headerOps("unhide", { axis: "col", from: 3, to: 4 }, frozen)).toEqual([{ op: "resize", cols: { "3": 100, "4": 100 } }]);
+    expect(headerOps("unhide", { axis: "col", from: 3, to: 4 }, frozen)).toEqual([{ op: "resize", cols: { "3": 120, "4": 120 } }]);
     expect(headerOps("unhide", { axis: "row", from: 7, to: 7 }, frozen)).toEqual([{ op: "resize", rows: { "7": 21 } }]);
   });
 
@@ -58,7 +58,7 @@ describe("headerOps: resizing", () => {
 
   it("an empty column fits to the default width and a huge text is capped", () => {
     const source = new SheetCellSource(snap({ cells: [{ r: 0, c: 0, i: "x", v: { t: "s", v: "x".repeat(900) }, f: null, s: 0 }] }), { tab: "T" });
-    expect(autofitWidths(source, [0, 5], () => 5000)).toEqual({ "0": 600, "5": 100 });
+    expect(autofitWidths(source, [0, 5], () => 5000)).toEqual({ "0": 600, "5": 120 });
   });
 
   it("only loaded cells count: a truncated sheet's unread rows are ignored", () => {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { columnLetter } from "../theme/sheetTheme";
-import { headerOps, type Axis, type HeaderAction } from "./headerOps";
+import { headerOps, type Axis, type HeaderAction, type SizeBook } from "./headerOps";
 import type { CellOp } from "./types";
 
 interface HeaderMenuProps {
@@ -13,6 +13,8 @@ interface HeaderMenuProps {
   anchor: { x: number; y: number };
   frozen: { rows: number; columns: number };
   canWrite: boolean;
+  /** Remembers a hidden line's size so Show restores it. */
+  sizes?: SizeBook;
   onOps: (ops: CellOp[]) => void;
   onClose: () => void;
 }
@@ -20,7 +22,7 @@ interface HeaderMenuProps {
 const name = (axis: Axis, i: number) => (axis === "col" ? columnLetter(i) : String(i + 1));
 
 /** The menu a row or column header opens: insert, delete, hide, freeze. Resizing is the drag and double-click on the header edge. */
-export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, onOps, onClose }: HeaderMenuProps) {
+export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, onOps, onClose }: HeaderMenuProps) {
   const [open, setOpen] = useState(true);
   const count = to - from + 1;
   const noun = axis === "col" ? "column" : "row";
@@ -29,7 +31,7 @@ export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, onOps, on
   const plural = count === 1 ? noun : `${noun}s`;
   const [before, after] = axis === "col" ? ["left", "right"] : ["above", "below"];
   const run = (action: HeaderAction) => () => {
-    onOps(headerOps(action, { axis, from, to }, frozen));
+    onOps(headerOps(action, { axis, from, to }, frozen, sizes));
     setOpen(false);
     onClose();
   };

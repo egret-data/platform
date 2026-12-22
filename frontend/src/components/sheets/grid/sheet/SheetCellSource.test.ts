@@ -36,7 +36,7 @@ describe("SheetCellSource: a CellSource over a sheet snapshot", () => {
     expect(source.columns).toHaveLength(26);
     expect(source.columns[0]).toEqual({ id: "A", title: "A", width: 140 });
     expect(source.columns[25]!.id).toBe("Z");
-    expect(source.columns[1]!.width).toBe(100);
+    expect(source.columns[1]!.width).toBe(120);
     expect(source.rowCount()).toBe(1000);
     expect(source.rowHeight(4)).toBe(32);
     expect(source.rowHeight(5)).toBeUndefined();

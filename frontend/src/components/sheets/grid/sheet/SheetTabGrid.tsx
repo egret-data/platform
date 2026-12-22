@@ -1,15 +1,19 @@
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle } from "@glide-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
 import { readSheetTokens } from "../theme/cssTokens";
 import { columnLetter, measureSheetText, sheetTheme, SHEET_ROW_HEIGHT, type SheetThemeMode } from "../theme/sheetTheme";
 import { createEditState, reduceEditKey, setSelection, syncCell, type EditState } from "./editKeys";
+import { cellFontStyle, contextTarget, drawUnderline } from "./cellPaint";
 import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
 import { refRegions } from "./refBorders";
+import { sheetOpsErrorText } from "./sheetOpsErrors";
+import { SheetOpsBanner } from "./SheetOpsBanner";
 import type { SheetCellSource } from "./SheetCellSource";
 import type { CellOp, CellRange } from "./types";
 import type { SheetOps } from "./useSheetOps";
@@ -64,6 +68,9 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
   const edit = useRef<EditState>(createEditState({ rows: source.rowCount(), cols: source.colCount() }));
   const [resizing, setResizing] = useState<Record<string, number>>({});
   const dragging = useRef(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [topRow, setTopRow] = useState(0);
+  const lastRegion = useRef<{ y: number; height: number } | null>(null);
   const theme = useMemo(() => sheetTheme(mode, readSheetTokens()), [mode]);
 
   useEffect(() => source.subscribe(() => tick(n => n + 1)), [source]);
@@ -108,6 +115,21 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
     [source, resizing, source.columns],
   );
 
+  const ensureRegion = useCallback(
+    (y: number, height: number) => {
+      lastRegion.current = { y, height };
+      setTopRow(y);
+      source
+        .ensure(y, height + 60)
+        .then(() => setLoadError(null))
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          setLoadError(error);
+        });
+    },
+    [source],
+  );
+
   const getCellContent = useCallback(
     ([col, row]: Item): GridCell => {
       const text = source.display(row, col);
@@ -122,11 +144,16 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
         allowOverlay: false,
         readonly: true,
         contentAlign: style.h ?? (numeric ? "right" : error ? "center" : "left"),
-        themeOverride: { ...(style.b ? { baseFontStyle: `bold ${theme.baseFontStyle}` } : {}), ...(error ? { textDark: "#d93025" } : {}) },
+        themeOverride: { ...(cellFontStyle(style, theme.baseFontStyle) === null ? {} : { baseFontStyle: cellFontStyle(style, theme.baseFontStyle)! }), ...(error ? { textDark: "#d93025" } : {}) },
       };
     },
     [source, theme.baseFontStyle],
   );
+
+  let frozenRowsHeight = 0;
+  for (let r = 0; r < source.frozen.rows; r++) frozenRowsHeight += source.rowHeight(r) ?? SHEET_ROW_HEIGHT;
+  const errorCell = source.peek(activeRow, activeCol);
+  const errorLine = errorCell?.t === "e" && source.errorMessage(activeRow, activeCol) !== null ? `${errorCell.v} ${source.errorMessage(activeRow, activeCol)}` : null;
 
   const send = useCallback((list: CellOp[]) => void ops.submit(list), [ops]);
 
@@ -247,7 +274,14 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
           keybindings={{ copy: false }}
           onKeyDown={onKeyDown}
           onCellActivated={([c, r]) => startEditing(r, c, source.input(r, c), "edit")}
-          onVisibleRegionChanged={range => void source.ensure(range.y, range.height + 60).catch(() => {})}
+          onVisibleRegionChanged={range => ensureRegion(range.y, range.height)}
+          drawCell={(args, draw) => {
+            draw();
+            const { col, row, cell, rect, ctx } = args;
+            if (!source.style(row, col).u || cell.kind !== GridCellKind.Text) return;
+            const align = cell.contentAlign === "right" || cell.contentAlign === "center" ? cell.contentAlign : "left";
+            drawUnderline(ctx, rect, cell.displayData, align, args.theme.textDark);
+          }}
           onColumnResizeStart={() => {
             dragging.current = true;
           }}
@@ -266,9 +300,34 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
           }}
           onCellContextMenu={([col, row], event) => {
             event.preventDefault();
-            openMenu(col < 0 ? "row" : "row", row, event.bounds.x, event.bounds.y + event.bounds.height);
+            const target = contextTarget([col, row]);
+            openMenu(target.axis, target.index, event.bounds.x, event.bounds.y + event.bounds.height);
           }}
         />
+      )}
+      <SheetOpsBanner ops={ops} />
+      {loadError !== null && (
+        <div role="alert" className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t bg-background p-2 text-sm">
+          <span className="flex-1">{sheetOpsErrorText(loadError, "The rows could not be read.")}</span>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              const region = lastRegion.current;
+              if (region !== null) ensureRegion(region.y, region.height);
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+      {source.frozen.rows > 0 && topRow === 0 && (
+        <div data-name="frozen-rows-divider" aria-hidden className="pointer-events-none absolute inset-x-0 z-10 h-[2px] bg-border" style={{ top: HEADER_HEIGHT + frozenRowsHeight - 1 }} />
+      )}
+      {errorLine !== null && (
+        <div role="status" data-name="cell-error" className="absolute bottom-1 left-1 z-10 rounded border bg-background px-2 py-0.5 text-xs text-destructive shadow">
+          {errorLine}
+        </div>
       )}
       {editing !== null && anchorBounds !== null && (
         <div data-name="cell-editor" className="absolute z-20" style={{ left: anchorBounds.x, top: anchorBounds.y, minWidth: Math.max(anchorBounds.width, 160) }}>
@@ -298,6 +357,7 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
           anchor={{ x: menu.x, y: menu.y }}
           frozen={source.frozen}
           canWrite={canWrite}
+          sizes={source}
           onOps={send}
           onClose={() => setMenu(null)}
         />

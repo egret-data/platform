@@ -1,10 +1,17 @@
-import { DEFAULT_COL_WIDTH, type SheetCellSource } from "./SheetCellSource";
+import { DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, type SheetCellSource } from "./SheetCellSource";
 import type { CellOp } from "./types";
 
 export type Axis = "row" | "col";
 export type HeaderAction = "insert_before" | "insert_after" | "delete" | "hide" | "unhide" | "freeze_to" | "unfreeze";
 
-export const DEFAULT_ROW_HEIGHT = 21;
+export { DEFAULT_ROW_HEIGHT };
+
+/** Where Hide writes the size a line had and Show reads it back (a `SheetCellSource`). */
+export interface SizeBook {
+  size(axis: Axis, index: number): number;
+  recall(axis: Axis, index: number): number | undefined;
+  remember(axis: Axis, index: number, px: number): void;
+}
 const MIN_SIZE = { col: 24, row: 12 } as const;
 export const MAX_SIZE = 2000;
 const FIT_PADDING = 16;
@@ -23,7 +30,7 @@ function sizes(from: number, to: number, px: number): Record<string, number> {
 }
 
 /** The ops one header-menu action sends; `from..to` is the selected span of rows or columns (inclusive). */
-export function headerOps(action: HeaderAction, span: { axis: Axis; from: number; to: number }, frozen: { rows: number; columns: number }): CellOp[] {
+export function headerOps(action: HeaderAction, span: { axis: Axis; from: number; to: number }, frozen: { rows: number; columns: number }, book?: SizeBook): CellOp[] {
   const { axis, from, to } = span;
   const count = to - from + 1;
   const insert = axis === "row" ? "insert_rows" : "insert_cols";
@@ -37,9 +44,14 @@ export function headerOps(action: HeaderAction, span: { axis: Axis; from: number
     case "delete":
       return [{ op: del, at: from, count }];
     case "hide":
+      if (book !== undefined) for (let i = from; i <= to; i++) if (book.size(axis, i) > 0) book.remember(axis, i, book.size(axis, i));
       return [resize(0)];
-    case "unhide":
-      return [resize(axis === "row" ? DEFAULT_ROW_HEIGHT : DEFAULT_COL_WIDTH)];
+    case "unhide": {
+      const fallback = axis === "row" ? DEFAULT_ROW_HEIGHT : DEFAULT_COL_WIDTH;
+      const back: Record<string, number> = {};
+      for (let i = from; i <= to; i++) back[String(i)] = book?.recall(axis, i) ?? fallback;
+      return [axis === "row" ? { op: "resize", rows: back } : { op: "resize", cols: back }];
+    }
     case "freeze_to":
       return [axis === "row" ? { op: "freeze", rows: to + 1, columns: frozen.columns } : { op: "freeze", rows: frozen.rows, columns: to + 1 }];
     case "unfreeze":

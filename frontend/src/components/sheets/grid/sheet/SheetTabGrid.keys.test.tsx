@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetCellSource } from "./SheetCellSource";
+import { ApiError } from "@/api/client";
 import { SheetTabGrid } from "./SheetTabGrid";
 import type { CellOp, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
@@ -62,9 +63,9 @@ afterEach(() => {
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
 });
 
-async function mount() {
-  const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
-  const ops = fakeOps();
+async function mount(snap: SheetSnapshot = snapshot, opsOver: Partial<SheetOps> = {}, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"]) {
+  const source = new SheetCellSource(snap, { tab: "Sheet 1", readCells });
+  const ops = { ...fakeOps(), ...opsOver } as ReturnType<typeof fakeOps>;
   const utils = render(<SheetTabGrid source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} />);
   const canvas = await vi.waitFor(() => {
     const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
@@ -99,5 +100,34 @@ describe("SheetTabGrid: typing runs through the real handlers", () => {
       { op: "set", r: 4, c: 4, input: "c" },
       { op: "set", r: 5, c: 2, input: "z" },
     ]);
+  });
+});
+
+describe("SheetTabGrid: states the user must see", () => {
+  it("shows the ops problem with Reload", async () => {
+    await mount(snapshot, { problem: { kind: "conflict", message: "changed", unsent: [] } });
+    expect(screen.getByRole("alert")).toHaveTextContent(/changed by someone else/i);
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+  });
+
+  it("does not swallow a failed read: it says so and offers Retry", async () => {
+    const readCells = vi.fn().mockRejectedValueOnce(new ApiError(503, "raw", "sheet_eval_timeout")).mockResolvedValue([]);
+    await mount({ ...snapshot, rows: 100_000, truncated: true, cells: [{ r: 0, c: 0, i: "a", v: { t: "s", v: "a" }, f: null, s: 0 }] }, {}, readCells);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/took too long/i);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await vi.waitFor(() => expect(readCells.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("draws a divider under the frozen rows", async () => {
+    await mount({ ...snapshot, frozen: { rows: 2, columns: 0 } });
+    const line = document.querySelector<HTMLElement>('[data-name="frozen-rows-divider"]');
+    expect(line).not.toBeNull();
+    expect(line!.style.top).toBe(`${24 + 2 * 21 - 1}px`);
+  });
+
+  it("shows the message of the active error cell", async () => {
+    await mount({ ...snapshot, cells: [{ r: 4, c: 2, i: "=1/0", v: { t: "e", v: "#DIV/0!", m: "Division by zero" }, f: null, s: 0 }] });
+    expect(screen.getByRole("status")).toHaveTextContent("#DIV/0! Division by zero");
   });
 });

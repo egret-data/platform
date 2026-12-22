@@ -24,10 +24,10 @@ beforeEach(() => {
   apiFetch.mockImplementation((_path: string, init: RequestInit) => new Promise<Response>((resolve, reject) => calls.push({ resolve, reject, init })));
 });
 
-function setup(rev = 5) {
-  const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+function setup(rev = 5, readCells?: ConstructorParameters<typeof SheetCellSource>[1]["readCells"], session: string | null = "sess") {
+  const source = new SheetCellSource(snap(), { tab: "Sheet 1", readCells });
   const onReload = vi.fn();
-  const hook = renderHook(() => useSheetOps({ ws: "w s", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev, source, onReload }));
+  const hook = renderHook(() => useSheetOps({ ws: "w s", workbookId: "wb1", tab: "Sheet 1", session, rev, source, onReload }));
   return { source, onReload, hook };
 }
 
@@ -134,7 +134,7 @@ describe("useSheetOps: conflicts and errors", () => {
     });
     await waitFor(() => expect(calls).toHaveLength(1));
     await act(async () => calls[0]!.reject(new ApiError(413, "This workbook can hold 200,000 filled cells; this change would make 213,400", "sheet_too_large")));
-    expect(hook.result.current.problem).toMatchObject({ kind: "error", message: expect.stringContaining("200,000 filled cells"), code: "sheet_too_large" });
+    expect(hook.result.current.problem).toMatchObject({ kind: "error", message: expect.stringContaining("too large"), code: "sheet_too_large" });
     expect(hook.result.current.problem?.unsent).toHaveLength(2);
     expect(calls).toHaveLength(1);
   });
@@ -228,5 +228,76 @@ describe("useSheetOps: undo and redo through inverse ops", () => {
     await act(async () => void hook.result.current.undo());
     await act(async () => void hook.result.current.redo());
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("useSheetOps: B6 contract", () => {
+  it("sends session null for a live view", async () => {
+    const { hook } = setup(5, undefined, null);
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(bodyOf(0).session).toBeNull();
+  });
+
+  it("undo sends the inverse as given, explicit tab included", async () => {
+    const { hook } = setup();
+    const inverse: CellOp[] = [{ op: "set", r: 0, c: 0, input: "", tab: "Sheet 2" }];
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ inverse })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toEqual(inverse);
+  });
+
+  it("reload: true re-reads the visible range instead of re-opening when the source can read", async () => {
+    const readCells = vi.fn(async () => [cell(0, 0, "fresh", { t: "s", v: "fresh" })]);
+    const { hook, source, onReload } = setup(5, readCells);
+    await source.ensure(0, 10);
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ reload: true, rev: 9 })));
+    await waitFor(() => expect(readCells).toHaveBeenCalled());
+    expect(onReload).not.toHaveBeenCalled();
+  });
+
+  it("maps 413 sheet_too_large, 503 sheet_eval_timeout, 400 invalid_op and 410 to plain messages", async () => {
+    const cases: [ApiError, RegExp][] = [
+      [new ApiError(413, "raw", "sheet_too_large"), /too large/i],
+      [new ApiError(503, "raw", "sheet_eval_timeout"), /took too long/i],
+      [new ApiError(400, "raw", "invalid_op", { details: { index: 0, reason: "bad range" } }), /Change 1 could not be applied: bad range/],
+      [new ApiError(410, "raw", "session_expired"), /expired/i],
+    ];
+    for (const [error, text] of cases) {
+      calls.length = 0;
+      const { hook } = setup();
+      act(() => void hook.result.current.submit([set(0, 0, "a")]));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => calls[0]!.reject(error));
+      expect(hook.result.current.problem?.message).toMatch(text);
+      expect(hook.result.current.problem?.message).not.toBe("raw");
+    }
+  });
+
+  it("an inverse over 500 ops is sent in chunks of 500, in order, and redoes in reverse chunk order", async () => {
+    const { hook } = setup();
+    const inverse: CellOp[] = Array.from({ length: 1201 }, (_, i) => set(i, 0, `v${i}`));
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toHaveLength(500);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(900, 0, "r1")] })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(bodyOf(2).ops).toEqual(inverse.slice(500, 1000));
+    expect(headerOf(2, "If-Match")).toBe("7");
+    await act(async () => calls[2]!.resolve(reply({ rev: 8, inverse: [set(901, 0, "r2")] })));
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(bodyOf(3).ops).toEqual(inverse.slice(1000));
+    await act(async () => calls[3]!.resolve(reply({ rev: 9, inverse: [set(902, 0, "r3")] })));
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(5));
+    expect(bodyOf(4).ops).toEqual([set(902, 0, "r3"), set(901, 0, "r2"), set(900, 0, "r1")]);
   });
 });

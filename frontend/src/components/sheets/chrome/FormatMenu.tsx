@@ -60,13 +60,13 @@ export function FormatMenu({ style, canWrite, onFormat }: FormatMenuProps) {
             Custom format…
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuCheckboxItem checked={style.b} onCheckedChange={v => onFormat({ b: v === true })}>
+          <DropdownMenuCheckboxItem checked={style.b} onCheckedChange={v => onFormat({ b: v === true ? true : null })}>
             <Bold aria-hidden className="mr-2 h-4 w-4" /> Bold
           </DropdownMenuCheckboxItem>
-          <DropdownMenuCheckboxItem checked={style.i} onCheckedChange={v => onFormat({ i: v === true })}>
+          <DropdownMenuCheckboxItem checked={style.i} onCheckedChange={v => onFormat({ i: v === true ? true : null })}>
             <Italic aria-hidden className="mr-2 h-4 w-4" /> Italic
           </DropdownMenuCheckboxItem>
-          <DropdownMenuCheckboxItem checked={style.u} onCheckedChange={v => onFormat({ u: v === true })}>
+          <DropdownMenuCheckboxItem checked={style.u} onCheckedChange={v => onFormat({ u: v === true ? true : null })}>
             <Underline aria-hidden className="mr-2 h-4 w-4" /> Underline
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />

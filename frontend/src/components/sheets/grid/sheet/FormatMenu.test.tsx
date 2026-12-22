@@ -31,7 +31,14 @@ describe("FormatMenu", () => {
   it("Bold, Italic and Underline toggle from the current style", async () => {
     const { onFormat, u, menu } = await open({ style: { ...plain, b: true } });
     await u.click(within(menu).getByRole("menuitemcheckbox", { name: /Bold/ }));
-    expect(onFormat).toHaveBeenCalledWith({ b: false });
+    expect(onFormat).toHaveBeenCalledWith({ b: null });
+  });
+
+  it("unchecking Italic and Underline resets with null; checking sends true", async () => {
+    const { onFormat, u, menu } = await open({ style: { ...plain, i: true } });
+    await u.click(within(menu).getByRole("menuitemcheckbox", { name: /Italic/ }));
+    expect(onFormat).toHaveBeenLastCalledWith({ i: null });
+    await u.keyboard("{Escape}");
   });
 
   it("alignment items send h", async () => {

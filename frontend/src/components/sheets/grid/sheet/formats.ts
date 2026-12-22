@@ -24,9 +24,9 @@ export function formatShortcut(event: FormatKeyEvent, range: CellRange, active: 
     if (digit === null) return null;
     return { op: "format", range, style: { num_fmt: SHORTCUT_FORMATS[Number(digit[1]) - 1] } };
   }
-  if (code === "KeyB") return { op: "format", range, style: { b: !active.b } };
-  if (code === "KeyI") return { op: "format", range, style: { i: !active.i } };
-  if (code === "KeyU") return { op: "format", range, style: { u: !active.u } };
+  if (code === "KeyB") return { op: "format", range, style: { b: active.b ? null : true } };
+  if (code === "KeyI") return { op: "format", range, style: { i: active.i ? null : true } };
+  if (code === "KeyU") return { op: "format", range, style: { u: active.u ? null : true } };
   return null;
 }
 

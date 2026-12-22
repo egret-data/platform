@@ -31,9 +31,9 @@ describe("formats: keyboard shortcuts", () => {
 
   it("Ctrl+B / I / U toggle from the active cell's style", () => {
     expect(formatShortcut({ key: "b", code: "KeyB", ctrlKey: true }, range, plain)).toEqual({ op: "format", range, style: { b: true } });
-    expect(formatShortcut({ key: "b", code: "KeyB", ctrlKey: true }, range, { ...plain, b: true })).toEqual({ op: "format", range, style: { b: false } });
+    expect(formatShortcut({ key: "b", code: "KeyB", ctrlKey: true }, range, { ...plain, b: true })).toEqual({ op: "format", range, style: { b: null } });
     expect(formatShortcut({ key: "i", code: "KeyI", ctrlKey: true }, range, plain)).toEqual({ op: "format", range, style: { i: true } });
-    expect(formatShortcut({ key: "u", code: "KeyU", metaKey: true }, range, { ...plain, u: true })).toEqual({ op: "format", range, style: { u: false } });
+    expect(formatShortcut({ key: "u", code: "KeyU", metaKey: true }, range, { ...plain, u: true })).toEqual({ op: "format", range, style: { u: null } });
   });
 
   it("Ctrl+Shift+B, Alt+B and plain B are not bold", () => {

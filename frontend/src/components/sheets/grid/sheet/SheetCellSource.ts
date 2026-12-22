@@ -1,8 +1,9 @@
 import type { Cell, CellSource } from "../source/CellSource";
 import { columnLetter } from "../theme/sheetTheme";
-import type { ApplyOpsResponse, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
+import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
 
-export const DEFAULT_COL_WIDTH = 100;
+export const DEFAULT_COL_WIDTH = 120;
+export const DEFAULT_ROW_HEIGHT = 21;
 const DEFAULT_STYLE: CellStyle = { id: 0, num_fmt: null, b: false, i: false, u: false, h: null };
 
 type Listener = (rows: { from: number; to: number }) => void;
@@ -42,6 +43,10 @@ export class SheetCellSource implements CellSource {
   private loadedTo = 0;
   private extra: { from: number; to: number }[] = [];
   private inflight = new Map<string, Promise<void>>();
+  /** The last rows the grid asked for, read again after a `reload: true`. */
+  private lastRange: { offset: number; limit: number } | null = null;
+  /** The size a hidden line had, so Show brings it back. */
+  private readonly remembered = new Map<string, number>();
 
   constructor(snapshot: SheetSnapshot, options: SheetCellSourceOptions) {
     this.tab = options.tab;
@@ -150,14 +155,30 @@ export class SheetCellSource implements CellSource {
     this.notify(Math.min(...rows), Math.max(...rows));
   }
 
-  /** Applies one response; `reload: true` changes nothing and tells the caller to re-open the tab. */
+  /** True when rows can be read by range (a `reload: true` is then answered by re-reading, not by re-opening). */
+  get canRead(): boolean {
+    return this.readCells !== undefined;
+  }
+
+  /** Applies one response. `reload: true` (too many changes to list) drops the cached cells when they can be read again; the caller then calls `reloadVisible`. */
   merge(response: ApplyOpsResponse): { reload: boolean } {
-    if (response.reload) return { reload: true };
+    this.applyShape(response);
+    if (response.reload) {
+      if (this.readCells !== undefined) {
+        this.cells.clear();
+        this.pending.clear();
+        this.loadedTo = 0;
+        this.extra = [];
+        this.notify(0, Math.max(0, this.rows - 1));
+      }
+      return { reload: true };
+    }
     for (const style of response.styles) this.styles.set(style.id, style);
     let from = Infinity;
     let to = -1;
     for (const cell of response.changed) {
-      if (cell.tab !== undefined && cell.tab !== this.tab) continue;
+      // `tab` is set only on a cell of another tab; absent or null means the open tab.
+      if (cell.tab != null && cell.tab !== this.tab) continue;
       const k = key(cell.r, cell.c);
       this.pending.delete(k);
       if (cell.i === null && cell.v.t === "null" && cell.s === 0) this.cells.delete(k);
@@ -165,13 +186,60 @@ export class SheetCellSource implements CellSource {
       from = Math.min(from, cell.r);
       to = Math.max(to, cell.r);
     }
+    if (to >= 0) this.notify(from, to);
+    return { reload: false };
+  }
+
+  private applyShape(response: ApplyOpsResponse): void {
     if (response.rows !== this.rows || response.cols !== this.cols) {
       this.rows = response.rows;
       this.cols = response.cols;
       this.rebuildColumns();
     }
-    if (to >= 0) this.notify(from, to);
-    return { reload: false };
+  }
+
+  /** Re-reads the rows the grid last showed. */
+  async reloadVisible(signal?: AbortSignal): Promise<void> {
+    if (this.lastRange === null) return;
+    await this.ensure(this.lastRange.offset, this.lastRange.limit, signal);
+  }
+
+  /** Brings a successful `resize` or `freeze` op into the source (the reply does not carry them). */
+  applyLayout(ops: readonly CellOp[]): void {
+    let changed = false;
+    for (const op of ops) {
+      if (op.tab != null && op.tab !== this.tab) continue;
+      if (op.op === "resize") {
+        Object.assign(this.colWidths, op.cols ?? {});
+        Object.assign(this.rowHeights, op.rows ?? {});
+        changed = true;
+      } else if (op.op === "freeze") {
+        this.frozen = { rows: op.rows, columns: op.columns };
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.rebuildColumns();
+    this.notify(0, Math.max(0, this.rows - 1));
+  }
+
+  /** The error message (`m`) of an error cell, when the server sent one. */
+  errorMessage(row: number, col: number): string | null {
+    const v = this.cells.get(key(row, col))?.v;
+    return v?.t === "e" ? (v.m ?? null) : null;
+  }
+
+  /** The size of a line now: 0 when hidden. */
+  size(axis: "row" | "col", index: number): number {
+    return axis === "col" ? (this.colWidths[String(index)] ?? DEFAULT_COL_WIDTH) : (this.rowHeights[String(index)] ?? DEFAULT_ROW_HEIGHT);
+  }
+
+  recall(axis: "row" | "col", index: number): number | undefined {
+    return this.remembered.get(`${axis}:${index}`);
+  }
+
+  remember(axis: "row" | "col", index: number, px: number): void {
+    this.remembered.set(`${axis}:${index}`, px);
   }
 
   /** The tab was re-opened: swap the whole snapshot. */
@@ -182,7 +250,8 @@ export class SheetCellSource implements CellSource {
 
   async ensure(offset: number, limit: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted === true) throw abortError();
-    if (this.readCells === undefined || limit <= 0) return;
+    if (limit > 0) this.lastRange = { offset, limit };
+    if (this.readCells === undefined || limit <= 0 || this.cols === 0) return;
     const first = Math.max(0, offset);
     const last = Math.min(this.rows - 1, offset + limit - 1);
     let row = first;

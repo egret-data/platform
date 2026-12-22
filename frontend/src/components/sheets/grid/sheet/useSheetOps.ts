@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/api/client";
-import { errorText } from "@/lib/errorText";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
 import type { SheetCellSource } from "./SheetCellSource";
+import { sheetOpsErrorText } from "./sheetOpsErrors";
 import type { ApplyOpsResponse, CellOp } from "./types";
+
+/** `POST …/cells` takes at most 500 ops. */
+const MAX_OPS_PER_REQUEST = 500;
 
 /** `set_all` and `set_range` show their typed text at once only up to this many cells; larger ones wait for the reply. */
 const OPTIMISTIC_MAX_CELLS = 10_000;
@@ -21,7 +24,8 @@ export interface UseSheetOpsOptions {
   ws: string;
   workbookId: string;
   tab: string;
-  session: string;
+  /** `null` for a live view. */
+  session: string | null;
   /** The revision the tab was opened at; every reply moves it on. */
   rev: number;
   source: SheetCellSource;
@@ -107,7 +111,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const conflict = error instanceof ApiError && error.status === 409;
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
-      message: errorText(error, "The change did not save."),
+      message: sheetOpsErrorText(error, "The change did not save."),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
     };
@@ -116,7 +120,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     setPending(0);
   }, []);
 
-  const post = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
+  const postOne = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
     const { ws, workbookId, tab, session } = optionsRef.current;
     const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
     const res = await apiFetch(path, {
@@ -124,8 +128,28 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       headers: { "Content-Type": "application/json", "If-Match": String(revRef.current) },
       body: JSON.stringify({ session, ops }),
     });
-    return (await res.json()) as ApplyOpsResponse;
+    const reply = (await res.json()) as ApplyOpsResponse;
+    revRef.current = reply.rev;
+    return reply;
   }, []);
+
+  /** One batch as one undo step, sent in requests of at most 500 ops; the inverse of the whole is the chunks' inverses, last chunk first. */
+  const post = useCallback(
+    async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
+      if (ops.length <= MAX_OPS_PER_REQUEST) return postOne(ops);
+      const replies: ApplyOpsResponse[] = [];
+      for (let i = 0; i < ops.length; i += MAX_OPS_PER_REQUEST) replies.push(await postOne(ops.slice(i, i + MAX_OPS_PER_REQUEST)));
+      const last = replies[replies.length - 1]!;
+      return {
+        ...last,
+        changed: replies.flatMap(r => r.changed),
+        styles: replies.flatMap(r => r.styles),
+        inverse: [...replies].reverse().flatMap(r => r.inverse),
+        reload: replies.some(r => r.reload),
+      };
+    },
+    [postOne],
+  );
 
   const pump = useCallback(async (): Promise<void> => {
     if (busy.current) return;
@@ -173,8 +197,18 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         }
         if (merged.reload) {
           source.clearPending();
-          onReload();
-        } else if (queue.current.length === 0) source.clearPending();
+          if (source.canRead) {
+            try {
+              await source.reloadVisible();
+            } catch (error) {
+              fail(error);
+              return;
+            }
+          } else onReload();
+        } else {
+          source.applyLayout(ops);
+          if (queue.current.length === 0) source.clearPending();
+        }
         setPending(queue.current.length);
       }
     } finally {
