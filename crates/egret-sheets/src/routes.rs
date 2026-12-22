@@ -773,12 +773,16 @@ async fn put_settings(
             settings::SetError::Invalid(v) => ApiError::from(v),
             settings::SetError::Db(e) => ApiError::from(e),
         })?;
-    audit::emit_settings(
-        &st.audit,
-        &ctx,
-        json!(settings_response(&before)),
-        json!(settings_response(&after)),
-    );
+    // A PUT that leaves the effective limits as they were is a 200 without an
+    // audit event: nothing changed.
+    if before != after {
+        audit::emit_settings(
+            &st.audit,
+            &ctx,
+            json!(settings_response(&before)),
+            json!(settings_response(&after)),
+        );
+    }
     Ok(Json(settings_response(&after)))
 }
 

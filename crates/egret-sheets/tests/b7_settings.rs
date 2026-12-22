@@ -1,7 +1,7 @@
 //! B7 — admin settings and feature switch (spec §6 "Admin (workspace settings)").
 //!
 //! DB-gated on `egret_test`: the switch is the `sheets` workspace feature and
-//! the limits are `workspace_settings` rows, so the HTTP tests exercise the real
+//! the limits live in `workspaces.settings.sheets`, so the HTTP tests exercise the real
 //! database and the real Cedar PDP.
 
 use std::sync::Arc;
@@ -684,4 +684,70 @@ async fn a_stored_value_that_this_build_cannot_validate_falls_back_to_the_defaul
     assert_eq!(all["other"], 1, "other keys survive: {all}");
     assert_eq!(all["sheets"]["window_max_rows"], 50, "{all}");
     assert_eq!(all["sheets"]["copy_max_cells"], 7, "{all}");
+}
+
+#[tokio::test]
+async fn a_put_that_changes_nothing_is_200_but_not_audited() {
+    let f = fixture().await;
+    // `{}` on a fresh workspace.
+    let resp = put_settings(&f, json!({})).await;
+    assert_eq!(resp["max_tabs"], 20);
+    assert!(
+        f.audit_rx.lock().await.try_recv().is_err(),
+        "an empty PUT is not a change"
+    );
+
+    // A real change is audited.
+    put_settings(&f, json!({ "max_tabs": 4 })).await;
+    assert!(f.audit_rx.lock().await.try_recv().is_ok(), "real change");
+
+    // The same value again, and a default-equal value, change nothing.
+    put_settings(&f, json!({ "max_tabs": 4 })).await;
+    put_settings(&f, json!({ "window_max_rows": 500 })).await;
+    assert!(
+        f.audit_rx.lock().await.try_recv().is_err(),
+        "values equal to the current ones are not audited"
+    );
+
+    // A different value after a no-op is still audited.
+    put_settings(&f, json!({ "max_tabs": 5 })).await;
+    assert!(f.audit_rx.lock().await.try_recv().is_ok());
+
+    // A change confined to another key is audited too.
+    put_settings(&f, json!({ "window_max_rows": 300 })).await;
+    assert!(f.audit_rx.lock().await.try_recv().is_ok());
+    put_settings(&f, json!({ "copy_max_cells": 999 })).await;
+    assert!(f.audit_rx.lock().await.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn concurrent_puts_of_different_keys_both_survive() {
+    let f = fixture().await;
+    let uri = settings_uri(&f);
+    let a = send(
+        &f.app,
+        "PUT",
+        &uri,
+        Some(&f.admin_tok),
+        &[],
+        Some(json!({ "max_tabs": 7 })),
+    );
+    let b = send(
+        &f.app,
+        "PUT",
+        &uri,
+        Some(&f.admin_tok),
+        &[],
+        Some(json!({ "copy_max_cells": 1234 })),
+    );
+    let ((sa, ..), (sb, ..)) = tokio::join!(a, b);
+    assert_eq!(sa, StatusCode::OK);
+    assert_eq!(sb, StatusCode::OK);
+    let stored: Value =
+        sqlx::query_scalar("SELECT settings->'sheets' FROM workspaces WHERE id = $1")
+            .bind(f.ws)
+            .fetch_one(&f.db.pool)
+            .await
+            .expect("row");
+    assert_eq!(stored, json!({ "max_tabs": 7, "copy_max_cells": 1234 }));
 }
