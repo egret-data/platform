@@ -61,7 +61,8 @@ interface TabRange {
 
 export type CellOp =
   | { op: "set"; r: number; c: number; input: string; tab?: string }
-  | { op: "set_range"; r: number; c: number; inputs: string[][]; tab?: string }
+  // TODO(B1): generated type. `from_data_tab` names the data tab pasted values came from (decision O2, `sheet.paste` audit).
+  | { op: "set_range"; r: number; c: number; inputs: string[][]; from_data_tab?: string; tab?: string }
   | { op: "set_all"; range: CellRange; input: string; tab?: string }
   | { op: "copy"; src: TabRange; dst: CellRange; mode: "all" | "values" | "formulas"; tab?: string }
   | { op: "move"; src: TabRange; dst: { r: number; c: number }; tab?: string }

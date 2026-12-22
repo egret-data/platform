@@ -1,5 +1,6 @@
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridColumn, type GridSelection, type Item, type Rectangle } from "@glide-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSheetClipboard } from "../clipboard/useSheetClipboard";
 import { FormulaEditor, type CommitMove } from "../../formula/FormulaEditor";
 import type { EditorRef } from "../../formula/refColors";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
@@ -9,6 +10,7 @@ import { createEditState, reduceEditKey, setSelection, syncCell, type EditState 
 import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
+import { useFillHandle } from "./fillWiring";
 import { refRegions } from "./refBorders";
 import type { SheetCellSource } from "./SheetCellSource";
 import type { CellOp, CellRange } from "./types";
@@ -17,6 +19,9 @@ import type { SheetOps } from "./useSheetOps";
 const HEADER_HEIGHT = 24;
 
 export interface SheetTabGridProps {
+  /** Workspace and workbook: the clipboard's Egret origin (F5). */
+  ws: string;
+  workbookId: string;
   source: SheetCellSource;
   ops: SheetOps;
   tab: string;
@@ -45,7 +50,7 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, check, initialEdit }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -121,15 +126,27 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
 
   const send = useCallback((list: CellOp[]) => void ops.submit(list), [ops]);
 
+  // F5: clipboard and fill handle read the selection when they fire.
+  const rangeNow = useRef<CellRange>(rangeOf(selection, activeCell));
+  useEffect(() => {
+    rangeNow.current = rangeOf(selection, activeCell);
+  }, [selection, activeCell]);
+  const selectRange = useCallback((r: CellRange) => {
+    setSel({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [r.c0, r.r0], range: { x: r.c0, y: r.r0, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 }, rangeStack: [] } });
+  }, []);
+  const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange });
+  const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
+
   const applyIntent = useCallback(
     (state: EditState) => {
       const { intent } = state;
       if (intent === null) return;
+      if (intent.kind !== "clear") clip.edited();
       if (intent.kind === "set") send([{ op: "set", r: intent.row, c: intent.col, input: intent.value }]);
       else if (intent.kind === "set_all") send([{ op: "set_all", range: intent.range, input: intent.value }]);
       else send([{ op: "clear", range: intent.range, what: "contents" }]);
     },
-    [send],
+    [clip, send],
   );
 
   const moveTo = useCallback((row: number, col: number) => {
@@ -161,6 +178,10 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
   const onKeyDown = useCallback(
     (event: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; cancel: () => void; preventDefault: () => void }) => {
       if (editing !== null) return;
+      if (clip.onKey(event) || fill.onKey(event)) {
+        event.cancel();
+        return;
+      }
       const range = rangeOf(selection, activeCell);
       const mod = event.ctrlKey || event.metaKey;
       if (mod && !event.shiftKey && event.key.toLowerCase() === "z") {
@@ -197,13 +218,15 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
         startEditing(activeCell.row, activeCell.col, source.input(activeCell.row, activeCell.col), "edit");
       }
     },
-    [activeCell, applyIntent, canWrite, editing, ops, selection, send, source, startEditing],
+    [activeCell, applyIntent, canWrite, clip, editing, fill, ops, selection, send, source, startEditing],
   );
 
-  const regions = useMemo(
-    () => (editing === null ? undefined : refRegions(refs, { tab, dark: mode === "dark", rows: source.rowCount(), cols: source.colCount() })),
-    [editing, refs, tab, mode, source],
-  );
+  const marqueeBox = clip.region(theme.accentLight ?? theme.accentColor);
+  const regions = useMemo(() => {
+    const list = editing === null ? [] : refRegions(refs, { tab, dark: mode === "dark", rows: source.rowCount(), cols: source.colCount() });
+    const all = marqueeBox === undefined ? list : [...list, marqueeBox];
+    return all.length === 0 ? undefined : all;
+  }, [editing, refs, tab, mode, source, marqueeBox]);
 
   const openMenu = (axis: "row" | "col", index: number, x: number, y: number) => {
     const cur = selection.current;
@@ -235,9 +258,14 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
           gridSelection={selection}
           onGridSelectionChange={setSel}
           highlightRegions={regions}
-          keybindings={{ copy: false }}
+          keybindings={{ copy: false, cut: false, paste: false }}
+          fillHandle={canWrite}
+          onFillPattern={fill.onFillPattern}
+          onMouseMove={fill.onMouseMove}
           onKeyDown={onKeyDown}
-          onCellActivated={([c, r]) => startEditing(r, c, source.input(r, c), "edit")}
+          onCellActivated={([c, r]) => {
+            if (!fill.isOverHandle()) startEditing(r, c, source.input(r, c), "edit");
+          }}
           onVisibleRegionChanged={range => void source.ensure(range.y, range.height + 60).catch(() => {})}
           onColumnResizeStart={() => {
             dragging.current = true;
@@ -279,6 +307,32 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
             }}
             onRefsChange={setRefs}
           />
+        </div>
+      )}
+      {clip.notice !== null && (
+        <div
+          data-name="sheet-clipboard-notice"
+          role={clip.notice.tone === "alert" ? "alert" : "status"}
+          className="absolute bottom-2 left-1/2 z-30 flex max-w-[640px] -translate-x-1/2 items-start gap-3 rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md"
+        >
+          <span>{clip.notice.text}</span>
+          <button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => {
+              clip.dismissNotice();
+              gridRef.current?.focus();
+            }}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {ops.problem?.code === "paste_blocked" && (
+        <div data-name="sheet-paste-blocked" role="alert" className="absolute bottom-2 left-1/2 z-30 flex max-w-[640px] -translate-x-1/2 items-start gap-3 rounded-md border border-destructive/40 bg-popover px-3 py-2 text-sm text-destructive shadow-md">
+          <span>{ops.problem.message}</span>
+          <button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => {
+              ops.dismissProblem();
+              gridRef.current?.focus();
+            }}>
+            Dismiss
+          </button>
         </div>
       )}
       {menu !== null && (

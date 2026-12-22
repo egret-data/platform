@@ -920,8 +920,9 @@ function escapeCssSingleQuoted(value: string): string {
 function serializeCellHtml(cell: ClipboardCell): string {
   const attrs: string[] = [];
   const styles: string[] = [];
+  // OWASP CSV injection (spec §10): text Excel would run as a formula is marked text with `x:str` and `\@`.
   const formulaLikeText =
-    cell.value.t === "s" && cell.formula === undefined && /^[=+\-@]/.test(cell.display);
+    cell.value.t === "s" && cell.formula === undefined && /^[=+\-@\t\r]/.test(cell.value.v);
   if (formulaLikeText) {
     styles.push("mso-number-format:'\\@'");
   } else if (cell.format !== undefined) {
@@ -937,7 +938,9 @@ function serializeCellHtml(cell: ClipboardCell): string {
   attrs.push(`data-egret-value="${escapeHtmlAttr(cellValueRaw(cell.value))}"`);
   attrs.push(`data-egret-display="${escapeHtmlAttr(cell.display)}"`);
 
-  if (cell.value.t === "n") {
+  if (formulaLikeText && cell.value.t === "s") {
+    attrs.push(`x:str="${escapeHtmlAttr(cell.value.v)}"`);
+  } else if (cell.value.t === "n") {
     attrs.push(`x:num="${escapeHtmlAttr(cell.value.v)}"`);
   } else if (cell.value.t === "b") {
     attrs.push(`x:bool="${cell.value.v ? "1" : "0"}"`);

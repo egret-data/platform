@@ -3,8 +3,10 @@
 import type { CompactSelection, GridSelection } from "@glide-grid";
 import type { ViewColumn } from "../../doc/docOps";
 import { cellDisplayText } from "../cellMapping";
-import type { CellSource } from "../source/CellSource";
+import type { Cell, CellSource } from "../source/CellSource";
 import { MAX_WINDOW_ROWS } from "../source/ServerWindowSource";
+import type { CellRange, CellStyle } from "../sheet/types";
+import { rememberCopy, withOrigin, type EgretOrigin } from "./egretAttrs";
 import { serializeClipboard } from "./excelHtml";
 import { ClipboardBudget, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_CELLS, type ClipboardCell, type ClipboardGrid } from "./tsv";
 
@@ -132,9 +134,60 @@ export function copyPayload(
   grid: ClipboardGrid,
   maxCells: number = COPY_MAX_CELLS,
   maxBytes: number = MAX_CLIPBOARD_BYTES,
+  origin?: EgretOrigin,
 ): { text: string; html: string } {
-  const payload = serializeClipboard(grid, { budget: new ClipboardBudget(maxCells) });
+  const plain = serializeClipboard(grid, { budget: new ClipboardBudget(maxCells) });
+  const payload = origin === undefined ? plain : { text: plain.text, html: withOrigin(plain.html, origin) };
   const bytes = Math.max(utf8Bytes(payload.text, maxBytes), utf8Bytes(payload.html, maxBytes));
   if (bytes > maxBytes) throw new CopyPayloadTooLarge(bytes, maxBytes);
+  if (origin !== undefined) rememberCopy(payload.text, origin);
   return payload;
+}
+
+/** What a sheet-tab copy reads from its source. */
+export interface SheetCopySource {
+  peek(row: number, col: number): Cell | undefined;
+  input(row: number, col: number): string;
+  display(row: number, col: number): string;
+  style(row: number, col: number): CellStyle;
+}
+
+/**
+ * A sheet tab's range as clipboard cells (value, formatted text, formula, number format, bold) plus what was typed in
+ * each cell; null while a row of it is not loaded (`ensure` first). Call within `COPY_MAX_CELLS`.
+ */
+export function sheetCopyGrid(source: SheetCopySource, range: CellRange): { grid: ClipboardGrid; inputs: string[][] } | null {
+  const cells: ClipboardCell[][] = [];
+  const inputs: string[][] = [];
+  for (let r = range.r0; r <= range.r1; r++) {
+    const row: ClipboardCell[] = [];
+    const typed: string[] = [];
+    for (let c = range.c0; c <= range.c1; c++) {
+      const value = source.peek(r, c);
+      if (value === undefined) return null;
+      const input = source.input(r, c);
+      const style = source.style(r, c);
+      const cell: ClipboardCell = { value, display: source.display(r, c) };
+      if (input.startsWith("=")) cell.formula = input;
+      if (style.num_fmt !== null) cell.format = style.num_fmt;
+      if (style.b) cell.bold = true;
+      row.push(cell);
+      typed.push(input);
+    }
+    cells.push(row);
+    inputs.push(typed);
+  }
+  return { grid: { cells }, inputs };
+}
+
+/** The sheet-tab copy with its Egret origin (inputs and source range) on the HTML flavour. */
+export function sheetCopyPayload(grid: ClipboardGrid, origin: EgretOrigin, maxBytes: number = MAX_CLIPBOARD_BYTES): { text: string; html: string } {
+  return copyPayload(grid, COPY_MAX_CELLS, maxBytes, origin);
+}
+
+/** The bounding range of a data-tab copy plan, for the Egret origin a sheet tab reads back on paste. */
+export function planRange(plan: CopyPlan): CellRange {
+  const rows = plan.rows;
+  const [r0, r1] = "from" in rows ? [rows.from, rows.to - 1] : [rows.first() ?? 0, rows.last() ?? 0];
+  return { r0, c0: Math.min(...plan.cols), r1, c1: Math.max(...plan.cols) };
 }

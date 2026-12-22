@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/api/client";
 import { errorText } from "@/lib/errorText";
+import { pasteProblemText } from "../clipboard/pasteParse";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
 import type { SheetCellSource } from "./SheetCellSource";
 import type { ApplyOpsResponse, CellOp } from "./types";
@@ -107,7 +108,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const conflict = error instanceof ApiError && error.status === 409;
     const next: SheetOpsProblem = {
       kind: conflict ? "conflict" : "error",
-      message: errorText(error, "The change did not save."),
+      message: pasteProblemText(error instanceof ApiError ? error.code : undefined) ?? errorText(error, "The change did not save."),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
     };
