@@ -1,0 +1,238 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, apiFetch } from "@/api/client";
+import { errorText } from "@/lib/errorText";
+import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step, type StepHistory } from "../../doc/docHistory";
+import type { SheetCellSource } from "./SheetCellSource";
+import type { ApplyOpsResponse, CellOp } from "./types";
+
+/** `set_all` and `set_range` show their typed text at once only up to this many cells; larger ones wait for the reply. */
+const OPTIMISTIC_MAX_CELLS = 10_000;
+
+export interface SheetOpsProblem {
+  /** `conflict`: another save got there first (409); `error`: anything else. */
+  kind: "conflict" | "error";
+  message: string;
+  code?: string;
+  /** Every batch not applied, in order: the failed one and the ones queued behind it. */
+  unsent: CellOp[][];
+}
+
+export interface UseSheetOpsOptions {
+  ws: string;
+  workbookId: string;
+  tab: string;
+  session: string;
+  /** The revision the tab was opened at; every reply moves it on. */
+  rev: number;
+  source: SheetCellSource;
+  /** The server asked for a re-open (`reload: true`, or the user chose Reload after a conflict). */
+  onReload: () => void;
+  /** The top of the mixed undo stack is a doc change: the workbook editor applies it. */
+  onDocStep?: (direction: "undo" | "redo", step: Extract<Step<unknown, CellOp>, { kind: "doc" }>) => void;
+}
+
+type Batch = { kind: "edit"; ops: CellOp[] } | { kind: "undo" } | { kind: "redo" };
+
+export interface SheetOps {
+  /** Sends one batch as one request and one undo step (a paste or fill is one batch). Refused while a problem stands. */
+  submit: (ops: CellOp[]) => Promise<void>;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Batches typed but not yet answered. */
+  pending: number;
+  problem: SheetOpsProblem | null;
+  /** After Reload: what the user typed that never reached the server, kept for them to bring back. */
+  unsavedCopy: CellOp[][] | null;
+  reload: () => void;
+  dismissProblem: () => void;
+  dismissUnsavedCopy: () => void;
+}
+
+function cellsOf(op: CellOp): { r: number; c: number; input: string }[] {
+  if (op.op === "set") return [{ r: op.r, c: op.c, input: op.input }];
+  if (op.op === "set_range") return op.inputs.flatMap((row, i) => row.map((input, j) => ({ r: op.r + i, c: op.c + j, input })));
+  if (op.op === "set_all") {
+    const { r0, c0, r1, c1 } = op.range;
+    if ((r1 - r0 + 1) * (c1 - c0 + 1) > OPTIMISTIC_MAX_CELLS) return [];
+    const out: { r: number; c: number; input: string }[] = [];
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) out.push({ r, c, input: op.input });
+    return out;
+  }
+  return [];
+}
+
+/**
+ * Sends cell ops to `POST …/tabs/{tab}/cells`: one request in flight at a time with `If-Match: rev`, later batches
+ * queued in order, the typed text shown at once and the server's value merged on reply. A 409 or any error stops the queue and
+ * keeps the unsent ops. Undo and redo send the `inverse` the server returned, through the same queue.
+ */
+export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
+  const optionsRef = useRef(options);
+  useEffect(() => {
+    optionsRef.current = options;
+  });
+  const revRef = useRef(options.rev);
+  const queue = useRef<Batch[]>([]);
+  const busy = useRef(false);
+  const steps = useRef<StepHistory<unknown, CellOp>>(createSteps());
+  const problemRef = useRef<SheetOpsProblem | null>(null);
+  const [pending, setPending] = useState(0);
+  const [problem, setProblem] = useState<SheetOpsProblem | null>(null);
+  const [unsavedCopy, setUnsavedCopy] = useState<CellOp[][] | null>(null);
+  const [stepState, setStepState] = useState<StepHistory<unknown, CellOp>>(() => createSteps());
+
+  useEffect(() => {
+    if (!busy.current) revRef.current = options.rev;
+  }, [options.rev]);
+
+  const setSteps = (next: StepHistory<unknown, CellOp>) => {
+    steps.current = next;
+    setStepState(next);
+  };
+
+  const fail = useCallback((error: unknown) => {
+    const { source } = optionsRef.current;
+    const unsent: CellOp[][] = [];
+    for (const batch of queue.current) {
+      if (batch.kind === "edit") unsent.push(batch.ops);
+      else {
+        const step = batch.kind === "undo" ? steps.current.undo.at(-1) : steps.current.redo[0];
+        if (step?.kind === "cells") unsent.push(batch.kind === "undo" ? step.undo : step.redo);
+      }
+    }
+    queue.current = [];
+    source.clearPending();
+    const conflict = error instanceof ApiError && error.status === 409;
+    const next: SheetOpsProblem = {
+      kind: conflict ? "conflict" : "error",
+      message: errorText(error, "The change did not save."),
+      code: error instanceof ApiError ? error.code : undefined,
+      unsent,
+    };
+    problemRef.current = next;
+    setProblem(next);
+    setPending(0);
+  }, []);
+
+  const post = useCallback(async (ops: CellOp[]): Promise<ApplyOpsResponse> => {
+    const { ws, workbookId, tab, session } = optionsRef.current;
+    const path = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(workbookId)}/tabs/${encodeURIComponent(tab)}/cells`;
+    const res = await apiFetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "If-Match": String(revRef.current) },
+      body: JSON.stringify({ session, ops }),
+    });
+    return (await res.json()) as ApplyOpsResponse;
+  }, []);
+
+  const pump = useCallback(async (): Promise<void> => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      while (queue.current.length > 0 && problemRef.current === null) {
+        const batch = queue.current[0]!;
+        let ops: CellOp[];
+        if (batch.kind === "edit") ops = batch.ops;
+        else {
+          const step = batch.kind === "undo" ? steps.current.undo.at(-1) : steps.current.redo[0];
+          if (step === undefined) {
+            queue.current.shift();
+            setPending(queue.current.length);
+            continue;
+          }
+          if (step.kind === "doc") {
+            queue.current.shift();
+            setPending(queue.current.length);
+            const popped = batch.kind === "undo" ? popUndoStep(steps.current) : popRedoStep(steps.current);
+            if (popped !== null) setSteps(popped.history);
+            optionsRef.current.onDocStep?.(batch.kind, step);
+            continue;
+          }
+          ops = batch.kind === "undo" ? step.undo : step.redo;
+        }
+        let response: ApplyOpsResponse;
+        try {
+          response = await post(ops);
+        } catch (error) {
+          fail(error);
+          return;
+        }
+        queue.current.shift();
+        revRef.current = response.rev;
+        const { source, onReload } = optionsRef.current;
+        const merged = source.merge(response);
+        if (batch.kind === "edit") setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops }));
+        else if (batch.kind === "undo") {
+          const popped = popUndoStep(steps.current, { kind: "cells", undo: ops, redo: response.inverse });
+          if (popped !== null) setSteps(popped.history);
+        } else {
+          const popped = popRedoStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops });
+          if (popped !== null) setSteps(popped.history);
+        }
+        if (merged.reload) {
+          source.clearPending();
+          onReload();
+        } else if (queue.current.length === 0) source.clearPending();
+        setPending(queue.current.length);
+      }
+    } finally {
+      busy.current = false;
+    }
+  }, [fail, post]);
+
+  const submit = useCallback(
+    async (ops: CellOp[]) => {
+      if (problemRef.current !== null || ops.length === 0) return;
+      optionsRef.current.source.setPending(ops.flatMap(cellsOf));
+      queue.current.push({ kind: "edit", ops });
+      setPending(queue.current.length);
+      await pump();
+    },
+    [pump],
+  );
+
+  const enqueueHistory = useCallback(
+    async (kind: "undo" | "redo") => {
+      if (problemRef.current !== null) return;
+      if (kind === "undo" ? !canUndoStep(steps.current) : !canRedoStep(steps.current)) return;
+      queue.current.push({ kind });
+      setPending(queue.current.length);
+      await pump();
+    },
+    [pump],
+  );
+
+  const undo = useCallback(() => enqueueHistory("undo"), [enqueueHistory]);
+  const redo = useCallback(() => enqueueHistory("redo"), [enqueueHistory]);
+
+  const reload = useCallback(() => {
+    const kept = problemRef.current?.unsent ?? [];
+    problemRef.current = null;
+    setProblem(null);
+    if (kept.length > 0) setUnsavedCopy(kept);
+    optionsRef.current.onReload();
+  }, []);
+
+  const dismissProblem = useCallback(() => {
+    problemRef.current = null;
+    setProblem(null);
+  }, []);
+
+  const dismissUnsavedCopy = useCallback(() => setUnsavedCopy(null), []);
+
+  return {
+    submit,
+    undo,
+    redo,
+    canUndo: canUndoStep(stepState),
+    canRedo: canRedoStep(stepState),
+    pending,
+    problem,
+    unsavedCopy,
+    reload,
+    dismissProblem,
+    dismissUnsavedCopy,
+  };
+}

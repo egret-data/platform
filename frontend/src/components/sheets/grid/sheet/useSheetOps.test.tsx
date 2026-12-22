@@ -1,0 +1,232 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import { SheetCellSource } from "./SheetCellSource";
+import type { ApplyOpsResponse, CellOp, SheetCell, SheetSnapshot } from "./types";
+
+const apiFetch = vi.fn();
+vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<typeof import("@/api/client")>()), apiFetch: (...args: unknown[]) => apiFetch(...args) }));
+
+import { useSheetOps } from "./useSheetOps";
+
+const cell = (r: number, c: number, i: string, v: SheetCell["v"]): SheetCell => ({ r, c, i, v, f: null, s: 0 });
+const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, truncated: false });
+const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
+const reply = (over: Partial<ApplyOpsResponse> = {}): Response =>
+  new Response(JSON.stringify({ rev: 1, version: 1, changed: [], styles: [], inverse: [], rows: 100, cols: 26, reload: false, ...over }), { status: 200, headers: { "content-type": "application/json" } });
+
+interface Deferred { resolve: (r: Response) => void; reject: (e: unknown) => void; init: RequestInit }
+let calls: Deferred[];
+
+beforeEach(() => {
+  apiFetch.mockReset();
+  calls = [];
+  apiFetch.mockImplementation((_path: string, init: RequestInit) => new Promise<Response>((resolve, reject) => calls.push({ resolve, reject, init })));
+});
+
+function setup(rev = 5) {
+  const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+  const onReload = vi.fn();
+  const hook = renderHook(() => useSheetOps({ ws: "w s", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev, source, onReload }));
+  return { source, onReload, hook };
+}
+
+const bodyOf = (i: number) => JSON.parse(calls[i]!.init.body as string) as { session: string; ops: CellOp[] };
+const headerOf = (i: number, name: string) => new Headers(calls[i]!.init.headers).get(name);
+
+describe("useSheetOps: sending", () => {
+  it("POSTs the ops to the tab's cells endpoint with If-Match set to the revision", async () => {
+    const { hook } = setup(5);
+    act(() => void hook.result.current.submit([set(0, 0, "hi")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(apiFetch.mock.calls[0]![0]).toBe("/v1/ws/w%20s/sheets/wb1/tabs/Sheet%201/cells");
+    expect(calls[0]!.init.method).toBe("POST");
+    expect(headerOf(0, "If-Match")).toBe("5");
+    expect(headerOf(0, "Content-Type")).toBe("application/json");
+    expect(bodyOf(0)).toEqual({ session: "sess", ops: [set(0, 0, "hi")] });
+  });
+
+  it("shows the typed text at once and the server's value when the response lands", async () => {
+    const { hook, source } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "=1+1")]));
+    expect(source.peek(0, 0)).toEqual({ t: "s", v: "=1+1" });
+    expect(hook.result.current.pending).toBe(1);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, changed: [cell(0, 0, "=1+1", { t: "n", v: "2" })] })));
+    expect(source.peek(0, 0)).toEqual({ t: "n", v: "2" });
+    expect(source.isPending(0, 0)).toBe(false);
+    expect(hook.result.current.pending).toBe(0);
+  });
+
+  it("queues ops while one is in flight and sends them in order, each with the rev the last reply returned", async () => {
+    const { hook } = setup(5);
+    act(() => {
+      void hook.result.current.submit([set(0, 0, "one")]);
+      void hook.result.current.submit([set(1, 0, "two")]);
+      void hook.result.current.submit([set(2, 0, "three")]);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(hook.result.current.pending).toBe(3);
+    await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls).toHaveLength(2);
+    expect(headerOf(1, "If-Match")).toBe("6");
+    expect(bodyOf(1).ops).toEqual([set(1, 0, "two")]);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7 })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(headerOf(2, "If-Match")).toBe("7");
+    expect(bodyOf(2).ops).toEqual([set(2, 0, "three")]);
+    await act(async () => calls[2]!.resolve(reply({ rev: 8 })));
+    expect(hook.result.current.pending).toBe(0);
+  });
+
+  it("a reload: true reply asks the host to re-open and drops the optimistic text", async () => {
+    const { hook, onReload, source } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ reload: true, rev: 9 })));
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(source.isPending(0, 0)).toBe(false);
+  });
+});
+
+describe("useSheetOps: conflicts and errors", () => {
+  it("409 stops the queue, keeps every unsent op as an unsaved copy and sends nothing more", async () => {
+    const { hook, source, onReload } = setup();
+    act(() => {
+      void hook.result.current.submit([set(0, 0, "a")]);
+      void hook.result.current.submit([set(1, 0, "b")]);
+      void hook.result.current.submit([set(2, 0, "c")]);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "This workbook changed", "version_conflict")));
+    expect(calls).toHaveLength(1);
+    const problem = hook.result.current.problem;
+    expect(problem?.kind).toBe("conflict");
+    expect(problem?.unsent).toEqual([[set(0, 0, "a")], [set(1, 0, "b")], [set(2, 0, "c")]]);
+    expect(hook.result.current.pending).toBe(0);
+    expect(source.isPending(0, 0)).toBe(false);
+    expect(onReload).not.toHaveBeenCalled();
+    // new edits are refused while the conflict stands
+    act(() => void hook.result.current.submit([set(5, 5, "late")]));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reload() after a 409 re-opens the tab and clears the prompt; the unsaved copy stays reachable once", async () => {
+    const { hook, onReload } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(409, "changed", "version_conflict")));
+    const copy = hook.result.current.problem!.unsent;
+    act(() => hook.result.current.reload());
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.problem).toBeNull();
+    expect(hook.result.current.unsavedCopy).toEqual(copy);
+    act(() => hook.result.current.dismissUnsavedCopy());
+    expect(hook.result.current.unsavedCopy).toBeNull();
+  });
+
+  it("another failure keeps the plain message and the unsent ops, and stops the queue", async () => {
+    const { hook } = setup();
+    act(() => {
+      void hook.result.current.submit([set(0, 0, "a")]);
+      void hook.result.current.submit([set(1, 0, "b")]);
+    });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.reject(new ApiError(413, "This workbook can hold 200,000 filled cells; this change would make 213,400", "sheet_too_large")));
+    expect(hook.result.current.problem).toMatchObject({ kind: "error", message: expect.stringContaining("200,000 filled cells"), code: "sheet_too_large" });
+    expect(hook.result.current.problem?.unsent).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a failed undo leaves the step where it was", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "")] })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(new ApiError(500, "boom")));
+    expect(hook.result.current.canUndo).toBe(true);
+    expect(hook.result.current.canRedo).toBe(false);
+  });
+});
+
+describe("useSheetOps: undo and redo through inverse ops", () => {
+  async function typed(hook: ReturnType<typeof setup>["hook"], index: number, input: string, rev: number, inverse: CellOp[]) {
+    const before = calls.length;
+    act(() => void hook.result.current.submit([set(index, 0, input)]));
+    await waitFor(() => expect(calls).toHaveLength(before + 1));
+    await act(async () => calls[before]!.resolve(reply({ rev, inverse })));
+  }
+
+  it("undo sends the stored inverse; the reply's inverse becomes the redo", async () => {
+    const { hook } = setup(5);
+    await typed(hook, 0, "a", 6, [set(0, 0, "")]);
+    expect(hook.result.current.canUndo).toBe(true);
+    expect(hook.result.current.canRedo).toBe(false);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toEqual([set(0, 0, "")]);
+    expect(headerOf(1, "If-Match")).toBe("6");
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "a")] })));
+    expect(hook.result.current.canUndo).toBe(false);
+    expect(hook.result.current.canRedo).toBe(true);
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(bodyOf(2).ops).toEqual([set(0, 0, "a")]);
+    await act(async () => calls[2]!.resolve(reply({ rev: 8, inverse: [set(0, 0, "")] })));
+    expect(hook.result.current.canUndo).toBe(true);
+    expect(hook.result.current.canRedo).toBe(false);
+  });
+
+  it("a new edit ends the redo branch", async () => {
+    const { hook } = setup();
+    await typed(hook, 0, "a", 6, [set(0, 0, "")]);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "a")] })));
+    expect(hook.result.current.canRedo).toBe(true);
+    await typed(hook, 1, "b", 8, [set(1, 0, "")]);
+    expect(hook.result.current.canRedo).toBe(false);
+  });
+
+  it("one paste or fill, however many ops, is one undo step with one request back", async () => {
+    const { hook } = setup();
+    const paste: CellOp[] = [{ op: "set_range", r: 0, c: 0, inputs: [["1", "2"], ["3", "4"]] }, { op: "format", range: { r0: 0, c0: 0, r1: 1, c1: 1 }, style: { b: true } }];
+    const inverse: CellOp[] = [{ op: "set_range", r: 0, c: 0, inputs: [["", ""], ["", ""]] }, { op: "format", range: { r0: 0, c0: 0, r1: 1, c1: 1 }, style: { b: false } }];
+    act(() => void hook.result.current.submit(paste));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(bodyOf(0).ops).toEqual(paste);
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toEqual(inverse);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: paste })));
+    expect(hook.result.current.canUndo).toBe(false);
+  });
+
+  it("keeps 100 steps and forgets the oldest", async () => {
+    const { hook } = setup();
+    for (let i = 0; i < 105; i++) await typed(hook, i, `v${i}`, 6 + i, [set(i, 0, "")]);
+    let undone = 0;
+    while (hook.result.current.canUndo) {
+      const before = calls.length;
+      act(() => void hook.result.current.undo());
+      await waitFor(() => expect(calls).toHaveLength(before + 1));
+      await act(async () => calls.at(-1)!.resolve(reply({ rev: 500 + undone, inverse: [set(0, 0, "x")] })));
+      undone++;
+      if (undone > 200) break;
+    }
+    expect(undone).toBe(100);
+    // the oldest five were dropped: the last inverse sent is for row 5, not row 0
+    expect(bodyOf(calls.length - 1).ops).toEqual([set(5, 0, "")]);
+  });
+
+  it("undo and redo with nothing to do send nothing", async () => {
+    const { hook } = setup();
+    await act(async () => void hook.result.current.undo());
+    await act(async () => void hook.result.current.redo());
+    expect(calls).toHaveLength(0);
+  });
+});
