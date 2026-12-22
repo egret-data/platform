@@ -90,6 +90,9 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
     if (!tab.dbId && databases && databases.length === 1) patchRef.current({ dbId: databases[0].id });
   }, [databases, tab.dbId]);
   const [queryId, setQueryId] = useState<string | null>(null);
+  // The statement and connection behind `queryId`: what the result shows, which the editor may
+  // since have moved past. Open in Sheets reads this, not the editor (QA F3).
+  const [ran, setRan] = useState<{ sql: string; dbId: string } | null>(null);
   const [words, setWords] = useState<string[]>([]);
   const [schema, setSchema] = useState<SchemaIndex>(emptySchemaIndex);
   const schemaRef = useRef(schema);
@@ -163,13 +166,13 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
     const dbId = dbOverride ?? tab.dbId;
     if (!dbId) { toast.error("Pick a connection"); return; }
     const sql = sqlOverride ?? tab.sql;
-    setQueryId(null); setElapsedMs(null); setSubmitError(null); setTabValue("results"); setResultView("table");
+    setQueryId(null); setRan(null); setElapsedMs(null); setSubmitError(null); setTabValue("results"); setResultView("table");
     const params = extractParams(sql).map((n) => ({
       name: n, type: paramValues[n]?.type ?? "string", value: paramValues[n]?.value ?? "",
     }));
     try {
       const { id } = await submit.mutateAsync({ database_id: dbId, sql, limit: tab.limit, params });
-      setQueryId(id); startedRef.current = performance.now();
+      setQueryId(id); setRan({ sql, dbId }); startedRef.current = performance.now();
     } catch (e) {
       setSubmitError(sqlLabRefusalMessage(e, errorText(e, "The query could not be run. Try again."), canRunQueries));
     }
@@ -324,10 +327,11 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
               <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setDatasetOpen(true)}>
                 <Sparkles className="h-3.5 w-3.5" /> Save as dataset
               </Button>
-              {finished && tab.dbId && (hasSelection ? selectedSql : tab.sql).trim() !== "" && (
+              {/* A {{param}} statement needs values the workbook source cannot carry yet (QA F3). */}
+              {finished && ran && ran.sql.trim() !== "" && extractParams(ran.sql).length === 0 && (
                 <OpenInSheetsButton
                   className="h-8"
-                  source={{ type: "sql", database_id: tab.dbId, sql: hasSelection ? selectedSql : tab.sql }}
+                  source={{ type: "sql", database_id: ran.dbId, sql: ran.sql }}
                   name={current?.name ?? "SQL query"}
                 />
               )}
