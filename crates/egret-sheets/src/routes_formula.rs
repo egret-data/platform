@@ -19,8 +19,8 @@ use crate::dto::{
     FunctionDoc, FunctionList, TabKind, ValidationError,
 };
 use crate::routes_workbook::{
-    calc_lookups, data_source, describe, find_tab, readable_workbook, source_error, SheetsApiState,
-    SheetsResult, PERM_READ,
+    calc_lookups, data_source, describe, find_tab, readable_workbook, source_error, LookupPins,
+    SheetsApiState, SheetsResult, PERM_READ,
 };
 use crate::source;
 
@@ -149,7 +149,7 @@ pub(crate) async fn check_formula(
         formula: req.formula.clone(),
     });
     let lookups = if src.engine == Engine::Trino {
-        calc_lookups(&st, &ctx, &wb.doc, &probe, false, false).await
+        calc_lookups(&st, &ctx, &wb.doc, &probe, false, LookupPins::Live).await
     } else {
         Vec::new()
     };

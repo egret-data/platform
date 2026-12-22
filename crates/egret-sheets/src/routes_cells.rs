@@ -95,6 +95,7 @@ async fn with_model<T, F>(
     wb: &Workbook,
     key: &CacheKey,
     pins: &BTreeMap<String, i64>,
+    session_issued_at: Option<chrono::DateTime<chrono::Utc>>,
     job: F,
 ) -> SheetsResult<T>
 where
@@ -113,7 +114,8 @@ where
         Some(_) => None,
         None => Some((
             load_grids(st, wb).await?,
-            crate::lift_engine::prepare(st, ctx, wb, pins, deadline.into_std()).await?,
+            crate::lift_engine::prepare(st, ctx, wb, pins, deadline.into_std(), session_issued_at)
+                .await?,
         )),
     };
     let cache = st.sheets.cache.clone();
@@ -139,13 +141,17 @@ fn gate_error(e: GateError) -> ApiError<SheetsHttpError> {
     }
 }
 
+/// A session's snapshot pins and its open time (the `NOW()` of its lifts).
+type SessionRead = (BTreeMap<String, i64>, Option<chrono::DateTime<chrono::Utc>>);
+
+/// The session's pins and open time; empty pins and no time without a session.
 fn check_session(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     tab: &str,
     session: Option<&str>,
-) -> SheetsResult<BTreeMap<String, i64>> {
+) -> SheetsResult<SessionRead> {
     if let Some(token) = session {
         let claims = st
             .signer
@@ -157,9 +163,10 @@ fn check_session(
                 chrono::Utc::now(),
             )
             .map_err(session_error)?;
-        return Ok(claims.snaps);
+        let issued_at = claims.issued_at();
+        return Ok((claims.snaps, Some(issued_at)));
     }
-    Ok(BTreeMap::new())
+    Ok((BTreeMap::new(), None))
 }
 
 /// `open` of a sheet tab: a session (no pins: sheet tabs have no source) and the first
@@ -174,20 +181,20 @@ pub(crate) async fn open_sheet(
     let now = chrono::Utc::now();
     let viewer = ctx.principal.user_id.0;
     let pins = crate::lift_engine::lift_pins(st, ctx, wb).await?;
-    let session = st.signer.encode(
-        &SessionClaims::new(
-            wb.id,
-            tab.key.clone(),
-            viewer,
-            wb.version,
-            pins.clone(),
-            now,
-        )
-        .for_tab(tab),
-    );
+    let claims = SessionClaims::new(
+        wb.id,
+        tab.key.clone(),
+        viewer,
+        wb.version,
+        pins.clone(),
+        now,
+    )
+    .for_tab(tab);
+    let issued_at = claims.issued_at();
+    let session = st.signer.encode(&claims);
     let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session));
     let tab_key = tab.key.clone();
-    let (model, snapshot) = with_model(st, ctx, wb, &key, &pins, move |m| {
+    let (model, snapshot) = with_model(st, ctx, wb, &key, &pins, Some(issued_at), move |m| {
         let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
         Ok((m, snap))
     })
@@ -270,7 +277,7 @@ pub(crate) async fn apply_ops(
     let expected = if_match(&headers)?;
     let req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
-    let pins = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
     if path_tab.kind == TabKind::Data {
         return Err(domain(SheetsHttpError::InvalidOp {
             index: 0,
@@ -315,7 +322,7 @@ pub(crate) async fn apply_ops(
         .collect();
     let op_list = req.ops.clone();
     let path_key = tab.clone();
-    let outcome = with_model(&st, &ctx, &wb, &key, &pins, move |mut model| {
+    let outcome = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |mut model| {
         let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
         for (src_tab, range) in ops::value_sources(&op_list) {
             values
@@ -500,7 +507,7 @@ pub(crate) async fn read_cells(
         ValidationError::new(field, e.inner().to_string())
     })?;
     let t = find_tab(&wb.doc, &tab)?;
-    let pins = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
     if t.kind == TabKind::Data {
         return Err(ValidationError::new("tab", DATA_TAB).into());
     }
@@ -513,7 +520,7 @@ pub(crate) async fn read_cells(
     );
     let range = req.range;
     let tab_key = tab.clone();
-    let (model, cells) = with_model(&st, &ctx, &wb, &key, &pins, move |m| {
+    let (model, cells) = with_model(&st, &ctx, &wb, &key, &pins, issued_at, move |m| {
         let cells = m.read(&tab_key, range);
         Ok((m, cells))
     })

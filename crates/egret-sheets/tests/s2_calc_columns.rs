@@ -159,6 +159,7 @@ impl QueryExecPort for FakeEngine {
 struct Fixture {
     app: Router,
     slug: String,
+    owner: Uuid,
     database: Uuid,
     starrocks: Uuid,
     owner_tok: String,
@@ -282,6 +283,7 @@ async fn fixture() -> Fixture {
         other_tok: token_for(&sessions, stranger).await,
         app: sheets_app(st),
         slug,
+        owner,
         other_slug,
         database,
         starrocks,
@@ -885,7 +887,7 @@ async fn changing_a_formula_does_not_reuse_the_old_index_on_edge_or_count() {
 }
 
 #[tokio::test]
-async fn a_lookup_tab_snapshot_change_rebuilds_the_boundary_index() {
+async fn a_session_reads_lookups_at_its_open_snapshot_and_a_new_open_rebuilds() {
     let f = fixture().await;
     let calcs =
         json!([{ "id": "c_tot", "name": "Tot", "formula": "=SUM(Prices[price])+[@amount]" }]);
@@ -894,43 +896,128 @@ async fn a_lookup_tab_snapshot_change_rebuilds_the_boundary_index() {
     let (wb, _) = f
         .workbook(json!([f.data_tab("t1", "Orders", calcs), prices]))
         .await;
-    let open = f.open(wb, "t1").await;
-    let window = || async {
+    let f = &f;
+    let window = |session: Value| async move {
         let (s, v) = f
             .post(
                 &format!("/{wb}/tabs/t1/window"),
                 &f.owner_tok,
-                Some(window_body(&open["session"], 600)),
+                Some(window_body(&session, 600)),
             )
             .await;
         assert_eq!(s, StatusCode::OK, "{v}");
     };
-    window().await;
+    let builds = |snap: i64| {
+        f.engine
+            .executed()
+            .into_iter()
+            .filter(|c| c.sql.contains(" AS dup FROM ("))
+            .filter(|c| {
+                c.sql
+                    .contains(&format!("\"prices\" FOR VERSION AS OF {snap}"))
+            })
+            .count()
+    };
+    let open = f.open(wb, "t1").await;
+    window(open["session"].clone()).await;
     assert_eq!(f.engine.boundary_builds(), 1);
-    window().await;
-    assert_eq!(
-        f.engine.boundary_builds(),
-        1,
-        "unchanged lookup data reuses the index"
-    );
-    let build = f
-        .engine
-        .executed()
-        .into_iter()
-        .find(|c| c.sql.contains(" AS dup FROM ("))
-        .unwrap();
-    assert!(build.sql.contains("FOR VERSION AS OF 70"), "{}", build.sql);
+    assert_eq!(builds(70), 1, "{:?}", f.engine.executed());
 
-    // New data in the lookup tab's table: the index of the old snapshot is not reused.
+    // New data in the lookup tab's table mid-session: the session keeps reading the lookup at
+    // the snapshot of its open, so its index key and row order stay put between pages.
     f.engine
         .prices_snap
         .store(71, std::sync::atomic::Ordering::SeqCst);
-    window().await;
+    window(open["session"].clone()).await;
+    assert_eq!(
+        f.engine.boundary_builds(),
+        1,
+        "a page of the same session rebuilt its index over the new lookup snapshot"
+    );
+    assert_eq!(builds(71), 0);
+    let lookup_reads: Vec<String> = f
+        .engine
+        .calls()
+        .into_iter()
+        .map(|c| c.sql)
+        .filter(|s| s.contains("\"prices\" FOR VERSION AS OF 71"))
+        .collect();
+    assert!(lookup_reads.is_empty(), "{lookup_reads:?}");
+
+    // A new open pins the new snapshot: the old index is not reused.
+    let reopen = f.open(wb, "t1").await;
+    window(reopen["session"].clone()).await;
     assert_eq!(
         f.engine.boundary_builds(),
         2,
         "a stale lookup index was reused"
     );
+    assert_eq!(builds(71), 1);
+}
+
+#[tokio::test]
+async fn a_sheet_lift_reads_now_at_the_session_open_time() {
+    let f = fixture().await;
+    let stamp = json!([{ "id": "c_at", "name": "At", "formula": "=NOW()" }]);
+    let sheet = json!({ "key": "s", "name": "S", "kind": "sheet", "columns": [], "order": [],
+                        "frozen": { "columns": 0 }, "sort": [], "filters": [] });
+    let (wb, version) = f
+        .workbook(json!([f.data_tab("t1", "Orders", stamp), sheet.clone()]))
+        .await;
+    // The lift's one answer row: the value and error columns of its one expression.
+    *f.engine.rows.lock().unwrap() = vec![vec![json!(3.0), Value::Null]];
+    let (s, v) = f
+        .req(
+            "POST",
+            &f.slug,
+            &format!("/{wb}/tabs/s/cells"),
+            &f.owner_tok,
+            Some(json!({ "ops": [{ "op": "set", "r": 0, "c": 0,
+                                   "input": "=SUM(Orders[amount])" }] })),
+            Some(version),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let version = v["version"].as_i64().unwrap_or(version);
+
+    // A session opened two hours ago: its lifts read NOW() at that open, not at the request.
+    let opened = chrono::Utc::now() - chrono::Duration::hours(2);
+    let tab: egret_sheets::SheetTab = serde_json::from_value(sheet).unwrap();
+    let claims = egret_sheets::session::SessionClaims::new(
+        wb,
+        "s".into(),
+        f.owner,
+        version,
+        Default::default(),
+        opened,
+    )
+    .for_tab(&tab);
+    let session = egret_sheets::session::SessionSigner::new(b"calc-test-secret").encode(&claims);
+    f.engine.clear();
+    let (s, v) = f
+        .post(
+            &format!("/{wb}/tabs/s/cells/read"),
+            &f.owner_tok,
+            Some(json!({ "session": session,
+                         "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 0 } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let lifts: Vec<String> = f
+        .engine
+        .executed()
+        .into_iter()
+        .map(|c| c.sql)
+        .filter(|s| s.contains("row_number() OVER ()"))
+        .collect();
+    assert!(!lifts.is_empty(), "no lift ran: {:?}", f.engine.executed());
+    let at = opened.format("%Y-%m-%d %H:%M:00").to_string();
+    for sql in &lifts {
+        assert!(
+            sql.contains(&at),
+            "NOW() is not the session open time {at}: {sql}"
+        );
+    }
 }
 
 #[tokio::test]

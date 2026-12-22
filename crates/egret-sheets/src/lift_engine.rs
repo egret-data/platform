@@ -272,6 +272,7 @@ fn lift_source(
     resolved: &ResolvedSource,
     pins: &BTreeMap<String, i64>,
     columns: &[egret_core::ColumnMeta],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> (String, ColumnSchema) {
     let ord = egret_sheets_formula::ORD_COLUMN;
     let mut schema: Vec<Column> = columns
@@ -293,15 +294,8 @@ fn lift_source(
         return bare(schema);
     }
     let engine_cols: Vec<egret_core::ColumnMeta> = columns.to_vec();
-    let plan = crate::routes_workbook::calc_plan(
-        t,
-        resolved,
-        pins,
-        &engine_cols,
-        &[],
-        chrono::Utc::now(),
-        usize::MAX,
-    );
+    let plan =
+        crate::routes_workbook::calc_plan(t, resolved, pins, &engine_cols, &[], now, usize::MAX);
     let mut params = Vec::new();
     for p in &plan.params {
         match p {
@@ -341,13 +335,18 @@ fn lift_source(
 
 /// The lift environment of one viewer, or `None` when the workbook has no data tab. A data tab
 /// the viewer cannot read is `Forbidden`; one that cannot be resolved or described is left out.
+/// `NOW()`/`TODAY()`, in calculated columns and in lifted expressions alike, read
+/// [`crate::calc::now_for`]: the open time of the session (`session_issued_at`), or the start of
+/// the policy bucket without one, as on a data tab's own reads.
 pub(crate) async fn prepare(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     wb: &Workbook,
     pins: &BTreeMap<String, i64>,
     deadline: std::time::Instant,
+    session_issued_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> SheetsResult<Option<LiftEnv>> {
+    let now = crate::calc::now_for(session_issued_at, chrono::Utc::now());
     let mut tabs = Vec::new();
     let mut engine = Vec::new();
     for t in wb.doc.tabs.iter().filter(|t| t.kind == TabKind::Data) {
@@ -393,7 +392,7 @@ pub(crate) async fn prepare(
             .filter(|(_, f)| *f == Some(true))
             .map(|(n, _)| n.to_lowercase())
             .collect();
-        let (source_sql, schema) = lift_source(t, &resolved, pins, &columns);
+        let (source_sql, schema) = lift_source(t, &resolved, pins, &columns, now);
         engine.push(EngineTab {
             name: t.name.clone(),
             database_id: resolved.database_id,
@@ -419,7 +418,7 @@ pub(crate) async fn prepare(
         ws: ctx.workspace_id.0,
         viewer: ctx.principal.user_id,
         tabs: engine,
-        now: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        now: crate::calc::now_context(now).local_now,
     };
     Ok(Some(LiftEnv {
         tabs,

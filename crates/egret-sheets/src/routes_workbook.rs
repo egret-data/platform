@@ -1378,7 +1378,12 @@ pub(crate) async fn read_window(
     {
         // Past the first screen, sorted/filtered, or with calculated columns (their values
         // and bound formula parameters): bounded seek over the viewer's boundary index.
-        let lookups = calc_lookups(&st, &ctx, &doc, tab, false, true).await;
+        let lookup_pins = if req.session.is_some() {
+            LookupPins::Session(&pins)
+        } else {
+            LookupPins::Current
+        };
+        let lookups = calc_lookups(&st, &ctx, &doc, tab, false, lookup_pins).await;
         let plan = calc_plan(
             tab,
             &src,
@@ -1883,7 +1888,12 @@ async fn tab_context(
         .await
         .into_iter()
         .collect();
-    let lookups = calc_lookups(st, ctx, &doc, &tab, false, true).await;
+    let lookup_pins = if session.is_some() {
+        LookupPins::Session(&pins)
+    } else {
+        LookupPins::Current
+    };
+    let lookups = calc_lookups(st, ctx, &doc, &tab, false, lookup_pins).await;
     let calc = calc_plan(
         &tab,
         &src,
@@ -2171,23 +2181,27 @@ async fn viewer_snapshot(
     }
 }
 
-/// The other data tabs `tab`'s formulas read, resolved and described as the viewer. A tab the
-/// viewer cannot resolve or read is left out: its formulas then show `#REF!`. Mask flags are read
-/// only when `with_masks` (the open response).
-///
-/// Lookups read live data. With `pin_current` (every route that reads rows or builds a boundary
-/// index) each lookup table is read `FOR VERSION AS OF` its current snapshot, so the compiled
-/// relation, and with it the calc fingerprint in the index key, changes when that table gets new
-/// data: an index built over the old lookup data is never reused. A lookup with no snapshot (a
-/// view, a SQL source) reads live and is bounded by the index's policy bucket only.
-pub(crate) async fn calc_lookups(
+/// How [`calc_lookups`] pins the lookup tables a tab's formulas read.
+#[derive(Clone, Copy)]
+pub(crate) enum LookupPins<'a> {
+    /// Unversioned: formula checks, and the open of an unpinned tab.
+    Live,
+    /// Each lookup table `FOR VERSION AS OF` its current snapshot: a read without a session.
+    Current,
+    /// The snapshots the session took at open ([`lookup_snapshots`]), so every page of one
+    /// session compiles the same relation and keeps one calc fingerprint, index key and row
+    /// order even when a lookup table gets new data mid-session. A lookup the session holds no
+    /// snapshot for (a view, or no `$history` access at open) reads live, as it did at open.
+    Session(&'a BTreeMap<String, i64>),
+}
+
+/// The lookup tabs of `tab` the viewer can resolve, on Trino (lookups are Trino-only).
+async fn lookup_sources<'a>(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
-    doc: &WorkbookDoc,
+    doc: &'a WorkbookDoc,
     tab: &SheetTab,
-    with_masks: bool,
-    pin_current: bool,
-) -> Vec<calc::LookupSource> {
+) -> Vec<(&'a SheetTab, ResolvedSource)> {
     let mut out = Vec::new();
     if tab.calculated.is_empty() {
         return out;
@@ -2199,14 +2213,58 @@ pub(crate) async fn calc_lookups(
         let Ok(src) = source::resolve(&st.db, &*st.pdp, ctx, spec).await else {
             continue;
         };
-        if src.engine != Engine::Trino {
-            continue;
+        if src.engine == Engine::Trino {
+            out.push((other, src));
         }
+    }
+    out
+}
+
+/// The current snapshot of every lookup table `tab`'s formulas read: what an open adds to the
+/// session's pins, so later reads of that session see the lookups as of the open.
+async fn lookup_snapshots(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    tab: &SheetTab,
+) -> BTreeMap<String, i64> {
+    let mut snaps = BTreeMap::new();
+    for (_, src) in lookup_sources(st, ctx, doc, tab).await {
+        if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+            snaps.insert(key, snap);
+        }
+    }
+    snaps
+}
+
+/// The other data tabs `tab`'s formulas read, resolved and described as the viewer. A tab the
+/// viewer cannot resolve or read is left out: its formulas then show `#REF!`. Mask flags are read
+/// only when `with_masks` (the open response).
+///
+/// Lookups are pinned per [`LookupPins`]: a pinned lookup is part of the compiled relation, and
+/// with it of the calc fingerprint in the index key, so an index built over other lookup data is
+/// never reused. A lookup with no snapshot (a view, a SQL source) reads live and is bounded by
+/// the index's policy bucket only.
+pub(crate) async fn calc_lookups(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    tab: &SheetTab,
+    with_masks: bool,
+    pins: LookupPins<'_>,
+) -> Vec<calc::LookupSource> {
+    let mut out = Vec::new();
+    for (other, src) in lookup_sources(st, ctx, doc, tab).await {
         let mut live = BTreeMap::new();
-        if pin_current {
-            if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
-                live.insert(key, snap);
+        match pins {
+            LookupPins::Live => {}
+            LookupPins::Current => {
+                if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+                    live.insert(key, snap);
+                }
             }
+            // `from_clause` reads only this table's own key from the map.
+            LookupPins::Session(session) => live.clone_from(session),
         }
         let Ok(columns) = describe(st, ctx, &src, &live).await else {
             continue;
@@ -2281,6 +2339,13 @@ async fn open_or_refresh(
     let now = chrono::Utc::now();
     let pinned = !pins.is_empty();
     let open_pins = pins.clone();
+    // The session also pins every lookup table at this open: its pages read them there.
+    if pinned {
+        for (key, snap) in lookup_snapshots(st, ctx, &wb.doc, tab).await {
+            pins.entry(key).or_insert(snap);
+        }
+    }
+    let session_pins = pins.clone();
     let session = pinned.then(|| {
         st.signer.encode(
             &SessionClaims::new(
@@ -2304,7 +2369,12 @@ async fn open_or_refresh(
     );
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
-    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, false).await;
+    let lookup_pins = if pinned {
+        LookupPins::Session(&session_pins)
+    } else {
+        LookupPins::Live
+    };
+    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, lookup_pins).await;
     let plan = calc_plan(
         tab,
         &src,
