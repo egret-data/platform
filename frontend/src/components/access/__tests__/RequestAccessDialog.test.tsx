@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { fill } from "@/test/fill";
 
 // ── Mock factories ────────────────────────────────────────────────────────────
 
@@ -165,11 +166,17 @@ describe("RequestAccessDialog", () => {
     const user = userEvent.setup();
     renderDialog();
 
+    // Paste instead of typing 1005 keystrokes: each keystroke re-renders the dialog, and under
+    // CI load the typing outlived the test timeout and kept typing into the next test's field.
     const reason = screen.getByLabelText("Reason");
-    await user.type(reason, "a".repeat(1005));
+    await fill(user, reason, "a".repeat(1005));
 
     expect(reason).toHaveValue("a".repeat(1000));
     expect(screen.getByText("1000 / 1000")).toBeInTheDocument();
+
+    // A keystroke at the cap is dropped too, not only the pasted overflow.
+    await user.type(reason, "b");
+    expect(reason).toHaveValue("a".repeat(1000));
   });
 
   it("shows an inline message when the server rejects the reason as too long", async () => {

@@ -111,6 +111,24 @@ async fn files_and_git_through_the_real_session_server() {
     let dev = fx.member("ws_editor").await;
     let sess = format!("/projects/{pid}/session");
 
+    // The project's URL is https://git.example.test (not reachable), and egret clones the working
+    // copy as soon as the session is `ready` (#1172), racing anything the test does after it sees
+    // `ready`. So the real working copy goes in place before Start: the volume is
+    // `<workspace>-<project>-<user>` under the launcher's data dir, and `/init` keeps a `.git`
+    // that is already there instead of cloning.
+    let vol = data.join(format!(
+        "{}-{}-{}",
+        fx.ws.0.simple(),
+        uuid::Uuid::parse_str(&pid).unwrap().simple(),
+        dev.id.simple()
+    ));
+    std::fs::create_dir_all(&vol).unwrap();
+    git(&vol, &["clone", "-q", origin.to_str().unwrap(), "repo"]);
+    git(
+        &vol.join("repo"),
+        &["config", "--local", "user.useConfigOnly", "false"],
+    );
+
     let (s, _) = fx.send("POST", &sess, Some(&dev), true).await;
     assert_eq!(s, StatusCode::OK);
     let ready_budget = Duration::from_secs(60);
@@ -125,7 +143,11 @@ async fn files_and_git_through_the_real_session_server() {
         if v["state"] == "ready" {
             break;
         }
-        assert_ne!(v["state"], "failed", "{v}");
+        assert_ne!(
+            v["state"], "failed",
+            "session failed while coming up: error={}; body={v}",
+            v["error"]
+        );
         assert!(
             awaited.elapsed() < ready_budget,
             "step 'wait for dbt session ready': state={} after {ready_budget:?}; body={v}",
@@ -133,19 +155,6 @@ async fn files_and_git_through_the_real_session_server() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-
-    // The project's URL is https://git.example.test (not reachable); put the real working copy
-    // in place before the first call so `/init` finds it. The volume dir is the only entry.
-    let vol = std::fs::read_dir(&data)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.is_dir())
-        .expect("the volume dir");
-    git(&vol, &["clone", "-q", origin.to_str().unwrap(), "repo"]);
-    git(
-        &vol.join("repo"),
-        &["config", "--local", "user.useConfigOnly", "false"],
-    );
 
     let call = |m: &'static str, rest: String, body: Value| {
         let (fx, dev, sess) = (&fx, &dev, &sess);
