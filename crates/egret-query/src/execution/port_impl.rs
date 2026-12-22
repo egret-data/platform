@@ -25,10 +25,10 @@ const TRINO_PERMISSION_DENIED: &str = "PERMISSION_DENIED";
 /// A policy denial the engine reported in its own words. The words name the
 /// columns and tables refused ("Cannot select from columns [ssn] in table
 /// ..."), which is exactly what a viewer without access must not be told, so
-/// they go to the server log and the caller gets the unit `Forbidden` (403),
+/// they go to the server log at `debug` only (never the default `info`) and the caller gets the unit `Forbidden` (403),
 /// the same answer as an HTTP 403 from the coordinator.
 fn policy_denial(message: &str) -> Error {
-    tracing::info!(engine_message = %message, "engine refused the statement by policy");
+    tracing::debug!(engine_message = %message, "engine refused the statement by policy");
     Error::Forbidden
 }
 
@@ -449,6 +449,42 @@ mod tests {
             assert!(matches!(e, Error::Forbidden), "{verb}: {e:?}");
             assert!(!e.to_string().contains("ssn"), "{verb}: {e}");
         }
+    }
+
+    /// The engine's denial text names the refused columns. It may reach the
+    /// server log only at `debug`, never at the default `info` level.
+    #[test]
+    fn a_policy_denial_logs_the_engine_message_only_at_debug() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+
+        #[derive(Clone, Default)]
+        struct Levels(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Levels {
+            fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+                struct Msg(String);
+                impl tracing::field::Visit for Msg {
+                    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                        self.0.push_str(&format!("{}={v:?} ", f.name()));
+                    }
+                }
+                let mut m = Msg(String::new());
+                ev.record(&mut m);
+                self.0.lock().unwrap().push((*ev.metadata().level(), m.0));
+            }
+        }
+        let seen = Levels::default();
+        let sub = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(sub, || {
+            let _ = describe_error(EngineError::EngineCode {
+                code: "PERMISSION_DENIED".into(),
+                message: "Cannot select from columns [ssn] in table lake.hr.people".into(),
+            });
+        });
+        let events = seen.0.lock().unwrap().clone();
+        let with_ssn: Vec<_> = events.iter().filter(|(_, m)| m.contains("ssn")).collect();
+        assert_eq!(with_ssn.len(), 1, "logged once: {events:?}");
+        assert_eq!(with_ssn[0].0, tracing::Level::DEBUG, "{events:?}");
     }
 
     /// Negative: any other engine code keeps the author's message, so a typo
