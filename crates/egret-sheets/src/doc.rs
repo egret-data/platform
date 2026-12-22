@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::dto::{ValidationError, WorkbookDoc};
+use crate::dto::{TabKind, ValidationError, WorkbookDoc};
 
 /// Document limits from spec §5.
 pub const MAX_TABS: usize = 20;
@@ -43,6 +43,7 @@ const FILTER_OPS: &[&str] = &[
     "is_null",
     "not_null",
     "between",
+    "is_error",
 ];
 
 fn valid_tab_key(key: &str) -> bool {
@@ -126,6 +127,33 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
                 "tab key must match [a-z0-9]{1,16}",
             ));
         }
+        match tab.kind {
+            TabKind::Data if tab.source.is_none() => {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].source"),
+                    "a data tab needs a source",
+                ));
+            }
+            TabKind::Sheet if tab.source.is_some() => {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].source"),
+                    "a sheet tab has no source",
+                ));
+            }
+            TabKind::Sheet if !tab.calculated.is_empty() => {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].calculated"),
+                    "calculated columns belong to data tabs",
+                ));
+            }
+            TabKind::Data if tab.content.is_some() => {
+                return Err(ValidationError::new(
+                    format!("tabs[{i}].content"),
+                    "content belongs to sheet tabs",
+                ));
+            }
+            _ => {}
+        }
         if tab.columns.len() > limits.max_columns_per_tab {
             return Err(ValidationError::new(
                 format!("tabs[{i}].columns"),
@@ -174,12 +202,14 @@ mod tests {
             key: key.into(),
             name: "Orders".into(),
             kind: TabKind::Data,
-            source: TabSource::Table {
+            source: Some(TabSource::Table {
                 database_id: Uuid::nil(),
                 catalog: "iceberg".into(),
                 schema: "sales".into(),
                 table: "orders".into(),
-            },
+            }),
+            calculated: Vec::new(),
+            content: None,
             columns: Vec::new(),
             order: Vec::new(),
             frozen: FrozenConfig::default(),

@@ -205,8 +205,8 @@ fn required_contract_schemas_exist() {
     properties.sort();
     assert_eq!(
         properties,
-        ["id", "key", "masked", "title", "type"],
-        "SheetColumnMeta must be {{ id, title, type, key, masked }}"
+        ["calc", "error", "formula", "id", "key", "masked", "title", "type"],
+        "SheetColumnMeta must be {{ id, title, type, key, masked, calc, formula, error }} (S2 §7.2)"
     );
     // `masked` is always sent, and `null` when egret cannot tell.
     let required: Vec<&str> = column_meta["required"]
@@ -268,6 +268,7 @@ fn cell_round_trips_every_tag() {
         (
             Cell::E {
                 v: "#DIV/0!".into(),
+                m: None,
             },
             json!({ "t": "e", "v": "#DIV/0!" }),
         ),
@@ -366,7 +367,10 @@ fn workbook_doc_matches_the_spec_example() {
     assert_eq!(parsed.schema, 1);
     assert_eq!(parsed.tabs.len(), 1);
     assert_eq!(parsed.tabs[0].kind, TabKind::Data);
-    assert!(matches!(parsed.tabs[0].source, TabSource::Table { .. }));
+    assert!(matches!(
+        parsed.tabs[0].source,
+        Some(TabSource::Table { .. })
+    ));
     assert_eq!(parsed.tabs[0].filters[0].op, FilterOp::In);
     assert_eq!(serde_json::to_value(&parsed).expect("serialise doc"), spec);
 }
@@ -578,4 +582,228 @@ fn put_workbook_documents_413_and_428() {
         get.get("413").is_none() && get.get("428").is_none(),
         "{get}"
     );
+}
+
+// ── S2 contract (spec 2026-12-22-r5-sheets-s2-design.md §5, §5.1, §6.3, §7.2) ──
+
+/// The S2 operations, with the schema names each must reach.
+const S2_CONTRACT: &[(&str, &str, &[&str])] = &[
+    ("get", "/api/v1/ws/{ws}/sheets/functions", &["FunctionDoc"]),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/formula/check",
+        &["FormulaCheckRequest", "FormulaCheckResponse"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
+        &[
+            "ApplyOpsRequest",
+            "ApplyOpsResponse",
+            "CellOp",
+            "CellRange",
+            "SheetCell",
+            "CellStyle",
+        ],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells/read",
+        &["CellRange", "SheetCell"],
+    ),
+    (
+        "post",
+        "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/open",
+        &["OpenTabResponse", "SheetSnapshot", "SheetCell", "CellStyle"],
+    ),
+    (
+        "put",
+        "/api/v1/ws/{ws}/sheets/{id}",
+        &["WorkbookDoc", "CalcColumn"],
+    ),
+];
+
+#[test]
+fn s2_routes_are_documented_with_their_schemas() {
+    let doc = doc();
+    let paths = doc["paths"].as_object().expect("paths object");
+    let schemas = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas object");
+    let mut problems = Vec::new();
+    for (method, path, expected) in S2_CONTRACT {
+        let Some(op) = paths.get(*path).and_then(|item| item.get(*method)) else {
+            problems.push(format!("{method} {path}: missing from the document"));
+            continue;
+        };
+        let reached = referenced_schemas(op, schemas);
+        for name in *expected {
+            if !reached.contains(*name) {
+                problems.push(format!("{method} {path}: does not reference {name}"));
+            }
+        }
+    }
+    for name in [
+        "FunctionDoc",
+        "FormulaCheckRequest",
+        "FormulaCheckResponse",
+        "CalcColumn",
+        "SheetSnapshot",
+        "SheetCell",
+        "CellStyle",
+        "CellRange",
+        "CellOp",
+        "ApplyOpsRequest",
+        "ApplyOpsResponse",
+    ] {
+        if !schemas.contains_key(name) {
+            problems.push(format!("schema {name} missing"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "S2 contract violations:\n{}",
+        problems.join("\n")
+    );
+}
+
+fn schema<'a>(doc: &'a Value, name: &str) -> &'a Value {
+    let s = &doc["components"]["schemas"][name];
+    assert!(s.is_object(), "schema {name} missing");
+    s
+}
+
+fn property_names(schema: &Value) -> Vec<String> {
+    let mut names: Vec<String> = schema["properties"]
+        .as_object()
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn enum_values(schema: &Value) -> Vec<String> {
+    schema["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("not an enum: {schema}"))
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn tab_kind_has_data_and_sheet() {
+    let doc = doc();
+    let kinds = enum_values(schema(&doc, "TabKind"));
+    assert!(kinds.contains(&"data".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"sheet".to_string()), "{kinds:?}");
+}
+
+#[test]
+fn column_meta_carries_calc_formula_and_error() {
+    let doc = doc();
+    let meta = schema(&doc, "SheetColumnMeta");
+    let props = property_names(meta);
+    for field in ["calc", "formula", "error"] {
+        assert!(props.contains(&field.to_string()), "{field}: {props:?}");
+    }
+}
+
+#[test]
+fn error_cell_variant_has_an_optional_m() {
+    let doc = doc();
+    let variants = schema(&doc, "Cell")["oneOf"]
+        .as_array()
+        .expect("Cell oneOf")
+        .clone();
+    let e = variants
+        .iter()
+        .find(|v| v["properties"]["t"]["enum"][0] == "e")
+        .expect("Cell has an e variant");
+    assert!(e["properties"]["m"].is_object(), "e has no m: {e}");
+    let required: Vec<&str> = e["required"]
+        .as_array()
+        .map(|r| r.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(!required.contains(&"m"), "m must be optional: {e}");
+}
+
+#[test]
+fn filter_op_has_is_error() {
+    let doc = doc();
+    let ops = enum_values(schema(&doc, "SheetFilterOp"));
+    assert!(ops.contains(&"is_error".to_string()), "{ops:?}");
+}
+
+#[test]
+fn cell_range_is_r0_c0_r1_c1() {
+    let doc = doc();
+    assert_eq!(
+        property_names(schema(&doc, "CellRange")),
+        ["c0", "c1", "r0", "r1"]
+    );
+}
+
+#[test]
+fn cell_op_is_one_of_by_op_with_every_spec_variant() {
+    let doc = doc();
+    let op = schema(&doc, "CellOp");
+    assert_eq!(op["discriminator"]["propertyName"], "op", "{op}");
+    let mut tags: Vec<String> = op["oneOf"]
+        .as_array()
+        .expect("CellOp oneOf")
+        .iter()
+        .map(|v| {
+            v["properties"]["op"]["enum"][0]
+                .as_str()
+                .unwrap_or_else(|| panic!("variant without op tag: {v}"))
+                .to_string()
+        })
+        .collect();
+    tags.sort();
+    let mut expected = vec![
+        "set",
+        "set_range",
+        "set_all",
+        "copy",
+        "move",
+        "fill",
+        "clear",
+        "format",
+        "insert_rows",
+        "delete_rows",
+        "insert_cols",
+        "delete_cols",
+        "resize",
+        "freeze",
+    ];
+    expected.sort();
+    assert_eq!(tags, expected);
+}
+
+#[test]
+fn cells_declares_if_match_and_its_error_responses() {
+    let doc = doc();
+    let op = op(&doc, "post", &format!("{BASE}/{{id}}/tabs/{{tab}}/cells"));
+    let params = op["parameters"]
+        .as_array()
+        .expect("POST cells declares parameters");
+    let if_match = params
+        .iter()
+        .find(|p| p["name"] == "If-Match" && p["in"] == "header")
+        .unwrap_or_else(|| panic!("POST cells has no If-Match header: {params:?}"));
+    assert_eq!(if_match["required"], true, "{if_match}");
+    let responses = &op["responses"];
+    for (status, code) in [
+        ("400", "invalid_op"),
+        ("409", "version_conflict"),
+        ("413", "sheet_too_large"),
+        ("428", "precondition_required"),
+    ] {
+        let text = responses[status]["description"].as_str().unwrap_or("");
+        assert!(
+            text.contains(code),
+            "POST cells {status} must name {code}: {responses}"
+        );
+    }
 }

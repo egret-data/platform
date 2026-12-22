@@ -295,10 +295,12 @@ mod tests {
             key: "t1".into(),
             name: "T".into(),
             kind: TabKind::Data,
-            source: TabSource::Sql {
+            source: Some(TabSource::Sql {
                 database_id: Uuid::nil(),
                 sql: "SELECT 1".into(),
-            },
+            }),
+            calculated: Vec::new(),
+            content: None,
             columns: Vec::new(),
             order: Vec::new(),
             frozen: FrozenConfig::default(),
