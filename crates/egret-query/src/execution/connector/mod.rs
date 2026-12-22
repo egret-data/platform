@@ -127,6 +127,37 @@ pub trait Connector: Send + Sync {
         }
     }
 
+    /// [`Self::execute_with_params`], calling `started` with the engine's query
+    /// id once the engine names it. Default: an engine without query ids runs
+    /// the statement and never calls `started`.
+    async fn execute_tracked(
+        &self,
+        sql: &str,
+        params: &[Param],
+        limits: &Limits,
+        cancel: CancellationToken,
+        _started: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<TabularResult, EngineError> {
+        self.execute_with_params(sql, params, limits, cancel).await
+    }
+
+    /// State of the engine query `query_id`. Default: unsupported.
+    async fn query_state(
+        &self,
+        _query_id: &str,
+    ) -> Result<egret_query_api::EngineQueryState, EngineError> {
+        Err(EngineError::Engine(
+            "this engine does not report query state".into(),
+        ))
+    }
+
+    /// Ask the engine to cancel `query_id`. Default: unsupported.
+    async fn cancel_query(&self, _query_id: &str) -> Result<(), EngineError> {
+        Err(EngineError::Engine(
+            "this engine does not cancel queries by id".into(),
+        ))
+    }
+
     /// Typed columns of a parameterised `SELECT`, without supplying values.
     ///
     /// Not symmetry: on StarRocks the text path given SQL containing `?` returns
