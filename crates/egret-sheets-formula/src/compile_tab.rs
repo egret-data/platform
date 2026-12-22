@@ -30,6 +30,30 @@ use crate::{Column, ColumnSchema, NowContext, SqlType};
 /// Layers a tab may nest. Trino plans every layer; a chain this deep is a mistake, not a model.
 pub const MAX_LAYERS: usize = 64;
 
+/// The most SQL a whole tab may take. Each layer is one CTE that later layers read by name, so a tab grows
+/// linearly with its columns; a column that would push the tab past this is broken, the rest keep working.
+pub const MAX_TAB_SQL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Most source rows a correlated criterion (an operator or wildcard read from a cell) is evaluated over: it
+/// compares every row with every source row. Above it the column answers `too_many_rows`.
+pub const MAX_CORRELATED_SOURCE_ROWS: usize = 50_000;
+
+/// The limits [`compile_tab`] applies. Public so tests can use small ones; production uses the defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct TabLimits {
+    pub tab_bytes: usize,
+    pub correlated_rows: usize,
+}
+
+impl Default for TabLimits {
+    fn default() -> Self {
+        TabLimits {
+            tab_bytes: MAX_TAB_SQL_BYTES,
+            correlated_rows: MAX_CORRELATED_SOURCE_ROWS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Trino,
@@ -147,6 +171,7 @@ pub(crate) struct TabCtx<'a> {
     /// The layer below: the relation columns of calculated columns are read from.
     pub(crate) prev: Frag,
     pub(crate) joins: RefCell<Vec<Join>>,
+    pub(crate) correlated_rows: usize,
 }
 
 impl TabCtx<'_> {
@@ -770,7 +795,19 @@ enum Outcome {
     Broken(FormulaError),
 }
 
-pub fn compile_tab(input: &TabInput, _dialect: Dialect) -> CompiledTab {
+pub fn compile_tab(input: &TabInput, dialect: Dialect) -> CompiledTab {
+    compile_tab_with_limits(input, dialect, TabLimits::default())
+}
+
+fn layer_name(k: usize) -> String {
+    format!("__layer{k}")
+}
+
+pub fn compile_tab_with_limits(
+    input: &TabInput,
+    _dialect: Dialect,
+    limits: TabLimits,
+) -> CompiledTab {
     let defs = input.calculated;
     let n = defs.len();
 
@@ -837,13 +874,17 @@ pub fn compile_tab(input: &TabInput, _dialect: Dialect) -> CompiledTab {
     let mut compiled: Vec<Option<CompiledTabColumn>> = vec![None; n];
     let mut errors: Vec<Option<FormulaError>> = vec![None; n];
     let mut layer_schema = input.schema.clone();
+    // The relation a conditional aggregate reads when it touches a calculated column: the layer below, by name.
     let mut prev = sql![
         "SELECT * FROM (",
         Frag::trusted(input.source_sql.to_string()),
         ")"
     ];
-    let mut sql_text = Frag::new();
-    let mut first = true;
+    // One CTE per layer: `WITH l0 AS (...), l1 AS (SELECT ... FROM l0 ...)`. A layer reads the one below by
+    // name, so SQL size is linear in the number of layers (inlining the layer below made it ~4x per layer).
+    let mut ctes: Vec<Frag> = Vec::new();
+    let mut last_layer: Option<String> = None;
+    let mut used_bytes = 0usize;
     let top = graph
         .layer
         .iter()
@@ -851,8 +892,6 @@ pub fn compile_tab(input: &TabInput, _dialect: Dialect) -> CompiledTab {
         .max()
         .unwrap_or(0)
         .min(MAX_LAYERS - 1);
-    let mut params_total = Frag::new();
-    let _ = &mut params_total;
 
     for layer in 0..=top {
         if n == 0 {
@@ -864,21 +903,23 @@ pub fn compile_tab(input: &TabInput, _dialect: Dialect) -> CompiledTab {
         if members.is_empty() {
             continue;
         }
-        let relation = if first {
-            sql!["(", Frag::trusted(input.source_sql.to_string()), ")"]
-        } else {
-            sql!["(", prev.clone(), ")"]
+        let relation = match &last_layer {
+            None => sql!["(", Frag::trusted(input.source_sql.to_string()), ")"],
+            Some(name) => Frag::ident(name),
         };
         let tab_ctx = TabCtx {
             input,
             prev: prev.clone(),
             joins: RefCell::new(Vec::new()),
+            correlated_rows: limits.correlated_rows,
         };
         let mut selects: Vec<Frag> = Vec::new();
         let mut added: Vec<Column> = Vec::new();
         for &i in &members {
             let d = &defs[i];
-            let outcome = if let Some(e) = &preset[i] {
+            let joins_before = tab_ctx.joins.borrow().len();
+            let render_before = tab_ctx.render().len();
+            let mut outcome = if let Some(e) = &preset[i] {
                 Outcome::Broken(e.clone())
             } else if let Some(c) = graph.cycle[i] {
                 let names: Vec<&str> = graph.cycles[c]
@@ -905,6 +946,17 @@ pub fn compile_tab(input: &TabInput, _dialect: Dialect) -> CompiledTab {
                     },
                 }
             };
+            // The whole tab has a byte budget: a column that does not fit is broken, the tab still runs.
+            if let Outcome::Compiled { v, e, .. } = &outcome {
+                let joined = tab_ctx.render().len().saturating_sub(render_before);
+                let cost = v.len() + e.len() + joined + 64;
+                if used_bytes + cost > limits.tab_bytes {
+                    tab_ctx.joins.borrow_mut().truncate(joins_before);
+                    outcome = Outcome::Broken(FormulaError::TooLarge(Limit::SqlBytes));
+                } else {
+                    used_bytes += cost;
+                }
+            }
             let (v, e, ty) = match outcome {
                 Outcome::Compiled { v, e, ty, deps } => {
                     compiled[i] = Some(CompiledTabColumn {
@@ -941,20 +993,25 @@ pub fn compile_tab(input: &TabInput, _dialect: Dialect) -> CompiledTab {
             " t",
             tab_ctx.render()
         ];
-        prev = select.clone();
-        sql_text = select;
-        first = false;
+        let name = layer_name(layer);
+        ctes.push(sql![Frag::ident(&name), " AS (", select, ")"]);
+        prev = sql!["SELECT * FROM ", Frag::ident(&name)];
+        last_layer = Some(name);
         layer_schema.columns.extend(added);
     }
 
-    let final_sql = if n == 0 {
-        sql![
+    let final_sql = match &last_layer {
+        None => sql![
             "SELECT t.* FROM (",
             Frag::trusted(input.source_sql.to_string()),
             ") t"
-        ]
-    } else {
-        sql_text
+        ],
+        Some(name) => sql![
+            "WITH ",
+            Frag::join(&ctes, ", "),
+            " SELECT * FROM ",
+            Frag::ident(name)
+        ],
     };
 
     let mut columns = Vec::new();

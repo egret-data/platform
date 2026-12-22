@@ -116,7 +116,9 @@ fn a_two_columns_with_a_dependency_are_two_layers() {
     );
     let inner = t.sql.find("AS \"c1__v\"").unwrap();
     let outer = t.sql.find("AS \"c2__v\"").unwrap();
-    assert!(outer < inner, "outer layer is selected first: {}", t.sql);
+    // One CTE per layer, the lower layer first; the upper one reads it by name.
+    assert!(inner < outer, "lower layer is defined first: {}", t.sql);
+    assert!(t.sql.contains("FROM \"__layer0\" t"), "{}", t.sql);
 }
 
 #[test]
