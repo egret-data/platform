@@ -1112,3 +1112,172 @@ async fn the_model_cache_is_keyed_by_viewer() {
     );
     let _ = f.outsider;
 }
+
+// ── QA fixes (B6 review of dbd393812) ───────────────────────────────────────
+
+#[tokio::test]
+async fn put_refuses_tab_names_the_tab_strip_refuses_with_the_field_path() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let long = "n".repeat(32);
+    for (name, why) in [
+        ("inputs", "Another tab"),
+        ("__x", "two underscores"),
+        ("a:b", "characters"),
+        ("a[1]", "characters"),
+        ("a*b", "characters"),
+        ("a?b", "characters"),
+        ("a/b", "characters"),
+        ("a\\b", "characters"),
+        ("", "Type a name"),
+        ("   ", "Type a name"),
+        (long.as_str(), "31 characters"),
+    ] {
+        let doc = doc_with_tabs(vec![
+            sheet_tab("in", "Inputs", None),
+            sheet_tab("sum", name, None),
+            data_tab("d"),
+        ]);
+        let (s, _, b) = put_doc(&f, id, &etag, doc).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{name:?}: {b}");
+        assert_eq!(b["code"], "invalid_input", "{name:?}");
+        assert_eq!(b["details"]["field"], "tabs[1].name", "{name:?}: {b}");
+        assert!(
+            b["details"]["message"].as_str().unwrap_or("").contains(why)
+                || b["error"].as_str().unwrap_or("").contains(why),
+            "{name:?}: {b}"
+        );
+    }
+    // A sheet tab may not take a data tab's name in another case either.
+    let doc = doc_with_tabs(vec![
+        sheet_tab("in", "orders", None),
+        sheet_tab("sum", "Summary", None),
+        data_tab("d"),
+    ]);
+    let (s, _, b) = put_doc(&f, id, &etag, doc).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "tabs[2].name", "{b}");
+    // Allowed: 31 letters, one underscore, Vietnamese, decomposed letters counted once.
+    let ok31 = "a".repeat(31);
+    let decomposed: String = "ệ"
+        .repeat(31)
+        .chars()
+        .flat_map(|c| match c {
+            'ệ' => vec!['e', '\u{323}', '\u{302}'],
+            x => vec![x],
+        })
+        .collect();
+    let mut etag = etag;
+    for name in [
+        ok31.as_str(),
+        "_x",
+        "Doanh thu quý 1 — Hà Nội",
+        decomposed.as_str(),
+    ] {
+        let doc = doc_with_tabs(vec![
+            sheet_tab("in", "Inputs", None),
+            sheet_tab("sum", name, None),
+            data_tab("d"),
+        ]);
+        let (s, h, b) = put_doc(&f, id, &etag, doc).await;
+        assert_eq!(s, StatusCode::OK, "{name:?}: {b}");
+        etag = etag_of(&h);
+    }
+}
+
+#[tokio::test]
+async fn a_stored_doc_with_names_build_cannot_take_still_opens_and_edits() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let (s, h, b) = ops(&f, id, "sum", &etag, json!([set(0, 0, "7")])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let mut etag = etag_of(&h);
+    // Names written before the PUT rules existed (or by another client): bypass the API.
+    for (inputs, summary) in [
+        ("Data", "data"),
+        ("__x", "a:b"),
+        ("a[1]", "a*b"),
+        ("", &*"n".repeat(40)),
+    ] {
+        sqlx::query(
+            "UPDATE sheets.workbook_versions v SET doc = jsonb_set(jsonb_set(doc, '{tabs,0,name}', to_jsonb($2::text)), '{tabs,1,name}', to_jsonb($3::text)) \
+             FROM sheets.workbooks w WHERE w.id = v.workbook_id AND v.version = w.version AND w.id = $1",
+        )
+        .bind(id)
+        .bind(inputs)
+        .bind(summary)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+        let (s, b) = open(&f, &f.owner_tok, id, "sum").await;
+        assert_eq!(s, StatusCode::OK, "open with {inputs:?}/{summary:?}: {b}");
+        let (s, h, b) = ops(&f, id, "in", &etag, json!([set(0, 0, "=1+1")])).await;
+        assert_eq!(s, StatusCode::OK, "ops with {inputs:?}/{summary:?}: {b}");
+        assert_eq!(find_cell(&b["changed"], None, 0, 0).unwrap()["v"]["v"], "2");
+        etag = etag_of(&h);
+    }
+}
+
+#[tokio::test]
+async fn whitespace_and_sign_prefixed_calls_of_refused_functions_compute_to_errors() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let (s, _, b) = ops(
+        &f,
+        id,
+        "in",
+        &etag,
+        json!([
+            set(0, 1, "secret"),
+            set(1, 0, "=INDIRECT (\"B1\")"),
+            set(2, 0, "=INDIRECT\t(\"B1\")"),
+            set(3, 0, "=INDIRECT\n(\"B1\")"),
+            set(4, 0, "=INDIRECT\u{a0}(\"B1\")"),
+            set(5, 0, "=indirect (\"B1\")"),
+            set(6, 0, "+INDIRECT(\"B1\")"),
+            set(7, 0, "-OFFSET(B1,0,0)"),
+            set(8, 0, "=SUM(1,IF(TRUE,INDIRECT (\"B1\"),0))"),
+            set(9, 0, "=_xlfn.LET (x,1,x)"),
+            set(10, 0, "=INDEX(__x!A:A,1)"),
+            set(11, 0, "=__x!A1"),
+            set(12, 0, "=INDIRECT(\"__x!A1\""),
+        ]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for r in 1..=12u32 {
+        let c = find_cell(&b["changed"], None, r, 0).unwrap();
+        assert_eq!(c["v"]["t"], "e", "row {r}: {c}");
+        assert!(c["v"]["m"].is_string(), "row {r} carries a sentence: {c}");
+        assert_ne!(c["v"]["v"], "secret");
+    }
+}
+
+#[tokio::test]
+async fn a_formula_over_a_huge_range_answers_fast_with_value_error() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let started = std::time::Instant::now();
+    let (s, _, b) = ops(
+        &f,
+        id,
+        "in",
+        &etag,
+        json!([set(0, 0, "=SUM(A2:ZZ100000)"), set(1, 0, "=AVERAGE(A:ZZ)")]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "took {:?}",
+        started.elapsed()
+    );
+    for r in [0, 1] {
+        let c = find_cell(&b["changed"], None, r, 0).unwrap();
+        assert_eq!(c["v"]["v"], "#VALUE!", "{c}");
+        assert!(
+            c["v"]["m"].as_str().unwrap().contains("4,194,304 cells"),
+            "{c}"
+        );
+    }
+}

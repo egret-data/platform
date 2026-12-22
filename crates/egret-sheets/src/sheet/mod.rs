@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod content;
+pub mod gate;
 pub mod model;
 pub mod ops;
 pub mod series;
@@ -39,13 +40,14 @@ impl Default for SheetLimits {
     }
 }
 
-/// Shared sheet-tab state: the model cache and the limits.
+/// Shared sheet-tab state: the model cache, the evaluation gate and the limits.
 ///
 /// `limits.max_filled_cells` is the server ceiling; a workspace's `sheets.max_cells` can only
 /// lower it per request.
 #[derive(Clone, Default)]
 pub struct SheetService {
     pub cache: Arc<cache::ModelCache>,
+    pub gate: Arc<gate::EvalGate>,
     pub limits: SheetLimits,
 }
 
@@ -54,6 +56,7 @@ impl SheetService {
     pub fn with_cache_bytes(bytes: usize) -> Self {
         Self {
             cache: Arc::new(cache::ModelCache::new(bytes)),
+            gate: Arc::default(),
             limits: SheetLimits::default(),
         }
     }

@@ -94,15 +94,28 @@ pub fn is_supported(name: &str) -> bool {
     SHEET_FUNCTIONS.contains(&bare)
 }
 
+/// The most cells the ranges of one formula may cover, counted as written (spec §4.4 eval cap).
+///
+/// IronCalc walks every cell of a range for most functions (`AVERAGE`, `COUNTA`, `MATCH`,
+/// `VLOOKUP`, ...); only some clip whole columns to the used area. So the count is the range as
+/// written: four whole columns (`A:A` is 1,048,576 cells) fit, `A2:ZZ100000` does not.
+pub const MAX_RANGE_CELLS: u64 = 4 * 1_048_576;
+
 /// What the whitelist decided for one input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// Not a formula, or a formula IronCalc may evaluate as typed.
     Allowed,
-    /// Calls a function Egret does not publish for sheet tabs (upper-case name).
+    /// Calls a function Egret does not publish for sheet tabs (upper-case name, no `_xlfn.`).
     Unsupported(String),
     /// References the hidden sheet.
     HiddenRef,
+    /// A formula IronCalc cannot parse.
+    Unreadable,
+    /// Its ranges cover more than [`MAX_RANGE_CELLS`] cells.
+    RangeTooLarge,
+    /// A range whose corners are computed (`A1:INDEX(...)`); its size cannot be checked.
+    DynamicRange,
 }
 
 impl Verdict {
@@ -117,83 +130,243 @@ impl Verdict {
                 "=#REF!",
                 "This formula refers to a sheet that does not exist".to_string(),
             )),
+            Verdict::Unreadable => Some(("=#ERROR!", "This formula could not be read".into())),
+            Verdict::RangeTooLarge => Some((
+                "=#VALUE!",
+                "This formula covers more than 4,194,304 cells; use smaller ranges".into(),
+            )),
+            Verdict::DynamicRange => Some((
+                "=#VALUE!",
+                "Ranges built by a formula are not supported; use a fixed range such as A1:B10"
+                    .into(),
+            )),
         }
     }
 }
 
-fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '\\'
-}
-
-fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '.'
+/// Where a formula sits: the model's sheet names in order (the hidden sheet last) and the cell.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    /// IronCalc sheet names in model order, ending with [`HIDDEN_SHEET`].
+    pub sheets: &'a [String],
+    /// Index of the formula's sheet in `sheets`.
+    pub sheet: u32,
+    /// 0-based row and column of the cell.
+    pub row: u32,
+    pub col: u32,
 }
 
 fn hidden(name: &str) -> bool {
     name.starts_with("__")
 }
 
-/// Check one cell input. Only inputs starting with `=` are formulas.
+/// The formula IronCalc reads from `input` (mirrors `Model::formula_without_prefix`): the text
+/// after a leading `=`, or the whole input when it starts with `+`/`-`. `None`: not a formula.
+fn formula_of(input: &str) -> Option<(&str, bool)> {
+    if let Some(body) = input.strip_prefix('=') {
+        return (!body.is_empty()).then_some((body, true));
+    }
+    if input.len() > 1 && (input.starts_with('+') || input.starts_with('-')) {
+        return Some((input, false));
+    }
+    None
+}
+
+/// Check one cell input as a formula on the first sheet at A1 (tests and one-sheet callers).
 pub fn check(input: &str) -> Verdict {
-    let Some(body) = input.strip_prefix('=') else {
+    let sheets = ["Sheet1".to_string(), HIDDEN_SHEET.to_string()];
+    check_in(
+        input,
+        &Context {
+            sheets: &sheets,
+            sheet: 0,
+            row: 0,
+            col: 0,
+        },
+    )
+}
+
+/// Check one cell input by walking the IronCalc parse tree, the same parser and retry
+/// (append `)`) the model uses, so what is checked is what would run.
+pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
+    use ironcalc_base::expressions::parser::{new_parser_english, Node};
+    use ironcalc_base::expressions::types::CellReferenceRC;
+
+    let Some((formula, explicit)) = formula_of(input) else {
         return Verdict::Allowed;
     };
-    let chars: Vec<char> = body.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '"' {
-            // String literal; `""` is an escaped quote.
-            i += 1;
-            while i < chars.len() {
-                if chars[i] == '"' {
-                    if chars.get(i + 1) == Some(&'"') {
-                        i += 2;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
-            i += 1;
-        } else if c == '\'' {
-            // Quoted sheet name; `''` is an escaped quote.
-            let mut name = String::new();
-            i += 1;
-            while i < chars.len() {
-                if chars[i] == '\'' {
-                    if chars.get(i + 1) == Some(&'\'') {
-                        name.push('\'');
-                        i += 2;
-                        continue;
-                    }
-                    break;
-                }
-                name.push(chars[i]);
-                i += 1;
-            }
-            i += 1;
-            if hidden(&name) {
-                return Verdict::HiddenRef;
-            }
-        } else if is_ident_start(c) {
-            let start = i;
-            while i < chars.len() && is_ident_char(chars[i]) {
-                i += 1;
-            }
-            let ident: String = chars[start..i].iter().collect();
-            match chars.get(i) {
-                Some('(') if !is_supported(&ident) => {
-                    return Verdict::Unsupported(ident.to_ascii_uppercase());
-                }
-                Some('!') if hidden(&ident) => return Verdict::HiddenRef,
-                _ => {}
-            }
-        } else {
-            i += 1;
+    let mut parser = new_parser_english(ctx.sheets.to_vec(), vec![], Default::default());
+    let at = CellReferenceRC {
+        sheet: ctx
+            .sheets
+            .get(ctx.sheet as usize)
+            .cloned()
+            .unwrap_or_default(),
+        row: ctx.row as i32 + 1,
+        column: ctx.col as i32 + 1,
+    };
+    let mut node = parser.parse(formula, &at);
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        let retry = parser.parse(&format!("{formula})"), &at);
+        if !matches!(retry, Node::ParseErrorKind { .. }) {
+            node = retry;
         }
     }
-    Verdict::Allowed
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        // `=`: IronCalc would show #ERROR!; refuse with a sentence. `+`/`-`: IronCalc reads the
+        // same failure as a number or text (`-1,234`), never as a call.
+        return if explicit {
+            Verdict::Unreadable
+        } else {
+            Verdict::Allowed
+        };
+    }
+    let hidden_index = ctx.sheets.len().saturating_sub(1) as u32;
+    let mut walk = Walk {
+        at: &at,
+        hidden_index,
+        cells: 0,
+    };
+    match walk.node(&node) {
+        Err(v) => v,
+        Ok(()) if walk.cells > MAX_RANGE_CELLS => Verdict::RangeTooLarge,
+        Ok(()) => Verdict::Allowed,
+    }
+}
+
+struct Walk<'a> {
+    at: &'a ironcalc_base::expressions::types::CellReferenceRC,
+    hidden_index: u32,
+    cells: u64,
+}
+
+fn bare_upper(name: &str) -> String {
+    let upper = name.to_ascii_uppercase();
+    upper
+        .strip_prefix("_XLFN._XLWS.")
+        .or_else(|| upper.strip_prefix("_XLFN."))
+        .or_else(|| upper.strip_prefix("_XLWS."))
+        .unwrap_or(&upper)
+        .to_string()
+}
+
+impl Walk<'_> {
+    fn abs(&self, v: i32, absolute: bool, base: i32) -> i64 {
+        i64::from(if absolute { v } else { v + base })
+    }
+
+    fn sheet(&self, name: &Option<String>, index: Option<u32>) -> Result<(), Verdict> {
+        if name.as_deref().is_some_and(hidden) || index == Some(self.hidden_index) {
+            return Err(Verdict::HiddenRef);
+        }
+        Ok(())
+    }
+
+    fn area(&mut self, r1: i64, c1: i64, r2: i64, c2: i64) {
+        let rows = (r2 - r1).unsigned_abs() + 1;
+        let cols = (c2 - c1).unsigned_abs() + 1;
+        self.cells = self.cells.saturating_add(rows.saturating_mul(cols));
+    }
+
+    fn all(&mut self, nodes: &[ironcalc_base::expressions::parser::Node]) -> Result<(), Verdict> {
+        nodes.iter().try_for_each(|n| self.node(n))
+    }
+
+    fn node(&mut self, node: &ironcalc_base::expressions::parser::Node) -> Result<(), Verdict> {
+        use ironcalc_base::expressions::parser::Node;
+        let (row, col) = (self.at.row, self.at.column);
+        match node {
+            Node::BooleanKind(_)
+            | Node::NumberKind(_)
+            | Node::StringKind(_)
+            | Node::ErrorKind(_)
+            | Node::EmptyArgKind
+            | Node::DefinedNameKind(_)
+            | Node::TableNameKind(_)
+            | Node::NamedVariableKind { .. } => Ok(()),
+            Node::ArrayKind(_) => Ok(()),
+            Node::ReferenceKind {
+                sheet_name,
+                sheet_index,
+                ..
+            } => self.sheet(sheet_name, Some(*sheet_index)),
+            Node::WrongReferenceKind { sheet_name, .. }
+            | Node::WrongRangeKind { sheet_name, .. } => self.sheet(sheet_name, None),
+            Node::RangeKind {
+                sheet_name,
+                sheet_index,
+                absolute_row1,
+                absolute_column1,
+                row1,
+                column1,
+                absolute_row2,
+                absolute_column2,
+                row2,
+                column2,
+            } => {
+                self.sheet(sheet_name, Some(*sheet_index))?;
+                let r1 = self.abs(*row1, *absolute_row1, row);
+                let c1 = self.abs(*column1, *absolute_column1, col);
+                let r2 = self.abs(*row2, *absolute_row2, row);
+                let c2 = self.abs(*column2, *absolute_column2, col);
+                self.area(r1, c1, r2, c2);
+                Ok(())
+            }
+            Node::OpRangeKind { left, right } => {
+                self.node(left)?;
+                self.node(right)?;
+                match (left.as_ref(), right.as_ref()) {
+                    (
+                        Node::ReferenceKind {
+                            absolute_row: ar1,
+                            absolute_column: ac1,
+                            row: r1,
+                            column: c1,
+                            ..
+                        },
+                        Node::ReferenceKind {
+                            absolute_row: ar2,
+                            absolute_column: ac2,
+                            row: r2,
+                            column: c2,
+                            ..
+                        },
+                    ) => {
+                        let (r1, c1) = (self.abs(*r1, *ar1, row), self.abs(*c1, *ac1, col));
+                        let (r2, c2) = (self.abs(*r2, *ar2, row), self.abs(*c2, *ac2, col));
+                        self.area(r1, c1, r2, c2);
+                        Ok(())
+                    }
+                    _ => Err(Verdict::DynamicRange),
+                }
+            }
+            Node::OpConcatenateKind { left, right }
+            | Node::OpSumKind { left, right, .. }
+            | Node::OpProductKind { left, right, .. }
+            | Node::OpPowerKind { left, right }
+            | Node::CompareKind { left, right, .. } => {
+                self.node(left)?;
+                self.node(right)
+            }
+            Node::UnaryKind { right, .. } => self.node(right),
+            Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+                self.node(child)
+            }
+            Node::FunctionKind { kind, args } => {
+                let lang = ironcalc_base::language::get_default_language();
+                let name = kind.to_localized_name(lang);
+                if !is_supported(&name) {
+                    return Err(Verdict::Unsupported(bare_upper(&name)));
+                }
+                self.all(args)
+            }
+            Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
+            Node::LambdaDefKind { .. } | Node::LambdaCallKind { .. } => {
+                Err(Verdict::Unsupported("LAMBDA".into()))
+            }
+            Node::ParseErrorKind { .. } => Err(Verdict::Unreadable),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -218,7 +391,7 @@ mod tests {
             ("=FILTER(A:A,B:B)", "FILTER"),
             ("=1+offset(A1,1,1)", "OFFSET"),
             ("=SUM(A1, HYPERLINK(\"u\"))", "HYPERLINK"),
-            ("=_xlfn.LET(x,1,x)", "_XLFN.LET"),
+            ("=_xlfn.LET(x,1,x)", "LET"),
         ] {
             assert_eq!(check(input), Verdict::Unsupported(name.into()), "{input}");
         }
@@ -243,10 +416,150 @@ mod tests {
             "",
             "=\"INDIRECT(A1)\"",
             "=\"say \"\"CELL(x)\"\"\"",
-            "=Sales[Revenue]",
+            "=SUM(A1:A3",
+            "=",
         ] {
             assert_eq!(check(input), Verdict::Allowed, "{input}");
         }
+        // Sheet tabs have no tables, and IronCalc closes at most one parenthesis.
+        for input in ["=Sales[Revenue]", "=SUM(1,INDIRECT(\"A1\"", "=1+"] {
+            assert_eq!(check(input), Verdict::Unreadable, "{input}");
+        }
+        assert_eq!(
+            Verdict::Unreadable.substitute().unwrap(),
+            ("=#ERROR!", "This formula could not be read".to_string())
+        );
+    }
+
+    #[test]
+    fn whitespace_between_a_name_and_its_parenthesis_does_not_bypass_the_list() {
+        for sep in [" ", "\t", "\n", "\r\n", "\u{a0}", "  \t "] {
+            for input in [
+                format!("=INDIRECT{sep}(\"A1\")"),
+                format!("=indirect{sep}(\"A1\")"),
+                format!("=SUM(1, OFFSET{sep}(A1,1,1))"),
+                format!("=IF(TRUE, WEBSERVICE{sep}(\"x\"), 1)"),
+                format!("=_xlfn.LET{sep}(x,1,x)"),
+            ] {
+                assert!(
+                    matches!(check(&input), Verdict::Unsupported(_) | Verdict::Unreadable),
+                    "{input:?} must not be allowed, got {:?}",
+                    check(&input)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plus_and_minus_prefixed_formulas_are_checked_like_ironcalc_reads_them() {
+        for input in [
+            "+INDIRECT(\"A1\")",
+            "-INDIRECT(\"A1\")",
+            "+1+OFFSET(A1,1,1)",
+            "-__x!A1",
+        ] {
+            assert_ne!(check(input), Verdict::Allowed, "{input}");
+        }
+        for input in ["+5", "-5", "-1,234", "+", "-", "-abc", "+SUM(1,2)"] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+    }
+
+    #[test]
+    fn refused_functions_nested_in_published_ones_and_unclosed_calls_are_caught() {
+        for input in [
+            "=SUM(1,IF(TRUE,INDIRECT(\"A1\"),2))",
+            "=IFERROR(XLOOKUP(1,A:A,OFFSET(A1,0,0)),0)",
+            "=INDIRECT(\"A1\"",
+            "=LAMBDA(x,x)(1)",
+            "=_xlfn._xlws.FILTER(A:A,B:B)",
+            "=_XLFN.LET(x,1,x)",
+        ] {
+            assert!(
+                matches!(check(input), Verdict::Unsupported(_)),
+                "{input} -> {:?}",
+                check(input)
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_sheet_refs_are_caught_in_every_spelling() {
+        for input in [
+            "=__x!A1",
+            "=__X!a1",
+            "=SUM(__x!A1:B2)",
+            "='__x'!A1",
+            "=SUM( __x!A1 )",
+            "=INDEX(__x!A:A,1)",
+            "=XLOOKUP(1,__x!A:A,__x!B:B)",
+            "=SUM(__x!A:A)",
+            "=-__x!A1",
+            "=__x!$A$1",
+        ] {
+            assert_eq!(check(input), Verdict::HiddenRef, "{input}");
+        }
+    }
+
+    #[test]
+    fn ranges_over_the_cell_cap_are_refused_as_written() {
+        for input in [
+            "=SUM(A2:ZZ100000)",
+            "=AVERAGE(A:ZZ)",
+            "=COUNTA(A:E)",
+            "=SUM(1:300)",
+            "=SUM(A2:A1048576,B2:B1048576,C2:C1048576,D2:D1048576,E2:E10)",
+            "=SUM(ZZ100000:A2)",
+            "=-SUM(A2:ZZ100000)",
+            "+SUM(A2:ZZ100000)",
+        ] {
+            assert_eq!(check(input), Verdict::RangeTooLarge, "{input}");
+        }
+        for input in [
+            "=SUM(A:A)",
+            "=SUMIFS(D:D,A:A,1,B:B,2,C:C,3)",
+            "=SUM(A1:D1048576)",
+            "=SUM(A2:J100000)",
+            "=VLOOKUP(1,A:B,2,FALSE)",
+        ] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+        let (sub, m) = Verdict::RangeTooLarge.substitute().unwrap();
+        assert_eq!(sub, "=#VALUE!");
+        assert!(m.contains("4,194,304 cells"), "{m}");
+    }
+
+    #[test]
+    fn relative_ranges_are_sized_from_the_cell_they_sit_in() {
+        let sheets = ["S".to_string(), HIDDEN_SHEET.to_string()];
+        let at = |row| Context {
+            sheets: &sheets,
+            sheet: 0,
+            row,
+            col: 0,
+        };
+        // Same text, same size wherever it sits; absolute corners included.
+        for row in [0, 5000, 99_999] {
+            assert_eq!(check_in("=SUM(A1:J400000)", &at(row)), Verdict::Allowed);
+            assert_eq!(
+                check_in("=SUM($A$1:$ZZ$100000)", &at(row)),
+                Verdict::RangeTooLarge
+            );
+            assert_eq!(
+                check_in("=SUM(A1:$E$1048576)", &at(row)),
+                Verdict::RangeTooLarge,
+                "row {row}"
+            );
+            assert_eq!(check_in("=SUM(1:5)", &at(row)), Verdict::Allowed);
+        }
+    }
+
+    #[test]
+    fn ranges_with_computed_corners_are_refused() {
+        for input in ["=SUM(A1:INDEX(A:A,5))", "=SUM(INDEX(A:A,1):B2)"] {
+            assert_eq!(check(input), Verdict::DynamicRange, "{input}");
+        }
+        assert_eq!(Verdict::DynamicRange.substitute().unwrap().0, "=#VALUE!");
     }
 
     #[test]

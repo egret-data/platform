@@ -106,6 +106,59 @@ pub fn parse_with(value: Value, limits: &Limits) -> Result<WorkbookDoc, Validati
     Ok(doc)
 }
 
+/// Sheet-tab name rules (spec §4.1), worded as the F4 tab strip words them. Sheet tabs name
+/// IronCalc sheets, so a name must fit there; data tabs (S1 docs) keep the names they have,
+/// but no sheet tab may share one in any case.
+fn validate_tab_names(tabs: &[crate::dto::SheetTab]) -> Result<(), ValidationError> {
+    use crate::sheet::model::{FORBIDDEN_TAB_CHARS, MAX_TAB_NAME};
+    use unicode_normalization::UnicodeNormalization;
+
+    let folded: Vec<String> = tabs
+        .iter()
+        .map(|t| t.name.trim().nfc().collect::<String>().to_lowercase())
+        .collect();
+    for (i, tab) in tabs.iter().enumerate() {
+        let field = format!("tabs[{i}].name");
+        let is_sheet = tab.kind == TabKind::Sheet;
+        if is_sheet {
+            let trimmed = tab.name.trim();
+            if trimmed.is_empty() {
+                return Err(ValidationError::new(field, "Type a name for the tab."));
+            }
+            if trimmed.nfc().count() > MAX_TAB_NAME {
+                return Err(ValidationError::new(
+                    field,
+                    format!("A tab name can be at most {MAX_TAB_NAME} characters."),
+                ));
+            }
+            if trimmed.contains(FORBIDDEN_TAB_CHARS) {
+                return Err(ValidationError::new(
+                    field,
+                    "A tab name can't contain any of these characters: [ ] : * ? / \\",
+                ));
+            }
+            if trimmed.starts_with("__") {
+                return Err(ValidationError::new(
+                    field,
+                    "A tab name can't start with two underscores (__).",
+                ));
+            }
+        }
+        let clash = (0..i)
+            .find(|&j| folded[j] == folded[i] && (is_sheet || tabs[j].kind == TabKind::Sheet));
+        if let Some(j) = clash {
+            return Err(ValidationError::new(
+                field,
+                format!(
+                    "Another tab is already called “{}”. Choose a different name.",
+                    tabs[j].name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate a typed document against the spec §5 limits.
 pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
     validate_with(doc, &Limits::default())
@@ -180,6 +233,7 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
             ));
         }
     }
+    validate_tab_names(&doc.tabs)?;
     let mut seen = std::collections::HashSet::new();
     for (i, tab) in doc.tabs.iter().enumerate() {
         if !seen.insert(tab.key.as_str()) {

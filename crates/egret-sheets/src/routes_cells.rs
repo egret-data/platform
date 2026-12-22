@@ -35,6 +35,7 @@ use crate::session::SessionClaims;
 use crate::settings;
 use crate::sheet::cache::CacheKey;
 use crate::sheet::content::{self, Grid};
+use crate::sheet::gate::{EvalGate, GateError};
 use crate::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
 use crate::sheet::ops::{self, OpFailure};
 use crate::sheet::RELOAD_OVER;
@@ -84,6 +85,10 @@ async fn load_grids(
 
 /// Run `job` on the viewer's model (cached, or built from `grids`) on a blocking thread under
 /// the evaluation time cap. The job hands the model back when it may be cached again.
+///
+/// The run needs the workbook's permit and a global one ([`EvalGate`]); waiting for them counts
+/// against the same cap. The blocking thread keeps its permits, and its model keeps counting
+/// toward the cache's byte cap, until it really ends, even after the request answered 503.
 async fn with_model<T, F>(
     st: &SheetsApiState,
     wb: &Workbook,
@@ -94,25 +99,38 @@ where
     T: Send + 'static,
     F: FnOnce(SheetModel) -> Result<T, String> + Send + 'static,
 {
+    let deadline = tokio::time::Instant::now() + st.sheets.limits.eval_timeout;
+    let permits = st
+        .sheets
+        .gate
+        .acquire(wb.id, deadline)
+        .await
+        .map_err(gate_error)?;
     let cached = st.sheets.cache.take(key);
     let grids = match cached {
         Some(_) => None,
         None => Some(load_grids(st, wb).await?),
     };
-    let task = tokio::task::spawn_blocking(move || {
+    let cache = st.sheets.cache.clone();
+    let ran = EvalGate::run_blocking(permits, deadline, move || {
         let model = match (cached, grids) {
             (Some(m), _) => m,
             (None, Some(g)) => SheetModel::build(g)?,
             (None, None) => unreachable!("grids are loaded on a cache miss"),
         };
+        let _held = cache.hold(model.approx_bytes());
         job(model)
-    });
-    match tokio::time::timeout(st.sheets.limits.eval_timeout, task).await {
+    })
+    .await
+    .map_err(gate_error)?;
+    ran.map_err(internal)
+}
+
+fn gate_error(e: GateError) -> ApiError<SheetsHttpError> {
+    match e {
         // The thread keeps running; its model is dropped when it ends, never cached.
-        Err(_) => Err(domain(SheetsHttpError::SheetEvalTimeout)),
-        Ok(Err(join)) => Err(internal(join)),
-        Ok(Ok(Err(e))) => Err(internal(e)),
-        Ok(Ok(Ok(v))) => Ok(v),
+        GateError::Timeout => domain(SheetsHttpError::SheetEvalTimeout),
+        GateError::Join(join) => internal(join),
     }
 }
 

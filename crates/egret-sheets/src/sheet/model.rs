@@ -33,6 +33,9 @@ type Computed = (Cell, Option<String>);
 pub struct SheetModel {
     model: Model<'static>,
     tabs: Vec<ModelTab>,
+    /// IronCalc sheet names in model order, the hidden sheet last. A tab's stored name when
+    /// IronCalc and the tab-name rules accept it, else an internal name (see [`internal_name`]).
+    names: Vec<String>,
     /// Sentences for cells whose formula the whitelist replaced, by (sheet, row, col).
     notes: HashMap<(u32, u32, u32), String>,
     /// Last computed value of every grid cell, to report what an edit changed.
@@ -72,17 +75,63 @@ fn value_text(v: &str) -> String {
     }
 }
 
+/// Characters a tab name may not hold (spec §4.1, the F4 tab strip).
+pub const FORBIDDEN_TAB_CHARS: &[char] = &['[', ']', ':', '*', '?', '/', '\\'];
+/// Letters a tab name may hold (spec §4.1).
+pub const MAX_TAB_NAME: usize = 31;
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// Whether a stored tab name can name its IronCalc sheet: the tab-name rules, no quote at either
+/// end, and no earlier sheet with the same name in any case.
+fn model_name_ok(name: &str, taken: &[String]) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= MAX_TAB_NAME
+        && !name.contains(FORBIDDEN_TAB_CHARS)
+        && !name.starts_with("__")
+        && !name.starts_with('\'')
+        && !name.ends_with('\'')
+        && !taken.iter().any(|t| same_name(t, name))
+}
+
+/// The model name of a tab whose stored name cannot be used: `_tab_<key>`, made free. Formulas
+/// that name the stored name then see #REF!, and the workbook still opens.
+fn internal_name(key: &str, taken: &[String]) -> String {
+    let mut name = format!("_tab_{key}");
+    while taken.iter().any(|t| same_name(t, &name)) {
+        name.push('_');
+    }
+    name
+}
+
+fn place_sheet(model: &mut Model<'static>, i: usize, name: &str) -> Result<(), String> {
+    if i == 0 {
+        model.rename_sheet("Sheet1", name)
+    } else {
+        model.add_sheet(name)
+    }
+}
+
 impl SheetModel {
     /// Build from the sheet tabs (key, name, grid) in doc order, then evaluate.
     pub fn build(tabs: Vec<(String, String, Grid)>) -> Result<Self, String> {
         let mut model = Model::new_empty("egret", "en", "UTC", "en").map_err(ic)?;
         let mut out = Vec::with_capacity(tabs.len());
+        let mut names: Vec<String> = Vec::with_capacity(tabs.len() + 1);
         for (i, (key, name, grid)) in tabs.into_iter().enumerate() {
-            if i == 0 {
-                model.rename_sheet("Sheet1", &name).map_err(ic)?;
+            let mut chosen = if model_name_ok(&name, &names) {
+                name.clone()
             } else {
-                model.add_sheet(&name).map_err(ic)?;
+                internal_name(&key, &names)
+            };
+            if place_sheet(&mut model, i, &chosen).is_err() {
+                // IronCalc refused a name the rules let through: fall back, never fail the open.
+                chosen = internal_name(&key, &names);
+                place_sheet(&mut model, i, &chosen).map_err(ic)?;
             }
+            names.push(chosen);
             out.push(ModelTab {
                 key,
                 name,
@@ -95,6 +144,7 @@ impl SheetModel {
         } else {
             model.add_sheet(HIDDEN_SHEET).map_err(ic)?;
         }
+        names.push(HIDDEN_SHEET.to_string());
         let hidden = out.len() as u32;
         model
             .set_sheet_state(hidden, SheetState::VeryHidden)
@@ -102,6 +152,7 @@ impl SheetModel {
         let mut me = Self {
             model,
             tabs: out,
+            names,
             notes: HashMap::new(),
             values: HashMap::new(),
         };
@@ -184,7 +235,15 @@ impl SheetModel {
             .set_cell_style(sheet, row, col, &Style::default())
             .map_err(ic)?;
         let input = cell.map(|x| x.input.as_str()).unwrap_or("");
-        let verdict = whitelist::check(input);
+        let verdict = whitelist::check_in(
+            input,
+            &whitelist::Context {
+                sheets: &self.names,
+                sheet,
+                row: r,
+                col: c,
+            },
+        );
         let fed = match verdict.substitute() {
             Some((sub, note)) => {
                 self.notes.insert((sheet, r, c), note);
@@ -534,6 +593,54 @@ mod tests {
             vec![0, 1, 2, 3]
         );
         assert!(!m.snapshot("t1", 10).unwrap().truncated);
+    }
+
+    #[test]
+    fn stored_tab_names_ironcalc_cannot_take_build_under_internal_names() {
+        let long = "n".repeat(40);
+        let names = [
+            "Data", "data", "__x", "a:b", "a[1]", "a*b", "", "  ", &long, "q?", "s/t", "b\\c",
+        ];
+        let tabs: Vec<(String, String, Grid)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let input = (i + 1).to_string();
+                (
+                    format!("t{i}"),
+                    n.to_string(),
+                    grid(&[(0, 0, input.as_str())]),
+                )
+            })
+            .chain([(
+                "f".to_string(),
+                "F".to_string(),
+                grid(&[(0, 0, "=Data!A1"), (0, 1, "=__x!A1")]),
+            )])
+            .collect();
+        let m = SheetModel::build(tabs).expect("an old doc with such names still builds");
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(
+                value(&m, &format!("t{i}"), 0, 0),
+                Cell::N {
+                    v: (i + 1).to_string()
+                },
+                "tab {name:?}"
+            );
+        }
+        // The first of a case-insensitive pair keeps the name formulas use.
+        assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
+        // A stored tab called `__x` never becomes, or shadows, the hidden sheet.
+        assert!(matches!(value(&m, "f", 0, 1), Cell::E { v, .. } if v == "#REF!"));
+        let props = m.model.get_worksheets_properties();
+        assert_eq!(
+            props.iter().filter(|p| p.state == "veryHidden").count(),
+            1,
+            "only the hidden sheet is very hidden"
+        );
+        assert_eq!(props.last().unwrap().name, HIDDEN_SHEET);
+        // The tab keeps its stored name; only the model names it otherwise.
+        assert_eq!(m.tab("t2").unwrap().name, "__x");
     }
 
     #[test]
