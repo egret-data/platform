@@ -707,6 +707,19 @@ fn column_meta_carries_calc_formula_and_error() {
     for field in ["calc", "formula", "error"] {
         assert!(props.contains(&field.to_string()), "{field}: {props:?}");
     }
+    // Always sent, so the generated TS types are `calc: boolean`, not `calc?: boolean`.
+    let required: Vec<&str> = meta["required"]
+        .as_array()
+        .expect("SheetColumnMeta required")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for field in ["calc", "formula", "error"] {
+        assert!(
+            required.contains(&field),
+            "{field} must be required: {required:?}"
+        );
+    }
 }
 
 #[test]

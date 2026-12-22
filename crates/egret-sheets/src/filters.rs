@@ -299,6 +299,18 @@ mod tests {
     }
 
     #[test]
+    fn is_error_on_a_source_column_is_false_with_no_parameters() {
+        let cols = columns(&[("s", ColumnType::S), ("n", ColumnType::N)]);
+        for column in ["s", "n"] {
+            let clause = compile(&[spec(column, FilterOp::IsError, None)], &cols).unwrap();
+            assert_eq!(clause.sql, "FALSE", "a source cell never holds an error");
+            assert!(clause.params.is_empty());
+        }
+        let err = compile(&[spec("s", FilterOp::IsError, Some(&["x"]))], &cols).unwrap_err();
+        assert_eq!(err.field, "filters[0].values");
+    }
+
+    #[test]
     fn between_binds_two_parameters() {
         let cols = columns(&[("n", ColumnType::N)]);
         let clause = compile(&[spec("n", FilterOp::Between, Some(&["1", "9"]))], &cols).unwrap();

@@ -26,8 +26,8 @@ export interface SheetColumnMeta {
      * @nullable
      */
   masked: boolean | null;
-  /** A calculated column (S2 spec §5). */
-  calc?: boolean;
+  /** A calculated column (S2 spec §5). Always sent. */
+  calc: boolean;
   /**
      * The formula of a calculated column; `null` for a source column.
      * @nullable

@@ -252,3 +252,47 @@ fn error_cell_without_m_serialises_without_m() {
         }
     );
 }
+
+#[test]
+fn formula_spans_count_utf16_code_units_from_the_leading_equals() {
+    // `😀` is 2 UTF-16 code units (4 bytes, 1 char); `ệ` is 1 code unit (3 bytes, 1 char).
+    let formula = "=\"😀ệ\" + #BAD";
+    let at = formula.find("#BAD").unwrap();
+    let (start, end) = egret_sheets::utf16_span(formula, at..at + "#BAD".len());
+    // What the JS editor computes: `formula.indexOf("#BAD")`.
+    let js_start = formula[..at].encode_utf16().count() as u32;
+    assert_eq!(js_start, 9);
+    assert_eq!(
+        (start, end),
+        (9, 13),
+        "UTF-16 units, not chars (8) or bytes (13)"
+    );
+
+    let (s0, e0) = egret_sheets::utf16_span(formula, 0..1);
+    assert_eq!((s0, e0), (0, 1), "offset 0 is the leading `=`");
+
+    let (s1, e1) = egret_sheets::utf16_span(formula, 2..6);
+    assert_eq!((s1, e1), (2, 4), "a span over the emoji is 2 units wide");
+}
+
+#[test]
+fn every_cell_op_variant_tag_is_in_cell_op_tags() {
+    // The schema's `oneOf` is derived from the enum by utoipa, so a new variant shows up here
+    // even when nobody adds it to the hand-written list.
+    let schema = serde_json::to_value(<CellOp as utoipa::PartialSchema>::schema()).unwrap();
+    let tags: Vec<String> = schema["oneOf"]
+        .as_array()
+        .expect("CellOp is oneOf")
+        .iter()
+        .map(|v| {
+            v["properties"]["op"]["enum"][0]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        tags, CELL_OP_TAGS,
+        "CELL_OP_TAGS must list every CellOp variant, in order"
+    );
+}

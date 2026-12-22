@@ -104820,11 +104820,13 @@
           "start": {
             "type": "integer",
             "format": "int32",
+            "description": "Start of the span: UTF-16 code units from the start of the formula string, including\nthe leading `=` (computed with `utf16_span`).",
             "minimum": 0
           },
           "end": {
             "type": "integer",
             "format": "int32",
+            "description": "End of the span, exclusive, in the same UTF-16 units as `start`.",
             "minimum": 0
           }
         }
@@ -104849,7 +104851,7 @@
       },
       "FormulaRef": {
         "type": "object",
-        "description": "One reference found in a formula; `start`/`end` are character offsets into it.",
+        "description": "One reference found in a formula.",
         "required": [
           "text",
           "start",
@@ -104864,11 +104866,13 @@
           "start": {
             "type": "integer",
             "format": "int32",
+            "description": "Start of the reference: UTF-16 code units from the start of the formula string,\nincluding the leading `=` (computed with `utf16_span`).",
             "minimum": 0
           },
           "end": {
             "type": "integer",
             "format": "int32",
+            "description": "End of the reference, exclusive, in the same UTF-16 units as `start`.",
             "minimum": 0
           },
           "target": {
@@ -114288,6 +114292,7 @@
           "type",
           "key",
           "masked",
+          "calc",
           "formula",
           "error"
         ],
@@ -114314,7 +114319,7 @@
           },
           "calc": {
             "type": "boolean",
-            "description": "A calculated column (S2 spec §5)."
+            "description": "A calculated column (S2 spec §5). Always sent."
           },
           "formula": {
             "type": [

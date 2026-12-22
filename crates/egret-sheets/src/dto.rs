@@ -373,8 +373,9 @@ pub struct ColumnMeta {
     /// a catalog no profile serves, an undecidable or split policy answer).
     #[schema(required = true)]
     pub masked: Option<bool>,
-    /// A calculated column (S2 spec §5).
+    /// A calculated column (S2 spec §5). Always sent.
     #[serde(default)]
+    #[schema(required = true)]
     pub calc: bool,
     /// The formula of a calculated column; `null` for a source column.
     #[serde(default)]
@@ -672,12 +673,30 @@ pub enum RefTarget {
     TabColumn,
 }
 
-/// One reference found in a formula; `start`/`end` are character offsets into it.
+/// The `[start, end)` offsets [`FormulaRef`] and [`FormulaError`] carry for the byte range
+/// `bytes` of `formula`: UTF-16 code units counted from the start of the formula string,
+/// including the leading `=`, so they index the editor's JavaScript string directly.
+///
+/// Every server-side span must go through this; a Rust byte or `char` index is wrong as soon as
+/// the formula holds non-ASCII text (`ệ` is 3 bytes, `😀` is 2 code units).
+///
+/// # Panics
+/// When `bytes` is out of range or does not fall on `char` boundaries.
+pub fn utf16_span(formula: &str, bytes: std::ops::Range<usize>) -> (u32, u32) {
+    let units = |text: &str| text.encode_utf16().count() as u32;
+    let start = units(&formula[..bytes.start]);
+    (start, start + units(&formula[bytes.start..bytes.end]))
+}
+
+/// One reference found in a formula.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FormulaRef {
     pub text: String,
+    /// Start of the reference: UTF-16 code units from the start of the formula string,
+    /// including the leading `=` (computed with `utf16_span`).
     #[schema(minimum = 0)]
     pub start: u32,
+    /// End of the reference, exclusive, in the same UTF-16 units as `start`.
     #[schema(minimum = 0)]
     pub end: u32,
     pub target: RefTarget,
@@ -691,8 +710,11 @@ pub struct FormulaRef {
 pub struct FormulaError {
     pub code: String,
     pub message: String,
+    /// Start of the span: UTF-16 code units from the start of the formula string, including
+    /// the leading `=` (computed with `utf16_span`).
     #[schema(minimum = 0)]
     pub start: u32,
+    /// End of the span, exclusive, in the same UTF-16 units as `start`.
     #[schema(minimum = 0)]
     pub end: u32,
 }
