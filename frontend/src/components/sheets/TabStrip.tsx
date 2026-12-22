@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DEFAULT_MAX_TABS } from "@/api/sheets";
 import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
+import { tabStep } from "@/components/sheets/tabKeys";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -26,6 +27,9 @@ import { cn } from "@/lib/utils";
 
 /** The drag payload type, so a drop of anything else (a file, text) is ignored. */
 const TAB_DRAG_TYPE = "text/x-egret-tab";
+
+/** How long the line saying why a typed tab name was not saved stays up. */
+const NOT_SAVED_MS = 8000;
 
 const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab" };
 
@@ -113,6 +117,11 @@ export function TabStrip({
   const [renameError, setRenameError] = useState<string | null>(null);
   // Why a name typed and then left by clicking away was not saved; cleared when the next rename starts.
   const [notSaved, setNotSaved] = useState("");
+  useEffect(() => {
+    if (notSaved === "") return;
+    const timer = setTimeout(() => setNotSaved(""), NOT_SAVED_MS);
+    return () => clearTimeout(timer);
+  }, [notSaved]);
   const [dragging, setDragging] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -130,10 +139,7 @@ export function TabStrip({
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
     const at = tabs.findIndex(t => t.key === key);
     // Next/previous tab: switches and keeps focus on the strip; stops at either end, as spreadsheets do.
-    const step =
-      (event.ctrlKey && !event.altKey && event.key === "PageDown") || (event.altKey && !event.ctrlKey && event.key === "ArrowDown") ? 1
-      : (event.ctrlKey && !event.altKey && event.key === "PageUp") || (event.altKey && !event.ctrlKey && event.key === "ArrowUp") ? -1
-      : 0;
+    const step = tabStep(event);
     if (step !== 0) {
       event.preventDefault();
       const next = tabs[at + step];

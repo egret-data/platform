@@ -146,6 +146,42 @@ test.describe("Tab strip for two kinds, mock API", () => {
     await page.keyboard.press("Alt+ArrowUp");
     await expect(page.getByRole("tab", { name: "Customers" })).toBeFocused();
   });
+  test("from the grid: Alt+Down and Ctrl+Shift+PgDn switch data and sheet tabs; the cell editor keeps its keys", async ({ page }) => {
+    await openScreen(page, seed());
+    const dataGrid = page.locator('[data-name="sheet-grid"] canvas[tabindex="0"]');
+    const box = (await dataGrid.boundingBox())!;
+    await page.mouse.click(box.x + 120, box.y + 40);
+    await expect(dataGrid).toBeFocused();
+    await page.keyboard.press("Alt+ArrowDown");
+    await expect(page.getByRole("tab", { name: "Customers" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator('[data-name="sheet-grid"] canvas[tabindex="0"]')).toBeFocused();
+    await page.keyboard.press("Control+Shift+PageDown");
+    await expect(page.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+    const sheetGrid = page.locator('[data-name="sheet-tab-grid"] canvas[tabindex="0"]');
+    await expect(sheetGrid).toBeFocused();
+    // At the last tab the next-tab key does nothing.
+    await page.keyboard.press("Control+PageDown");
+    await expect(page.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+
+    // In the cell editor Alt+Down is the editor's, not a tab switch.
+    const sbox = (await sheetGrid.boundingBox())!;
+    await page.mouse.click(sbox.x + 46 + 40, sbox.y + 24 + 10);
+    await page.keyboard.type("=1", { delay: 80 });
+    await page.waitForTimeout(150);
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.keyboard.press("Control+PageUp");
+    await expect(page.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Escape");
+    await expect(sheetGrid).toBeFocused();
+
+    await page.keyboard.press("Alt+ArrowUp");
+    await expect(page.getByRole("tab", { name: "Customers" })).toHaveAttribute("aria-selected", "true");
+    // The data tab's grid comes back once its rows are read; focus lands on it then.
+    await expect(page.locator('[data-name="sheet-grid"] canvas[tabindex="0"]')).toBeFocused();
+    await page.keyboard.press("Control+PageUp");
+    await expect(page.getByRole("tab", { name: "Orders" })).toHaveAttribute("aria-selected", "true");
+  });
+
   test("at the workspace's max_tabs the + menu and Duplicate are off and say why", async ({ page }) => {
     const server = seed();
     server.settingsOverride = { status: 200, body: { max_tabs: 3, window_max_rows: 500, copy_max_cells: 100000 } };

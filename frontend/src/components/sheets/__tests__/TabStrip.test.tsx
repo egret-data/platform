@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { TabStrip } from "../TabStrip";
@@ -221,6 +221,27 @@ describe("TabStrip", () => {
       // The next rename starts clean.
       await u.dblClick(screen.getByRole("tab", { name: "Customers" }));
       expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("the not-saved line clears itself after a few seconds", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const { onRename } = setup();
+        const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        await u.dblClick(screen.getByRole("tab", { name: "Customers" }));
+        const field = screen.getByRole("textbox", { name: "Tab name" });
+        await u.clear(field);
+        await u.type(field, "Orders");
+        await u.click(document.body);
+        expect(onRename).not.toHaveBeenCalled();
+        expect(screen.getByRole("status")).toHaveTextContent("was not saved");
+        act(() => vi.advanceTimersByTime(7000));
+        expect(screen.getByRole("status")).toHaveTextContent("was not saved");
+        act(() => vi.advanceTimersByTime(1500));
+        expect(screen.queryByRole("status")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
