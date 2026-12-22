@@ -617,3 +617,48 @@ fn no_criterion_shape_raises_a_trino_error_on_any_form() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Two layers that each materialise a row criterion: layer 1 reads layer 0 through `t.*`, so a criterion name
+/// reused across layers would be a duplicate column.
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn row_criteria_in_two_layers_run() {
+    let s = ColumnSchema::new(vec![
+        Column::new("Revenue", SqlType::Double),
+        Column::new("Region", SqlType::Varchar),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let defs = [
+        CalcColumnDef {
+            id: "c0".into(),
+            name: "C0".into(),
+            formula: "=COUNTIF(Sales[Region],\"<>\"&[@Region])".into(),
+        },
+        CalcColumnDef {
+            id: "c1".into(),
+            name: "C1".into(),
+            formula: "=COUNTIF(Sales[C0],\">\"&[@C0])".into(),
+        },
+    ];
+    let t = compile_tab(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: SALES,
+            schema: &s,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let sql = format!(
+        "SELECT \"c0__v\", \"c1__v\", COALESCE(\"c1__e\", '') FROM ({}) ORDER BY \"__ord\"",
+        inline(&t.sql, &t.params)
+    );
+    let got: Vec<String> = run(&sql).into_iter().map(|r| r.join("|")).collect();
+    assert_eq!(got, ["2|2|", "2|2|", "3|0|", "3|0|"]);
+}

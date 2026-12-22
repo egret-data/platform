@@ -195,7 +195,7 @@ pub(crate) struct TabCtx<'a> {
     pub(crate) prefix: String,
     /// Criteria materialised as columns before the layer's joins, in order (see [`Stage`]).
     pub(crate) stages: RefCell<Vec<Stage>>,
-    /// Numbers the materialised criteria of one layer, nested ones included.
+    /// Numbers the materialised criteria of the whole tab, nested ones included.
     pub(crate) counter: Rc<Cell<usize>>,
 }
 
@@ -1382,6 +1382,9 @@ pub fn compile_tab_with_limits(
         .unwrap_or(0)
         .min(MAX_LAYERS - 1);
 
+    // One numbering for the whole tab: a layer reads the one below through `t.*`, which carries that layer's
+    // materialised criteria, so a name reused in a later layer would be a duplicate (ambiguous) column.
+    let crit_counter = Rc::new(Cell::new(0));
     for layer in 0..=top {
         if n == 0 {
             break;
@@ -1404,7 +1407,7 @@ pub fn compile_tab_with_limits(
             correlated_pairs: limits.correlated_pairs,
             prefix: String::new(),
             stages: RefCell::new(Vec::new()),
-            counter: Rc::new(Cell::new(0)),
+            counter: crit_counter.clone(),
         };
         let mut selects: Vec<Frag> = Vec::new();
         let mut added: Vec<Column> = Vec::new();

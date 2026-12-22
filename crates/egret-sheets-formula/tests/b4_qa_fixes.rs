@@ -267,3 +267,30 @@ fn a_criterion_that_is_not_a_bare_column_is_joined_on_as_a_materialised_column()
     assert!(t.broken.is_empty(), "{:?}", t.broken);
     assert!(!t.sql.contains("__crit"), "{}", t.sql);
 }
+
+/// Two layers that each materialise a row criterion: the second layer reads the first through `t.*`.
+fn two_layer_criteria() -> CompiledTab {
+    tab(&[
+        def(0, "=COUNTIF(Sales[Region],\"<>\"&[@Region])".into()),
+        def(1, "=COUNTIF(Sales[C0],\">\"&[@C0])".into()),
+    ])
+}
+
+/// The `__crit<n>v` names a piece of SQL defines.
+fn crit_names(sql: &str) -> std::collections::BTreeSet<String> {
+    sql.split("AS \"__crit")
+        .skip(1)
+        .map(|r| r.split('"').next().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn materialised_criteria_never_reuse_a_name_across_layers() {
+    let t = two_layer_criteria();
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    let (l0, l1) = t.sql.split_once("\"__layer1\" AS (").expect("two layers");
+    let (a, b) = (crit_names(l0), crit_names(l1));
+    assert!(!a.is_empty() && !b.is_empty(), "{a:?} {b:?}");
+    // Layer 1 reads layer 0 through `t.*`: a reused name would be a duplicate column there.
+    assert!(a.is_disjoint(&b), "{a:?} and {b:?} overlap:\n{}", t.sql);
+}
