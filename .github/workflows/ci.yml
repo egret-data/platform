@@ -49,6 +49,10 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.code.outputs.code }}
+      # Rust-affecting: code outside frontend/**, or a frontend path that Rust reads. A pull
+      # request that touches only the rest of frontend/** skips rust, ranger-differential and
+      # opa-differential and runs rust-frontend-guard instead.
+      rust: ${{ steps.not_frontend.outputs.not_frontend == 'true' || steps.rust_frontend.outputs.rust_frontend == 'true' }}
       frontend_docs: ${{ steps.frontend_docs.outputs.frontend_docs }}
       opa: ${{ steps.opa.outputs.opa }}
       dbt_image: ${{ steps.dbt_image.outputs.dbt_image }}
@@ -67,6 +71,40 @@ jobs:
               - '!.github/workflows/images.yml'
               - '!.github/workflows/apps-image.yml'
               - '!.github/workflows/oss-hygiene.yml'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: not_frontend
+        with:
+          # Same exclusions as `code`, plus frontend/**: true when anything else changed.
+          predicate-quantifier: every
+          filters: |
+            not_frontend:
+              - '!docs/**'
+              - '!*.md'
+              - '!.github/workflows/ghcr-cleanup.yml'
+              - '!.github/workflows/images.yml'
+              - '!.github/workflows/apps-image.yml'
+              - '!.github/workflows/oss-hygiene.yml'
+              - '!frontend/**'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: rust_frontend
+        with:
+          # Frontend files that Rust code or tests read (include_str!, fs reads, parity guards).
+          # scripts/ci/check-rust-frontend-filter.py, run in the rust job, fails when a crate reads a
+          # frontend path this list misses. The whole-tree scan in egret-engine-mgmt's
+          # no_floating_images test is covered by the rust-frontend-guard job instead.
+          filters: |
+            rust_frontend:
+              - 'frontend/nginx-prod.conf'
+              - 'frontend/scripts/**'
+              - 'frontend/src/api/**'
+              - 'frontend/tests/e2e/helpers.ts'
+              - 'frontend/src/components/access/CatalogTagEditor.tsx'
+              - 'frontend/src/components/chart/format.ts'
+              - 'frontend/src/components/perm/ScopePicker.tsx'
+              - 'frontend/src/routes/dbt/DbtRoutes.tsx'
+              - 'frontend/src/routes/explore/dataapi/**'
+              - 'frontend/src/routes/governance/**'
+              - 'frontend/src/routes/pipelines/PipelinesRoutes.tsx'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: frontend_docs
         with:
@@ -206,9 +244,25 @@ jobs:
           deploy/demo/test-preflight.sh
           deploy/demo/test-justfile-demo.sh
 
+  # Frontend-only pull requests skip `rust`. The one Rust test that scans the whole frontend tree
+  # (no engine image is floating or unpinned) still runs here, so such a change cannot slip past it.
+  rust-frontend-guard:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && needs.changes.outputs.rust != 'true' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The frontend names only pinned engine images
+        run: cargo test -p egret-engine-mgmt --test no_floating_images
+
   rust:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     # CI_RUNNER=local (repository variable) runs this job on the self-hosted pool (label egret-local,
     # one runner on the maintainer's machine, 20 CPUs / 20 GB); pull requests from forks always stay on
     # GitHub-hosted runners. Unsetting the variable is the rollback. Only `rust` moves: it is the long job.
@@ -283,6 +337,8 @@ jobs:
           version: v3.18.6
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Frontend paths read by Rust are in the skip filter
+        run: python3 -I scripts/ci/check-rust-frontend-filter.py
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # `--no-fail-fast` because without it this step reports ONE failure and hides
@@ -398,7 +454,7 @@ jobs:
   # vacuous green again, one level up.
   ranger-differential:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
@@ -454,7 +510,7 @@ jobs:
   # `continue-on-error` and no `-q`: the surefire summary is asserted by name.
   opa-differential:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     services:
       postgres:

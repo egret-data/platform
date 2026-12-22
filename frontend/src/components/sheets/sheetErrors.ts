@@ -12,7 +12,7 @@ export const UNAVAILABLE_TEXT = "The rows could not be prepared right now. Try a
 export const WINDOW_LIMIT_TEXT = "The rows could not be read: this workspace allows smaller reads than the grid asked for. Retry to read the limit again.";
 
 /** Said when the server refuses to save the workbook because it is too big (413 `payload_too_large`). */
-export const WORKBOOK_TOO_LARGE_TEXT = "Not saved: this workbook is too large to save. Remove some content, then try again.";
+export const WORKBOOK_TOO_LARGE_TEXT = "This workbook is too large to save. Remove some content, then try again; your edits stay on this page until it saves.";
 
 /** Said when the source has no column the server can order rows by (400 `invalid_input` on `sort`). */
 export const NOTHING_ORDERABLE_TEXT = "This source has no column that can be sorted, so its rows cannot be paged.";

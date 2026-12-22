@@ -58,9 +58,9 @@ export default function Sheets() {
   const live = useWorkbooks(ws, { trashed: false });
   const trashed = useWorkbooks(ws, { trashed: true });
   const { data, isLoading, isError, error } = showTrash ? trashed : live;
-  // The Trash opens only where it holds something the person can act on: any trashed workbook for a sheet:manage
-  // holder, their own for everyone else. Otherwise the button would lead to an empty page.
-  const canSeeTrash = canManage || showTrash || (trashed.data ?? []).some(canManageItem);
+  // The Trash opens only where it holds something the person can act on. The server lists only trashed workbooks
+  // the caller created or has sheet:manage on, so a non-empty list is enough; otherwise the button would lead to an empty page.
+  const canSeeTrash = canManage || showTrash || (trashed.data ?? []).length > 0;
   // The list carries the creator's display name, so no /members call (403 without workspace:manage_members).
   const ownerName = useCallback(
     (w: WorkbookSummary): string => (me?.user_id === w.created_by ? "You" : (w.created_by_name ?? "—")),
@@ -73,11 +73,9 @@ export default function Sheets() {
   const [pendingTrash, setPendingTrash] = useState<WorkbookSummary | null>(null);
   const [pendingDelete, setPendingDelete] = useState<WorkbookSummary | null>(null);
 
-  // In the Trash, someone without sheet:manage sees only what they could restore: their own.
-  const visible = useMemo(
-    () => (showTrash ? (data ?? []).filter(canManageItem) : (data ?? [])),
-    [data, showTrash, canManageItem],
-  );
+  // The server already filters the Trash to what the caller may restore (their own, or all with sheet:manage);
+  // filtering again here would hide rows the server allowed whenever the two rules drift apart.
+  const visible = useMemo(() => data ?? [], [data]);
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const r = visible.filter((w) => !q || w.name.toLowerCase().includes(q));
@@ -108,38 +106,36 @@ export default function Sheets() {
       <td className="text-muted-foreground">{ownerName(w)}</td>
       <td className="text-muted-foreground"><RelativeTime iso={w.updated_at} /></td>
       <td>
-        {(showTrash ? canManageItem(w) : true) && (
-          <RowActionsMenu label={`Actions for ${w.name}`}>
-            {showTrash ? (
-              <>
-                <DropdownMenuItem onClick={() => guard(restore.mutateAsync(w.id))}>Restore</DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingDelete(w)}>
-                  Delete permanently
+        <RowActionsMenu label={`Actions for ${w.name}`}>
+          {showTrash ? (
+            <>
+              <DropdownMenuItem onClick={() => guard(restore.mutateAsync(w.id))}>Restore</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingDelete(w)}>
+                Delete permanently
+              </DropdownMenuItem>
+            </>
+          ) : (
+            <>
+              <DropdownMenuItem onClick={() => open(w.id)}>Open</DropdownMenuItem>
+              {canWrite && (
+                <DropdownMenuItem
+                  onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
+                >
+                  Duplicate
                 </DropdownMenuItem>
-              </>
-            ) : (
-              <>
-                <DropdownMenuItem onClick={() => open(w.id)}>Open</DropdownMenuItem>
-                {canWrite && (
-                  <DropdownMenuItem
-                    onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
-                  >
-                    Duplicate
+              )}
+              {canManageItem(w) && (
+                <>
+                  {canWrite && <DropdownMenuSeparator />}
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>
+                    Move to Trash
                   </DropdownMenuItem>
-                )}
-                {canManageItem(w) && (
-                  <>
-                    {canWrite && <DropdownMenuSeparator />}
-                    <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>
-                      Move to Trash
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </>
-            )}
-          </RowActionsMenu>
-        )}
+                </>
+              )}
+            </>
+          )}
+        </RowActionsMenu>
       </td>
     </tr>
   );

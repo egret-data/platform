@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 
 import { useDatabases } from "@/api/databases";
@@ -6,6 +6,7 @@ import { useDatasets } from "@/api/datasets";
 import type { TabSource } from "@/api/generated/model";
 import { sourceForbiddenObject, useWorkbookMutations } from "@/api/sheets";
 import { useSavedQueries } from "@/api/sqllab";
+import { defaultTabName, validateTabName } from "@/components/sheets/doc/docOps";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -56,13 +57,18 @@ function SourceForm({
   ws,
   onOpenChange,
   onCreated,
+  onPicked,
+  tabs,
   initial,
 }: {
   ws: string;
   onOpenChange: (open: boolean) => void;
   onCreated: (id: string) => void;
+  onPicked?: (source: TabSource, name: string) => void;
+  tabs: readonly { key: string; name: string }[];
   initial?: OpenSourceInitial;
 }) {
+  const nameErrorId = useId();
   const [type, setType] = useState<SourceType>(initial?.type ?? "table");
   const [databaseId, setDatabaseId] = useState("");
   const [catalog, setCatalog] = useState(initial?.catalog ?? "");
@@ -85,9 +91,13 @@ function SourceForm({
   const queryName = queries.data?.find((q) => q.id === queryId)?.name;
   const suggested =
     type === "table" ? table.trim() : type === "dataset" ? (datasetName ?? "") : type === "saved_query" ? (queryName ?? "") : "";
-  const shownName = typedName ?? suggested;
+  // A new tab's name follows spec §4.1: a suggestion the user did not type is made valid and unique here, a typed one
+  // is checked as a rename is.
+  const fallback = type === "sql" ? (onPicked ? defaultTabName("SQL query", tabs) : "SQL query") : "";
+  const shownName = typedName ?? (onPicked && suggested !== "" ? defaultTabName(suggested, tabs) : suggested);
   // A SQL statement has no name of its own, so an empty field falls back to the placeholder.
-  const name = shownName || (type === "sql" ? "SQL query" : "");
+  const name = shownName || fallback;
+  const nameError = onPicked && typedName !== null && typedName.trim() !== "" ? validateTabName(typedName, tabs, null) : null;
 
   const source: TabSource | null =
     type === "table"
@@ -101,8 +111,14 @@ function SourceForm({
           : databaseId && sql.trim() ? { type: "sql", database_id: databaseId, sql: sql.trim() } : null;
 
   async function submit() {
-    if (!source || !name.trim()) return;
+    if (!source || !name.trim() || nameError !== null) return;
     setForbidden(null);
+    if (onPicked) {
+      // A new data tab: the workbook's own save checks the source, so nothing is created here.
+      onOpenChange(false);
+      onPicked(source, name.trim());
+      return;
+    }
     try {
       const w = await create.mutateAsync({ name: name.trim(), source });
       onOpenChange(false);
@@ -159,16 +175,27 @@ function SourceForm({
           )}
 
           <label className={FIELD}>
-            Workbook name
-            <Input value={shownName} placeholder={type === "sql" ? "SQL query" : undefined} onChange={(e) => setTypedName(e.target.value)} />
+            {onPicked ? "Tab name" : "Workbook name"}
+            <Input
+              value={shownName}
+              placeholder={fallback || undefined}
+              aria-invalid={onPicked ? nameError !== null : undefined}
+              aria-describedby={nameError !== null ? nameErrorId : undefined}
+              onChange={(e) => setTypedName(e.target.value)}
+            />
           </label>
+          {nameError !== null && (
+            <p id={nameErrorId} role="alert" className="-mt-2 text-xs text-destructive">
+              {nameError}
+            </p>
+          )}
 
           {forbidden && <SourceForbidden ws={ws} object={forbidden} />}
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!source || !name.trim() || create.isPending}>
-              {create.isPending ? "Creating…" : "Create"}
+            <Button type="submit" disabled={!source || !name.trim() || nameError !== null || create.isPending}>
+              {onPicked ? "Add tab" : create.isPending ? "Creating…" : "Create"}
             </Button>
           </div>
         </form>
@@ -186,22 +213,30 @@ export function OpenSourceDialog({
   open,
   onOpenChange,
   onCreated,
+  onPicked,
+  tabs = [],
   initial,
 }: {
   ws: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (id: string) => void;
+  /** Given: the dialog picks a source for a new data tab of an open workbook (S2 + menu) instead of creating a workbook. */
+  onPicked?: (source: TabSource, name: string) => void;
+  /** The open workbook's tabs, which a new data tab's name must not repeat (with `onPicked`). */
+  tabs?: readonly { key: string; name: string }[];
   initial?: OpenSourceInitial;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>New workbook</DialogTitle>
-          <DialogDescription>Choose the data the first tab shows. It stays read-only and follows its source.</DialogDescription>
+          <DialogTitle>{onPicked ? "New data tab" : "New workbook"}</DialogTitle>
+          <DialogDescription>
+            {onPicked ? "Choose the data the new tab shows." : "Choose the data the first tab shows."} It stays read-only and follows its source.
+          </DialogDescription>
         </DialogHeader>
-        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} initial={initial} />
+        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} onPicked={onPicked} tabs={tabs} initial={initial} />
       </DialogContent>
     </Dialog>
   );

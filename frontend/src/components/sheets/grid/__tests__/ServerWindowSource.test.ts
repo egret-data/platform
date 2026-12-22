@@ -319,6 +319,17 @@ describe("ServerWindowSource: window_max_rows (KI-467)", () => {
     expect(source.peek(499, 0)).toEqual(server.cellAt(499, 0));
   });
 
+  it("with window_max_rows 100, no request asks for more than 100 rows and every row arrives", async () => {
+    const server = new FakeSheetsServer();
+    server.windowMaxRows = 100;
+    const source = newSource(server);
+
+    await source.ensure(0, 250);
+
+    expect(server.windows.map(w => [w.offset, w.limit])).toEqual([[0, 100], [100, 100], [200, 50]]);
+    expect(source.peek(249, 0)).toEqual(server.cellAt(249, 0));
+  });
+
   it("keeps 500-row windows when the workspace setting is the default", async () => {
     const server = new FakeSheetsServer();
     const source = newSource(server);
