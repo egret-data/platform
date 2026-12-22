@@ -75,6 +75,7 @@ beforeEach(() => {
   server = new FakeSheetsServer();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -322,6 +323,116 @@ describe("workbook screen: keyboard and focus", () => {
     await waitFor(() => expect(gridCanvas()).not.toBeNull());
     await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
     expect(document.activeElement).not.toBe(document.body);
+  });
+
+  /** Makes every session open after the first take `ms` (fake) milliseconds. */
+  function slowReopen(ms: number) {
+    server.delay = async (method, path) => {
+      if (method === "POST" && path.includes("/open")) await new Promise<void>(resolve => setTimeout(resolve, ms));
+    };
+  }
+
+  async function sortZaByKeyboard(u: ReturnType<typeof user>, slowMs = 0) {
+    const menu = await openMenuByKeyboard();
+    await waitFor(() => expect(server.opens).toBe(1));
+    if (slowMs > 0) slowReopen(slowMs);
+    await u.keyboard("{ArrowDown}");
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort Z → A/ }));
+  }
+
+  it("Esc closes the menu, then a click on another tab keeps focus on the tab", async () => {
+    server.workbook.doc.tabs!.push({
+      key: "t2",
+      name: "Customers",
+      kind: "data",
+      source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "customers" },
+    });
+    const u = user();
+    renderScreen();
+    await openMenuByKeyboard();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Column order_id" })).toBeNull());
+    const customers = screen.getByRole("tab", { name: "Customers" });
+    await u.click(customers);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(frame().contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(customers);
+  });
+
+  it("a keyboard sort does not pull focus back to the grid after the user clicked the workbook name and typed", async () => {
+    const u = user();
+    renderScreen();
+    await sortZaByKeyboard(u, 1500);
+    const name = screen.getByRole("textbox", { name: "Workbook name" });
+    await u.click(name);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.activeElement).toBe(name);
+    await u.keyboard("x");
+    expect((name as HTMLInputElement).value).toMatch(/x$/);
+  });
+
+  it("a keyboard sort whose session takes 7 s to open still ends with focus in the grid", async () => {
+    const u = user();
+    renderScreen();
+    await sortZaByKeyboard(u, 7000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(7500); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+  });
+
+  it("the refocus retry stops once focus landed in the grid", async () => {
+    const u = user();
+    renderScreen();
+    await sortZaByKeyboard(u);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(focus).not.toHaveBeenCalled();
+    focus.mockRestore();
+  });
+
+  it("the refocus retry is cleared when the screen unmounts", async () => {
+    const u = user();
+    const view = renderScreen();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(() => {});
+    const made = vi.spyOn(globalThis, "setInterval");
+    const cleared = vi.spyOn(globalThis, "clearInterval");
+    await sortZaByKeyboard(u);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    // Focus never lands (the spy swallows it), so the retry is still running.
+    const retries = made.mock.calls.flatMap((call, i) => (call[1] === 50 ? [made.mock.results[i]!.value] : []));
+    expect(retries.length).toBeGreaterThan(0);
+    const before = focus.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(focus.mock.calls.length).toBeGreaterThan(before);
+    view.unmount();
+    for (const id of retries) expect(cleared).toHaveBeenCalledWith(id);
+  });
+
+  it("a keyboard sort from a menu opened while focus sat on another control does not pull focus into the grid", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await waitFor(() => expect(server.opens).toBe(1));
+    const name = screen.getByRole("textbox", { name: "Workbook name" });
+    name.focus();
+    fireEvent.keyDown(gridCanvas(), { key: "F10", keyCode: 121, shiftKey: true });
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort Z → A/ }));
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(frame().contains(document.activeElement)).toBe(false);
   });
 
   it("Esc in the Filter dialog returns focus to the grid", async () => {

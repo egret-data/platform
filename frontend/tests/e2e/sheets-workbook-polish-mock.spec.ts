@@ -10,7 +10,10 @@ import { FakeSheetsServer, WORKBOOK, WS } from "../../src/components/sheets/grid
 const ENABLED = process.env.EGRET_E2E_SHEETS_POLISH_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS;
 
-async function mockApi(page: Page, server: FakeSheetsServer) {
+/** `openDelayMs.ms` holds back every session open after the first, to stand for a slow server. */
+const NO_DELAY = { ms: 0 };
+
+async function mockApi(page: Page, server: FakeSheetsServer, openDelay: { ms: number } = NO_DELAY) {
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -25,6 +28,9 @@ async function mockApi(page: Page, server: FakeSheetsServer) {
           features: ["sheets"], permissions: ["sheet:read", "sheet:write", "sheet:manage", "workspace:read"],
         },
       ]);
+    }
+    if (req.method() === "POST" && path.endsWith("/open") && server.opens >= 1 && openDelay.ms > 0) {
+      await new Promise((resolve) => setTimeout(resolve, openDelay.ms));
     }
     const reply = server.handle(req.method(), `${path}${new URL(req.url()).search}`, req.postDataJSON() ?? undefined, new Headers(req.headers()));
     return route.fulfill({
@@ -167,5 +173,61 @@ test.describe("Workbook screen polish, mock API", () => {
     expect(await page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("ArrowRight");
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  });
+  async function openSheet(page: Page, server: FakeSheetsServer, delay = NO_DELAY) {
+    await mockApi(page, server, delay);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => localStorage.setItem("egret-theme", "light"));
+    await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
+    const grid = page.locator('[data-name="sheet-grid"]');
+    await expect(grid.locator("canvas").first()).toBeVisible();
+    const box = (await grid.boundingBox())!;
+    await page.mouse.click(box.x + 56 + 60, box.y + 40);
+    return grid;
+  }
+  const inGrid = (page: Page) =>
+    page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement) ?? false);
+
+  test("Esc closes the column menu, then a click on a tab keeps focus on the tab", async ({ page }) => {
+    const server = seed();
+    await openSheet(page, server);
+    await page.keyboard.press("Shift+F10");
+    await expect(page.getByRole("menu", { name: "Column order_id" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu", { name: "Column order_id" })).toBeHidden();
+    await page.getByRole("tab", { name: "Customers" }).click();
+    await expect.poll(() => server.openedTabs.at(-1)).toBe("t2");
+    await page.waitForTimeout(1500);
+    await expect(page.getByRole("tab", { name: "Customers" })).toBeFocused();
+    expect(await inGrid(page)).toBe(false);
+  });
+
+  test("after a keyboard sort, typing in the workbook name keeps focus there when the grid comes back", async ({ page }) => {
+    const server = seed();
+    const delay = { ms: 1500 };
+    await openSheet(page, server, delay);
+    await page.keyboard.press("Shift+F10");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    const name = page.getByRole("textbox", { name: "Workbook name" });
+    await name.click();
+    await page.keyboard.type("Q");
+    await expect.poll(() => server.windows.at(-1)?.session, { timeout: 8000 }).toBe("s2");
+    await page.waitForTimeout(800);
+    await expect(name).toBeFocused();
+    await page.keyboard.type("Z");
+    await expect(name).toHaveValue(/QZ$/);
+  });
+
+  test("a keyboard sort whose session takes 7 s to open still ends with focus in the grid", async ({ page }) => {
+    const server = seed();
+    await openSheet(page, server, { ms: 7000 });
+    await page.keyboard.press("Shift+F10");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => server.windows.at(-1)?.session, { timeout: 20_000 }).toBe("s2");
+    await expect.poll(() => inGrid(page), { timeout: 5000 }).toBe(true);
   });
 });
