@@ -1240,3 +1240,112 @@ async fn restore_version_moves_the_etag_so_a_stale_tab_cannot_overwrite_the_rest
     let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&before), None, d).await;
     assert_eq!(s, StatusCode::CONFLICT, "stale tab after restore: {b}");
 }
+
+#[tokio::test]
+async fn restore_version_returns_an_etag_usable_for_the_next_put() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    let mut d = minimal_doc();
+    d["tabs"][0]["name"] = json!("B");
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let (s, h, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/versions/1/restore", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let restore_tag = h
+        .get("etag")
+        .expect("restore response carries an ETag")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (_, gh, _) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(
+        restore_tag,
+        gh["etag"].to_str().unwrap(),
+        "restore ETag equals the following GET's"
+    );
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&restore_tag), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "PUT with the restore ETag: {b}");
+    // negative: the pre-restore token is stale
+    let (s, _, _) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, d).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+/// The ETag is the concurrency token `rev`, never the history `version`. A coalesced autosave
+/// bumps `rev` but keeps `version`, so after one the two numbers differ and every route that
+/// emits an ETag (GET, PUT, restore-version) must report `rev`.
+#[tokio::test]
+async fn etag_is_rev_not_version_on_get_put_and_restore_when_they_differ() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    let mut d = minimal_doc();
+    d["tabs"][0]["name"] = json!("B");
+    // v1/rev1 -> v2/rev2 (a new version: v1 is never coalesced)
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // Same author, no label, inside the window: coalesced, so v2 stays and rev becomes 3.
+    d["tabs"][0]["name"] = json!("C");
+    let (s, put_h, put_b) =
+        put_workbook(&f, &f.owner_tok, id, Some("2"), Some("Renamed"), d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{put_b}");
+    assert_eq!(put_b["version"], 2, "coalesced save keeps the version");
+    assert_eq!(put_h["etag"].to_str().unwrap(), "\"3\"", "PUT ETag is rev");
+    assert_ne!(
+        put_h["etag"].to_str().unwrap(),
+        "\"2\"",
+        "PUT ETag is not version"
+    );
+
+    let (_, get_h, get_b) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(get_b["version"], 2);
+    assert_eq!(get_h["etag"].to_str().unwrap(), "\"3\"", "GET ETag is rev");
+
+    // Restore creates v3 and bumps rev to 4.
+    let (s, rest_h, rest_b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/versions/1/restore", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rest_b}");
+    assert_eq!(rest_b["version"], 3);
+    assert_eq!(
+        rest_h["etag"].to_str().unwrap(),
+        "\"4\"",
+        "restore ETag is rev"
+    );
+    assert_ne!(
+        rest_h["etag"].to_str().unwrap(),
+        "\"3\"",
+        "restore ETag is not version"
+    );
+}
