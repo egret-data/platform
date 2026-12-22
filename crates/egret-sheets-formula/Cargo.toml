@@ -1,0 +1,15 @@
+[package]
+name = "egret-sheets-formula"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Excel-style formula parser, registry and Trino SQL compiler for Egret Sheets"
+
+[dependencies]
+ironcalc_base = "0.9.1"
+
+[dev-dependencies]
+sqlparser = { workspace = true }
+proptest = "1"
