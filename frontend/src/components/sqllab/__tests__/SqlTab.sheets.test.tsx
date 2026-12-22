@@ -11,10 +11,15 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
   useWorkspacePermission: () => (p: string | undefined) => p === undefined || (p === "sheet:write" ? h.write : true),
 }));
 
-vi.mock("@/components/monaco/MonacoEditor", () => ({
-  // SqlEditor drives Monaco uncontrolled (`defaultValue`), so the stand-in is uncontrolled too.
-  default: ({ defaultValue, onChange }: { defaultValue?: string; onChange?: (v: string) => void }) =>
-    <textarea data-testid="sql" defaultValue={defaultValue} onChange={(e) => onChange?.(e.target.value)} />,
+// The editor stands in as a textarea plus a button that selects its first line, as a mouse
+// selection in Monaco would report through onSelectionChange.
+vi.mock("@/components/sqllab/SqlEditor", () => ({
+  SqlEditor: ({ value, onChange, onSelectionChange }: { value: string; onChange: (v: string) => void; onSelectionChange?: (s: string) => void }) => (
+    <>
+      <textarea data-testid="sql" value={value} onChange={(e) => onChange(e.target.value)} />
+      <button type="button" onClick={() => onSelectionChange?.(value.split("\n")[0])}>Select first line</button>
+    </>
+  ),
 }));
 
 vi.mock("@/api/sqllab", () => ({
@@ -101,6 +106,17 @@ test("Open in Sheets uses the SQL that was run, not an unrun edit in the editor"
   await userEvent.click(screen.getByRole("button", { name: "Open in Sheets" }));
   expect(await screen.findByText("workbook screen")).toBeInTheDocument();
   expect(source()).toEqual({ type: "sql", database_id: "db1", sql: "select 1 as a" });
+});
+
+test("Open in Sheets after Run selection uses the selected statement that ran", async () => {
+  const source = stubCreate();
+  renderSqlTab("select 1 as a;\nselect 2 as b;");
+  await userEvent.click(screen.getByRole("button", { name: "Select first line" }));
+  await userEvent.click(screen.getByRole("button", { name: "Run selection" }));
+  expect(h.submitted).toEqual(["select 1 as a;"]);
+  await userEvent.click(screen.getByRole("button", { name: "Open in Sheets" }));
+  await screen.findByText("workbook screen");
+  expect(source()).toEqual({ type: "sql", database_id: "db1", sql: "select 1 as a;" });
 });
 
 test("has no Open in Sheets before anything has been run in this tab", () => {
