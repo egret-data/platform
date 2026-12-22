@@ -27,6 +27,19 @@ export function isUnsupportedEngine(error: unknown): boolean {
   return error instanceof ApiError && error.status === 400 && error.code === "unsupported_engine";
 }
 
+/** One id per `summarize` function: a new session (sort, reload, tab) brings a new one. */
+const sourceIds = new WeakMap<object, number>();
+let nextSourceId = 0;
+function sourceId(summarize: object): number {
+  let id = sourceIds.get(summarize);
+  if (id === undefined) {
+    nextSourceId += 1;
+    id = nextSourceId;
+    sourceIds.set(summarize, id);
+  }
+  return id;
+}
+
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
@@ -46,7 +59,8 @@ function Figure({ label, value }: { label: string; value: string }) {
  */
 export function StatusBar({ selection, rowCount, summarize, onGoToRow }: StatusBarProps) {
   const plan = useMemo(() => planSummary(selection, rowCount), [selection, rowCount]);
-  const key = plan.kind === "request" ? JSON.stringify([plan.column, plan.rows]) : null;
+  // The source is part of the key: the same column and rows on another session are another answer.
+  const key = plan.kind === "request" ? JSON.stringify([sourceId(summarize), plan.column, plan.rows]) : null;
   const [result, setResult] = useState<SummaryState | null>(null);
 
   useEffect(() => {

@@ -36,6 +36,24 @@ describe("StatusBar", () => {
     expect(bar.textContent).toContain("Max12345678901234567890.10");
   });
 
+  it("a new source with the same column and rows never shows the old source's figures", async () => {
+    const selection: SheetSelection = { kind: "cells", column: "order_id", from: 0, to: 5 };
+    const first = vi.fn(async () => ({ count: 5, sum: "111.11", avg: null, min: null, max: null }));
+    const utils = render(<StatusBar selection={selection} rowCount={1000} summarize={first} onGoToRow={() => {}} />);
+    expect(await screen.findByText("111.11")).toBeTruthy();
+
+    // The next session (a sort, a reload) answers later: until then the bar is waiting, not showing the old sum.
+    let answer: (value: { count: number; sum: string; avg: null; min: null; max: null }) => void = () => {};
+    const second = vi.fn(() => new Promise<{ count: number; sum: string; avg: null; min: null; max: null }>(resolve => { answer = resolve; }));
+    utils.rerender(<StatusBar selection={{ ...selection }} rowCount={1000} summarize={second} onGoToRow={() => {}} />);
+
+    expect(screen.queryByText("111.11")).toBeNull();
+    expect(screen.getByText("Summarising…")).toBeTruthy();
+    await vi.waitFor(() => expect(second).toHaveBeenCalledTimes(1));
+    answer({ count: 5, sum: "222.22", avg: null, min: null, max: null });
+    expect(await screen.findByText("222.22")).toBeTruthy();
+  });
+
   it("summarises a whole column with rows `all`", async () => {
     const { server } = setup({ kind: "column", column: "order_id" }, 2_000_000);
 
