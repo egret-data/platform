@@ -27,6 +27,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink } from "@/components/layout/DetailHeader";
 import { errorText } from "@/lib/errorText";
+import { OpenInSheetsButton } from "@/components/sheets/OpenInSheetsButton";
 
 /** Compact "n unit(s)" stat chip for the header. */
 function Stat({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) {
@@ -221,6 +222,7 @@ export default function DatasetDetail() {
               {/* Withheld, not disabled, exactly as on a dashboard: a greyed control advertises
                   a capability the reader does not have. The BADGE itself stays visible below —
                   reading who vouched for the data is not a stewardship act. */}
+              <OpenInSheetsButton source={{ type: "dataset", dataset_id: ds.id }} name={ds.name} size="default" />
               {canCertify && (
                 <Button variant="outline" size="icon" title={ds.certified ? "Certification" : "Certify dataset"} onClick={openCertify}>
                   <BadgeCheck className={`h-4 w-4 ${ds.certified ? "text-primary" : ""}`} />

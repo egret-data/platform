@@ -4,6 +4,7 @@ import {
   AppWindow,
   LayoutDashboard,
   SquareTerminal,
+  Sheet,
   Table2,
   type LucideIcon,
 } from "lucide-react";
@@ -26,6 +27,8 @@ export interface ExploreModule {
   icon: LucideIcon;
   /** Path segment under `/explore/:workspace/`. */
   path: string;
+  /** The workspace permission the module's list route needs; an entry the reader lacks it for is left out of the nav (KI-231). */
+  wsPerm?: string;
 }
 
 export const EXPLORE_MODULES: ExploreModule[] = [
@@ -33,6 +36,8 @@ export const EXPLORE_MODULES: ExploreModule[] = [
   { key: "datasets", label: "Datasets", icon: Table2, path: "datasets" },
   { key: "charts", label: "Charts", icon: BarChart3, path: "charts" },
   { key: "dashboards", label: "Dashboards", icon: LayoutDashboard, path: "dashboards" },
+  // Egret Sheets (R5 S1): the nav entry needs the `sheets` entitlement AND `sheet:read`.
+  { key: "sheets", label: "Sheets", icon: Sheet, path: "sheets", wsPerm: "sheet:read" },
   // Data Apps replaced the Jupyter notebook in this menu (Data Apps P6).
   { key: "apps", label: "Apps", icon: AppWindow, path: "apps" },
   // Last in nav order deliberately: Alerts & Reports acts ON the modules above

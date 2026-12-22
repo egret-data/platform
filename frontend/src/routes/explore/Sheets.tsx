@@ -1,0 +1,227 @@
+import { useMemo, useState } from "react";
+import { Search, Sheet, Trash2 } from "lucide-react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
+
+import { isSheetsNotEnabled, useWorkbookMutations, useWorkbooks } from "@/api/sheets";
+import type { WorkbookSummary } from "@/api/generated/model";
+import { ConfirmTrashDialog } from "@/components/explore/ConfirmActionDialog";
+import { EmptyState } from "@/components/explore/EmptyState";
+import { ListPageShell } from "@/components/explore/ListPageShell";
+import { ListStates } from "@/components/explore/ListStates";
+import { ListToolbarButton } from "@/components/explore/ListToolbarButton";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import { RowActionsMenu } from "@/components/explore/RowActionsMenu";
+import { SortableHeader, type SortState } from "@/components/explore/SortableHeader";
+import { SummaryStrip } from "@/components/explore/SummaryStrip";
+import { OpenSourceDialog, type OpenSourceInitial, type SourceType } from "@/components/sheets/dialogs/OpenSourceDialog";
+import { Button } from "@/components/ui/button";
+import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { EntityLink } from "@/components/ui/entity-link";
+import { Input } from "@/components/ui/input";
+import { ScrollX } from "@/components/ui/scroll-cue";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { errorText } from "@/lib/errorText";
+
+type SortKey = "name" | "updated_at";
+const NOUN = { singular: "workbook", plural: "workbooks" };
+const SOURCE_TYPES: readonly string[] = ["table", "dataset", "saved_query", "sql"] satisfies SourceType[];
+
+/** The dialog's starting point from a link (`?new=table&catalog=…`, used by the catalog page), or none. */
+function initialFromParams(p: URLSearchParams): OpenSourceInitial | null {
+  const t = p.get("new");
+  if (!t || !SOURCE_TYPES.includes(t)) return null;
+  return {
+    type: t as SourceType,
+    catalog: p.get("catalog") ?? undefined,
+    schema: p.get("schema") ?? undefined,
+    table: p.get("table") ?? undefined,
+  };
+}
+
+export default function Sheets() {
+  const ws = useParams().workspace!;
+  const nav = useNavigate();
+  const can = useWorkspacePermission();
+  const canWrite = can("sheet:write");
+  // The Trash lists what others trashed too, so it is a manage view (as Dashboards' is).
+  const canSeeTrash = can("sheet:manage");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
+
+  const [showTrash, setShowTrash] = useState(false);
+  const { data, isLoading, isError, error } = useWorkbooks(ws, { trashed: showTrash });
+  const { duplicate, trash, restore, remove } = useWorkbookMutations(ws);
+  const [dialogOpen, setDialogOpen] = useState(linked !== null);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<SortState<SortKey>>({ key: "updated_at", dir: "desc" });
+  const [pendingTrash, setPendingTrash] = useState<WorkbookSummary | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<WorkbookSummary | null>(null);
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const r = (data ?? []).filter((w) => !q || w.name.toLowerCase().includes(q));
+    return r.sort((a, b) => {
+      const cmp = sort.key === "name" ? a.name.localeCompare(b.name) : a.updated_at.localeCompare(b.updated_at);
+      return sort.dir === "asc" ? cmp : -cmp;
+    });
+  }, [data, query, sort]);
+
+  const notEnabled = isSheetsNotEnabled(error);
+  const hasData = !!data && data.length > 0;
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
+  const onSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+  const closeDialog = (open: boolean) => {
+    setDialogOpen(open);
+    if (!open && linked) setSearchParams({}, { replace: true });
+  };
+  const open = (id: string) => nav(`/explore/${ws}/sheets/${id}`);
+
+  const renderRow = (w: WorkbookSummary) => (
+    <tr key={w.id} className="border-t hover:bg-accent">
+      <td className="py-2 pl-6">
+        <span className="inline-flex items-center gap-2">
+          <Sheet aria-hidden className="h-4 w-4 shrink-0 text-primary" />
+          {showTrash ? <span>{w.name}</span> : <EntityLink to={`/explore/${ws}/sheets/${w.id}`}>{w.name}</EntityLink>}
+        </span>
+      </td>
+      <td className="text-muted-foreground"><RelativeTime iso={w.updated_at} /></td>
+      <td>
+        {(showTrash ? canWrite : true) && (
+          <RowActionsMenu label={`Actions for ${w.name}`}>
+            {showTrash ? (
+              <>
+                <DropdownMenuItem onClick={() => guard(restore.mutateAsync(w.id))}>Restore</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingDelete(w)}>
+                  Delete permanently
+                </DropdownMenuItem>
+              </>
+            ) : (
+              <>
+                <DropdownMenuItem onClick={() => open(w.id)}>Open</DropdownMenuItem>
+                {canWrite && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
+                    >
+                      Duplicate
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>
+                      Move to Trash
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </>
+            )}
+          </RowActionsMenu>
+        )}
+      </td>
+    </tr>
+  );
+
+  return (
+    <ListPageShell
+      title={showTrash ? "Trash" : "Sheets"}
+      toolbar={
+        canSeeTrash && !notEnabled ? (
+          <ListToolbarButton
+            icon={Trash2}
+            label="Trash"
+            active={showTrash}
+            filled
+            onClick={() => { setShowTrash((v) => !v); setQuery(""); }}
+          />
+        ) : null
+      }
+      action={canWrite && !showTrash && !notEnabled ? <Button onClick={() => setDialogOpen(true)}>+ Workbook</Button> : null}
+    >
+      {notEnabled ? (
+        <EmptyState
+          variant="dashed"
+          title="Egret Sheets is not turned on for this workspace."
+          description="A workspace admin can switch it on in the workspace settings."
+        />
+      ) : (
+        <ListStates
+          isLoading={isLoading}
+          isError={isError}
+          error={error}
+          errorText="Failed to load workbooks."
+          hasData={hasData}
+          skeletonCols={3}
+          empty={
+            showTrash ? (
+              <p className="text-muted-foreground">Trash is empty.</p>
+            ) : (
+              <EmptyState
+                variant="dashed"
+                title="No workbooks yet."
+                description="Open a table, dataset, saved query or SQL statement as a spreadsheet."
+                action={canWrite ? <Button onClick={() => setDialogOpen(true)}>Create your first workbook</Button> : undefined}
+              />
+            )
+          }
+        >
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="relative max-w-xs flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input className="pl-8" placeholder="Search workbooks…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+          </div>
+          <div className="mb-3">
+            <SummaryStrip items={[{ label: "workbooks", singular: "workbook", value: rows.length }]} />
+          </div>
+          {rows.length > 0 ? (
+            <ScrollX>
+              <table className="w-full text-sm">
+                <thead className="text-left text-muted-foreground">
+                  <tr>
+                    <SortableHeader sortKey="name" label="Name" current={sort} onSort={onSort} />
+                    <SortableHeader sortKey="updated_at" label="Updated" current={sort} onSort={onSort} />
+                    <th className="w-8" />
+                  </tr>
+                </thead>
+                <tbody>{rows.map(renderRow)}</tbody>
+              </table>
+            </ScrollX>
+          ) : (
+            <p className="text-muted-foreground">No workbooks match the current filters.</p>
+          )}
+        </ListStates>
+      )}
+
+      {canWrite && (
+        <OpenSourceDialog
+          // A new key per link makes the dialog start from that link's table, not from stale state.
+          key={linked ? `${linked.type}:${linked.catalog}.${linked.schema}.${linked.table}` : "new"}
+          ws={ws}
+          open={dialogOpen}
+          onOpenChange={closeDialog}
+          onCreated={open}
+          initial={linked ?? undefined}
+        />
+      )}
+
+      <ConfirmTrashDialog
+        pending={pendingTrash}
+        noun={NOUN}
+        onCancel={() => setPendingTrash(null)}
+        onConfirm={() => {
+          const target = pendingTrash;
+          setPendingTrash(null);
+          if (target) void guard(trash.mutateAsync(target.id).then(() => toast.success("Moved to Trash")));
+        }}
+      />
+      <ConfirmDeleteDialog
+        open={pendingDelete !== null}
+        onOpenChange={(o) => { if (!o) setPendingDelete(null); }}
+        title="Delete permanently"
+        description={`Permanently delete "${pendingDelete?.name ?? ""}"? This cannot be undone.`}
+        onConfirm={async () => { if (!pendingDelete) return; await guard(remove.mutateAsync(pendingDelete.id)); setPendingDelete(null); }}
+      />
+    </ListPageShell>
+  );
+}

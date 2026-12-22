@@ -1,0 +1,223 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import Sheets from "../Sheets";
+import { workbook } from "@/test/sheetsFixtures";
+
+const h = vi.hoisted(() => ({
+  perms: new Set<string>(),
+  calls: [] as { method: string; path: string; body?: unknown }[],
+  reply: (_path: string, _init?: RequestInit): unknown => undefined,
+}));
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
+    p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
+  useWorkspaceFeatures: () => ["sheets"],
+}));
+vi.mock("@/api/client", async (orig) => ({
+  ...(await orig<typeof import("@/api/client")>()),
+  apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    h.calls.push({ method: init?.method ?? "GET", path, body });
+    const r = h.reply(path, init);
+    if (r instanceof Error) throw r;
+    return r;
+  }),
+}));
+
+const LIVE = [workbook(), workbook({ id: "w2", name: "Churn cohort" })];
+const TRASHED = [workbook({ id: "w9", name: "Old export", deleted_at: "2026-12-21T10:00:00Z" })];
+
+function defaultReply(path: string, init?: RequestInit): unknown {
+  const method = init?.method ?? "GET";
+  if (path.includes("/databases")) return [{ id: "db1", name: "Warehouse" }];
+  if (path.includes("/datasets")) return [{ id: "ds1", name: "Orders", database_id: "db1" }];
+  if (path.includes("/sqllab/queries")) return [{ id: "q1", name: "Top customers", database_id: "db1", sql: "select 1" }];
+  if (method === "POST" && /\/sheets$/.test(path.split("?")[0])) return workbook({ id: "new1", name: "x" });
+  if (method === "GET" && path.includes("/sheets")) return { items: path.includes("trash=true") ? TRASHED : LIVE };
+  return undefined;
+}
+
+function renderPage(url = "/explore/eng/sheets") {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[url]}>
+          <Routes>
+            <Route path="/explore/:workspace/sheets" element={<Sheets />} />
+            <Route path="/explore/:workspace/sheets/:id" element={<p>workbook screen</p>} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** Open a Radix select by its accessible name and choose an option by its text. */
+async function pick(name: string, option: string) {
+  await userEvent.click(await screen.findByRole("combobox", { name }));
+  await userEvent.click(await screen.findByRole("option", { name: option }));
+}
+
+const posts = () => h.calls.filter((c) => c.method === "POST");
+
+beforeEach(() => {
+  h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
+  h.calls = [];
+  h.reply = defaultReply;
+});
+
+describe("Sheets list", () => {
+  it("lists live workbooks, links each to its screen, and does not show trashed ones", async () => {
+    renderPage();
+    expect(await screen.findByRole("link", { name: "Revenue 2026" })).toHaveAttribute("href", "/explore/eng/sheets/w1");
+    expect(screen.getByText("Churn cohort")).toBeInTheDocument();
+    expect(screen.queryByText("Old export")).not.toBeInTheDocument();
+    expect(h.calls.some((c) => c.path.includes("trash=true"))).toBe(false);
+  });
+
+  it("shows trashed workbooks only after switching to the Trash, and offers Restore there", async () => {
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.click(screen.getByRole("button", { name: "Trash" }));
+    expect(await screen.findByText("Old export")).toBeInTheDocument();
+    expect(screen.queryByText("Revenue 2026")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Trash");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Old export" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Restore" }));
+    await waitFor(() => expect(posts().some((c) => c.path.endsWith("/sheets/w9/restore"))).toBe(true));
+  });
+
+  it("moves a workbook to the Trash only after a confirmation", async () => {
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Move to Trash" }));
+    expect(posts().some((c) => c.path.endsWith("/trash"))).toBe(false);
+    await userEvent.click(await screen.findByRole("button", { name: "Move to Trash" }));
+    await waitFor(() => expect(posts().some((c) => c.path.endsWith("/sheets/w1/trash"))).toBe(true));
+  });
+
+  it("filters by the search box", async () => {
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.type(screen.getByPlaceholderText("Search workbooks…"), "churn");
+    expect(screen.queryByText("Revenue 2026")).not.toBeInTheDocument();
+    expect(screen.getByText("Churn cohort")).toBeInTheDocument();
+  });
+
+  it("says the feature is off when the server answers 503 sheets_not_enabled", async () => {
+    h.reply = () => new ApiError(503, "Egret Sheets is not enabled", "sheets_not_enabled");
+    renderPage();
+    expect(await screen.findByText(/not turned on for this workspace/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /New workbook/ })).not.toBeInTheDocument();
+  });
+
+  it("hides every write control without sheet:write, and the Trash switch without sheet:manage", async () => {
+    h.perms = new Set(["sheet:read"]);
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.queryByRole("button", { name: /New workbook/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
+    expect(screen.queryByRole("menuitem", { name: "Duplicate" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Move to Trash" })).not.toBeInTheDocument();
+  });
+});
+
+describe("New workbook (OpenSourceDialog)", () => {
+  async function openDialog() {
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.click(screen.getByRole("button", { name: "+ Workbook" }));
+    return screen.findByRole("dialog");
+  }
+  const createBody = () => posts().find((c) => /\/sheets$/.test(c.path))!.body as {
+    name: string;
+    doc: { schema: number; active_tab: string; tabs: { key: string; name: string; kind: string; source: unknown }[] };
+  };
+
+  it("creates from a table source and opens the new workbook", async () => {
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "Table" }));
+    await pick("Database", "Warehouse");
+    await userEvent.type(dlg.getByLabelText("Catalog"), "ice");
+    await userEvent.type(dlg.getByLabelText("Schema"), "sales");
+    await userEvent.type(dlg.getByLabelText("Table"), "orders");
+    expect(dlg.getByLabelText("Workbook name")).toHaveValue("orders");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    expect(await screen.findByText("workbook screen")).toBeInTheDocument();
+    const b = createBody();
+    expect(b.name).toBe("orders");
+    expect(b.doc).toMatchObject({ schema: 1, active_tab: b.doc.tabs[0].key });
+    expect(b.doc.tabs[0]).toMatchObject({ kind: "data", name: "orders", source: { type: "table", database_id: "db1", catalog: "ice", schema: "sales", table: "orders" } });
+  });
+
+  it("creates from a dataset source", async () => {
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "Dataset" }));
+    await pick("Dataset", "Orders");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    await screen.findByText("workbook screen");
+    expect(createBody().doc.tabs[0].source).toEqual({ type: "dataset", dataset_id: "ds1" });
+    expect(createBody().name).toBe("Orders");
+  });
+
+  it("creates from a saved query source", async () => {
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "Saved query" }));
+    await pick("Saved query", "Top customers");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    await screen.findByText("workbook screen");
+    expect(createBody().doc.tabs[0].source).toEqual({ type: "saved_query", query_id: "q1" });
+  });
+
+  it("creates from SQL, using the name the person typed", async () => {
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "SQL" }));
+    await pick("Database", "Warehouse");
+    await userEvent.type(dlg.getByLabelText("SQL"), "select 1");
+    await userEvent.type(dlg.getByLabelText("Workbook name"), "One row");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    await screen.findByText("workbook screen");
+    expect(createBody().name).toBe("One row");
+    expect(createBody().doc.tabs[0].source).toEqual({ type: "sql", database_id: "db1", sql: "select 1" });
+  });
+
+  it("does not create with an incomplete source (negative)", async () => {
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "SQL" }));
+    expect(dlg.getByRole("button", { name: "Create" })).toBeDisabled();
+    await userEvent.type(dlg.getByLabelText("SQL"), "   ");
+    expect(dlg.getByRole("button", { name: "Create" })).toBeDisabled();
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("shows the access message with the Access requests link on 403 source_forbidden, and stays open", async () => {
+    h.reply = (path, init) => {
+      if (init?.method === "POST") return new ApiError(403, "forbidden", "source_forbidden", { object: "ice.sales.orders" });
+      return defaultReply(path, init);
+    };
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "Dataset" }));
+    await pick("Dataset", "Orders");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    const alert = await dlg.findByRole("alert");
+    expect(alert).toHaveTextContent("You do not have access to ice.sales.orders.");
+    expect(within(alert).getByRole("link", { name: "Access requests" })).toHaveAttribute("href", "/explore/eng/settings/requests");
+    expect(screen.queryByText("workbook screen")).not.toBeInTheDocument();
+  });
+
+  it("opens prefilled from the catalog page link", async () => {
+    renderPage("/explore/eng/sheets?new=table&catalog=ice&schema=sales&table=orders");
+    const dlg = within(await screen.findByRole("dialog"));
+    expect(dlg.getByRole("tab", { name: "Table", selected: true })).toBeInTheDocument();
+    expect(dlg.getByLabelText("Catalog")).toHaveValue("ice");
+    expect(dlg.getByLabelText("Schema")).toHaveValue("sales");
+    expect(dlg.getByLabelText("Table")).toHaveValue("orders");
+  });
+});

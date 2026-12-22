@@ -1,0 +1,73 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+
+import { ApiError } from "./client";
+import type { TabSource, WorkbookSummary } from "./generated/model";
+import {
+  getSheetsListWorkbooksQueryKey,
+  sheetsCreateWorkbook,
+  sheetsDeleteWorkbook,
+  sheetsDuplicateWorkbook,
+  sheetsRestoreWorkbook,
+  sheetsTrashWorkbook,
+  useSheetsListWorkbooks,
+} from "./generated/sheets/sheets";
+
+/** The workbook rows of the list; `trashed` asks for the Trash instead of the live list. */
+export function useWorkbooks(ws: string, opts?: { trashed?: boolean }) {
+  return useSheetsListWorkbooks<WorkbookSummary[], ApiError>(ws, opts?.trashed ? { trash: true } : undefined, {
+    query: { retry: false, select: (r) => (r.data as { items: WorkbookSummary[] }).items },
+  });
+}
+
+/** Key of the one tab a new workbook starts with (`[a-z0-9]{1,16}`). */
+export const FIRST_TAB_KEY = "t1";
+
+/** The workbook body for a new workbook whose only tab reads `source`. */
+export function newWorkbookBody(name: string, source: TabSource) {
+  return {
+    name,
+    doc: {
+      schema: 1,
+      active_tab: FIRST_TAB_KEY,
+      tabs: [{ key: FIRST_TAB_KEY, name, kind: "data" as const, source }],
+    },
+  };
+}
+
+export function useWorkbookMutations(ws: string) {
+  const qc = useQueryClient();
+  const invalidate = () => qc.invalidateQueries({ queryKey: getSheetsListWorkbooksQueryKey(ws) });
+  const create = useMutation<{ id: string }, ApiError, { name: string; source: TabSource }>({
+    mutationFn: async ({ name, source }) => (await sheetsCreateWorkbook(ws, newWorkbookBody(name, source))).data as { id: string },
+    onSuccess: invalidate,
+  });
+  const duplicate = useMutation<{ id: string }, ApiError, { id: string; name: string }>({
+    mutationFn: async ({ id, name }) => (await sheetsDuplicateWorkbook(ws, id, { name })).data as { id: string },
+    onSuccess: invalidate,
+  });
+  const trash = useMutation<void, ApiError, string>({
+    mutationFn: async (id) => { await sheetsTrashWorkbook(ws, id); },
+    onSuccess: invalidate,
+  });
+  const restore = useMutation<void, ApiError, string>({
+    mutationFn: async (id) => { await sheetsRestoreWorkbook(ws, id); },
+    onSuccess: invalidate,
+  });
+  const remove = useMutation<void, ApiError, string>({
+    mutationFn: async (id) => { await sheetsDeleteWorkbook(ws, id); },
+    onSuccess: invalidate,
+  });
+  return { create, duplicate, trash, restore, remove };
+}
+
+/** The object a `403 source_forbidden` names (`{ object }` in the problem body), when this is one. */
+export function sourceForbiddenObject(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 403 || err.code !== "source_forbidden") return null;
+  const o = (err.body as { object?: unknown } | undefined)?.object;
+  return typeof o === "string" && o !== "" ? o : "this source";
+}
+
+/** `503 sheets_not_enabled`: the workspace's `sheets.enabled` switch is off. */
+export function isSheetsNotEnabled(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503 && err.code === "sheets_not_enabled";
+}

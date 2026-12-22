@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OpenInSheetsButton } from "@/components/sheets/OpenInSheetsButton";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { format as formatSql } from "sql-formatter";
 // `Separator` is aliased: `@/components/ui/separator` already exports that name for the
@@ -323,6 +324,13 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
               <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setDatasetOpen(true)}>
                 <Sparkles className="h-3.5 w-3.5" /> Save as dataset
               </Button>
+              {finished && tab.dbId && (hasSelection ? selectedSql : tab.sql).trim() !== "" && (
+                <OpenInSheetsButton
+                  className="h-8"
+                  source={{ type: "sql", database_id: tab.dbId, sql: hasSelection ? selectedSql : tab.sql }}
+                  name={current?.name ?? "SQL query"}
+                />
+              )}
               <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-muted-foreground" title="Command palette (⌘K)"
                 onClick={() => setPaletteOpen(true)}>
                 <Command className="h-3.5 w-3.5" /> <span className="hidden sm:inline">⌘K</span>

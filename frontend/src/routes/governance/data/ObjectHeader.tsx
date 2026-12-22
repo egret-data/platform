@@ -1,4 +1,5 @@
-import { KeyRound, Tag as TagIcon, UserSearch } from "lucide-react";
+import { KeyRound, Sheet, Tag as TagIcon, UserSearch } from "lucide-react";
+import { Link } from "react-router-dom";
 import type { TagDto } from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -71,6 +72,7 @@ export function ObjectHeader({
   onAddTag,
   onWhoCanRead,
   onRemoveTag,
+  openInSheetsTo,
   disabledReasons = {},
 }: {
   path: ObjectPath;
@@ -85,6 +87,12 @@ export function ObjectHeader({
    * page passes it only to a viewer who may remove (`useCanEditCatalogTags`).
    */
   onRemoveTag?: (tag: TagDto) => void;
+  /**
+   * Where "Open in Sheets" goes: the Sheets list of a workspace the viewer may write workbooks in, with the
+   * table's name in the query so its New workbook dialog opens on it. The page passes it only for a table or
+   * view and only when such a workspace exists; the Data area has no workspace of its own to open it in.
+   */
+  openInSheetsTo?: string;
   /**
    * An action shown but disabled, with the reason said beside it
    * (FE-ACTION-4): Add tag on an object outside egret's catalogs (F9). It
@@ -123,7 +131,7 @@ export function ObjectHeader({
             <span className="font-mono text-xs break-all">{dottedPath(path)}</span>
           </div>
         </div>
-        {actions.length > 0 ? (
+        {actions.length > 0 || openInSheetsTo ? (
           <div className="space-y-1">
             <div className="flex flex-wrap gap-2">
               {actions.map((a) => {
@@ -144,6 +152,14 @@ export function ObjectHeader({
                   </Button>
                 );
               })}
+              {openInSheetsTo && (
+                <Button asChild variant="outline" size="sm">
+                  <Link to={openInSheetsTo}>
+                    <Sheet aria-hidden />
+                    Open in Sheets
+                  </Link>
+                </Button>
+              )}
             </div>
             {actions.map((a) =>
               disabledReasons[a.key] !== undefined ? (

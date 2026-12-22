@@ -197,6 +197,8 @@ import DatasetDetail from "@/routes/explore/DatasetDetail";
 import Charts from "@/routes/explore/Charts";
 import ChartExplore from "@/routes/explore/ChartExplore";
 import Dashboards from "@/routes/explore/Dashboards";
+import Sheets from "@/routes/explore/Sheets";
+import SheetView from "@/routes/explore/SheetView";
 import Alerts from "@/routes/explore/Alerts";
 import ScheduleDetail from "@/routes/explore/ScheduleDetail";
 import Notifications from "@/routes/explore/settings/Notifications";
@@ -321,6 +323,8 @@ function ExploreRoutes() {
           <Route path="charts/:id" element={<RequireFeature feature="charts"><ChartExplore /></RequireFeature>} />
           <Route path="dashboards" element={<RequireFeature feature="dashboards"><Dashboards /></RequireFeature>} />
           <Route path="dashboards/:id" element={<RequireFeature feature="dashboards"><DashboardView /></RequireFeature>} />
+          <Route path="sheets" element={<RequireFeature feature="sheets"><Sheets /></RequireFeature>} />
+          <Route path="sheets/:id" element={<RequireFeature feature="sheets"><SheetView /></RequireFeature>} />
           <Route path="apps" element={<RequireFeature feature="apps"><Apps /></RequireFeature>} />
           <Route path="apps/:id/edit" element={<RequireFeature feature="apps"><AppEditPage /></RequireFeature>} />
           <Route path="apps/:id" element={<RequireFeature feature="apps"><AppViewPage /></RequireFeature>} />
