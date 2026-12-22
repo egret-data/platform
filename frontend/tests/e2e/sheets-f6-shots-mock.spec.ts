@@ -38,13 +38,16 @@ async function mockApi(page: Page, server: FakeSheetsServer) {
         },
       ]);
     }
+    if (path === `/api/ws/${WS}/members`) {
+      return json([{ principal_type: "user", principal_id: "u2", role: "ws_editor", principal_name: "Bob Tran", granted_by_name: null, added_at: "2026-01-01T00:00:00Z", is_platform_admin: false }]);
+    }
     if (path === `/api/v1/ws/${WS}/sheets` && req.method() === "GET") {
       const trashed = url.searchParams.get("trash") === "true";
       return json({
         items: trashed ? [] : [
-          { id: WORKBOOK, name: "Revenue 2026", created_by: "alice@example.com", created_at: "2026-12-01T09:00:00Z", updated_at: "2026-12-22T01:30:00Z", version: 7 },
-          { id: "wb2", name: "Customer churn by region", created_by: "bob@example.com", created_at: "2026-11-14T09:00:00Z", updated_at: "2026-12-19T15:20:00Z", version: 3 },
-          { id: "wb3", name: "Line items 100M (spike)", created_by: "alice@example.com", created_at: "2026-12-21T02:00:00Z", updated_at: "2026-12-21T02:10:00Z", version: 1 },
+          { id: WORKBOOK, name: "Revenue 2026", created_by: "u1", created_at: "2026-12-01T09:00:00Z", updated_at: "2026-12-22T01:30:00Z", version: 7 },
+          { id: "wb2", name: "Customer churn by region", created_by: "u2", created_at: "2026-11-14T09:00:00Z", updated_at: "2026-12-19T15:20:00Z", version: 3 },
+          { id: "wb3", name: "Line items 100M (spike)", created_by: "u1", created_at: "2026-12-21T02:00:00Z", updated_at: "2026-12-21T02:10:00Z", version: 1 },
         ],
       });
     }
@@ -63,7 +66,7 @@ function seed(): FakeSheetsServer {
   const server = new FakeSheetsServer();
   server.total = 1_000_000;
   server.dataAsOf = "2026-12-20T07:45:00Z";
-  server.columns = [...COLUMNS, { id: "l_comment", title: "l_comment", type: "s", key: false, masked: false }];
+  server.columns = [...COLUMNS, { id: "l_comment", title: "l_comment", type: "s", key: false, masked: true }];
   const base = server.cellAt.bind(server);
   server.cellAt = (row: number, col: number): Cell =>
     col === COLUMNS.length ? { t: "s", v: COMMENTS[row % COMMENTS.length]! } : base(row, col);
@@ -162,6 +165,16 @@ test.describe("Sheets F6 polish, mock API", () => {
         await expect(page.getByText("Ada Lovelace").first()).toBeVisible();
         await page.waitForTimeout(200);
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/version-history-${tag}.png` });
+        // The grid reflows beside the panel instead of running under it: its frame ends where the panel starts, and
+        // scrolling right brings the last column fully into view.
+        const panel = (await page.getByRole("complementary", { name: "Version history" }).boundingBox())!;
+        const reflowed = (await grid.boundingBox())!;
+        expect(reflowed.x + reflowed.width).toBeLessThanOrEqual(panel.x + 1);
+        const scroller = grid.locator(".dvn-scroller").first();
+        await scroller.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+        await page.waitForTimeout(300);
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/version-history-scrolled-${tag}.png` });
+        await scroller.evaluate((el) => { el.scrollLeft = 0; });
 
         // Access message: the tab's source answers 403 source_forbidden.
         server.onOpen = () => ({ status: 403, body: { error: "no", code: "source_forbidden", object: "sales.orders" } });

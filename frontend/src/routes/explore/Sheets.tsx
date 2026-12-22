@@ -207,7 +207,7 @@ export default function Sheets() {
                 <thead className="text-left text-muted-foreground">
                   <tr>
                     <SortableHeader sortKey="name" label="Name" current={sort} onSort={onSort} />
-                    <th scope="col" className="py-2 font-medium">Owner</th>
+                    <th scope="col" className="font-medium">Owner</th>
                     <SortableHeader sortKey="updated_at" label="Updated" current={sort} onSort={onSort} />
                     <th className="w-8" />
                   </tr>

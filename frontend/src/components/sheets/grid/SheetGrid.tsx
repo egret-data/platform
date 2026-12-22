@@ -462,6 +462,10 @@ export function SheetGrid({
           smoothScrollX
           smoothScrollY
           drawHeader={drawHeader}
+          // Past the last column the grid's own blank strip carried header fill and row rules, which read as an extra
+          // empty column. Fill it flat in the header surface, as Google Sheets does at its right edge.
+          rightElement={<div aria-hidden data-name="grid-edge" style={{ height: "100%", background: theme.bgHeader }} />}
+          rightElementProps={{ fill: true }}
           getCellsForSelection
           // Sheets have no merged cells. Glide's span expansion reads every cell of a new range and spreads them into
           // one push(), which overflows the call stack past ~120k rows and drops the selection change (F5 risk #2).

@@ -49,7 +49,7 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
   const previewDoc = preview?.kind === "version" ? (detail.data?.data as { doc?: WorkbookDoc } | undefined)?.doc : copy?.value.doc;
 
   return (
-    <aside aria-label="Version history" className="flex w-80 shrink-0 flex-col border-l bg-background">
+    <aside aria-label="Version history" className="flex w-72 shrink-0 flex-col border-l bg-background">
       <div className="flex items-center justify-between border-b px-3 py-2">
         <h2 className="flex items-center gap-1.5 text-sm font-semibold">
           <HistoryIcon aria-hidden className="h-4 w-4" /> Version history
