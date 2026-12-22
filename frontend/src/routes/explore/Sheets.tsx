@@ -8,6 +8,7 @@ import type { WorkbookSummary } from "@/api/generated/model";
 import { ConfirmTrashDialog } from "@/components/explore/ConfirmActionDialog";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { useAuth } from "@/auth/useAuth";
+import { useWorkspaceMembers } from "@/api/members";
 import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
@@ -55,9 +56,20 @@ export default function Sheets() {
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
   const [showTrash, setShowTrash] = useState(false);
-  const { data, isLoading, isError, error } = useWorkbooks(ws, { trashed: showTrash });
-  // A creator who lost sheet:write still reaches the Trash for their own workbooks.
-  const canSeeTrash = canManage || canWrite || showTrash || (data ?? []).some(canManageItem);
+  const live = useWorkbooks(ws, { trashed: false });
+  const trashed = useWorkbooks(ws, { trashed: true });
+  const { data, isLoading, isError, error } = showTrash ? trashed : live;
+  // The Trash opens only where it holds something the person can act on: any trashed workbook for a sheet:manage
+  // holder, their own for everyone else. Otherwise the button would lead to an empty page.
+  const canSeeTrash = canManage || showTrash || (trashed.data ?? []).some(canManageItem);
+  const members = useWorkspaceMembers(ws);
+  const ownerName = useCallback(
+    (id: string): string | null => {
+      if (me?.user_id === id) return "You";
+      return members.data?.find((m) => m.principal_type === "user" && m.principal_id === id)?.principal_name ?? null;
+    },
+    [me, members.data],
+  );
   const { duplicate, trash, restore, remove } = useWorkbookMutations(ws);
   const [dialogOpen, setDialogOpen] = useState(linked !== null);
   const [query, setQuery] = useState("");
@@ -97,6 +109,7 @@ export default function Sheets() {
           {showTrash ? <span>{w.name}</span> : <EntityLink to={`/explore/${ws}/sheets/${w.id}`}>{w.name}</EntityLink>}
         </span>
       </td>
+      <td className="text-muted-foreground">{ownerName(w.created_by) ?? "—"}</td>
       <td className="text-muted-foreground"><RelativeTime iso={w.updated_at} /></td>
       <td>
         {(showTrash ? canManageItem(w) : true) && (
@@ -145,6 +158,7 @@ export default function Sheets() {
             label="Trash"
             active={showTrash}
             filled
+            showLabel
             onClick={() => { setShowTrash((v) => !v); setQuery(""); }}
           />
         ) : null
@@ -164,7 +178,7 @@ export default function Sheets() {
           error={error}
           errorText="Failed to load workbooks."
           hasData={hasData}
-          skeletonCols={3}
+          skeletonCols={4}
           empty={
             showTrash ? (
               <p className="text-muted-foreground">Trash is empty.</p>
@@ -193,6 +207,7 @@ export default function Sheets() {
                 <thead className="text-left text-muted-foreground">
                   <tr>
                     <SortableHeader sortKey="name" label="Name" current={sort} onSort={onSort} />
+                    <th scope="col" className="py-2 font-medium">Owner</th>
                     <SortableHeader sortKey="updated_at" label="Updated" current={sort} onSort={onSort} />
                     <th className="w-8" />
                   </tr>

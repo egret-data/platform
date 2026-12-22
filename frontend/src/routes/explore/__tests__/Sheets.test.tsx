@@ -20,6 +20,11 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
     p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
   useWorkspaceFeatures: () => ["sheets"],
 }));
+vi.mock("@/api/members", () => ({
+  useWorkspaceMembers: () => ({
+    data: [{ principal_type: "user", principal_id: "u-ann", role: "ws_editor", principal_name: "Ann Lee", granted_by_name: null, added_at: "2026-01-01T00:00:00Z", is_platform_admin: false }],
+  }),
+}));
 vi.mock("@/api/client", async (orig) => ({
   ...(await orig<typeof import("@/api/client")>()),
   apiFetch: (await import("@/test/jsonFetch")).jsonFetch(async (path: string, init?: RequestInit) => {
@@ -82,7 +87,6 @@ describe("Sheets list", () => {
     expect(await screen.findByRole("link", { name: "Revenue 2026" })).toHaveAttribute("href", "/explore/eng/sheets/w1");
     expect(screen.getByText("Churn cohort")).toBeInTheDocument();
     expect(screen.queryByText("Old export")).not.toBeInTheDocument();
-    expect(h.calls.some((c) => c.path.includes("trash=true"))).toBe(false);
   });
 
   it("shows trashed workbooks only after switching to the Trash, and offers Restore there", async () => {
@@ -135,11 +139,25 @@ describe("Sheets list", () => {
 });
 
 describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
-  it("an editor without sheet:manage sees the Trash button", async () => {
+  it("an editor without sheet:manage who owns nothing in the Trash gets no Trash button (it would lead to an empty page)", async () => {
     h.perms = new Set(["sheet:read", "sheet:write"]);
     renderPage();
     await screen.findByText("Revenue 2026");
-    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+    await waitFor(() => expect(h.calls.some((c) => c.path.includes("trash=true"))).toBe(true));
+    expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
+  });
+
+  it("an editor who created a trashed workbook sees the Trash button, labelled, even without sheet:manage", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    h.userId = "u-me";
+    h.reply = (path, init) =>
+      (init?.method ?? "GET") === "GET" && path.includes("trash=true")
+        ? { items: [workbook({ id: "w8", name: "Mine", created_by: "u-me", deleted_at: "2026-12-21T10:00:00Z" })] }
+        : defaultReply(path, init);
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    const button = await screen.findByRole("button", { name: "Trash" });
+    expect(button).toHaveTextContent("Trash");
   });
 
   it("a sheet:manage holder without sheet:write sees the Trash button", async () => {
@@ -153,12 +171,14 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
     h.perms = new Set(["sheet:read"]);
     h.userId = "u-me";
     h.reply = (path, init) =>
-      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
-        ? { items: [workbook({ created_by: "u-me" })] }
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets")
+        ? { items: path.includes("trash=true")
+            ? [workbook({ id: "w8", name: "Mine", created_by: "u-me", deleted_at: "2026-12-21T10:00:00Z" })]
+            : [workbook({ created_by: "u-me" })] }
         : defaultReply(path, init);
     renderPage();
     await screen.findByText("Revenue 2026");
-    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Trash" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
     expect(await screen.findByRole("menuitem", { name: "Move to Trash" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Duplicate" })).not.toBeInTheDocument();
@@ -172,7 +192,7 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
     expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
   });
 
-  it("a ws_editor non-owner sees Trash but no per-item Move to Trash; the owner sees both", async () => {
+  it("a ws_editor non-owner sees no Trash and no per-item Move to Trash; the owner sees Move to Trash", async () => {
     h.perms = new Set(["sheet:read", "sheet:write"]);
     h.reply = (path, init) =>
       (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
@@ -181,7 +201,7 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
     h.userId = "u-me";
     const first = renderPage();
     await screen.findByText("Revenue 2026");
-    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
     await screen.findByRole("menuitem", { name: "Open" });
     expect(screen.queryByRole("menuitem", { name: "Move to Trash" })).not.toBeInTheDocument();
@@ -189,9 +209,31 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
     h.userId = "u-other";
     renderPage();
     await screen.findByText("Revenue 2026");
-    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
     expect(await screen.findByRole("menuitem", { name: "Move to Trash" })).toBeInTheDocument();
+  });
+});
+
+describe("Owner column", () => {
+  it("shows who created each workbook: You for mine, the member's name for others, nothing invented otherwise", async () => {
+    h.userId = "u-me";
+    h.reply = (path, init) => {
+      if ((init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")) {
+        return { items: [
+          workbook({ id: "a", name: "Mine", created_by: "u-me" }),
+          workbook({ id: "b", name: "Anns", created_by: "u-ann" }),
+          workbook({ id: "c", name: "Ghost", created_by: "u-gone" }),
+        ] };
+      }
+      return defaultReply(path, init);
+    };
+    renderPage();
+    await screen.findByText("Mine");
+    expect(screen.getByRole("columnheader", { name: /Owner/ })).toBeInTheDocument();
+    expect(within(screen.getByText("Mine").closest("tr")!).getByText("You")).toBeInTheDocument();
+    await within(screen.getByText("Anns").closest("tr")!).findByText("Ann Lee");
+    const ghost = screen.getByText("Ghost").closest("tr")!;
+    expect(ghost).not.toHaveTextContent("u-gone");
   });
 });
 
@@ -273,14 +315,13 @@ describe("Trash view actions (Restore, Delete permanently: owner or sheet:manage
     expect(screen.getAllByRole("row")).toHaveLength(2); // header + Mine
   });
 
-  it("says the Trash is empty to an editor when it only holds other people's workbooks", async () => {
+  it("gives an editor no Trash button when it only holds other people's workbooks", async () => {
     h.perms = new Set(["sheet:read", "sheet:write"]);
     h.userId = "u-nobody";
     renderPage();
     await screen.findByText("Revenue 2026");
-    await userEvent.click(screen.getByRole("button", { name: "Trash" }));
-    expect(await screen.findByText("Trash is empty.")).toBeInTheDocument();
-    expect(screen.queryByText("Theirs")).not.toBeInTheDocument();
+    await waitFor(() => expect(h.calls.some((c) => c.path.includes("trash=true"))).toBe(true));
+    expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
   });
 
   it("a sheet:manage holder gets both on someone else's trashed workbook, and Restore goes out", async () => {
