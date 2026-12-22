@@ -327,7 +327,8 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
               <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setDatasetOpen(true)}>
                 <Sparkles className="h-3.5 w-3.5" /> Save as dataset
               </Button>
-              {finished && ran && ran.sql.trim() !== "" && (
+              {/* A {{param}} statement needs values the workbook source cannot carry yet (QA F3). */}
+              {finished && ran && ran.sql.trim() !== "" && extractParams(ran.sql).length === 0 && (
                 <OpenInSheetsButton
                   className="h-8"
                   source={{ type: "sql", database_id: ran.dbId, sql: ran.sql }}

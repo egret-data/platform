@@ -119,6 +119,22 @@ test("Open in Sheets after Run selection uses the selected statement that ran", 
   expect(source()).toEqual({ type: "sql", database_id: "db1", sql: "select 1 as a;" });
 });
 
+test("has no Open in Sheets when the statement that ran has {{param}} placeholders", async () => {
+  renderSqlTab("select * from t where id = {{ id }}");
+  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  expect(h.submitted).toEqual(["select * from t where id = {{ id }}"]);
+  expect(screen.queryByRole("button", { name: "Open in Sheets" })).toBeNull();
+});
+
+test("offers Open in Sheets for the parameter-free statement that ran, even if the editor now has a {{param}}", async () => {
+  renderSqlTab("select 1");
+  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  await userEvent.clear(screen.getByTestId("sql"));
+  await userEvent.type(screen.getByTestId("sql"), "select 1 where x = {{{{x}}", { skipClick: true });
+  expect(screen.getByTestId("sql")).toHaveValue("select 1 where x = {{x}}");
+  expect(screen.getByRole("button", { name: "Open in Sheets" })).toBeInTheDocument();
+});
+
 test("has no Open in Sheets before anything has been run in this tab", () => {
   renderSqlTab();
   expect(screen.queryByRole("button", { name: "Open in Sheets" })).toBeNull();
