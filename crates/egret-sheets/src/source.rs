@@ -10,13 +10,38 @@
 use std::collections::BTreeMap;
 
 use egret_apps::readonly::{check_read_only, EngineDialect, ReadOnlyError};
-use egret_core::authz::{require_object, ObjectRef, Pdp};
+use egret_core::authz::{require, require_object, ObjectRef, Pdp};
 use egret_core::{Error, WorkspaceContext};
 use egret_metastore::Db;
 use egret_query_api::{quote_ident, Engine};
 use uuid::Uuid;
 
-use crate::dto::{TabSource, ValidationError};
+use crate::dto::{TabSource, ValidationError, WorkbookDoc};
+
+/// A `sql` tab is arbitrary SQL, so authoring, saving or opening one needs the
+/// workspace's `query:run`, as Data Apps authoring does (`egret_apps::gateway`).
+pub const QUERY_RUN: &str = "query:run";
+
+/// `query:run` when `doc` carries a `sql` source that `before` (the stored
+/// document, `None` on create) does not: an editor without it can still save
+/// other changes to a workbook whose SQL tabs someone else wrote. A refusal is
+/// the plain permission error (403 `forbidden`).
+pub async fn require_sql_authoring(
+    pdp: &dyn Pdp,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    before: Option<&WorkbookDoc>,
+) -> Result<(), Error> {
+    let known = |src: &TabSource| before.is_some_and(|b| b.tabs.iter().any(|t| &t.source == src));
+    let introduces_sql = doc
+        .tabs
+        .iter()
+        .any(|t| matches!(t.source, TabSource::Sql { .. }) && !known(&t.source));
+    if introduces_sql {
+        require(pdp, ctx, QUERY_RUN).await?;
+    }
+    Ok(())
+}
 
 /// A physical table; the session pins its Iceberg snapshot when it has a catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,6 +357,7 @@ pub async fn resolve(
             })
         }
         TabSource::Sql { database_id, sql } => {
+            require(pdp, ctx, QUERY_RUN).await?;
             let engine = database_engine(db, ctx, *database_id).await?;
             let sql = read_only_sql(sql, engine, "source.sql").map_err(SourceError::Invalid)?;
             Ok(ResolvedSource {

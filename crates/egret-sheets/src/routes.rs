@@ -608,6 +608,7 @@ async fn create_workbook(
     let name = required_name(&raw)?;
     let folder_id = parse_folder_id(&raw)?;
     let doc = parse_doc(&raw)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
@@ -691,12 +692,13 @@ async fn update_workbook(
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
-    let (obj, _wb) = resolve(&st, &ctx, id).await?;
+    let (obj, stored) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     let expected = if_match(&headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
     let doc = parse_doc(&raw)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     let outcome = store::update(
         &st.db,
         ctx.workspace_id,
@@ -765,6 +767,7 @@ async fn duplicate_workbook(
         )))
     })?;
     let name = validate_name(&body.0.name)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &source.doc, None).await?;
     // Same folder rule as create (existence, workspace, kind). The folder API has no per-folder
     // write permission to check yet.
     if let Some(fid) = source.folder_id {
