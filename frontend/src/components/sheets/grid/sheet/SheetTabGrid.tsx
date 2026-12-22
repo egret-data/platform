@@ -116,19 +116,40 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   }, [editing, size]);
 
   // The grid hands focus back to its canvas a moment after a click (and after a commit). If that lands after a key has opened the
-  // editor, typing would go to the canvas: for a short while after the editor opens, take focus back from the grid (and only from it).
+  // editor, typing would go to the canvas. While the editor is open, a focus move into the grid that no pointer press caused goes
+  // back to the editor: one `focusin` listener, so it holds however late the grid's own call comes. A press on the grid is the
+  // user leaving the editor, and is left alone.
   const editorOpen = editing !== null;
   useEffect(() => {
     if (!editorOpen) return;
-    const reclaim = () => {
-      const frame = frameRef.current;
-      const box = frame?.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea");
-      const at = document.activeElement;
-      if (box === null || box === undefined || frame === null || frame === undefined || at === box) return;
-      if (at === document.body || (at !== null && frame.contains(at) && !box.parentElement?.parentElement?.contains(at))) box.focus();
+    const frame = frameRef.current;
+    if (frame === null) return;
+    const editorBox = () => frame.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea");
+    let pressed = false;
+    const onPress = () => {
+      pressed = true;
     };
-    const timers = [0, 30, 80, 160, 300].map(ms => window.setTimeout(reclaim, ms));
-    return () => timers.forEach(window.clearTimeout);
+    const reclaim = (target: EventTarget | null) => {
+      const box = editorBox();
+      if (box === null || pressed || !(target instanceof Node) || box.parentElement?.parentElement?.contains(target)) return;
+      if (target === document.body || frame.contains(target)) box.focus();
+    };
+    const onFocusIn = (event: FocusEvent) => reclaim(event.target);
+    frame.addEventListener("pointerdown", onPress, true);
+    // Enter, Tab and Escape in the editor end it: the grid taking focus then is the commit or cancel, not a late call.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === "Tab" || event.key === "Escape") pressed = true;
+    };
+    frame.addEventListener("keydown", onKey, true);
+    frame.addEventListener("focusin", onFocusIn);
+    // Focus may already have gone to the grid between the key and this effect: look once, after the grid has committed.
+    const frameId = requestAnimationFrame(() => reclaim(document.activeElement));
+    return () => {
+      cancelAnimationFrame(frameId);
+      frame.removeEventListener("pointerdown", onPress, true);
+      frame.removeEventListener("keydown", onKey, true);
+      frame.removeEventListener("focusin", onFocusIn);
+    };
   }, [editorOpen]);
 
   const columns = useMemo<GridColumn[]>(

@@ -51,8 +51,8 @@ const ALLOWLIST: Record<string, AllowEntry[]> = {
   ],
   "src/components/sheets/grid/sheet/sheetOpsErrors.ts": [
     {
-      snippet: "if (/\\btouch/i.test(error.message)) {",
-      reason: "Tells the two 413 sheet_too_large limits apart (cells per change vs filled cells per workbook); the text is never shown, the numbers come from details.",
+      snippet: 'const touched = kind === "touched" || (kind !== "filled" && /\\btouch/i.test(error.message));',
+      reason: "Fallback only, for a server that sends no details.kind: tells the two 413 sheet_too_large limits apart; the text is never shown, the numbers come from details.",
     },
   ],
   "src/components/sqllab/permissionMessage.ts": [

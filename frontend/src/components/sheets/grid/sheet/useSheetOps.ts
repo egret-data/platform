@@ -115,10 +115,21 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const steps = useRef<StepHistory<unknown, CellOp>>(createSteps());
   const problemRef = useRef<SheetOpsProblem | null>(null);
   const idleWaiters = useRef<(() => void)[]>([]);
+  /** Inverse of the chunks of an undo/redo that already went through before a later chunk failed; added to the step's other side once the rest lands. */
+  const carry = useRef<{ kind: "undo" | "redo"; inverse: CellOp[] } | null>(null);
   const [pending, setPending] = useState(0);
   const [problem, setProblem] = useState<SheetOpsProblem | null>(null);
   const [unsavedCopy, setUnsavedCopy] = useState<CellOp[][] | null>(null);
   const [stepState, setStepState] = useState<StepHistory<unknown, CellOp>>(() => createSteps());
+
+  useEffect(
+    () => () => {
+      const waiters = idleWaiters.current;
+      idleWaiters.current = [];
+      for (const resolve of waiters) resolve();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!busy.current) revRef.current = options.rev;
@@ -207,6 +218,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     const combined = combine(done);
     source.merge(combined);
     source.applyLayout(appliedOps);
+    if (combined.reload && source.canRead) void source.reloadVisible().catch(() => undefined);
+    if (batch.kind !== "edit") {
+      const earlier = carry.current?.kind === batch.kind ? carry.current.inverse : [];
+      carry.current = { kind: batch.kind, inverse: [...combined.inverse, ...earlier] };
+    }
     if (batch.kind === "edit") {
       setSteps(pushStep(steps.current, { kind: "cells", undo: combined.inverse, redo: appliedOps }));
       queue.current[0] = { kind: "edit", ops: rest };
@@ -258,12 +274,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         revRef.current = response.rev;
         const { source, onReload } = optionsRef.current;
         const merged = source.merge(response);
+        const carried = batch.kind !== "edit" && carry.current?.kind === batch.kind ? carry.current.inverse : [];
+        if (batch.kind !== "edit") carry.current = null;
+        const inverse = carried.length > 0 ? [...response.inverse, ...carried] : response.inverse;
         if (batch.kind === "edit") setSteps(pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops }));
         else if (batch.kind === "undo") {
-          const popped = popUndoStep(steps.current, { kind: "cells", undo: ops, redo: response.inverse });
+          const popped = popUndoStep(steps.current, { kind: "cells", undo: ops, redo: inverse });
           if (popped !== null) setSteps(popped.history);
         } else {
-          const popped = popRedoStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops });
+          const popped = popRedoStep(steps.current, { kind: "cells", undo: inverse, redo: ops });
           if (popped !== null) setSteps(popped.history);
         }
         if (merged.reload) {
@@ -306,6 +325,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     async (ops: CellOp[]) => {
       if (problemRef.current !== null || ops.length === 0) return;
       optionsRef.current.source.setPending(ops.flatMap(cellsOf));
+      carry.current = null;
       queue.current.push({ kind: "edit", ops });
       setPending(queue.current.length);
       await pump();
@@ -334,6 +354,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
 
   const reload = useCallback(() => {
     const kept = problemRef.current?.unsent ?? [];
+    carry.current = null;
     problemRef.current = null;
     setProblem(null);
     if (kept.length > 0) setUnsavedCopy(kept);

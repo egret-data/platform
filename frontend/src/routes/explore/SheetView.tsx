@@ -21,7 +21,7 @@ import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
-import { latestContent } from "@/components/sheets/doc/duplicateSheetTab";
+import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
@@ -210,26 +210,57 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
   }, []);
+  const [tabNotice, setTabNotice] = useState<string | null>(null);
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  });
   const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
     (direction, step) => {
-      applyingDocStep.current = true;
-      try {
-        const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
-        editRaw(() => target, { now: true });
-      } finally {
-        applyingDocStep.current = false;
+      const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
+      const apply = (doc: typeof target) => {
+        applyingDocStep.current = true;
+        try {
+          // The mixed stack owns this step: the editor's history follows it without recording it a second time.
+          editRaw(() => doc, { now: true, replace: true });
+        } finally {
+          applyingDocStep.current = false;
+        }
+      };
+      // A sheet tab this step brings back carries the content ref the document held when the step was recorded; cell ops since then
+      // moved the server's, so take the server's before putting the tab back (the old ref is still stored, and would bring old content).
+      const present = valueRef.current.doc.tabs ?? [];
+      const back = (target.doc.tabs ?? []).filter(t => tabKind(t) === "sheet" && !present.some(p => p.key === t.key));
+      if (back.length === 0) {
+        apply(target);
+        return;
       }
+      void (async () => {
+        try {
+          const reply = await sheetsGetWorkbook(ws, id);
+          if (reply.status !== 200) throw new Error("workbook not read");
+          const held = reply.data.doc.tabs ?? [];
+          apply({ ...target, doc: { ...target.doc, tabs: (target.doc.tabs ?? []).map(t => (back.includes(t) ? { ...t, content: held.find(h => h.key === t.key)?.content ?? t.content } : t)) } });
+          setTabNotice(null);
+        } catch {
+          setTabNotice(`${back.map(t => t.name).join(", ")} was not restored: its latest content could not be read.`);
+        }
+      })();
     },
-    [editRaw],
+    [editRaw, id, ws],
   );
   const edit = useCallback<typeof editRaw>(
     (change, options) => {
-      editRaw(current => {
-        const next = change(current);
-        const ops = sheetOps.current;
-        if (ops !== null && !applyingDocStep.current && next !== current && options?.coalesce === undefined && next.doc.active_tab === current.doc.active_tab) ops.recordDocStep(current, next);
-        return next;
-      }, options);
+      editRaw(change, {
+        ...options,
+        // A change that goes on the sheet tab's stack is not also a step of the document's own history.
+        replace: (before, after) => {
+          const ops = sheetOps.current;
+          if (ops === null || applyingDocStep.current || options?.coalesce !== undefined || before.doc.active_tab !== after.doc.active_tab) return false;
+          ops.recordDocStep(before, after);
+          return true;
+        },
+      });
     },
     [editRaw],
   );
@@ -278,14 +309,23 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }));
       return;
     }
-    const content = await latestContent(key, {
-      flush: () => (key === activeKey ? (sheetOps.current?.idle() ?? Promise.resolve()) : Promise.resolve()),
-      fetchWorkbook: async () => {
-        const reply = await sheetsGetWorkbook(ws, id);
-        if (reply.status !== 200) throw new Error("workbook not read");
-        return reply.data;
-      },
-    });
+    setTabNotice(null);
+    let content: string | null;
+    try {
+      content = await latestContent(key, {
+        flush: () => (key === activeKey ? (sheetOps.current?.idle() ?? Promise.resolve()) : Promise.resolve()),
+        fetchWorkbook: async () => {
+          const reply = await sheetsGetWorkbook(ws, id);
+          if (reply.status !== 200) throw new Error("workbook not read");
+          return reply.data;
+        },
+      });
+    } catch (error) {
+      // No silent fallback: the client's ref may be stale, and a copy of it would carry old content.
+      if (!(error instanceof ContentReadError)) throw error;
+      setTabNotice(`${source.name} was not copied: its latest content could not be read. Try again.`);
+      return;
+    }
     edit(c => ({ ...c, doc: duplicateTab(c.doc, key, content) }));
   };
   // The server reads sort and filters from the saved tab: a different key is a different session.
@@ -692,6 +732,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
+      {tabNotice !== null && (
+        <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
+          {tabNotice}
+        </p>
+      )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
           {sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (

@@ -73,6 +73,13 @@ describe("B6 contract: reload, errors, defaults", () => {
     expect(sheetOpsErrorText(filled, "f")).toBe(
       "Not saved: this workbook can hold 200,000 filled cells and this change would make 213,400. Remove some content, then try again.",
     );
+    // `details.kind` wins over the message; the message is only the fallback when kind is absent or unknown.
+    const kindTouched = new ApiError(413, "This workbook can hold 200,000 filled cells", "sheet_too_large", { details: { limit: 100000, would: 120000, kind: "touched" } });
+    expect(sheetOpsErrorText(kindTouched, "f")).toMatch(/touches 120,000 cells/);
+    const kindFilled = new ApiError(413, "One change can touch 100,000 cells", "sheet_too_large", { details: { limit: 200000, would: 213400, kind: "filled" } });
+    expect(sheetOpsErrorText(kindFilled, "f")).toMatch(/can hold 200,000 filled cells/);
+    const kindUnknown = new ApiError(413, "One change can touch 100,000 cells", "sheet_too_large", { details: { limit: 100000, would: 120000, kind: "other" } });
+    expect(sheetOpsErrorText(kindUnknown, "f")).toMatch(/touches 120,000 cells/);
     // Without numbers in the body the sentence stays general.
     expect(sheetOpsErrorText(new ApiError(413, "raw", "sheet_too_large", { details: { limit: "x" } }), "f")).toBe(SHEET_TOO_LARGE_TEXT);
   });

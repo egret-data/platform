@@ -427,3 +427,63 @@ describe("useSheetOps: the workbook revision", () => {
     expect(order).toEqual(["refresh", "reload"]);
   });
 });
+
+describe("useSheetOps: S4 edges", () => {
+  it("an idle() waiter resolves when the hook unmounts while a request is still out", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    let done = false;
+    void hook.result.current.idle().then(() => (done = true));
+    hook.unmount();
+    await waitFor(() => expect(done).toBe(true));
+  });
+
+  it("an applied chunk whose reply says reload: true re-reads the visible cells even though a later chunk failed", async () => {
+    const readCells = vi.fn(async () => [cell(0, 0, "fresh", { t: "s", v: "fresh" })]);
+    const { hook, source } = setup(5, readCells);
+    await source.ensure(0, 10);
+    const ops: CellOp[] = Array.from({ length: 700 }, (_, i) => set(i, 0, `v${i}`));
+    act(() => void hook.result.current.submit(ops));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, reload: true, inverse: [set(0, 0, "old0")] })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(new ApiError(500, "boom")));
+    await waitFor(() => expect(readCells).toHaveBeenCalled());
+  });
+
+  it("a chunked undo that fails midway and is retried still redoes every chunk, last chunk first", async () => {
+    const { hook } = setup();
+    const inverse: CellOp[] = Array.from({ length: 700 }, (_, i) => set(i, 0, `v${i}`));
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "r1")] })));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(new ApiError(500, "boom")));
+    hook.result.current.dismissProblem();
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(4));
+    await act(async () => calls[3]!.resolve(reply({ rev: 8, inverse: [set(600, 0, "r2")] })));
+    expect(hook.result.current.canRedo).toBe(true);
+    act(() => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(5));
+    expect(bodyOf(4).ops).toEqual([set(600, 0, "r2"), set(0, 0, "r1")]);
+  });
+
+  it("the same for a redo that fails midway and is retried", async () => {
+    const { hook } = setup();
+    const redoOps: CellOp[] = Array.from({ length: 700 }, (_, i) => set(i, 0, `n${i}`));
+    act(() => void hook.result.current.submit(redoOps));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "o")] })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(500, 0, "o2")] })));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.resolve(reply({ rev: 8, inverse: redoOps })));
+    expect(hook.result.current.canRedo).toBe(true);
+  });
+});

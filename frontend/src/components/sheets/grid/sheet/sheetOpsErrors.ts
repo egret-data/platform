@@ -9,14 +9,17 @@ const count = (n: number) => n.toLocaleString("en-US");
 
 /**
  * 413 `sheet_too_large` with the server's numbers (`details.limit`, `details.would`). The server sends one code for two
- * limits; its message says which: "One change can touch …" (cells per request) or "This workbook can hold …".
+ * limits; `details.kind` says which (`"touched"`: cells per request, `"filled"`: cells in the workbook). A server that
+ * does not send `kind` yet is read from its message: "One change can touch …" or "This workbook can hold …".
  */
 function tooLargeText(error: ApiError): string {
-  const details = (error.body as { details?: { limit?: unknown; would?: unknown } | null } | undefined)?.details;
+  const details = (error.body as { details?: { limit?: unknown; would?: unknown; kind?: unknown } | null } | undefined)?.details;
   const limit = details?.limit;
   const would = details?.would;
   if (typeof limit !== "number" || typeof would !== "number") return SHEET_TOO_LARGE_TEXT;
-  if (/\btouch/i.test(error.message)) {
+  const kind = details?.kind;
+  const touched = kind === "touched" || (kind !== "filled" && /\btouch/i.test(error.message));
+  if (touched) {
     return `Not saved: this change touches ${count(would)} cells, more than the ${count(limit)} cells one change can touch at once. Change a smaller range.`;
   }
   return `Not saved: this workbook can hold ${count(limit)} filled cells and this change would make ${count(would)}. Remove some content, then try again.`;

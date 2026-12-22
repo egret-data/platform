@@ -105,6 +105,23 @@ describe("SheetTabGrid: typing runs through the real handlers", () => {
   });
 });
 
+describe("SheetTabGrid: the cell editor keeps focus", () => {
+  it("takes focus back when the grid grabs it late, however late, and lets a press on the grid take it", async () => {
+    const { canvas } = await mount();
+    press(canvas, "a");
+    const box = await screen.findByRole("textbox", { name: "Formula" });
+    await vi.waitFor(() => expect(box).toHaveFocus());
+    // The grid's own delayed focus call, long after the editor opened.
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 600))));
+    act(() => canvas.focus());
+    expect(box).toHaveFocus();
+    // A press on the grid is the user leaving the editor: focus is not pulled back.
+    fireEvent.pointerDown(canvas);
+    act(() => canvas.focus());
+    expect(box).not.toHaveFocus();
+  });
+});
+
 describe("SheetTabGrid: Ctrl+Enter and Alt+Enter in the cell editor", () => {
   it("Ctrl+Enter fills the selection with the typed input as one set_all and closes the editor", async () => {
     const { ops, canvas } = await mount();

@@ -36,7 +36,7 @@ export interface WorkbookEditor {
   canUndo: boolean;
   canRedo: boolean;
   /** Replaces the document; `now` saves at once instead of after the debounce (sort and filters). */
-  edit: (change: (current: EditorDoc) => EditorDoc, options?: { now?: boolean; coalesce?: string }) => void;
+  edit: (change: (current: EditorDoc) => EditorDoc, options?: { now?: boolean; coalesce?: string; replace?: boolean | ((before: EditorDoc, after: EditorDoc) => boolean) }) => void;
   undo: () => void;
   redo: () => void;
   reload: () => Promise<void>;
@@ -231,12 +231,16 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   const edit = useCallback<WorkbookEditor["edit"]>(
     (change, options) => {
       if (!writableRef.current) return;
-      const next = change(presentRef.current);
-      if (next === presentRef.current) return;
+      const before = presentRef.current;
+      const next = change(before);
+      if (next === before) return;
       presentRef.current = next;
       // Typing a name is one undo step, not one per key: edits with the same key within a second share a step.
       const now = Date.now();
-      const joins = options?.coalesce !== undefined && lastCoalesce.current?.key === options.coalesce && now - lastCoalesce.current.at < 1000;
+      // `replace`: another undo stack owns this step (the sheet tab's mixed stack), so the document's own history only follows it
+      // and never holds it twice; true, or a callback that sees the change and says so.
+      const replaces = typeof options?.replace === "function" ? options.replace(before, next) : options?.replace === true;
+      const joins = replaces || (options?.coalesce !== undefined && lastCoalesce.current?.key === options.coalesce && now - lastCoalesce.current.at < 1000);
       lastCoalesce.current = options?.coalesce === undefined ? null : { key: options.coalesce, at: now };
       setHistory(h => (joins ? { ...h, present: next } : commit(h, next)));
       schedule(options?.now === true);

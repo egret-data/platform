@@ -1112,6 +1112,114 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(tabs[2]!.key).not.toBe("t9");
   });
 
+  it("Duplicate on a sheet tab says so and copies nothing when the latest content cannot be read", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.getWorkbookOverride = { status: 500, body: { error: "down", code: "internal" } };
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    expect(await screen.findByText("Plan was not copied: its latest content could not be read. Try again.")).toBeInTheDocument();
+    await pastDebounce();
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(server.puts).toHaveLength(0);
+    // A later try that reads the workbook copies it and clears the line.
+    server.getWorkbookOverride = null;
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
+    expect(screen.queryByText(/was not copied/)).toBeNull();
+  });
+
+  it("undoing the delete of a sheet tab brings it back with the content ref the server holds now", async () => {
+    const doc = server.workbook.doc;
+    const open: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    const gone: import("@/api/generated/model").SheetTab = { key: "t8", name: "Extra", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, open, gone] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Extra" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await u.click(within(dialog).getAllByRole("button").find(b => /delete/i.test(b.textContent ?? ""))!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    // Cell ops moved the tab's content on the server after the document the client holds was read.
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.map(t => (t.key === "t8" ? { ...gone, content: "c-new" } : t)) } };
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Extra" })).toBeInTheDocument());
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    expect((lastPut().doc.tabs as unknown as { key: string; content?: string }[]).find(t => t.key === "t8")?.content).toBe("c-new");
+  });
+
+  it("undoing the delete of a sheet tab says so and brings nothing back when the latest content cannot be read", async () => {
+    const doc = server.workbook.doc;
+    const open: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    const gone: import("@/api/generated/model").SheetTab = { key: "t8", name: "Extra", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, open, gone] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Extra" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await u.click(within(dialog).getAllByRole("button").find(b => /delete/i.test(b.textContent ?? ""))!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    server.getWorkbookOverride = { status: 500, body: { error: "down", code: "internal" } };
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Extra was not restored: its latest content could not be read.")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
+  });
+
+  it("document steps made while a sheet tab is open undo and redo once each, and Undo ends disabled (no bounce through the editor's own history)", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    const names = () => screen.getAllByRole("tab").map(t => t.textContent);
+    const store = new Map<string, string>();
+    const dataTransfer = { setData: (k: string, v: string) => store.set(k, v), getData: (k: string) => store.get(k) ?? "", effectAllowed: "", dropEffect: "", types: ["text/x-egret-tab"] };
+    // Moving a tab keeps the active tab, so the step goes on the sheet tab's undo stack.
+    const move = (from: string, onto: string) => {
+      const source = screen.getByRole("tab", { name: from });
+      const target = screen.getByRole("tab", { name: onto });
+      fireEvent.dragStart(source, { dataTransfer });
+      fireEvent.dragOver(target, { dataTransfer });
+      fireEvent.drop(target, { dataTransfer });
+    };
+    const start = names();
+    move("Orders", "Plan");
+    const afterOne = names();
+    expect(afterOne).not.toEqual(start);
+    move("Orders", "Plan");
+    const afterTwo = names();
+    expect(afterTwo).toEqual(start);
+    const undo = screen.getByRole("button", { name: "Undo" });
+    const redo = screen.getByRole("button", { name: "Redo" });
+    await u.click(undo);
+    expect(names()).toEqual(afterOne);
+    await u.click(undo);
+    expect(names()).toEqual(start);
+    // Nothing is left to undo: the third press must not re-apply a change, and the button says so.
+    expect(undo).toBeDisabled();
+    expect(names()).toEqual(start);
+    expect(redo).toBeEnabled();
+    await u.click(redo);
+    expect(names()).toEqual(afterOne);
+    await u.click(redo);
+    expect(names()).toEqual(afterTwo);
+    expect(redo).toBeDisabled();
+  });
+
   it("Duplicate on a sheet tab gives the copy the content ref the server holds now, not the stale one the client has", async () => {
     const doc = server.workbook.doc;
     const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-old" };

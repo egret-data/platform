@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Workbook } from "@/api/generated/model";
-import { duplicateWithLatestContent } from "./duplicateSheetTab";
+import { ContentReadError, duplicateWithLatestContent } from "./duplicateSheetTab";
 import type { WorkbookDoc } from "@/api/generated/model";
 
 const doc: WorkbookDoc = { tabs: [{ key: "s1", name: "Sheet1", kind: "sheet", content: "old" }], active_tab: "s1" } as WorkbookDoc;
@@ -18,9 +18,8 @@ describe("duplicateWithLatestContent", () => {
     expect(next.tabs?.[0]?.content).toBe("old");
   });
 
-  it("keeps the client's ref when the read fails", async () => {
-    const next = await duplicateWithLatestContent(doc, "s1", true, { flush: async () => {}, fetchWorkbook: vi.fn().mockRejectedValue(new Error("x")) });
-    expect(next.tabs?.[1]?.content).toBe("old");
+  it("refuses the copy when the read fails, instead of copying the client's stale ref", async () => {
+    await expect(duplicateWithLatestContent(doc, "s1", true, { flush: async () => {}, fetchWorkbook: vi.fn().mockRejectedValue(new Error("x")) })).rejects.toBeInstanceOf(ContentReadError);
   });
 
   it("a data tab is copied at once without reading anything", async () => {
