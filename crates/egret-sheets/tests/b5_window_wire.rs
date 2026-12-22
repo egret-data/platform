@@ -1,0 +1,1189 @@
+//! B5 wired into the window route: sorted, filtered and deep windows over the
+//! boundary index, `202 building`, and `DELETE …/window-build` (spec §6, S1-4…S1-10).
+//!
+//! DB-gated on `egret_test`; a real `CedarPdp` and a fake engine that simulates a
+//! 1,000,000-row table `(id bigint, name varchar)` with `id = 0..N-1`. Sorted by
+//! `id desc`, the row at ordinal `k` has `id = N-1-k`, so a window's rows prove the
+//! boundary chosen, the skip and the upper bound are right.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use egret_audit::AuditSink;
+use egret_auth::pdp::CedarPdp;
+use egret_auth::session::SessionService;
+use egret_core::{ColumnMeta, Error, TabularResult, UserId};
+use egret_metastore::Db;
+use egret_query_api::{EngineQueryState, Limits, Param, QueryExecPort, TrackedQueryPort};
+use egret_sheets::cancel::{CancelError, CancelPolicy, QueryControl, QueryState};
+use egret_sheets::deep::{BuildEngine, PortBuildEngine, WindowService};
+use egret_sheets::session::SessionSigner;
+use egret_sheets::{sheets_router, SheetsApiState};
+use serde_json::{json, Value};
+use tokio::sync::Notify;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const N: i64 = 1_000_000;
+const STEP: i64 = 10_000;
+
+#[derive(Default)]
+struct Gate {
+    closed: StdMutex<bool>,
+    open: Notify,
+}
+
+impl Gate {
+    fn close(&self) {
+        *self.closed.lock().unwrap() = true;
+    }
+    fn release(&self) {
+        *self.closed.lock().unwrap() = false;
+        self.open.notify_waiters();
+    }
+    async fn pass(&self) {
+        loop {
+            let notified = self.open.notified();
+            if !*self.closed.lock().unwrap() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct FakeEngine {
+    /// (principal, sql, params) for every execute.
+    log: StdMutex<Vec<(Uuid, String, Vec<Param>)>>,
+    snap: StdMutex<i64>,
+    /// Boundary builds wait here while closed.
+    gate: Gate,
+    // Cancellable-build engine (BuildEngine / QueryControl).
+    state_polls: AtomicU32,
+    deletes: StdMutex<Vec<QueryState>>,
+    cancelled: Notify,
+    is_cancelled: StdMutex<bool>,
+    builds_started: AtomicUsize,
+    /// The key probe finds `id` unique and non-null (a keyed source).
+    id_unique: AtomicBool,
+    /// Key probes run (`count(DISTINCT …)`).
+    probes: AtomicUsize,
+    /// The boundary build fails as the engine running out of memory.
+    build_oom: AtomicBool,
+    /// Query ids `cancel_query` was called with.
+    cancelled_ids: StdMutex<Vec<String>>,
+    /// Boundary rows come back in no particular order, as from a real engine
+    /// (the statement has no ORDER BY).
+    boundaries_unordered: AtomicBool,
+    /// One boundary row in the middle is missing.
+    boundary_gap: AtomicBool,
+    /// The last boundary rows are missing (a truncated result).
+    boundary_truncated: AtomicBool,
+}
+
+fn col(name: &str, ty: &str) -> ColumnMeta {
+    ColumnMeta {
+        name: name.into(),
+        ty: ty.into(),
+    }
+}
+
+fn columns() -> Vec<ColumnMeta> {
+    vec![col("id", "bigint"), col("name", "varchar")]
+}
+
+fn row(id: i64) -> Vec<Value> {
+    vec![json!(id), json!(format!("r{id}"))]
+}
+
+/// First integer after `pat` in `sql`.
+fn num_after(sql: &str, pat: &str) -> Option<i64> {
+    let i = sql.find(pat)? + pat.len();
+    let digits: String = sql[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+impl FakeEngine {
+    fn new() -> Self {
+        let f = Self::default();
+        *f.snap.lock().unwrap() = 42;
+        f
+    }
+
+    fn boundary_calls(&self) -> Vec<(Uuid, String, Vec<Param>)> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s, _)| s.contains("row_number()"))
+            .cloned()
+            .collect()
+    }
+
+    fn window_calls(&self) -> Vec<(Uuid, String, Vec<Param>)> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s, _)| s.starts_with("SELECT * FROM") && s.contains("ORDER BY"))
+            .cloned()
+            .collect()
+    }
+
+    /// Boundary entries for the build's key list: `(id[, name], rn, total)`.
+    fn boundary_result(&self, sql: &str) -> TabularResult {
+        let with_name = sql.contains("\"name\" ASC");
+        let mut rows: Vec<Vec<Value>> = (0..N / STEP)
+            .map(|i| {
+                let k = i * STEP;
+                let id = N - 1 - k;
+                let mut r = vec![json!(id)];
+                if with_name {
+                    r.push(json!(format!("r{id}")));
+                }
+                r.extend([json!(k + 1), json!(N)]);
+                r
+            })
+            .collect();
+        if self.boundaries_unordered.load(Ordering::SeqCst) {
+            rows.rotate_left(37);
+            rows.swap(3, 60);
+        }
+        if self.boundary_gap.load(Ordering::SeqCst) {
+            rows.remove(40);
+        }
+        if self.boundary_truncated.load(Ordering::SeqCst) {
+            rows.truncate(70);
+        }
+        let mut cols = vec![col("id", "bigint")];
+        if with_name {
+            cols.push(col("name", "varchar"));
+        }
+        cols.extend([col("rn", "bigint"), col("total", "bigint")]);
+        TabularResult {
+            columns: cols,
+            row_count: rows.len() as u64,
+            rows,
+            ..Default::default()
+        }
+    }
+
+    /// Simulate `SELECT * … ORDER BY id DESC, name … OFFSET s LIMIT l` with the
+    /// seek's exclusive lower id bound and inclusive upper id bound.
+    fn window_result(&self, sql: &str) -> TabularResult {
+        let lower_excl = num_after(sql, "(\"id\" < ");
+        let upper_incl = num_after(sql, "\"id\" >= ");
+        let skip = num_after(sql, " OFFSET ").unwrap_or(0);
+        let limit = num_after(sql, " LIMIT ").unwrap_or(0);
+        let start = lower_excl.map_or(N - 1, |x| x - 1) - skip;
+        let floor = upper_incl.unwrap_or(0);
+        let rows: Vec<Vec<Value>> = (0..limit)
+            .map(|i| start - i)
+            .take_while(|id| *id >= floor && *id >= 0)
+            .map(row)
+            .collect();
+        TabularResult {
+            columns: columns(),
+            row_count: rows.len() as u64,
+            rows,
+            ..Default::default()
+        }
+    }
+
+    async fn run(
+        &self,
+        principal: Uuid,
+        sql: &str,
+        params: &[Param],
+    ) -> Result<TabularResult, Error> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((principal, sql.to_string(), params.to_vec()));
+        if sql.contains("$history") {
+            let id = *self.snap.lock().unwrap();
+            return Ok(TabularResult {
+                columns: vec![col("snapshot_id", "bigint")],
+                rows: vec![vec![json!(id)]],
+                row_count: 1,
+                ..Default::default()
+            });
+        }
+        if sql.contains("count(DISTINCT") {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            let d = if self.id_unique.load(Ordering::SeqCst) {
+                N
+            } else {
+                N - 7
+            };
+            return Ok(TabularResult {
+                columns: vec![col("n", "bigint"), col("nn", "bigint"), col("d", "bigint")],
+                rows: vec![vec![json!(N), json!(N), json!(d)]],
+                row_count: 1,
+                ..Default::default()
+            });
+        }
+        if sql.contains("row_number()") {
+            self.gate.pass().await;
+            if self.build_oom.load(Ordering::SeqCst) {
+                return Err(Error::InvalidInput(
+                    "Query exceeded per-node memory limit of 307MB [Allocated: 306.9MB]".into(),
+                ));
+            }
+            return Ok(self.boundary_result(sql));
+        }
+        if sql.starts_with("SELECT * FROM") {
+            return Ok(self.window_result(sql));
+        }
+        Ok(TabularResult {
+            columns: columns(),
+            rows: vec![row(N - 1)],
+            row_count: 1,
+            ..Default::default()
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl QueryExecPort for FakeEngine {
+    async fn describe_as(
+        &self,
+        _ws: Uuid,
+        _db: Uuid,
+        _p: UserId,
+        _sql: &str,
+    ) -> Result<Vec<ColumnMeta>, Error> {
+        Ok(columns())
+    }
+
+    async fn execute_as(
+        &self,
+        _ws: Uuid,
+        _db: Uuid,
+        p: UserId,
+        sql: &str,
+        _limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.run(p.0, sql, &[]).await
+    }
+
+    async fn execute_as_with_params(
+        &self,
+        _ws: Uuid,
+        _db: Uuid,
+        p: UserId,
+        sql: &str,
+        params: &[Param],
+        _limits: Limits,
+    ) -> Result<TabularResult, Error> {
+        self.run(p.0, sql, params).await
+    }
+}
+
+#[async_trait::async_trait]
+impl QueryControl for FakeEngine {
+    /// QUEUED for the first two polls, then RUNNING; FAILED once cancelled.
+    async fn query_state(&self, _id: &str) -> Result<QueryState, CancelError> {
+        if *self.is_cancelled.lock().unwrap() {
+            return Ok(QueryState::Failed);
+        }
+        let n = self.state_polls.fetch_add(1, Ordering::SeqCst);
+        Ok(if n < 2 {
+            QueryState::Queued
+        } else {
+            QueryState::Running
+        })
+    }
+
+    async fn cancel_query(&self, id: &str) -> Result<(), CancelError> {
+        self.cancelled_ids.lock().unwrap().push(id.to_string());
+        let state = QueryControl::query_state(self, id).await?;
+        self.deletes.lock().unwrap().push(state);
+        if state == QueryState::Running {
+            *self.is_cancelled.lock().unwrap() = true;
+            self.cancelled.notify_waiters();
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl BuildEngine for FakeEngine {
+    async fn run_boundary(
+        &self,
+        _ws: Uuid,
+        _db: Uuid,
+        p: UserId,
+        sql: &str,
+        params: &[Param],
+        _limits: Limits,
+        started: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<TabularResult, Error> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((p.0, sql.to_string(), params.to_vec()));
+        self.builds_started.fetch_add(1, Ordering::SeqCst);
+        started("q-build-1".into());
+        loop {
+            let notified = self.cancelled.notified();
+            if *self.is_cancelled.lock().unwrap() {
+                return Err(Error::Internal(anyhow::anyhow!("query was cancelled")));
+            }
+            notified.await;
+        }
+    }
+}
+
+/// The production adapter's port: tracked execution with engine query ids.
+#[async_trait::async_trait]
+impl TrackedQueryPort for FakeEngine {
+    async fn execute_tracked(
+        &self,
+        _ws: Uuid,
+        _db: Uuid,
+        p: UserId,
+        sql: &str,
+        params: &[Param],
+        _limits: Limits,
+        started: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<TabularResult, Error> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((p.0, sql.to_string(), params.to_vec()));
+        self.builds_started.fetch_add(1, Ordering::SeqCst);
+        started(format!("q_port_{}", p.0.simple()));
+        loop {
+            let notified = self.cancelled.notified();
+            if *self.is_cancelled.lock().unwrap() {
+                return Err(Error::Internal(anyhow::anyhow!("query was cancelled")));
+            }
+            notified.await;
+        }
+    }
+
+    async fn query_state(&self, id: &str) -> Result<EngineQueryState, Error> {
+        Ok(match QueryControl::query_state(self, id).await.unwrap() {
+            QueryState::Queued => EngineQueryState::Queued,
+            QueryState::Running => EngineQueryState::Running,
+            QueryState::Failed => EngineQueryState::Failed,
+            QueryState::Finished => EngineQueryState::Finished,
+        })
+    }
+
+    async fn cancel_query(&self, id: &str) -> Result<(), Error> {
+        QueryControl::cancel_query(self, id).await.unwrap();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Builds {
+    /// Through `QueryExecPort`; no engine ids.
+    Plain,
+    /// A `BuildEngine` fake.
+    Engine,
+    /// The production adapter (`PortBuildEngine`) over a `TrackedQueryPort`.
+    Port,
+}
+
+struct Fixture {
+    app: Router,
+    slug: String,
+    database: Uuid,
+    owner: Uuid,
+    viewer: Uuid,
+    owner_tok: String,
+    viewer_tok: String,
+    engine: Arc<FakeEngine>,
+}
+
+async fn connect() -> Db {
+    let url = egret_test_db::url().await.expect("DATABASE_URL");
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    db
+}
+
+async fn seed_user(db: &Db) -> Uuid {
+    sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+        .bind(format!("u_{}@egret.local", Uuid::new_v4().simple()))
+        .fetch_one(&db.pool)
+        .await
+        .expect("insert user")
+}
+
+async fn seed_workspace(db: &Db, owner: Uuid) -> (Uuid, String) {
+    let slug = format!("ws-{}", Uuid::new_v4().simple());
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Sheets B5', $2, 'active') RETURNING id",
+    )
+    .bind(&slug)
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert workspace");
+    (id, slug)
+}
+
+async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $2, r.id, 'workspace', $1 FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = $3 ON CONFLICT DO NOTHING",
+    )
+    .bind(ws)
+    .bind(uid)
+    .bind(role)
+    .execute(&db.pool)
+    .await
+    .expect("add member");
+}
+
+async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
+    sessions
+        .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+        .await
+        .expect("create session")
+        .token
+}
+
+async fn insert_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, $2, $3, 'localhost', 8080) RETURNING id",
+    )
+    .bind(ws)
+    .bind(format!("db_{}", Uuid::new_v4().simple()))
+    .bind(engine)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert database")
+}
+
+async fn fixture_with(builds: Builds) -> Fixture {
+    let db = connect().await;
+    let owner = seed_user(&db).await;
+    let viewer = seed_user(&db).await;
+    let (ws, slug) = seed_workspace(&db, owner).await;
+    add_member(&db, ws, owner, "ws_editor").await;
+    add_member(&db, ws, viewer, "ws_viewer").await;
+    let database = insert_database(&db, ws, "trino").await;
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(24),
+        chrono::Duration::minutes(60),
+    );
+    let (sink, _rx) = AuditSink::new(4096);
+    let engine = Arc::new(FakeEngine::new());
+    let mut windows = WindowService::default().with_build_budget(Duration::from_millis(150), 1);
+    let policy = CancelPolicy {
+        interval: Duration::from_millis(10),
+        max: Duration::from_secs(5),
+        call_timeout: Duration::from_secs(1),
+    };
+    match builds {
+        Builds::Plain => {}
+        Builds::Engine => windows = windows.with_build_engine(engine.clone(), policy),
+        Builds::Port => {
+            windows =
+                windows.with_build_engine(Arc::new(PortBuildEngine::new(engine.clone())), policy)
+        }
+    }
+    let st = SheetsApiState {
+        db: db.clone(),
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp,
+        audit: sink,
+        exec: engine.clone(),
+        signer: SessionSigner::new(b"b5-wire-secret"),
+        windows,
+    };
+    Fixture {
+        owner_tok: token_for(&sessions, owner).await,
+        viewer_tok: token_for(&sessions, viewer).await,
+        app: sheets_router().with_state(st),
+        slug,
+        database,
+        owner,
+        viewer,
+        engine,
+    }
+}
+
+async fn fixture() -> Fixture {
+    fixture_with(Builds::Plain).await
+}
+
+impl Fixture {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        tok: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/v1/ws/{}/sheets{path}", self.slug))
+            .header("Cookie", format!("egret_session={tok}"));
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        let v = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, headers, v)
+    }
+
+    fn tab(&self, sort: Value, filters: Value) -> Value {
+        json!({ "key": "t1", "name": "Big", "kind": "data",
+                "source": { "type": "table", "database_id": self.database, "catalog": "iceberg",
+                            "schema": "sales", "table": "big" },
+                "columns": [], "order": [], "frozen": { "columns": 0 },
+                "sort": sort, "filters": filters })
+    }
+
+    async fn workbook(&self, sort: Value, filters: Value) -> Uuid {
+        let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [self.tab(sort, filters)] });
+        let (s, _, v) = self
+            .call(
+                "POST",
+                "",
+                &self.owner_tok,
+                Some(json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        // Share read with the workspace viewer through the role (ws_viewer has sheet:read,
+        // and a workbook is readable by workspace readers in S1 like apps).
+        Uuid::parse_str(v["id"].as_str().unwrap()).unwrap()
+    }
+
+    async fn sorted_workbook(&self) -> Uuid {
+        self.workbook(json!([{ "column": "id", "dir": "desc" }]), json!([]))
+            .await
+    }
+
+    async fn open(&self, wb: Uuid, tok: &str) -> Option<String> {
+        let (s, _, v) = self
+            .call("POST", &format!("/{wb}/tabs/t1/open"), tok, None)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["session"].as_str().map(str::to_string)
+    }
+
+    async fn window(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        session: &Option<String>,
+        offset: u64,
+        limit: u32,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        self.call(
+            "POST",
+            &format!("/{wb}/tabs/t1/window"),
+            tok,
+            Some(json!({ "offset": offset, "limit": limit, "session": session })),
+        )
+        .await
+    }
+
+    /// Poll a window until it is not `202`, at most ~5 s.
+    async fn window_ready(
+        &self,
+        wb: Uuid,
+        tok: &str,
+        session: &Option<String>,
+        offset: u64,
+        limit: u32,
+    ) -> (StatusCode, Value) {
+        for _ in 0..50 {
+            let (s, _, v) = self.window(wb, tok, session, offset, limit).await;
+            if s != StatusCode::ACCEPTED {
+                return (s, v);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("window still building");
+    }
+}
+
+fn ids(v: &Value) -> Vec<i64> {
+    v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0]["v"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+
+// ── deep, sorted windows ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn sorted_window_at_row_500000_lands_exact() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    assert!(session.is_some(), "table source is pinned");
+
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Row k of `id desc` is id N-1-k.
+    assert_eq!(ids(&v), vec![499_999, 499_998, 499_997, 499_996, 499_995]);
+    assert_eq!(v["offset"], json!(500_000));
+    assert_eq!(v["total"], json!(N));
+    assert_eq!(v["total_exact"], json!(true));
+    assert_eq!(v["session"], json!(session));
+    assert_eq!(v["rows"][0][1], json!({ "t": "s", "v": "r499999" }));
+
+    // One boundary build, pinned to the session snapshot, expanded-OR seek.
+    let builds = f.engine.boundary_calls();
+    assert_eq!(builds.len(), 1);
+    assert!(
+        builds[0].1.contains("FOR VERSION AS OF 42"),
+        "{}",
+        builds[0].1
+    );
+    assert!(builds[0].1.contains("rn % 10000 = 1"), "{}", builds[0].1);
+    let windows = f.engine.window_calls();
+    let seek = &windows.last().unwrap().1;
+    assert!(seek.contains("FOR VERSION AS OF 42"), "{seek}");
+    assert!(!seek.contains("ROW("), "{seek}");
+    assert!(!seek.contains(") > ("), "{seek}");
+    // Bounded: an upper bound from the next entry and a skip under one step.
+    assert!(seek.contains("\"id\" >= "), "{seek}");
+    assert!(num_after(seek, " OFFSET ").unwrap() < STEP, "{seek}");
+    assert!(seek.contains("ORDER BY"), "{seek}");
+
+    // A warm index: more jumps, no second build.
+    for (offset, first) in [
+        (500, N - 1 - 500),
+        (10_000, N - 1 - 10_000),
+        (999_998, 1),
+        (123_457, N - 1 - 123_457),
+    ] {
+        let (s, _, v) = f.window(wb, &f.owner_tok, &session, offset, 3).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let got = ids(&v);
+        assert_eq!(got[0], first, "offset {offset}");
+        assert!(
+            got.windows(2).all(|w| w[0] - 1 == w[1]),
+            "offset {offset}: {got:?}"
+        );
+    }
+    let (_, _, v) = f.window(wb, &f.owner_tok, &session, 999_998, 5).await;
+    assert_eq!(ids(&v), vec![1, 0], "last rows");
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 1_000_000, 5).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rows"], json!([]));
+    assert_eq!(v["total"], json!(N));
+    assert_eq!(f.engine.boundary_calls().len(), 1, "index reused");
+}
+
+#[tokio::test]
+async fn unsorted_window_past_the_first_screen_uses_the_index() {
+    let f = fixture().await;
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500, 2).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Keyless: every column is the tie-breaker, in order (S1-7).
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(build.contains("ORDER BY \"id\" ASC"), "{build}");
+    assert!(build.contains("\"name\" ASC"), "{build}");
+}
+
+#[tokio::test]
+async fn a_keyed_source_uses_only_its_key_as_tie_breaker() {
+    let f = fixture().await;
+    f.engine.id_unique.store(true, Ordering::SeqCst);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(build.contains("ORDER BY \"id\" ASC"), "{build}");
+    assert!(
+        !build.contains("\"name\""),
+        "keyed: no other column sorts: {build}"
+    );
+    let probe = f
+        .engine
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, s, _)| s.contains("count(DISTINCT"))
+        .map(|(_, s, _)| s.clone())
+        .expect("key probe ran");
+    assert!(
+        probe.contains("FOR VERSION AS OF 42"),
+        "probe is pinned: {probe}"
+    );
+    // The seek and the first screen order by the same key.
+    let seek = f.engine.window_calls().last().unwrap().1.clone();
+    assert!(!seek.contains("\"name\" ASC"), "{seek}");
+    let (s, _, _) = f.window(wb, &f.owner_tok, &session, 0, 3).await;
+    assert_eq!(s, StatusCode::OK);
+    let first = f.engine.window_calls().last().unwrap().1.clone();
+    assert!(!first.contains("\"name\" ASC"), "{first}");
+    // One probe per (source, viewer): cached.
+    let (s, _, _) = f.window(wb, &f.owner_tok, &session, 700_000, 3).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(f.engine.probes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_sorted_keyed_source_appends_only_the_key() {
+    let f = fixture().await;
+    f.engine.id_unique.store(true, Ordering::SeqCst);
+    let wb = f
+        .workbook(json!([{ "column": "name", "dir": "desc" }]), json!([]))
+        .await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let _ = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(
+        build.contains("ORDER BY \"name\" DESC NULLS LAST, \"id\" ASC NULLS LAST)"),
+        "{build}"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_out_of_memory_build_is_a_clear_503() {
+    let f = fixture().await;
+    f.engine.build_oom.store(true, Ordering::SeqCst);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], json!("window_build_too_large"));
+    assert!(!v["error"].as_str().unwrap().contains("307MB"), "{v}");
+}
+
+#[tokio::test]
+async fn boundary_rows_in_any_order_still_seek_exactly() {
+    let f = fixture().await;
+    f.engine.boundaries_unordered.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(ids(&v), vec![499_999, 499_998, 499_997, 499_996, 499_995]);
+    for offset in [10_000, 123_457, 999_998] {
+        let (s, _, v) = f.window(wb, &f.owner_tok, &session, offset, 1).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(ids(&v), vec![N - 1 - offset as i64], "offset {offset}");
+    }
+}
+
+#[tokio::test]
+async fn a_boundary_index_with_a_gap_is_refused_not_seeked() {
+    let f = fixture().await;
+    f.engine.boundary_gap.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    // The existing "index could not be built" answer, never wrong rows.
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(v.get("rows").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn a_truncated_boundary_index_is_refused_not_seeked() {
+    let f = fixture().await;
+    f.engine.boundary_truncated.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    // The existing "index could not be built" answer, never wrong rows.
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(v.get("rows").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn sorted_first_screen_needs_no_index_and_no_202() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    f.engine.gate.close();
+    let (s, _, v) = f.window(wb, &f.owner_tok, &None, 0, 3).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(ids(&v), vec![N - 1, N - 2, N - 3]);
+    assert_eq!(v["total"], Value::Null);
+    assert!(f.engine.boundary_calls().is_empty());
+    f.engine.gate.release();
+}
+
+// ── filters and sort validation ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn filter_values_are_bound_parameters_on_every_statement() {
+    let f = fixture().await;
+    let evil = "x'; DROP TABLE big; --";
+    let wb = f
+        .workbook(
+            json!([{ "column": "id", "dir": "desc" }]),
+            json!([{ "column": "name", "op": "eq", "values": [evil] }]),
+        )
+        .await;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &None, 0, 3).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &None, 20_000, 3).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let log = f.engine.log.lock().unwrap().clone();
+    let filtered: Vec<_> = log
+        .iter()
+        .filter(|(_, sql, _)| sql.contains("\"name\" = ?"))
+        .collect();
+    assert!(filtered.len() >= 3, "first screen, build and seek: {log:?}");
+    for (_, sql, _) in &log {
+        assert!(!sql.contains("DROP"), "value leaked into SQL: {sql}");
+    }
+    for (_, sql, params) in filtered {
+        assert_eq!(params, &vec![Param::Str(evil.into())], "{sql}");
+    }
+    // The build ran over the filtered rows.
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(build.contains("WHERE (\"name\" = ?)"), "{build}");
+}
+
+#[tokio::test]
+async fn unknown_sort_or_filter_column_is_invalid_input() {
+    let f = fixture().await;
+    let wb = f
+        .workbook(json!([{ "column": "nope", "dir": "asc" }]), json!([]))
+        .await;
+    for offset in [0, 600_000] {
+        let (s, _, v) = f.window(wb, &f.owner_tok, &None, offset, 3).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["code"], json!("invalid_input"));
+        assert_eq!(v["details"]["field"], json!("sort[0].column"));
+    }
+    let wb = f
+        .workbook(json!([]), json!([{ "column": "ghost", "op": "is_null" }]))
+        .await;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &None, 0, 3).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["details"]["field"], json!("filters[0].column"));
+    assert!(f.engine.boundary_calls().is_empty());
+    assert!(f.engine.window_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_starrocks_source_past_the_first_screen_is_invalid_not_501() {
+    let f = fixture().await;
+    let db = connect().await;
+    let ws: Uuid = sqlx::query_scalar("SELECT workspace_id FROM query.databases WHERE id = $1")
+        .bind(f.database)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let sr = insert_database(&db, ws, "starrocks").await;
+    let mut tab = f.tab(json!([]), json!([]));
+    tab["source"]["database_id"] = json!(sr);
+    let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [tab] });
+    let (s, _, v) = f
+        .call(
+            "POST",
+            "",
+            &f.owner_tok,
+            Some(json!({ "name": "sr", "doc": doc })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let wb = v["id"].as_str().unwrap().to_string();
+    let (s, _, v) = f
+        .call(
+            "POST",
+            &format!("/{wb}/tabs/t1/window"),
+            &f.owner_tok,
+            Some(json!({ "offset": 700, "limit": 5 })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["details"]["field"], json!("source"));
+}
+
+// ── 202 building, then 200 ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_slow_build_answers_202_then_200() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+    let (s, h, v) = f.window(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(v["building"], json!(true));
+    let p = v["progress"].as_f64().unwrap();
+    assert!((0.0..=1.0).contains(&p), "{v}");
+    assert_eq!(h.get("retry-after").unwrap(), "1");
+    // Still building: another 202, and no second build started.
+    let (s, _, _) = f.window(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    assert_eq!(f.engine.boundary_calls().len(), 1);
+    f.engine.gate.release();
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(ids(&v)[0], N - 1 - 600_000);
+    assert_eq!(f.engine.boundary_calls().len(), 1);
+}
+
+// ── per-viewer index ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn another_viewer_cannot_reuse_an_index_or_cancel_its_build() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let owner_session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f
+        .window_ready(wb, &f.owner_tok, &owner_session, 700_000, 2)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(f.engine.boundary_calls().len(), 1);
+
+    // The viewer's jump builds their own index, run as the viewer.
+    let viewer_session = f.open(wb, &f.viewer_tok).await;
+    f.engine.gate.close();
+    let (s, _, v) = f
+        .window(wb, &f.viewer_tok, &viewer_session, 700_000, 2)
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let builds = f.engine.boundary_calls();
+    assert_eq!(builds.len(), 2);
+    assert_eq!(builds[0].0, f.owner);
+    assert_eq!(builds[1].0, f.viewer);
+
+    // The owner cancelling does not touch the viewer's build.
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    f.engine.gate.release();
+    let (s, v) = f
+        .window_ready(wb, &f.viewer_tok, &viewer_session, 700_000, 2)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.engine.boundary_calls().len(),
+        2,
+        "viewer's build finished, not restarted"
+    );
+}
+
+#[tokio::test]
+async fn a_new_snapshot_builds_a_new_index() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let s42 = f.open(wb, &f.owner_tok).await;
+    f.window_ready(wb, &f.owner_tok, &s42, 800_000, 1).await;
+    *f.engine.snap.lock().unwrap() = 43;
+    let s43 = f.open(wb, &f.owner_tok).await;
+    f.window_ready(wb, &f.owner_tok, &s43, 800_000, 1).await;
+    let builds = f.engine.boundary_calls();
+    assert_eq!(builds.len(), 2);
+    assert!(
+        builds[1].1.contains("FOR VERSION AS OF 43"),
+        "{}",
+        builds[1].1
+    );
+    // The old session still reads its own pinned index.
+    f.window_ready(wb, &f.owner_tok, &s42, 800_000, 1).await;
+    assert_eq!(f.engine.boundary_calls().len(), 2);
+}
+
+// ── cancel ──────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn cancel_waits_out_queued_deletes_once_running_and_frees_the_slot() {
+    let f = fixture_with(Builds::Engine).await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 900_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(f.engine.builds_started.load(Ordering::SeqCst), 1);
+
+    // Another viewer's cancel reaches nothing.
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.viewer_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(f.engine.deletes.lock().unwrap().is_empty());
+
+    let (s, _, v) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    // QUEUED twice, then one DELETE while RUNNING; never a DELETE while QUEUED.
+    assert_eq!(*f.engine.deletes.lock().unwrap(), vec![QueryState::Running]);
+    assert!(f.engine.state_polls.load(Ordering::SeqCst) >= 3);
+
+    // The slot is free: the next window starts a fresh build (another 202).
+    *f.engine.is_cancelled.lock().unwrap() = false;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &session, 900_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(f.engine.builds_started.load(Ordering::SeqCst), 2);
+
+    // Nothing running for a tab is still 204; an unknown tab is 404.
+    let wb2 = f.sorted_workbook().await;
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb2}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb2}/tabs/zz/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn cancel_without_engine_query_ids_stops_the_build() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+    let (s, _, _) = f.window(wb, &f.owner_tok, &session, 900_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    // A fresh build, not a cached failure.
+    f.engine.gate.release();
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 900_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(f.engine.boundary_calls().len(), 2);
+}
+
+#[tokio::test]
+async fn a_stranger_cannot_cancel_or_window() {
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let db = connect().await;
+    let stranger = seed_user(&db).await;
+    let sessions = SessionService::new(
+        db.clone(),
+        chrono::Duration::hours(1),
+        chrono::Duration::minutes(5),
+    );
+    let tok = token_for(&sessions, stranger).await;
+    let (s, _, _) = f
+        .call("DELETE", &format!("/{wb}/tabs/t1/window-build"), &tok, None)
+        .await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
+    let (s, _, _) = f.window(wb, &tok, &None, 600_000, 5).await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::NOT_FOUND,
+        "{s}"
+    );
+    assert!(f.engine.boundary_calls().is_empty());
+}
+
+#[tokio::test]
+async fn cancel_through_the_production_port_deletes_the_viewers_engine_query() {
+    let f = fixture_with(Builds::Port).await;
+    let wb = f.sorted_workbook().await;
+    let owner_session = f.open(wb, &f.owner_tok).await;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &owner_session, 900_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let owner_query = format!("q_port_{}", f.owner.simple());
+
+    // The viewer has no build: their cancel reaches no engine query.
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.viewer_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(f.engine.cancelled_ids.lock().unwrap().is_empty());
+
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    // QUEUED is waited out; one DELETE, once RUNNING, of the owner's own query id.
+    assert_eq!(*f.engine.cancelled_ids.lock().unwrap(), vec![owner_query]);
+    assert_eq!(*f.engine.deletes.lock().unwrap(), vec![QueryState::Running]);
+    assert_eq!(
+        f.engine.boundary_calls()[0].0,
+        f.owner,
+        "built as the viewer"
+    );
+}

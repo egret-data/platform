@@ -36,6 +36,9 @@ pub mod catalog_listing;
 pub mod port;
 pub use port::QueryExecPort;
 
+pub mod tracked;
+pub use tracked::{EngineQueryState, TrackedQueryPort};
+
 pub mod owner;
 
 pub mod starrocks_session;

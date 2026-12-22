@@ -14,6 +14,8 @@ pub mod model;
 /// `QueryExecPort` over `EngineState` — the seam the Data API reaches execution
 /// through. Private: consumers hold the trait from `egret-query-api`, never this.
 mod port_impl;
+mod tracked;
+pub use tracked::TrackedEngine;
 pub mod routes;
 pub mod store;
 /// Internal SQL-Lab parameter rendering. Public only so the integration test

@@ -175,6 +175,8 @@ struct Fixture {
     viewer_tok: String,
     limited: Uuid,
     limited_tok: String,
+    /// `sheet:read` + `sheet:write`, no `query:run`.
+    writer_tok: String,
     engine: Arc<FakeEngine>,
     signer: SessionSigner,
     audit_rx: Arc<Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>>,
@@ -262,6 +264,27 @@ async fn sheet_only_role(db: &Db) -> String {
     name
 }
 
+/// A workspace role holding `sheet:read` and `sheet:write` but not `query:run`.
+async fn sheet_writer_role(db: &Db) -> String {
+    let name = format!("sheet_writer_{}", Uuid::new_v4().simple());
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(&name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert role");
+    for perm in ["sheet:read", "sheet:write"] {
+        sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
+            .bind(role)
+            .bind(perm)
+            .execute(&db.pool)
+            .await
+            .expect("grant");
+    }
+    name
+}
+
 async fn fixture() -> Fixture {
     let db = connect().await;
     let owner = seed_user(&db).await;
@@ -275,6 +298,9 @@ async fn fixture() -> Fixture {
     add_member(&db, ws, viewer, "ws_viewer").await;
     let role = sheet_only_role(&db).await;
     add_member(&db, ws, limited, &role).await;
+    let writer = seed_user(&db).await;
+    let writer_role = sheet_writer_role(&db).await;
+    add_member(&db, ws, writer, &writer_role).await;
     let database = insert_database(&db, ws, "trino").await;
     let other_ws_database = insert_database(&db, other_ws, "trino").await;
 
@@ -300,13 +326,14 @@ async fn fixture() -> Fixture {
         audit: sink,
         exec: engine.clone(),
         signer: signer.clone(),
-        index_cache: Arc::new(egret_sheets::index::BoundaryIndexCache::new()),
+        windows: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,
         editor_tok: token_for(&sessions, editor).await,
         viewer_tok: token_for(&sessions, viewer).await,
         limited_tok: token_for(&sessions, limited).await,
+        writer_tok: token_for(&sessions, writer).await,
         db,
         app: sheets_router().with_state(st),
         ws,
@@ -422,8 +449,11 @@ impl Fixture {
     ) -> String {
         let mut snaps = BTreeMap::new();
         snaps.insert("iceberg.sales.orders".to_string(), 42_i64);
+        // Bound to the tab `table_workbook` saves.
+        let sheet_tab: egret_sheets::dto::SheetTab =
+            serde_json::from_value(self.tab(tab, self.table_source())).unwrap();
         self.signer
-            .encode(&SessionClaims::new(wb, tab.into(), usr, ver, snaps, now))
+            .encode(&SessionClaims::new(wb, tab.into(), usr, ver, snaps, now).for_tab(&sheet_tab))
     }
 }
 
@@ -626,7 +656,7 @@ async fn sql_source_is_checked_read_only_wrapped_and_not_pinned() {
             json!({ "type": "sql", "database_id": f.database, "sql": "SELECT a FROM t;" }),
         )])
         .await;
-    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    let (s, v) = f.open(wb, "t1", &f.owner_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["pinned"], json!(false));
     assert_eq!(v["session"], Value::Null);
@@ -637,7 +667,7 @@ async fn sql_source_is_checked_read_only_wrapped_and_not_pinned() {
         "DESCRIBE SELECT * FROM (\nSELECT a FROM t\n) AS _egret_sql"
     );
     let (s, _) = f
-        .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+        .window(wb, "t1", &f.owner_tok, json!({ "offset": 0, "limit": 5 }))
         .await;
     assert_eq!(s, StatusCode::OK);
     assert!(f
@@ -664,12 +694,12 @@ async fn sql_source_that_writes_is_refused_before_the_engine() {
             )])
             .await;
         f.engine.clear();
-        let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+        let (s, v) = f.open(wb, "t1", &f.owner_tok).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
         assert_eq!(v["code"], json!("invalid_input"));
         assert_eq!(v["details"]["field"], json!("source.sql"));
         let (s, _) = f
-            .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+            .window(wb, "t1", &f.owner_tok, json!({ "offset": 0, "limit": 5 }))
             .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
         assert!(
@@ -776,14 +806,15 @@ async fn dataset_sources_physical_pinned_virtual_live_and_need_dataset_read() {
 async fn engine_403_is_source_forbidden_with_the_object() {
     let f = fixture().await;
     let wb = f.table_workbook().await;
+    // The table itself is refused: source_forbidden, whatever `$history` says.
     *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    *f.engine.forbid_reads.lock().unwrap() = true;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], json!("source_forbidden"));
     assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
 
     *f.engine.snap.lock().unwrap() = Snap::NotIceberg;
-    *f.engine.forbid_reads.lock().unwrap() = true;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
@@ -803,7 +834,7 @@ async fn a_database_from_another_workspace_is_not_found() {
             json!({ "type": "sql", "database_id": f.other_ws_database, "sql": "SELECT 1" }),
         )])
         .await;
-    let (s, _) = f.open(wb, "t1", &f.viewer_tok).await;
+    let (s, _) = f.open(wb, "t1", &f.owner_tok).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert!(f.engine.sqls().is_empty());
 }
@@ -1021,7 +1052,8 @@ async fn window_bounds_and_later_tasks() {
         )
         .await;
     assert_eq!(s, StatusCode::OK);
-    // Past the first screen, or a sorted tab: the boundary index (B5).
+    // Past the first screen, or a sorted tab: no longer 501 — the boundary
+    // index serves them (B5; `tests/b5_window_wire.rs`).
     let (s, _) = f
         .window(
             wb,
@@ -1030,14 +1062,19 @@ async fn window_bounds_and_later_tasks() {
             json!({ "offset": 500, "limit": 5 }),
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    assert_ne!(s, StatusCode::NOT_IMPLEMENTED);
     let mut sorted = f.tab("t1", f.table_source());
     sorted["sort"] = json!([{ "column": "amount", "dir": "desc" }]);
     let (wb2, _) = f.workbook(vec![sorted]).await;
-    let (s, _) = f
+    let (s, v) = f
         .window(wb2, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(f
+        .engine
+        .sqls()
+        .iter()
+        .any(|q| q.contains("ORDER BY \"amount\" DESC")));
 }
 
 #[tokio::test]
@@ -1118,4 +1155,221 @@ impl Fixture {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
+}
+
+#[tokio::test]
+async fn sql_sources_need_query_run_to_create_save_open_or_duplicate() {
+    let f = fixture().await;
+    let writer = f.writer_tok.clone();
+    let sql = |text: &str| json!({ "type": "sql", "database_id": f.database, "sql": text });
+    let doc = |tabs: Vec<Value>| json!({ "schema": 1, "active_tab": "t1", "tabs": tabs });
+
+    // Create: refused without query:run, allowed with it.
+    let body = json!({ "name": "sql wb", "doc": doc(vec![f.tab("t1", sql("SELECT a FROM t"))]) });
+    let (s, v) = f.call("POST", "", &writer, Some(body.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["error"], json!("forbidden"), "{v}");
+    let (s, v) = f.call("POST", "", &f.owner_tok, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let sql_wb = Uuid::parse_str(v["id"].as_str().unwrap()).unwrap();
+    let sql_ver = v["version"].as_i64().unwrap();
+
+    // Save: keeping the stored SQL tab is fine; changing or adding SQL is not.
+    let (s, v) = f
+        .call_with_if_match(
+            sql_wb,
+            sql_ver,
+            &writer,
+            json!({ "name": "renamed",
+            "doc": doc(vec![f.tab("t1", sql("SELECT a FROM t"))]) }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let sql_ver = v["version"].as_i64().unwrap();
+    let (s, v) = f
+        .call_with_if_match(
+            sql_wb,
+            sql_ver,
+            &writer,
+            json!({
+            "doc": doc(vec![f.tab("t1", sql("SELECT secret FROM t"))]) }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, v) = f
+        .call_with_if_match(
+            sql_wb,
+            sql_ver,
+            &f.owner_tok,
+            json!({
+            "doc": doc(vec![f.tab("t1", sql("SELECT b FROM t"))]) }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (table_wb, table_ver) = f.workbook(vec![f.tab("t1", f.table_source())]).await;
+    let (s, v) = f
+        .call_with_if_match(
+            table_wb,
+            table_ver,
+            &writer,
+            json!({
+            "doc": doc(vec![f.tab("t1", f.table_source()), f.tab("t2", sql("SELECT 1"))]) }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, v) = f
+        .call_with_if_match(
+            table_wb,
+            table_ver,
+            &writer,
+            json!({
+            "doc": doc(vec![f.tab("t1", f.table_source())]) }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // Duplicate copies the SQL: a create.
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/{sql_wb}/duplicate"),
+            &writer,
+            Some(json!({ "name": "copy" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/{sql_wb}/duplicate"),
+            &f.owner_tok,
+            Some(json!({ "name": "copy" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+
+    // Open and window: a viewer without query:run never reaches the engine.
+    f.engine.clear();
+    for tok in [&writer, &f.viewer_tok] {
+        let (s, v) = f.open(sql_wb, "t1", tok).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+        assert_eq!(v["error"], json!("forbidden"), "{v}");
+        let (s, _) = f
+            .window(sql_wb, "t1", tok, json!({ "offset": 0, "limit": 5 }))
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+    assert!(f.engine.sqls().is_empty(), "{:?}", f.engine.sqls());
+    let (s, v) = f.open(sql_wb, "t1", &f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // A table tab still opens for a viewer without query:run.
+    let (s, v) = f.open(table_wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_tab_rewritten_under_its_session_version_expires_the_session() {
+    let f = fixture().await;
+    let (wb, v1) = f.workbook(vec![f.tab("t1", f.table_source())]).await;
+    let save = |tab: Value| json!({ "doc": { "schema": 1, "active_tab": "t1", "tabs": [tab] } });
+    let named = |name: &str| {
+        let mut t = f.tab("t1", f.table_source());
+        t["name"] = json!(name);
+        t
+    };
+    // Version 1 is never rewritten; the author's next save makes version 2,
+    // which their later saves within the autosave window rewrite in place.
+    let (s, w) = f
+        .call_with_if_match(wb, v1, &f.owner_tok, save(named("A")))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let v2 = w["version"].as_i64().unwrap();
+    assert_eq!(v2, v1 + 1, "{w}");
+    let (_, v) = f.open(wb, "t1", &f.owner_tok).await;
+    let session = v["session"].as_str().unwrap().to_string();
+    let window = |session: &str| json!({ "offset": 0, "limit": 5, "session": session });
+    let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+
+    let (s, w) = f
+        .call_with_if_match(wb, w_rev(&f, wb).await, &f.owner_tok, save(named("B")))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["version"].as_i64(), Some(v2), "rewritten in place: {w}");
+    // A name change leaves source, sort and filters alone: the session lives.
+    let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+
+    let mut lineitem = f.table_source();
+    lineitem["table"] = json!("lineitem");
+    let (s, w) = f
+        .call_with_if_match(
+            wb,
+            w_rev(&f, wb).await,
+            &f.owner_tok,
+            save(f.tab("t1", lineitem)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["version"].as_i64(), Some(v2), "{w}");
+    f.engine.clear();
+    let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+    assert_eq!(s, StatusCode::GONE, "{w}");
+    assert_eq!(w["code"], json!("session_expired"), "{w}");
+    assert!(f.engine.sqls().is_empty(), "{:?}", f.engine.sqls());
+
+    // Sort and filters are part of the session too.
+    for change in [
+        json!({ "sort": [{ "column": "amount", "dir": "desc" }] }),
+        json!({ "filters": [{ "column": "amount", "op": "gt", "values": ["5"] }] }),
+    ] {
+        let (_, v) = f.open(wb, "t1", &f.owner_tok).await;
+        let session = v["session"].as_str().unwrap().to_string();
+        let (_, cur) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+        let mut tab = cur["doc"]["tabs"][0].clone();
+        for (k, val) in change.as_object().unwrap() {
+            tab[k] = val.clone();
+        }
+        let (s, w) = f
+            .call_with_if_match(wb, w_rev(&f, wb).await, &f.owner_tok, save(tab))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+        assert_eq!(s, StatusCode::GONE, "{change}: {w}");
+    }
+}
+
+/// The workbook's current ETag (its `rev`), which `If-Match` expects.
+async fn w_rev(f: &Fixture, wb: Uuid) -> i64 {
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/ws/{}/sheets/{wb}", f.slug))
+        .header("Cookie", format!("egret_session={}", f.owner_tok))
+        .body(Body::empty())
+        .unwrap();
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    let etag = resp.headers()["etag"].to_str().unwrap().trim_matches('"');
+    etag.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_forbidden_history_probe_opens_the_table_live_and_unpinned() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    // The viewer may read `orders` but not `orders$history`.
+    *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(false), "{v}");
+    assert_eq!(v["session"], Value::Null, "{v}");
+    assert!(f.engine.sqls().iter().any(|q| q.contains("$history")));
+    let (s, w) = f
+        .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let last = f.engine.sqls().last().unwrap().clone();
+    assert!(last.contains("\"orders\"\nLIMIT 5"), "{last}");
+    assert!(!last.contains("FOR VERSION AS OF"), "{last}");
 }

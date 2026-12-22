@@ -1,9 +1,9 @@
 //! HTTP routes for Egret Sheets (`/api/v1/ws/{ws}/sheets…`).
 //!
 //! Task B3 implements workbook CRUD, versions, trash and audit; B4 open, refresh
-//! and the first-screen window; B6 count, summary, edge and the index eviction on
-//! refresh. Window-build cancel stays `501 not_implemented` until B5, as do windows
-//! past the first screen or over a sorted/filtered tab.
+//! and the first-screen window; B5 sorted, filtered and deep windows over the
+//! boundary index, `202 building` and window-build cancel ([`crate::deep`]); B6
+//! count, summary, edge and the index eviction on refresh.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -23,8 +23,8 @@ use uuid::Uuid;
 
 use crate::dto::*;
 use crate::index::{
-    ensure_boundary_index, BoundaryIndex, BoundaryIndexCache, BuildOutcome, CacheStatus,
-    IndexScope, BOUNDARY_STEP, BUILD_BUDGET,
+    ensure_boundary_index, BoundaryIndex, BuildOutcome, CacheStatus, IndexScope, BOUNDARY_STEP,
+    BUILD_BUDGET,
 };
 use crate::resolved::TabQueryError;
 use crate::session::{SessionClaims, SessionError, SessionSigner};
@@ -53,8 +53,8 @@ pub struct SheetsApiState {
     pub exec: Arc<dyn QueryExecPort>,
     /// Signs and checks open/window session tokens (key derived from `security.secret_key`).
     pub signer: SessionSigner,
-    /// Per-viewer boundary indexes (spec S1-5); refresh evicts the viewer's.
-    pub index_cache: Arc<BoundaryIndexCache>,
+    /// Boundary-index cache and cancellable builds for windows past the first screen.
+    pub windows: crate::deep::WindowService,
 }
 
 impl Default for SheetsApiState {
@@ -74,7 +74,7 @@ impl Default for SheetsApiState {
             audit,
             exec: Arc::new(NoEngine),
             signer: SessionSigner::from_key(rand_key()),
-            index_cache: Arc::new(BoundaryIndexCache::new()),
+            windows: crate::deep::WindowService::default(),
             db,
         }
     }
@@ -174,6 +174,8 @@ pub enum SheetsHttpError {
     /// 400 `unsupported_engine`: count, summary and edge build Trino SQL, so a
     /// tab on another engine is refused rather than answered wrongly.
     UnsupportedEngine,
+    /// 503 `window_build_too_large`: the engine ran out of memory building the row index.
+    WindowBuildTooLarge,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -294,15 +296,22 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::WindowBuildTooLarge => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "this sort or filter is too large for the query engine to index; \
+                            narrow it with a filter or sort by a key column"
+                        .into(),
+                    code: Some("window_build_too_large".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
         }
     }
 }
 
 type SheetsResult<T> = Result<T, ApiError<SheetsHttpError>>;
-
-fn not_implemented() -> ApiError<SheetsHttpError> {
-    ApiError::Domain(SheetsHttpError::NotImplemented)
-}
 
 /// Request body cap for sheets routes: the 1 MiB document cap plus room for the envelope.
 pub const SHEETS_BODY_LIMIT_BYTES: usize = crate::doc::MAX_DOC_BYTES + 64 * 1024;
@@ -627,6 +636,7 @@ async fn create_workbook(
     let name = required_name(&raw)?;
     let folder_id = parse_folder_id(&raw)?;
     let doc = parse_doc(&raw)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
@@ -710,12 +720,13 @@ async fn update_workbook(
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
-    let (obj, _wb) = resolve(&st, &ctx, id).await?;
+    let (obj, stored) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     let expected = if_match(&headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
     let doc = parse_doc(&raw)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     let outcome = store::update(
         &st.db,
         ctx.workspace_id,
@@ -784,6 +795,7 @@ async fn duplicate_workbook(
         )))
     })?;
     let name = validate_name(&body.0.name)?;
+    source::require_sql_authoring(&*st.pdp, &ctx, &source.doc, None).await?;
     // Same folder rule as create (existence, workspace, kind). The folder API has no per-folder
     // write permission to check yet.
     if let Some(fid) = source.folder_id {
@@ -1086,7 +1098,7 @@ async fn read_window(
     WsContext(ctx): WsContext,
     Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
-) -> SheetsResult<Json<WindowResponse>> {
+) -> SheetsResult<Response> {
     let raw = read_json(body)?;
     let req: WindowRequest =
         serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
@@ -1108,6 +1120,12 @@ async fn read_window(
             let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            // That row can be rewritten in place: a changed source, sort or
+            // filters ends the session rather than reading the new tab at the
+            // old pins.
+            if !claims.matches_tab(find_tab(&doc, &tab_key)?) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
             // Pinned data is as of the open that issued the session.
             let as_of = claims.issued_at();
             (doc, claims.snaps, as_of)
@@ -1115,14 +1133,18 @@ async fn read_window(
         None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
     let tab = find_tab(&doc, &tab_key)?;
-    if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
-        // Past the first screen, or sorted/filtered: the boundary index (Task B5).
-        return Err(not_implemented());
-    }
     let src = source::resolve(&st.db, &*st.pdp, &ctx, &tab.source)
         .await
         .map_err(source_error)?;
     let columns = describe(&st, &ctx, &src, &pins).await?;
+    if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
+        // Past the first screen, or sorted/filtered: bounded seek over the
+        // viewer's boundary index (Task B5).
+        return deep_window(
+            &st, &ctx, wb.id, tab, &src, &pins, &columns, &req, data_as_of,
+        )
+        .await;
+    }
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let sql = window::first_window_sql(
         src.engine,
@@ -1163,7 +1185,105 @@ async fn read_window(
         total_exact: false,
         session: req.session,
         data_as_of,
-    }))
+    })
+    .into_response())
+}
+
+/// A sorted, filtered or deep window: `200 WindowResponse`, or `202
+/// WindowBuilding` with `Retry-After` while the boundary index builds.
+#[allow(clippy::too_many_arguments)]
+async fn deep_window(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    workbook_id: Uuid,
+    tab: &SheetTab,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+    columns: &[egret_core::ColumnMeta],
+    req: &WindowRequest,
+    data_as_of: chrono::DateTime<chrono::Utc>,
+) -> SheetsResult<Response> {
+    use crate::deep::{DeepError, WindowCall, WindowOutcome};
+    if src.engine != egret_query_api::Engine::Trino {
+        return Err(ValidationError::new(
+            "source",
+            "sorted, filtered or deep windows need a Trino source in S1",
+        )
+        .into());
+    }
+    let source_sql = src.from_clause(pins);
+    let outcome = st
+        .windows
+        .window(
+            Arc::clone(&st.exec),
+            WindowCall {
+                ws: ctx.workspace_id.0,
+                workbook_id,
+                viewer: ctx.principal.user_id,
+                database_id: src.database_id,
+                source_sql: &source_sql,
+                pins,
+                columns,
+                tab,
+                offset: req.offset,
+                limit: req.limit,
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            DeepError::Invalid(v) => v.into(),
+            DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
+                object: src.object.clone(),
+            }),
+            DeepError::Engine(e) => engine_error(e, src),
+            DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
+            DeepError::Build(msg) => {
+                tracing::warn!(%msg, "sheets window: boundary index unavailable");
+                Error::DependencyUnavailable(
+                    "the row index for this tab could not be built; try again".into(),
+                )
+                .into()
+            }
+        })?;
+    match outcome {
+        WindowOutcome::Building { progress } => {
+            let mut resp = (
+                StatusCode::ACCEPTED,
+                Json(WindowBuilding {
+                    building: true,
+                    progress: progress.clamp(0.0, 1.0),
+                }),
+            )
+                .into_response();
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from(st.windows.retry_after_secs),
+            );
+            Ok(resp)
+        }
+        WindowOutcome::Rows { result, total } => {
+            let tag_columns = if result.columns.is_empty() {
+                columns
+            } else {
+                &result.columns
+            };
+            let rows = result
+                .rows
+                .iter()
+                .take(req.limit as usize)
+                .map(|r| window::row_cells(tag_columns, r))
+                .collect();
+            Ok(Json(WindowResponse {
+                offset: req.offset,
+                rows,
+                total,
+                total_exact: total.is_some(),
+                session: req.session.clone(),
+                data_as_of,
+            })
+            .into_response())
+        }
+    }
 }
 
 #[utoipa::path(
@@ -1185,8 +1305,18 @@ async fn read_window(
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn cancel_window_build(WsContext(_ctx): WsContext) -> SheetsResult<StatusCode> {
-    Err(not_implemented())
+async fn cancel_window_build(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+) -> SheetsResult<StatusCode> {
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    find_tab(&wb.doc, &tab_key)?;
+    // Only the caller's own builds: the index and its build are per viewer.
+    st.windows
+        .cancel(wb.id, &tab_key, ctx.principal.user_id.0)
+        .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -1220,7 +1350,7 @@ async fn count_rows(
     let req: CountRequest = parse_body(body)?;
     let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
     // A built boundary index already holds the exact filtered total.
-    if let CacheStatus::Ready(index) = st.index_cache.status(&tc.cache_key) {
+    if let CacheStatus::Ready(index) = st.windows.cache.status(&tc.cache_key) {
         return Ok(Json(CountResponse {
             total: index.total,
             exact: true,
@@ -1365,7 +1495,7 @@ async fn refresh_tab(
 ) -> SheetsResult<Json<OpenTabResponse>> {
     let opened = open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH).await?;
     // The old session's indexes (any pin, sort, filter) are this viewer's only.
-    st.index_cache.evict_scope(&IndexScope {
+    st.windows.cache.evict_scope(&IndexScope {
         workbook_id: id,
         tab,
         viewer: ctx.principal.user_id.0,
@@ -1471,7 +1601,7 @@ async fn ensure_index(
         resolved.filter_sql(),
     )
     .map_err(|e| Error::Internal(anyhow::anyhow!("boundary index sql: {e}")))?;
-    st.index_cache.tag(&tc.cache_key, tc.index_key.scope());
+    st.windows.cache.tag(&tc.cache_key, tc.index_key.scope());
     let fetcher = Arc::new(ViewerBoundaryFetcher {
         exec: tc.exec.clone(),
         key_types: tc.plan.key_types.clone(),
@@ -1479,7 +1609,7 @@ async fn ensure_index(
         timeout: BOUNDARY_TIMEOUT,
     });
     match ensure_boundary_index(
-        st.index_cache.clone(),
+        st.windows.cache.clone(),
         fetcher,
         tc.cache_key.clone(),
         sql,
@@ -1641,9 +1771,10 @@ async fn current_snapshot(
             .and_then(|row| row.first())
             .and_then(snapshot_id)
             .map(|id| (key, id))),
-        Err(Error::Forbidden) => Err(domain(SheetsHttpError::SourceForbidden {
-            object: src.object.clone(),
-        })),
+        // The viewer may read the table but not its `$history` metadata table
+        // (Ranger often grants the table alone): read it live, unpinned. A
+        // viewer who cannot read the table itself is refused by `describe`.
+        Err(Error::Forbidden) => Ok(None),
         // No `$history` table: a view or a non-Iceberg table. Read live.
         Err(Error::NotFound(_) | Error::InvalidInput(_)) => Ok(None),
         Err(e) => Err(e.into()),
@@ -1670,14 +1801,17 @@ async fn open_or_refresh(
     let now = chrono::Utc::now();
     let pinned = !pins.is_empty();
     let session = pinned.then(|| {
-        st.signer.encode(&SessionClaims::new(
-            wb.id,
-            tab.key.clone(),
-            ctx.principal.user_id.0,
-            wb.version,
-            pins,
-            now,
-        ))
+        st.signer.encode(
+            &SessionClaims::new(
+                wb.id,
+                tab.key.clone(),
+                ctx.principal.user_id.0,
+                wb.version,
+                pins,
+                now,
+            )
+            .for_tab(tab),
+        )
     });
     audit::emit(
         &st.audit,

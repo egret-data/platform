@@ -13,8 +13,10 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::dto::SheetTab;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -48,6 +50,19 @@ pub struct SessionClaims {
     pub snaps: BTreeMap<String, i64>,
     pub iat: i64,
     pub exp: i64,
+    /// [`tab_fingerprint`] of the tab at open. The doc row for `ver` can be
+    /// rewritten in place (same author, same version); a window whose tab no
+    /// longer matches answers `session_expired`. Absent in a token → empty,
+    /// which no fingerprint equals.
+    #[serde(default)]
+    pub th: String,
+}
+
+/// Hash of what a session reads from its tab: source, sort and filters.
+pub fn tab_fingerprint(tab: &SheetTab) -> String {
+    let bytes =
+        serde_json::to_vec(&(&tab.source, &tab.sort, &tab.filters)).expect("tab parts serialize");
+    hex::encode(&Sha256::digest(bytes)[..16])
 }
 
 impl SessionClaims {
@@ -69,7 +84,19 @@ impl SessionClaims {
             snaps,
             iat,
             exp: iat + SESSION_TTL_SECS,
+            th: String::new(),
         }
+    }
+
+    /// Bind the session to `tab`'s source, sort and filters.
+    pub fn for_tab(mut self, tab: &SheetTab) -> Self {
+        self.th = tab_fingerprint(tab);
+        self
+    }
+
+    /// Whether `tab` (read from the doc at `ver`) is still the tab this session opened.
+    pub fn matches_tab(&self, tab: &SheetTab) -> bool {
+        self.th == tab_fingerprint(tab)
     }
 
     pub fn issued_at(&self) -> DateTime<Utc> {
@@ -316,5 +343,38 @@ mod tests {
             signer.decode(&"A".repeat(MAX_TOKEN_LEN + 1)),
             Err(SessionError::Invalid)
         );
+    }
+
+    fn tab(table: &str, sort: serde_json::Value) -> SheetTab {
+        serde_json::from_value(serde_json::json!({
+            "key": "t1", "name": "Orders", "kind": "data",
+            "source": { "type": "table", "database_id": Uuid::from_u128(9),
+                        "catalog": "iceberg", "schema": "sales", "table": table },
+            "sort": sort,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_session_binds_source_sort_and_filters_and_a_token_without_one_never_matches() {
+        let orders = tab("orders", serde_json::json!([]));
+        let bound = claims(now()).for_tab(&orders);
+        assert!(bound.matches_tab(&orders));
+        let mut renamed = orders.clone();
+        renamed.name = "Renamed".into();
+        assert!(
+            bound.matches_tab(&renamed),
+            "the name is not part of the session"
+        );
+        assert!(!bound.matches_tab(&tab("lineitem", serde_json::json!([]))));
+        assert!(!bound.matches_tab(&tab(
+            "orders",
+            serde_json::json!([{ "column": "a", "dir": "desc" }])
+        )));
+        // A token issued before the field existed decodes with an empty hash.
+        let s = signer();
+        let old = s.decode(&s.encode(&claims(now()))).unwrap();
+        assert_eq!(old.th, "");
+        assert!(!old.matches_tab(&orders));
     }
 }

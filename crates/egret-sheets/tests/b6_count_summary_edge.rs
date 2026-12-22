@@ -313,7 +313,11 @@ async fn fixture() -> Fixture {
         audit: sink,
         exec: engine.clone(),
         signer: signer.clone(),
-        index_cache: cache.clone(),
+        windows: {
+            let mut w = egret_sheets::deep::WindowService::default();
+            w.cache = cache.clone();
+            w
+        },
     };
     Fixture {
         db: db.clone(),

@@ -16,7 +16,7 @@ pub mod registry;
 // (`egret_query::execution::…`, `egret_query::registry::…`) remain available too.
 pub use execution::{
     engine_router, rows_to_csv, EngineApiError, EngineError, EngineState, JobManager, Query,
-    QueryStore,
+    QueryStore, TrackedEngine,
 };
 pub use registry::{
     workspace_database_router, DatabaseError, DatabaseRepo, DatabaseState, DbApiError,

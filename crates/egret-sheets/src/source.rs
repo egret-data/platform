@@ -10,13 +10,38 @@
 use std::collections::BTreeMap;
 
 use egret_apps::readonly::{check_read_only, EngineDialect, ReadOnlyError};
-use egret_core::authz::{require_object, ObjectRef, Pdp};
+use egret_core::authz::{require, require_object, ObjectRef, Pdp};
 use egret_core::{Error, WorkspaceContext};
 use egret_metastore::Db;
 use egret_query_api::{quote_ident, Engine};
 use uuid::Uuid;
 
-use crate::dto::{TabSource, ValidationError};
+use crate::dto::{TabSource, ValidationError, WorkbookDoc};
+
+/// A `sql` tab is arbitrary SQL, so authoring, saving or opening one needs the
+/// workspace's `query:run`, as Data Apps authoring does (`egret_apps::gateway`).
+pub const QUERY_RUN: &str = "query:run";
+
+/// `query:run` when `doc` carries a `sql` source that `before` (the stored
+/// document, `None` on create) does not: an editor without it can still save
+/// other changes to a workbook whose SQL tabs someone else wrote. A refusal is
+/// the plain permission error (403 `forbidden`).
+pub async fn require_sql_authoring(
+    pdp: &dyn Pdp,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    before: Option<&WorkbookDoc>,
+) -> Result<(), Error> {
+    let known = |src: &TabSource| before.is_some_and(|b| b.tabs.iter().any(|t| &t.source == src));
+    let introduces_sql = doc
+        .tabs
+        .iter()
+        .any(|t| matches!(t.source, TabSource::Sql { .. }) && !known(&t.source));
+    if introduces_sql {
+        require(pdp, ctx, QUERY_RUN).await?;
+    }
+    Ok(())
+}
 
 /// A physical table; the session pins its Iceberg snapshot when it has a catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,8 +176,52 @@ pub fn read_only_sql(sql: &str, engine: Engine, field: &str) -> Result<String, V
         };
         ValidationError::new(field, why)
     })?;
-    let trimmed = sql.trim_end();
-    Ok(trimmed.strip_suffix(';').unwrap_or(trimmed).to_string())
+    Ok(sql[..statement_end(sql, engine)].trim_start().to_string())
+}
+
+/// Byte offset just past the statement's last token: drops what follows it —
+/// whitespace, `;` terminators and trailing comments (`SELECT 1;--c`) — so the
+/// text can be wrapped as a subquery. Quotes and comments inside the statement
+/// are kept as written. The gate has already allowed exactly one statement, so
+/// any `;` outside quotes and comments is a terminator.
+fn statement_end(sql: &str, engine: Engine) -> usize {
+    let b = sql.as_bytes();
+    let mut end = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        // The gate refuses StarRocks `#` comments, so `--` is the only line comment.
+        let line_comment = c == b'-' && b.get(i + 1) == Some(&b'-');
+        if line_comment {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+        } else if matches!(c, b'\'' | b'"' | b'`') {
+            // `''` (and `""`, ``` `` ```) inside a quoted run is an escaped quote:
+            // the run simply continues, so the doubled form needs no special case.
+            i += 1;
+            while i < b.len() && b[i] != c {
+                if engine == Engine::StarRocks && b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+            end = i;
+        } else {
+            i += 1;
+            if !c.is_ascii_whitespace() && c != b';' {
+                end = i;
+            }
+        }
+    }
+    end
 }
 
 async fn database_engine(db: &Db, ctx: &WorkspaceContext, id: Uuid) -> Result<Engine, SourceError> {
@@ -332,6 +401,7 @@ pub async fn resolve(
             })
         }
         TabSource::Sql { database_id, sql } => {
+            require(pdp, ctx, QUERY_RUN).await?;
             let engine = database_engine(db, ctx, *database_id).await?;
             let sql = read_only_sql(sql, engine, "source.sql").map_err(SourceError::Invalid)?;
             Ok(ResolvedSource {
@@ -447,7 +517,7 @@ mod tests {
         );
         assert_eq!(
             read_only_sql("SELECT a FROM t -- note", Engine::Trino, "source.sql").unwrap(),
-            "SELECT a FROM t -- note"
+            "SELECT a FROM t"
         );
         for bad in [
             "DELETE FROM t",
@@ -464,5 +534,34 @@ mod tests {
         let e =
             read_only_sql("SELECT /*! 1 */ 2", Engine::StarRocks, "source.query_id").unwrap_err();
         assert_eq!(e.field, "source.query_id");
+    }
+
+    #[test]
+    fn trailing_terminators_and_comments_are_dropped_before_wrapping() {
+        let t = |sql: &str| read_only_sql(sql, Engine::Trino, "source.sql").unwrap();
+        assert_eq!(t("SELECT 1;--c"), "SELECT 1");
+        assert_eq!(t("SELECT 1 ; /* done */ \n"), "SELECT 1");
+        assert_eq!(t("SELECT 1 /* c */;\n-- one\n-- two"), "SELECT 1");
+        assert_eq!(t("  SELECT 1;;"), "SELECT 1");
+        // Comments, `--` and `;` inside the statement or its quotes stay.
+        assert_eq!(
+            t("SELECT 1 -- why\n, ';--' AS \"a;--b\" /* x */ FROM t;"),
+            "SELECT 1 -- why\n, ';--' AS \"a;--b\" /* x */ FROM t"
+        );
+        assert_eq!(t("SELECT 'it''s;' AS x; -- c"), "SELECT 'it''s;' AS x");
+        assert_eq!(t("SELECT 'a;--' ;-- c"), "SELECT 'a;--'");
+        assert_eq!(t("SELECT 1 AS \"x;\";"), "SELECT 1 AS \"x;\"");
+        let sr = |sql: &str| read_only_sql(sql, Engine::StarRocks, "source.sql").unwrap();
+        assert_eq!(sr("SELECT `a;b` FROM t; -- c"), "SELECT `a;b` FROM t");
+        assert_eq!(sr("SELECT 'a\\';' AS x;"), "SELECT 'a\\';' AS x");
+        // Wrapped, the result is a valid subquery.
+        assert_eq!(
+            SourceBody::Subquery {
+                sql: t("SELECT 1;--c"),
+                alias: "_egret_sql"
+            }
+            .from_clause(Engine::Trino, &BTreeMap::new()),
+            "(\nSELECT 1\n) AS _egret_sql"
+        );
     }
 }

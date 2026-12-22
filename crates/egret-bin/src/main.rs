@@ -3983,8 +3983,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         exec: query_port.clone(),
         // Session tokens: a key derived (domain-labelled) from security.secret_key.
         signer: egret_sheets::session::SessionSigner::new(config.security.secret_key.as_bytes()),
-        // Per-viewer boundary indexes, in memory for this process.
-        index_cache: std::sync::Arc::new(egret_sheets::index::BoundaryIndexCache::new()),
+        // Boundary-index cache and window builds (in-process, per viewer). Builds
+        // run through the tracked port so `DELETE …/window-build` cancels the
+        // engine query (S1-10), not just the client.
+        windows: egret_sheets::deep::WindowService::default().with_build_engine(
+            std::sync::Arc::new(egret_sheets::deep::PortBuildEngine::new(
+                std::sync::Arc::new(egret_query::TrackedEngine::new(query_port.clone())),
+            )),
+            egret_sheets::cancel::CancelPolicy::default(),
+        ),
     });
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.
