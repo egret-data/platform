@@ -53,6 +53,26 @@ pub(crate) fn base_type(engine_type: &str) -> String {
     }
 }
 
+/// Whether the engine can `ORDER BY` a column of this type, and a boundary
+/// literal can carry it. Map, json, array, row and the sketch types cannot.
+pub fn is_orderable(engine_type: &str) -> bool {
+    let t = base_type(engine_type);
+    ![
+        "map",
+        "json",
+        "array",
+        "row",
+        "hyperloglog",
+        "p4hyperloglog",
+        "khyperloglog",
+        "setdigest",
+        "qdigest",
+        "tdigest",
+    ]
+    .iter()
+    .any(|p| t == *p || t.starts_with(&format!("{p}(")) || t.starts_with(&format!("{p} ")))
+}
+
 /// Map an engine type name to the S0 cell tag.
 pub fn column_type(engine_type: &str) -> ColumnType {
     let t = base_type(engine_type);

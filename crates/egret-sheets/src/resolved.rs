@@ -119,38 +119,40 @@ impl From<egret_core::Error> for TabQueryError {
 }
 
 /// The bounded seek for a half-open row range `[from, to)` of the sorted,
-/// filtered rows: an exclusive lower boundary, an inclusive upper boundary,
-/// the rows to skip after the lower boundary, and the row count.
+/// filtered rows: an **inclusive** lower boundary (the whole tie run of the
+/// boundary row), an inclusive upper boundary, the rows to skip from the start
+/// of that run, and the row count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowSpan {
-    pub after: Option<Vec<Literal>>,
+    pub from_key: Option<Vec<Literal>>,
     pub before: Option<Vec<Literal>>,
     pub skip: u64,
     pub limit: u64,
 }
 
 /// Map `[from, to)` onto the boundary index. `index.keys[i]` is the sort key
-/// of 0-based row `i * step`. The lower boundary is the last indexed row before
-/// `from` (so at most `step - 1` rows are skipped) and the upper boundary is
-/// the first indexed row at or after `to - 1`; the scan never reaches past one
-/// index step beyond the range. Requires `from < to`.
+/// of 0-based row `i * step`, and `index.dups[i]` counts the rows tying it that
+/// come before that row. The lower boundary is the last indexed row at or before
+/// `from`; reading `>= key` starts `dups[i]` rows before that row, so the skip is
+/// `from - i * step + dups[i]` whatever ties straddle the boundary. The upper
+/// boundary is the first indexed row at or after `to - 1`. Requires `from < to`.
 pub fn span_for_rows(index: &BoundaryIndex, from: u64, to: u64) -> RowSpan {
     debug_assert!(from < to, "span_for_rows needs a non-empty range");
     let step = index.step.max(1);
-    let (after, skip) = if from == 0 || index.keys.is_empty() {
+    let (from_key, skip) = if from == 0 || index.keys.is_empty() {
         (None, from)
     } else {
-        let slot = ((from - 1) / step).min(index.keys.len() as u64 - 1);
+        let slot = (from / step).min(index.keys.len() as u64 - 1);
         (
             Some(index.keys[slot as usize].clone()),
-            from - slot * step - 1,
+            from - slot * step + index.dups.get(slot as usize).copied().unwrap_or(0),
         )
     };
     let last = to - 1;
     let upper_slot = last.div_ceil(step);
     let before = index.keys.get(upper_slot as usize).cloned();
     RowSpan {
-        after,
+        from_key,
         before,
         skip,
         limit: to - from,
@@ -172,7 +174,7 @@ pub fn rows_window_sql(
     Ok(window_sql(
         &tab.source_sql,
         &tab.keys,
-        span.after.as_deref(),
+        span.from_key.as_deref(),
         span.before.as_deref(),
         span.skip,
         limit,
@@ -266,7 +268,7 @@ pub(crate) mod test_support {
             .step_by(step as usize)
             .map(|row| vec![Literal::Int(row as i64)])
             .collect();
-        BoundaryIndex::new(keys, total, step)
+        BoundaryIndex::new(keys, Vec::new(), total, step)
     }
 
     pub fn status_filter() -> FilterClause {
@@ -285,24 +287,38 @@ mod tests {
     #[test]
     fn span_from_zero_has_no_lower_bound() {
         let span = span_for_rows(&index(100, 10), 0, 5);
-        assert_eq!(span.after, None);
+        assert_eq!(span.from_key, None);
         assert_eq!(span.skip, 0);
         assert_eq!(span.before, Some(vec![Literal::Int(10)]));
         assert_eq!(span.limit, 5);
     }
 
     #[test]
-    fn span_skips_less_than_one_step_after_the_lower_boundary() {
+    fn span_reads_from_the_boundary_row_at_or_before_the_offset() {
         for from in 1..60u64 {
             let span = span_for_rows(&index(100, 10), from, from + 3);
-            let after = match span.after.as_deref() {
+            let key = match span.from_key.as_deref() {
                 Some([Literal::Int(id)]) => *id as u64,
-                other => panic!("from {from}: unexpected after {other:?}"),
+                other => panic!("from {from}: unexpected bound {other:?}"),
             };
-            // The first row after the boundary is `after + 1`; skipping lands on `from`.
-            assert_eq!(after + 1 + span.skip, from, "from {from}");
+            // The bound is inclusive: reading starts at the boundary row itself.
+            assert_eq!(key + span.skip, from, "from {from}");
             assert!(span.skip < 10, "from {from}: skip {}", span.skip);
         }
+    }
+
+    #[test]
+    fn span_skips_the_tie_run_rows_before_the_boundary_row() {
+        // Rows 0..: 5 equal rows then ... the boundary row at ordinal 20 has 3
+        // equal rows before it (ordinals 17..=19), so reading `>= key` starts at 17.
+        let mut ix = index(100, 10);
+        ix.dups[2] = 3;
+        let span = span_for_rows(&ix, 25, 28);
+        assert_eq!(span.from_key, Some(vec![Literal::Int(20)]));
+        assert_eq!(span.skip, 25 - 20 + 3);
+        // A boundary entry with no ties is unchanged.
+        let span = span_for_rows(&ix, 15, 18);
+        assert_eq!(span.skip, 5);
     }
 
     #[test]
@@ -319,8 +335,8 @@ mod tests {
     fn span_at_the_tail_has_no_upper_bound() {
         let span = span_for_rows(&index(100, 10), 95, 100);
         assert_eq!(span.before, None);
-        assert_eq!(span.after, Some(vec![Literal::Int(90)]));
-        assert_eq!(span.skip, 4);
+        assert_eq!(span.from_key, Some(vec![Literal::Int(90)]));
+        assert_eq!(span.skip, 5);
     }
 
     #[test]
@@ -328,8 +344,8 @@ mod tests {
         let sql = rows_window_sql(&tab(status_filter()), &index(100, 10), 15, 18, "rows").unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM \"t\" WHERE (\"name\" = ?) AND (\"id\" > 10) AND (\"id\" <= 20) \
-             AND (\"id\" >= 10 AND \"id\" <= 20) ORDER BY \"id\" ASC NULLS LAST OFFSET 4 LIMIT 3"
+            "SELECT * FROM \"t\" WHERE (\"name\" = ?) AND (\"id\" >= 10) AND (\"id\" <= 20) \
+             AND (\"id\" >= 10 AND \"id\" <= 20) ORDER BY \"id\" ASC NULLS LAST OFFSET 5 LIMIT 3"
         );
         assert!(!sql.contains("DROP"));
     }

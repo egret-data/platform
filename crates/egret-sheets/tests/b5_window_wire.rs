@@ -84,6 +84,108 @@ struct FakeEngine {
     boundary_gap: AtomicBool,
     /// The last boundary rows are missing (a truncated result).
     boundary_truncated: AtomicBool,
+    /// Semantic mode: a real in-memory table `(v bigint[, m map])`, sorted by `v`,
+    /// that evaluates the seek's comparisons, OFFSET and LIMIT, so duplicate rows
+    /// across a boundary can be told from a wrong skip.
+    data: StdMutex<Option<Data>>,
+    /// The source's only column is a map (nothing can order a window).
+    only_map: AtomicBool,
+}
+
+/// The semantic table: `v` ascending (duplicates allowed), plus an unorderable `m`.
+struct Data {
+    rows: Vec<i64>,
+    with_map: bool,
+}
+
+fn data_columns(d: &Data) -> Vec<ColumnMeta> {
+    let mut c = vec![col("v", "bigint")];
+    if d.with_map {
+        c.push(col("m", "map(integer, integer)"));
+    }
+    c
+}
+
+/// Every `"v" <op> <int>` comparison in `sql` (the seek ANDs them all).
+fn v_comparisons(sql: &str) -> Vec<(&'static str, i64)> {
+    let mut out = Vec::new();
+    let mut rest = sql;
+    while let Some(i) = rest.find("\"v\" ") {
+        rest = &rest[i + 4..];
+        for op in [">=", "<=", ">", "<"] {
+            if let Some(tail) = rest.strip_prefix(op) {
+                if let Some(n) = num_after(tail, " ") {
+                    out.push((op, n));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+impl FakeEngine {
+    fn data_run(&self, sql: &str) -> Option<Result<TabularResult, Error>> {
+        let guard = self.data.lock().unwrap();
+        let d = guard.as_ref()?;
+        if sql.contains("\"m\" ASC") || sql.contains("\"m\" DESC") {
+            return Some(Err(Error::InvalidInput(
+                "Type map(integer, integer) is not orderable".into(),
+            )));
+        }
+        let total = d.rows.len() as i64;
+        if sql.contains("row_number()") {
+            let rows: Vec<Vec<Value>> = (0..total)
+                .filter(|i| i % STEP == 0)
+                .map(|i| {
+                    let v = d.rows[i as usize];
+                    let first = d.rows.partition_point(|x| *x < v) as i64;
+                    vec![json!(v), json!(i + 1), json!(total), json!(i - first)]
+                })
+                .collect();
+            return Some(Ok(TabularResult {
+                columns: vec![
+                    col("v", "bigint"),
+                    col("rn", "bigint"),
+                    col("total", "bigint"),
+                    col("dup", "bigint"),
+                ],
+                row_count: rows.len() as u64,
+                rows,
+                ..Default::default()
+            }));
+        }
+        let cmps = v_comparisons(sql);
+        let skip = num_after(sql, " OFFSET ").unwrap_or(0) as usize;
+        let limit = num_after(sql, " LIMIT ").unwrap_or(0) as usize;
+        let rows: Vec<Vec<Value>> = d
+            .rows
+            .iter()
+            .filter(|v| {
+                cmps.iter().all(|(op, n)| match *op {
+                    ">=" => **v >= *n,
+                    "<=" => **v <= *n,
+                    ">" => **v > *n,
+                    _ => **v < *n,
+                })
+            })
+            .skip(skip)
+            .take(limit)
+            .map(|v| {
+                let mut r = vec![json!(v)];
+                if d.with_map {
+                    r.push(Value::Null);
+                }
+                r
+            })
+            .collect();
+        Some(Ok(TabularResult {
+            columns: data_columns(d),
+            row_count: rows.len() as u64,
+            rows,
+            ..Default::default()
+        }))
+    }
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -149,7 +251,7 @@ impl FakeEngine {
                 if with_name {
                     r.push(json!(format!("r{id}")));
                 }
-                r.extend([json!(k + 1), json!(N)]);
+                r.extend([json!(k + 1), json!(N), json!(0)]);
                 r
             })
             .collect();
@@ -167,7 +269,11 @@ impl FakeEngine {
         if with_name {
             cols.push(col("name", "varchar"));
         }
-        cols.extend([col("rn", "bigint"), col("total", "bigint")]);
+        cols.extend([
+            col("rn", "bigint"),
+            col("total", "bigint"),
+            col("dup", "bigint"),
+        ]);
         TabularResult {
             columns: cols,
             row_count: rows.len() as u64,
@@ -177,13 +283,14 @@ impl FakeEngine {
     }
 
     /// Simulate `SELECT * … ORDER BY id DESC, name … OFFSET s LIMIT l` with the
-    /// seek's exclusive lower id bound and inclusive upper id bound.
+    /// seek's inclusive lower id bound (no ties here: every id is unique) and
+    /// inclusive upper id bound.
     fn window_result(&self, sql: &str) -> TabularResult {
-        let lower_excl = num_after(sql, "(\"id\" < ");
+        let lower = num_after(sql, "(\"id\" < ").or_else(|| num_after(sql, "(\"id\" <= "));
         let upper_incl = num_after(sql, "\"id\" >= ");
         let skip = num_after(sql, " OFFSET ").unwrap_or(0);
         let limit = num_after(sql, " LIMIT ").unwrap_or(0);
-        let start = lower_excl.map_or(N - 1, |x| x - 1) - skip;
+        let start = lower.unwrap_or(N - 1) - skip;
         let floor = upper_incl.unwrap_or(0);
         let rows: Vec<Vec<Value>> = (0..limit)
             .map(|i| start - i)
@@ -216,6 +323,9 @@ impl FakeEngine {
                 row_count: 1,
                 ..Default::default()
             });
+        }
+        if let Some(answer) = self.data_run(sql) {
+            return answer;
         }
         if sql.contains("count(DISTINCT") {
             self.probes.fetch_add(1, Ordering::SeqCst);
@@ -261,6 +371,12 @@ impl QueryExecPort for FakeEngine {
         _p: UserId,
         _sql: &str,
     ) -> Result<Vec<ColumnMeta>, Error> {
+        if let Some(d) = self.data.lock().unwrap().as_ref() {
+            return Ok(data_columns(d));
+        }
+        if self.only_map.load(Ordering::SeqCst) {
+            return Ok(vec![col("m", "map(integer, integer)")]);
+        }
         Ok(columns())
     }
 
@@ -687,8 +803,9 @@ async fn sorted_window_at_row_500000_lands_exact() {
     assert!(!seek.contains("ROW("), "{seek}");
     assert!(!seek.contains(") > ("), "{seek}");
     // Bounded: an upper bound from the next entry and a skip under one step.
+    // The inclusive bound is the boundary row itself, so an aligned offset skips nothing.
     assert!(seek.contains("\"id\" >= "), "{seek}");
-    assert!(num_after(seek, " OFFSET ").unwrap() < STEP, "{seek}");
+    assert!(num_after(seek, " OFFSET ").unwrap_or(0) < STEP, "{seek}");
     assert!(seek.contains("ORDER BY"), "{seek}");
 
     // A warm index: more jumps, no second build.
@@ -1187,5 +1304,177 @@ async fn cancel_through_the_production_port_deletes_the_viewers_engine_query() {
         f.engine.boundary_calls()[0].0,
         f.owner,
         "built as the viewer"
+    );
+}
+
+// ── duplicate rows, non-orderable columns, cache scope ──────────────────────
+
+fn set_data(f: &Fixture, rows: Vec<i64>, with_map: bool) {
+    *f.engine.data.lock().unwrap() = Some(Data { rows, with_map });
+}
+
+fn vs(v: &Value) -> Vec<i64> {
+    ids(v)
+}
+
+/// Every offset in `offsets` must return exactly `rows[offset..offset+limit]`.
+async fn assert_exact(f: &Fixture, wb: Uuid, rows: &[i64], offsets: &[usize], limit: usize) {
+    let session = f.open(wb, &f.owner_tok).await;
+    for &offset in offsets {
+        let (s, v) = f
+            .window_ready(wb, &f.owner_tok, &session, offset as u64, limit as u32)
+            .await;
+        assert_eq!(s, StatusCode::OK, "offset {offset}: {v}");
+        let want: Vec<i64> = rows.iter().copied().skip(offset).take(limit).collect();
+        assert_eq!(vs(&v), want, "offset {offset}");
+    }
+}
+
+#[tokio::test]
+async fn every_row_equal_across_a_bucket_boundary_is_neither_skipped_nor_shifted() {
+    let f = fixture().await;
+    // Each value seven times: ordinals 10_000, 20_000 and 30_000 fall inside a run
+    // of equal rows (10_000 % 7 = 4), the case QA saw as `3,3,3` vs `2,2,2`.
+    let rows: Vec<i64> = (0..35_000).map(|i| i / 7).collect();
+    set_data(&f, rows.clone(), false);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let mut offsets: Vec<usize> = vec![600, 9_000];
+    for b in [10_000usize, 20_000, 30_000] {
+        offsets.extend(b - 9..=b + 9);
+    }
+    offsets.extend([34_990, 34_997, 34_999]);
+    assert_exact(&f, wb, &rows, &offsets, 5).await;
+}
+
+#[tokio::test]
+async fn one_value_spanning_several_buckets_is_exact_at_both_edges() {
+    let f = fixture().await;
+    // 9_000 unique, then 12_001 equal rows over the 10_000 and 20_000 boundaries.
+    let mut rows: Vec<i64> = (0..9_000).collect();
+    rows.extend(std::iter::repeat_n(100_000, 12_001));
+    rows.extend((0..14_000).map(|i| 200_000 + i));
+    set_data(&f, rows.clone(), false);
+    let wb = f
+        .workbook(json!([{ "column": "v", "dir": "asc" }]), json!([]))
+        .await;
+    assert_exact(
+        &f,
+        wb,
+        &rows,
+        &[
+            8_998, 9_000, 10_000, 15_000, 20_998, 21_000, 21_001, 21_002, 30_000,
+        ],
+        4,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_descending_sort_with_duplicates_is_exact_too() {
+    let f = fixture().await;
+    let asc: Vec<i64> = (0..35_000).map(|i| i / 7).collect();
+    set_data(&f, asc.clone(), false);
+    let wb = f
+        .workbook(json!([{ "column": "v", "dir": "desc" }]), json!([]))
+        .await;
+    // The fake evaluates ascending comparisons only; a desc seek is its mirror,
+    // so assert the SQL shape instead: the inclusive bound, never an exclusive one.
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 10_003, 3).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let seek = f.engine.window_calls().last().unwrap().1.clone();
+    assert!(seek.contains("\"v\" <= "), "{seek}");
+    assert!(!seek.contains("\"v\" < "), "{seek}");
+}
+
+#[tokio::test]
+async fn a_map_column_is_never_a_tie_breaker_and_deep_windows_stay_exact() {
+    let f = fixture().await;
+    let rows: Vec<i64> = (0..35_000).map(|i| i / 7).collect();
+    set_data(&f, rows.clone(), true);
+    let wb = f.workbook(json!([]), json!([])).await;
+    assert_exact(&f, wb, &rows, &[10_000, 10_003, 20_001], 5).await;
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(!build.contains("\"m\""), "{build}");
+    // A sort on the sorted column still works with the map beside it.
+    let wb = f
+        .workbook(json!([{ "column": "v", "dir": "asc" }]), json!([]))
+        .await;
+    assert_exact(&f, wb, &rows, &[10_000, 10_004], 5).await;
+}
+
+#[tokio::test]
+async fn sorting_by_a_map_column_is_a_clear_400_not_an_engine_error() {
+    let f = fixture().await;
+    set_data(&f, (0..300).collect(), true);
+    let wb = f
+        .workbook(json!([{ "column": "m", "dir": "asc" }]), json!([]))
+        .await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 200, 3).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_input", "{v}");
+    assert_eq!(v["details"]["field"], "sort[0].column", "{v}");
+    assert!(!v.to_string().contains("not orderable"), "{v}");
+}
+
+#[tokio::test]
+async fn a_source_with_no_orderable_column_answers_a_clear_400() {
+    let f = fixture().await;
+    f.engine.only_map.store(true, Ordering::SeqCst);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 600, 3).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_input", "{v}");
+    assert!(!v.to_string().contains("not orderable"), "{v}");
+}
+
+#[tokio::test]
+async fn a_tab_on_another_database_does_not_reuse_the_index() {
+    let f = fixture().await;
+    let rows: Vec<i64> = (0..35_000).map(|i| i / 7).collect();
+    set_data(&f, rows, false);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &session, 10_000, 3).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(f.engine.boundary_calls().len(), 1);
+
+    // Same workbook and tab id, the source moved to another database.
+    let db = connect().await;
+    let ws: Uuid = sqlx::query_scalar("SELECT workspace_id FROM query.databases WHERE id = $1")
+        .bind(f.database)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let other = insert_database(&db, ws, "trino").await;
+    let mut tab = f.tab(json!([]), json!([]));
+    tab["source"]["database_id"] = json!(other);
+    let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [tab] });
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/ws/{}/sheets/{wb}", f.slug))
+        .header("Cookie", format!("egret_session={}", f.owner_tok))
+        .header("content-type", "application/json")
+        .header("if-match", "\"1\"")
+        .body(Body::from(json!({ "doc": doc }).to_string()))
+        .unwrap();
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    let s = resp.status();
+    let v = String::from_utf8_lossy(
+        &axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap(),
+    )
+    .to_string();
+    assert!(s.is_success(), "{s} {v}");
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, _) = f.window_ready(wb, &f.owner_tok, &session, 10_000, 3).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        f.engine.boundary_calls().len(),
+        2,
+        "a new database, a new index"
     );
 }

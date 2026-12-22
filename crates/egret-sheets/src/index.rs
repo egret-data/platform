@@ -91,6 +91,10 @@ impl PolicyFingerprint {
 /// Everything that scopes one cached boundary index (spec S1-5).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BoundaryIndexKey {
+    /// The workspace and database the statements run against: a tab whose
+    /// source moved to another database must not reuse the old index.
+    pub workspace_id: Uuid,
+    pub database_id: Uuid,
     pub workbook_id: Uuid,
     pub tab: String,
     /// The `FROM …` source (pinned form included).
@@ -134,17 +138,29 @@ pub struct IndexScope {
 }
 
 /// One built boundary index: the sort-key values every [`BOUNDARY_STEP`] rows
-/// of the filtered window, and the filtered total.
+/// of the filtered window, how many rows tying each of them come before it, and
+/// the filtered total.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundaryIndex {
     pub keys: Vec<Vec<Literal>>,
+    /// `dups[i]`: rows equal to `keys[i]` on every sort key that sit before the
+    /// row at ordinal `i * step`. A seek reads from the first row of the tie run
+    /// and skips this many more, so ties across a boundary are exact.
+    pub dups: Vec<u64>,
     pub total: u64,
     pub step: u64,
 }
 
 impl BoundaryIndex {
-    pub fn new(keys: Vec<Vec<Literal>>, total: u64, step: u64) -> Self {
-        Self { keys, total, step }
+    /// `dups` is parallel to `keys` (a missing entry is 0, a source without ties).
+    pub fn new(keys: Vec<Vec<Literal>>, mut dups: Vec<u64>, total: u64, step: u64) -> Self {
+        dups.resize(keys.len(), 0);
+        Self {
+            keys,
+            dups,
+            total,
+            step,
+        }
     }
 }
 
@@ -460,13 +476,19 @@ pub fn tie_breaker(declared_key: &[String], all_columns: &[String]) -> Vec<Strin
 /// every column is appended as a tie-breaker, otherwise rows sharing a NULL key
 /// could be skipped across windows.
 ///
-/// An unknown sort column is a 400 `invalid_input` naming `sort[i].column`.
+/// `unorderable` columns (map, json, array, …) never join the tie-breaker and
+/// cannot be sorted by; ties that leave are handled by the index's dup offsets.
+///
+/// An unknown or unorderable sort column is a 400 `invalid_input` naming
+/// `sort[i].column`; a source with nothing orderable left is a 400 on `sort`.
 pub fn sort_keys(
     sort: &[SortSpec],
     declared_key: &[String],
     nullable_key_columns: &[String],
     all_columns: &[String],
+    unorderable: &[String],
 ) -> Result<Vec<SortKey>, ValidationError> {
+    let unorderable_set: HashSet<&str> = unorderable.iter().map(String::as_str).collect();
     let known: HashSet<&str> = all_columns.iter().map(String::as_str).collect();
     let declared: HashSet<&str> = declared_key.iter().map(String::as_str).collect();
     let nullable_keys: HashSet<&str> = nullable_key_columns.iter().map(String::as_str).collect();
@@ -485,6 +507,15 @@ pub fn sort_keys(
                 format!("unknown column {:?}", spec.column),
             ));
         }
+        if unorderable_set.contains(spec.column.as_str()) {
+            return Err(ValidationError::new(
+                format!("sort[{index}].column"),
+                format!(
+                    "column {:?} cannot be sorted: its type has no order",
+                    spec.column
+                ),
+            ));
+        }
         if seen.insert(spec.column.clone()) {
             keys.push(SortKey {
                 column: spec.column.clone(),
@@ -499,6 +530,9 @@ pub fn sort_keys(
         all_columns.to_vec()
     };
     for column in tie {
+        if unorderable_set.contains(column.as_str()) {
+            continue;
+        }
         if seen.insert(column.clone()) {
             keys.push(SortKey {
                 nullable: nullable(&column),
@@ -506,6 +540,12 @@ pub fn sort_keys(
                 desc: false,
             });
         }
+    }
+    if keys.is_empty() {
+        return Err(ValidationError::new(
+            "sort",
+            "this source has no column with an orderable type, so a window past the first screen cannot be ordered",
+        ));
     }
     Ok(keys)
 }
@@ -539,6 +579,8 @@ mod tests {
 
     fn base_key() -> BoundaryIndexKey {
         BoundaryIndexKey {
+            workspace_id: Uuid::from_u128(8),
+            database_id: Uuid::from_u128(9),
             workbook_id: Uuid::from_u128(1),
             tab: "t1".to_string(),
             source_sql: "iceberg.sales.orders".to_string(),
@@ -622,7 +664,14 @@ mod tests {
     fn sort_keys_append_the_tie_breaker_without_duplicates() {
         let all = names(&["shipdate", "id", "note"]);
         let declared = names(&["id"]);
-        let keys = sort_keys(&[sort("shipdate", SortDir::Desc)], &declared, &[], &all).unwrap();
+        let keys = sort_keys(
+            &[sort("shipdate", SortDir::Desc)],
+            &declared,
+            &[],
+            &all,
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             keys,
             vec![
@@ -643,7 +692,7 @@ mod tests {
     #[test]
     fn sort_keys_keyless_appends_every_missing_column() {
         let all = names(&["a", "b", "c"]);
-        let keys = sort_keys(&[sort("b", SortDir::Asc)], &[], &[], &all).unwrap();
+        let keys = sort_keys(&[sort("b", SortDir::Asc)], &[], &[], &all, &[]).unwrap();
         let columns: Vec<&str> = keys.iter().map(|k| k.column.as_str()).collect();
         assert_eq!(columns, vec!["b", "a", "c"]);
         assert!(keys.iter().all(|k| k.nullable));
@@ -652,16 +701,52 @@ mod tests {
     #[test]
     fn sort_keys_reject_an_unknown_column_as_invalid_input() {
         let all = names(&["a"]);
-        let err = sort_keys(&[sort("nope", SortDir::Asc)], &[], &[], &all).unwrap_err();
+        let err = sort_keys(&[sort("nope", SortDir::Asc)], &[], &[], &all, &[]).unwrap_err();
         assert_eq!(err.field, "sort[0].column");
         assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn sort_keys_leave_unorderable_columns_out_of_the_tie_breaker() {
+        let all = names(&["id", "m", "note"]);
+        let keys = sort_keys(&[], &[], &[], &all, &names(&["m"])).unwrap();
+        let columns: Vec<&str> = keys.iter().map(|k| k.column.as_str()).collect();
+        assert_eq!(columns, vec!["id", "note"]);
+    }
+
+    #[test]
+    fn sorting_by_an_unorderable_column_is_invalid_input_naming_it() {
+        let all = names(&["id", "m"]);
+        let err =
+            sort_keys(&[sort("m", SortDir::Asc)], &[], &[], &all, &names(&["m"])).unwrap_err();
+        assert_eq!(err.field, "sort[0].column");
+        assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn a_source_with_nothing_orderable_is_invalid_input() {
+        let all = names(&["m", "j"]);
+        let err = sort_keys(&[], &[], &[], &all, &all).unwrap_err();
+        assert_eq!(err.field, "sort");
+        assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn the_index_key_changes_with_the_database_and_the_workspace() {
+        let base = base_key().cache_key();
+        let mut other_db = base_key();
+        other_db.database_id = Uuid::from_u128(77);
+        assert_ne!(other_db.cache_key(), base);
+        let mut other_ws = base_key();
+        other_ws.workspace_id = Uuid::from_u128(78);
+        assert_ne!(other_ws.cache_key(), base);
     }
 
     #[test]
     fn nullable_declared_key_is_null_safe_and_adds_all_tie_breakers() {
         let all = names(&["id", "a", "b"]);
         let declared = names(&["id"]);
-        let keys = sort_keys(&[], &declared, &declared, &all).unwrap();
+        let keys = sort_keys(&[], &declared, &declared, &all, &[]).unwrap();
         let columns: Vec<&str> = keys.iter().map(|k| k.column.as_str()).collect();
         assert_eq!(columns, vec!["id", "a", "b"]);
         assert!(
@@ -683,6 +768,7 @@ mod tests {
             progress.store(100, Ordering::SeqCst);
             Ok(BoundaryIndex::new(
                 vec![vec![Literal::Int(1)], vec![Literal::Int(2)]],
+                vec![0, 0],
                 2,
                 10_000,
             ))
@@ -714,7 +800,12 @@ mod tests {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             progress.store(40, Ordering::SeqCst);
             self.release.notified().await;
-            Ok(BoundaryIndex::new(vec![vec![Literal::Int(9)]], 1, 10_000))
+            Ok(BoundaryIndex::new(
+                vec![vec![Literal::Int(9)]],
+                vec![0],
+                1,
+                10_000,
+            ))
         }
     }
 
@@ -735,7 +826,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((sql.to_string(), params.to_vec()));
-            Ok(BoundaryIndex::new(Vec::new(), params.len() as u64, 10_000))
+            Ok(BoundaryIndex::new(
+                Vec::new(),
+                Vec::new(),
+                params.len() as u64,
+                10_000,
+            ))
         }
     }
 

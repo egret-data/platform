@@ -339,9 +339,9 @@ mod tests {
         let sql = probe_sql(&tab(status_filter()), &index(100, 10), "name", 15, 18).unwrap();
         assert_eq!(
             sql,
-            "SELECT \"name\" FROM (SELECT * FROM \"t\" WHERE (\"name\" = ?) AND (\"id\" > 10) \
+            "SELECT \"name\" FROM (SELECT * FROM \"t\" WHERE (\"name\" = ?) AND (\"id\" >= 10) \
              AND (\"id\" <= 20) AND (\"id\" >= 10 AND \"id\" <= 20) ORDER BY \"id\" ASC NULLS LAST \
-             OFFSET 4 LIMIT 3) AS w ORDER BY \"id\" ASC NULLS LAST"
+             OFFSET 5 LIMIT 3) AS w ORDER BY \"id\" ASC NULLS LAST"
         );
     }
 

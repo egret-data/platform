@@ -5,7 +5,7 @@
 //! columns the session describes. It compiles the filters to bound parameters,
 //! builds the total sort order, makes sure the viewer's boundary index exists
 //! (or reports `202 building`) and turns `offset` into one bounded seek:
-//! an exclusive lower boundary from the entry at or before `offset`, an
+//! an inclusive lower boundary (`>=`, plus the tie run before it) from the entry at or before `offset`, an
 //! inclusive upper boundary from the entry at or after the window's last row,
 //! and an `OFFSET` of less than one [`BOUNDARY_STEP`].
 //!
@@ -346,34 +346,6 @@ pub fn is_engine_memory_error(e: &Error) -> bool {
     (m.contains("exceeded") && m.contains("memory limit")) || m.contains("out of memory")
 }
 
-/// Lower (exclusive) boundary, upper (inclusive) boundary and in-bucket skip
-/// for rows `offset .. offset + limit` over `index`.
-///
-/// Entry `i` holds the sort key of the row at 0-based ordinal `i * step`. The
-/// lower boundary is the last entry strictly before `offset`, so the skip is
-/// below one step; the upper boundary is the first entry at or after the
-/// window's last row, which bounds the scan from above.
-pub fn seek_plan(
-    index: &BoundaryIndex,
-    offset: u64,
-    limit: u32,
-) -> (Option<&[Literal]>, Option<&[Literal]>, u64) {
-    let step = index.step.max(1);
-    let (after, skip) = if offset == 0 || index.keys.is_empty() {
-        (None, offset)
-    } else {
-        let i = ((offset - 1) / step).min(index.keys.len() as u64 - 1);
-        (
-            Some(index.keys[i as usize].as_slice()),
-            offset - i * step - 1,
-        )
-    };
-    let last = offset + u64::from(limit.max(1)) - 1;
-    let j = last.div_ceil(step);
-    let before = index.keys.get(j as usize).map(Vec::as_slice);
-    (after, before, skip)
-}
-
 impl WindowService {
     /// Serve a sorted, filtered or deep window.
     pub async fn window(
@@ -390,7 +362,13 @@ impl WindowService {
         let clause: FilterClause = filters::compile(&call.tab.filters, &types)?;
         // Validate the sort before any engine call, then order by the sort plus
         // the source's unique key when it has one (S1-7), else every column.
-        sort_keys(&call.tab.sort, &[], &[], &names)?;
+        let unorderable: Vec<String> = call
+            .columns
+            .iter()
+            .filter(|c| !window::is_orderable(&c.ty))
+            .map(|c| c.name.clone())
+            .collect();
+        sort_keys(&call.tab.sort, &[], &[], &names, &unorderable)?;
         let declared: Vec<String> = self
             .tie_key(
                 &exec,
@@ -403,7 +381,7 @@ impl WindowService {
             .await
             .into_iter()
             .collect();
-        let keys: Vec<SortKey> = sort_keys(&call.tab.sort, &declared, &[], &names)?;
+        let keys: Vec<SortKey> = sort_keys(&call.tab.sort, &declared, &[], &names, &unorderable)?;
         let filter_sql = (!clause.is_empty()).then_some(clause.sql.as_str());
 
         let (after, before, skip, total, index);
@@ -416,6 +394,8 @@ impl WindowService {
             total = None;
         } else {
             let key = BoundaryIndexKey {
+                workspace_id: call.ws,
+                database_id: call.database_id,
                 workbook_id: call.workbook_id,
                 tab: call.tab.key.clone(),
                 source_sql: call.source_sql.to_string(),
@@ -468,17 +448,21 @@ impl WindowService {
                     total: Some(ix.total),
                 });
             }
-            let (a, b, s) = seek_plan(ix, call.offset, call.limit);
-            after = a;
-            before = b;
-            skip = s;
+            let span = crate::resolved::span_for_rows(
+                ix,
+                call.offset,
+                call.offset + u64::from(call.limit.max(1)),
+            );
+            after = span.from_key;
+            before = span.before;
+            skip = span.skip;
             total = Some(ix.total);
         }
         let sql = seek::window_sql(
             call.source_sql,
             &keys,
-            after,
-            before,
+            after.as_deref(),
+            before.as_deref(),
             skip,
             call.limit,
             filter_sql,
@@ -688,10 +672,10 @@ impl ExecFetcher {
 
     fn parse(&self, result: TabularResult) -> Result<BoundaryIndex, String> {
         let n = self.key_types.len();
-        let mut entries = Vec::with_capacity(result.rows.len());
+        let mut entries: Vec<(u64, u64, Vec<Literal>)> = Vec::with_capacity(result.rows.len());
         let mut total = 0u64;
         for row in &result.rows {
-            if row.len() < n + 2 {
+            if row.len() < n + 3 {
                 return Err("boundary index row is missing columns".into());
             }
             let entry = self
@@ -702,18 +686,24 @@ impl ExecFetcher {
                 .collect::<Result<Vec<_>, _>>()?;
             let rn = count_of(&row[n]).ok_or("boundary index rn is not a count")?;
             total = count_of(&row[n + 1]).ok_or("boundary index total is not a count")?;
-            entries.push((rn, entry));
+            // `dup` = rows equal to this boundary tuple that sort before it.
+            let dup = count_of(&row[n + 2]).ok_or("boundary index dup is not a count")?;
+            if rn == 0 || dup > rn - 1 {
+                return Err("boundary index dup is out of range".into());
+            }
+            entries.push((rn, dup, entry));
         }
         // The statement has no ORDER BY: the engine returns the boundary rows
         // in any order. `rn` is a unique row_number filtered to `rn % step = 1`,
         // so exactly ceil(total / step) entries means none is missing; fewer
         // (a truncated result) would make a seek land on the wrong rows.
-        entries.sort_unstable_by_key(|(rn, _)| *rn);
+        entries.sort_unstable_by_key(|(rn, _, _)| *rn);
         if entries.len() as u64 != total.div_ceil(BOUNDARY_STEP) {
             return Err("boundary index is incomplete".into());
         }
-        let keys = entries.into_iter().map(|(_, k)| k).collect();
-        Ok(BoundaryIndex::new(keys, total, BOUNDARY_STEP))
+        let dups = entries.iter().map(|(_, d, _)| *d).collect();
+        let keys = entries.into_iter().map(|(_, _, k)| k).collect();
+        Ok(BoundaryIndex::new(keys, dups, total, BOUNDARY_STEP))
     }
 }
 
@@ -803,32 +793,10 @@ mod tests {
     fn ix(n: u64, total: u64) -> BoundaryIndex {
         BoundaryIndex::new(
             (0..n).map(|i| vec![Literal::Int(i as i64)]).collect(),
+            Vec::new(),
             total,
             10,
         )
-    }
-
-    #[test]
-    fn seek_plan_lands_on_the_bucket_before_the_offset() {
-        let index = ix(10, 100);
-        // offset 0: no lower bound.
-        let (a, b, s) = seek_plan(&index, 0, 5);
-        assert_eq!((a, s), (None, 0));
-        assert_eq!(b, Some(&[Literal::Int(1)][..]));
-        // offset 10 = entry 1's own row: lower = entry 0 (exclusive), skip 9.
-        let (a, b, s) = seek_plan(&index, 10, 5);
-        assert_eq!(a, Some(&[Literal::Int(0)][..]));
-        assert_eq!(s, 9);
-        assert_eq!(b, Some(&[Literal::Int(2)][..]));
-        // offset 25: lower = entry 2 (row 20), skip rows 21..24.
-        let (a, b, s) = seek_plan(&index, 25, 10);
-        assert_eq!(a, Some(&[Literal::Int(2)][..]));
-        assert_eq!(s, 4);
-        // last row 34 → entry 4 (row 40) is the first at or after it.
-        assert_eq!(b, Some(&[Literal::Int(4)][..]));
-        // past the last entry: no upper bound.
-        let (_, b, _) = seek_plan(&index, 95, 5);
-        assert_eq!(b, None);
     }
 
     fn ec(name: &str, ty: &str) -> EngineColumn {

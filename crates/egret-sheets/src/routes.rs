@@ -1600,9 +1600,13 @@ async fn tab_context(
         .collect();
     let plan = tab::plan_tab(&tab, source_sql.clone(), &columns, &declared)?;
     let index_key = tab::index_key(
-        wb.id,
+        tab::IndexScope {
+            workspace_id: ctx.workspace_id.0,
+            database_id: src.database_id,
+            workbook_id: wb.id,
+            viewer,
+        },
         &tab,
-        viewer,
         &source_sql,
         &pins,
         &plan.resolved.keys,

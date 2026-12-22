@@ -144,7 +144,7 @@ impl FakeEngine {
             .collect()
     }
 
-    /// Boundary entries for the build's key list: `(id[, name], rn, total)`.
+    /// Boundary entries for the build's key list: `(id[, name], rn, total, dup)`.
     fn boundary_result(&self, sql: &str) -> TabularResult {
         let with_name = sql.contains("\"name\" ASC");
         let mut rows: Vec<Vec<Value>> = (0..N / STEP)
@@ -155,7 +155,7 @@ impl FakeEngine {
                 if with_name {
                     r.push(json!(format!("r{id}")));
                 }
-                r.extend([json!(k + 1), json!(N)]);
+                r.extend([json!(k + 1), json!(N), json!(0)]);
                 r
             })
             .collect();
@@ -173,7 +173,11 @@ impl FakeEngine {
         if with_name {
             cols.push(col("name", "varchar"));
         }
-        cols.extend([col("rn", "bigint"), col("total", "bigint")]);
+        cols.extend([
+            col("rn", "bigint"),
+            col("total", "bigint"),
+            col("dup", "bigint"),
+        ]);
         TabularResult {
             columns: cols,
             row_count: rows.len() as u64,
@@ -183,13 +187,13 @@ impl FakeEngine {
     }
 
     /// Simulate `SELECT * … ORDER BY id DESC, name … OFFSET s LIMIT l` with the
-    /// seek's exclusive lower id bound and inclusive upper id bound.
+    /// seek's inclusive lower id bound (ids are unique: no ties) and inclusive upper id bound.
     fn window_result(&self, sql: &str) -> TabularResult {
-        let lower_excl = num_after(sql, "(\"id\" < ");
+        let lower = num_after(sql, "(\"id\" < ").or_else(|| num_after(sql, "(\"id\" <= "));
         let upper_incl = num_after(sql, "\"id\" >= ");
         let skip = num_after(sql, " OFFSET ").unwrap_or(0);
         let limit = num_after(sql, " LIMIT ").unwrap_or(0);
-        let start = lower_excl.map_or(N - 1, |x| x - 1) - skip;
+        let start = lower.unwrap_or(N - 1) - skip;
         let floor = upper_incl.unwrap_or(0);
         let rows: Vec<Vec<Value>> = (0..limit)
             .map(|i| start - i)
@@ -790,7 +794,13 @@ fn after(sql: &str, pat: &str) -> String {
 
 fn order_by(sql: &str) -> String {
     let tail = after(sql, " ORDER BY ");
-    tail.split(" OFFSET ").next().unwrap().to_string()
+    tail.split(" OFFSET ")
+        .next()
+        .unwrap()
+        .split(" LIMIT ")
+        .next()
+        .unwrap()
+        .to_string()
 }
 
 fn where_of(sql: &str) -> String {
