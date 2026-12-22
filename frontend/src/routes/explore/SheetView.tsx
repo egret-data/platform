@@ -33,6 +33,7 @@ import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindow
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useAuth } from "@/auth/useAuth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
@@ -115,6 +116,9 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const queryClient = useQueryClient();
   const can = useWorkspacePermission();
   const canWrite = can("sheet:write");
+  const { me } = useAuth();
+  // Trash follows the spec's API table (as the Sheets list does): the owner, or a sheet:manage holder; not every editor.
+  const canTrash = can("sheet:manage") || (canWrite && me !== null && workbook.created_by === me.user_id);
   const { theme } = useTheme();
   const { trash } = useWorkbookMutations(ws);
   const id = workbook.id;
@@ -312,7 +316,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <Button type="button" variant="outline" size="sm" aria-label="Version history" aria-pressed={historyOpen} onClick={() => setHistoryOpen(o => !o)}>
             <HistoryIcon aria-hidden className="mr-1 h-4 w-4" /> History
           </Button>
-          {canWrite && (
+          {canTrash && (
             <Button
               type="button"
               variant="ghost"

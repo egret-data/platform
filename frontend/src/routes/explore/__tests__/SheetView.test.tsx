@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthContext } from "@/auth/useAuth";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, TAB, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
@@ -17,9 +18,11 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
 
 let server: FakeSheetsServer;
 
-function renderScreen() {
+/** The signed-in user the screen sees; the fake workbook is created by "u1". */
+function renderScreen(userId = "u1") {
   server.installFetch(vi.stubGlobal);
   return render(
+    <AuthContext.Provider value={{ me: { user_id: userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <ThemeProvider defaultTheme="light">
         <TooltipProvider>
@@ -32,7 +35,8 @@ function renderScreen() {
           </MemoryRouter>
         </TooltipProvider>
       </ThemeProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+    </AuthContext.Provider>,
   );
 }
 
@@ -516,6 +520,38 @@ describe("workbook screen: version history", () => {
 });
 
 describe("workbook screen: negatives", () => {
+  describe("Move to Trash follows the owner-or-manage rule", () => {
+    const trashButton = () => screen.queryByRole("button", { name: /Move to Trash/ });
+
+    it("an editor who does not own the workbook has no Move to Trash", async () => {
+      h.perms = new Set(["sheet:read", "sheet:write"]);
+      renderScreen("u2");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).toBeNull();
+    });
+
+    it("the owner with sheet:write has Move to Trash", async () => {
+      h.perms = new Set(["sheet:read", "sheet:write"]);
+      renderScreen("u1");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).not.toBeNull();
+    });
+
+    it("a sheet:manage holder without sheet:write and without ownership has Move to Trash", async () => {
+      h.perms = new Set(["sheet:read", "sheet:manage"]);
+      renderScreen("u2");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).not.toBeNull();
+    });
+
+    it("a read-only viewer has no Move to Trash, even as the creator", async () => {
+      h.perms = new Set(["sheet:read"]);
+      renderScreen("u1");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).toBeNull();
+    });
+  });
+
   it("a viewer without sheet:write sees a read-only workbook and never saves", async () => {
     h.perms = new Set(["sheet:read"]);
     const u = user();
