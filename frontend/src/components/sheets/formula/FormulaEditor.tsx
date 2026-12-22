@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { ArgTooltip } from "./ArgTooltip";
 import { Autocomplete } from "./Autocomplete";
@@ -144,12 +145,25 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
 
   // live check: 250 ms after the last keystroke, never mid-composition, newest answer wins
   const seq = useRef(0);
+  // `check` and `at` come from the host as fresh objects on every render; read them through refs so a host
+  // re-render inside the debounce window does not restart it.
+  const checkRef = useRef(check);
+  const atRef = useRef(at);
+  useLayoutEffect(() => {
+    checkRef.current = check;
+    atRef.current = at;
+  });
+  const hasCheck = check !== undefined;
+  const atR = at?.r;
+  const atC = at?.c;
   useEffect(() => {
     const formula = ps.buffer;
     const mine = ++seq.current;
-    if (check === undefined || composing || !formula.trimStart().startsWith("=")) return;
+    if (!hasCheck || composing || !formula.trimStart().startsWith("=")) return;
     const timer = setTimeout(() => {
-      check({ tab, formula, at }).then(
+      const run = checkRef.current;
+      if (run === undefined) return;
+      run({ tab, formula, at: atRef.current }).then(
         (r) => {
           if (seq.current === mine) setAnswer({ formula, res: r });
         },
@@ -159,7 +173,7 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
       );
     }, CHECK_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [ps.buffer, composing, check, tab, at]);
+  }, [ps.buffer, composing, hasCheck, tab, atR, atC]);
   useEffect(
     () => () => {
       seq.current++;
@@ -343,7 +357,7 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
       )}
       {error !== null && (
         <p role="status" className="mt-1 text-xs text-destructive">
-          {error.message}
+          {errorText(error)}
         </p>
       )}
     </div>

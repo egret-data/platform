@@ -93,11 +93,35 @@ interface TextRange {
   end: number;
 }
 
+/** End (exclusive) of the `[...]` starting at `i`; nests, and `'` escapes `[ ] # '` (an unclosed one runs to the end). */
+function bracketRangeEnd(buffer: string, i: number): number {
+  let depth = 0;
+  for (let j = i; j < buffer.length; j++) {
+    const ch = buffer[j];
+    if (ch === "'") {
+      j++;
+      continue;
+    }
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (depth === 0) return j + 1;
+    }
+  }
+  return buffer.length;
+}
+
 function quotedRanges(buffer: string): TextRange[] {
   const ranges: TextRange[] = [];
   let i = 0;
   while (i < buffer.length) {
     const quote = buffer[i];
+    if (quote === "[") {
+      const end = bracketRangeEnd(buffer, i);
+      ranges.push({ start: i, end });
+      i = end;
+      continue;
+    }
     if (quote !== '"' && quote !== "'") {
       i++;
       continue;

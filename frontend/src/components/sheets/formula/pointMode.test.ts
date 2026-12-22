@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPointState, reducePointKey, type PointState } from "./pointMode";
+import { canPoint, createPointState, reducePointKey, type PointState } from "./pointMode";
 import {
   CASES,
   parseCell,
@@ -69,4 +69,19 @@ describe("point mode reducer — 56 cases derived from FE research § 2.2", () =
       expect(state.pointing).toBe(testCase.expect.pointing);
     });
   }
+});
+
+describe("canPoint: brackets escape quotes", () => {
+  it.each([
+    ["=SUM(Sales[Bob'[s],"],
+    ["=SUM(Sales[Order '#],"],
+    ["=SUM(Sales[Bob''s],"],
+    ["=SUM([@[Unit '] price]],"],
+  ])("%s accepts a reference after the trailing comma", (buffer) => {
+    expect(canPoint(buffer, buffer.length)).toBe(true);
+  });
+
+  it("still refuses inside an unclosed string", () => {
+    expect(canPoint('=SUM("a,', 8)).toBe(false);
+  });
 });

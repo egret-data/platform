@@ -169,7 +169,7 @@ export function tokenize(formula: string): Token[] {
       push("paren", i, i + 1);
       continue;
     }
-    if (ch === "," || ch === ";") {
+    if (ch === ",") {
       push("comma", i, i + 1);
       continue;
     }
