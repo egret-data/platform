@@ -6,7 +6,16 @@
  *
  * Pure: `handle(method, url, body)` returns a reply; `installFetch` wires it in.
  */
-import type { Cell, SheetColumnMeta, VersionSummary, Workbook, WorkbookDoc, WindowRequest } from "@/api/generated/model";
+import type {
+  Cell,
+  EdgeRequest,
+  SheetColumnMeta,
+  SummaryRequest,
+  VersionSummary,
+  Workbook,
+  WorkbookDoc,
+  WindowRequest,
+} from "@/api/generated/model";
 
 export const WS = "acme";
 export const WORKBOOK = "wb1";
@@ -82,6 +91,20 @@ export class FakeSheetsServer {
    * (and with it the test timeout).
    */
   maxWindowCalls: number | null = null;
+
+  // ---- summary and edge routes (B6) ----
+  /** Every summary body, in order. */
+  summaries: SummaryRequest[] = [];
+  /** Every edge body, in order. */
+  edges: EdgeRequest[] = [];
+  /** Overrides the summary reply for a call (1-based); `null` keeps the default. */
+  onSummary: ((call: number, request: SummaryRequest) => Reply | null) | null = null;
+  /** Overrides the edge reply for a call (1-based); `null` keeps the default. */
+  onEdge: ((call: number, request: EdgeRequest) => Reply | null) | null = null;
+  /** Answers summary and edge with a 500 after this many calls, as `maxWindowCalls` does for windows. */
+  maxSideCalls: number | null = null;
+  /** Decimal strings past 2^53 with a scale: a client that runs them through `Number` shows other digits. */
+  summaryNumbers = { sum: "98765432109876543210.55", avg: "1234567890123456789.0125", min: "0.10", max: "12345678901234567890.10" };
 
   // ---- workbook routes (GET/PUT/versions) ----
   workbook: Workbook = {
@@ -276,6 +299,32 @@ export class FakeSheetsServer {
           data_as_of: this.dataAsOf,
         },
       };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "summary") {
+      const request = body as SummaryRequest;
+      this.summaries.push(request);
+      if (this.maxSideCalls !== null && this.summaries.length > this.maxSideCalls) {
+        return { status: 500, body: { error: "the test server saw too many summary calls", code: "retry_storm" } };
+      }
+      const override = this.onSummary?.(this.summaries.length, request) ?? null;
+      if (override) return override;
+      const rows = request.rows;
+      const count = rows === "all" ? (this.total ?? 0) : rows.to - rows.from;
+      const numeric = this.columns.find(c => c.id === request.column)?.type === "n";
+      return {
+        status: 200,
+        body: numeric ? { count, ...this.summaryNumbers } : { count, sum: null, avg: null, min: null, max: null },
+      };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "edge") {
+      const request = body as EdgeRequest;
+      this.edges.push(request);
+      if (this.maxSideCalls !== null && this.edges.length > this.maxSideCalls) {
+        return { status: 500, body: { error: "the test server saw too many edge calls", code: "retry_storm" } };
+      }
+      const override = this.onEdge?.(this.edges.length, request) ?? null;
+      if (override) return override;
+      return { status: 200, body: { row: request.dir === "down" ? Math.max(0, (this.total ?? 1) - 1) : 0 } };
     }
     return { status: 404, body: { error: `the fake sheets server does not handle ${method} ${path}` } };
   }

@@ -1,12 +1,16 @@
+import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useWorkbookMutations } from "@/api/sheets";
 import type { OpenTabResponse, SheetColumnMeta, Workbook } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
+import { selectionFromGrid } from "@/components/sheets/chrome/selection";
+import { isUnsupportedEngine, StatusBar } from "@/components/sheets/chrome/StatusBar";
 import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
 import { TabStrip } from "@/components/sheets/TabStrip";
@@ -54,6 +58,20 @@ function formatUtc(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
+const NO_SELECTION: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
+
+function cellSelection(col: number, row: number): GridSelection {
+  return {
+    current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] },
+    columns: CompactSelection.empty(),
+    rows: CompactSelection.empty(),
+  };
+}
+
+function isAbort(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
 }
 
 function prefersDark(theme: string): boolean {
@@ -170,6 +188,54 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
   const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
+
+  // The row count follows the window replies; the status bar and Go to row read it.
+  const rowCount = useSyncExternalStore(
+    useCallback(notify => source.subscribe(() => notify()), [source]),
+    () => source.rowCount(),
+  );
+  // Selection, jumps and edge errors belong to the session they were made in, like a load error.
+  const [picked, setPicked] = useState<{ source: ServerWindowSource; selection: GridSelection } | null>(null);
+  const gridSelection = picked?.source === source ? picked.selection : NO_SELECTION;
+  const setGridSelection = useCallback((selection: GridSelection) => setPicked({ source, selection }), [source]);
+  const visibleIds = useMemo(() => visible.map(c => c.id), [visible]);
+  const sheetSelection = useMemo(() => selectionFromGrid(gridSelection, visibleIds), [gridSelection, visibleIds]);
+  const summarize = useMemo(() => source.summary.bind(source), [source]);
+  const [goToOpen, setGoToOpen] = useState(false);
+  const [jump, setJump] = useState<{ row: number; col: number; seq: number } | null>(null);
+  const [edgeFailure, setEdgeFailure] = useState<{ source: ServerWindowSource; error: unknown } | null>(null);
+  const edgeError = edgeFailure?.source === source ? edgeFailure.error : null;
+  const edgeAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => edgeAbort.current?.abort(), [source]);
+
+  const landOn = useCallback(
+    (col: number, row: number) => {
+      setPicked({ source, selection: cellSelection(col, row) });
+      setJump(j => ({ row, col, seq: (j?.seq ?? 0) + 1 }));
+    },
+    [source],
+  );
+  const activeCol = gridSelection.current?.cell[0] ?? 0;
+  const goToRow = useCallback((row: number) => landOn(activeCol, row), [activeCol, landOn]);
+  const onEdgeKey = useCallback(
+    (col: number, row: number, dir: "down" | "up") => {
+      const column = visible[col];
+      if (column === undefined) return;
+      edgeAbort.current?.abort();
+      const controller = new AbortController();
+      edgeAbort.current = controller;
+      setEdgeFailure(null);
+      source.edge(column.id, row, dir, controller.signal).then(
+        target => {
+          if (!controller.signal.aborted) landOn(col, target);
+        },
+        (error: unknown) => {
+          if (!controller.signal.aborted && !isAbort(error)) setEdgeFailure({ source, error });
+        },
+      );
+    },
+    [landOn, source, visible],
+  );
   const titles = useMemo(() => new Map(columns.map(c => [c.id, columnTitle(c)])), [columns]);
 
   const change = useCallback(
@@ -293,7 +359,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
       </div>
 
       <div className="mt-2 flex min-h-[320px] gap-0 rounded-md border" data-name="workbook-grid-area" style={{ height: "calc(100vh - 13rem)" }}>
-        <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
           {forbidden !== null ? (
             <div className="p-4">
               <SourceForbidden ws={ws} object={forbidden} />
@@ -311,22 +377,38 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   {errorText(loadError, "Failed to load rows.")}
                 </p>
               )}
-              <SheetGrid
-                source={source}
-                columns={visible}
-                frozen={Math.min(tab.frozen?.columns ?? 0, visible.length)}
-                sort={tab.sort ?? []}
-                filters={tab.filters ?? []}
-                mode={prefersDark(theme) ? "dark" : "light"}
-                onColumnWidth={(col, width) => change(t => setColumnProp(t, col, { width }))}
-                onColumnMove={(col, to) => {
-                  const target = visible[to];
-                  if (target === undefined || meta === null) return;
-                  change(t => moveColumn(t, meta, col, columns.findIndex(c => c.id === target.id)));
-                }}
-                onHeaderMenu={(col, bounds) => setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height })}
-                onLoadError={setLoadError}
-              />
+              {edgeError !== null && (
+                <p role="alert" className="border-b px-3 py-1 text-sm text-destructive">
+                  {isUnsupportedEngine(edgeError)
+                    ? "Jumping to the edge of the data works on Trino sources only."
+                    : errorText(edgeError, "Failed to find the edge of the data.")}
+                </p>
+              )}
+              <div className="min-h-0 flex-1">
+                <SheetGrid
+                  source={source}
+                  columns={visible}
+                  frozen={Math.min(tab.frozen?.columns ?? 0, visible.length)}
+                  sort={tab.sort ?? []}
+                  filters={tab.filters ?? []}
+                  mode={prefersDark(theme) ? "dark" : "light"}
+                  onColumnWidth={(col, width) => change(t => setColumnProp(t, col, { width }))}
+                  onColumnMove={(col, to) => {
+                    const target = visible[to];
+                    if (target === undefined || meta === null) return;
+                    change(t => moveColumn(t, meta, col, columns.findIndex(c => c.id === target.id)));
+                  }}
+                  onHeaderMenu={(col, bounds) => setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height })}
+                  onLoadError={setLoadError}
+                  selection={gridSelection}
+                  onSelectionChange={setGridSelection}
+                  onEdgeKey={onEdgeKey}
+                  onGoToRowKey={() => setGoToOpen(true)}
+                  jump={jump}
+                />
+              </div>
+              <StatusBar selection={sheetSelection} rowCount={rowCount} summarize={summarize} onGoToRow={() => setGoToOpen(true)} />
+              <GoToRowDialog open={goToOpen} total={rowCount} onGo={goToRow} onOpenChange={setGoToOpen} />
             </>
           )}
         </div>

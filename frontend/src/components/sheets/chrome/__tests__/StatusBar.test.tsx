@@ -1,0 +1,133 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ServerWindowSource } from "../../grid/source/ServerWindowSource";
+import { FakeSheetsServer, TAB, WORKBOOK, WS } from "../../grid/__tests__/fakeSheetsServer";
+import type { SheetSelection } from "../selection";
+import { StatusBar } from "../StatusBar";
+
+afterEach(() => vi.unstubAllGlobals());
+
+function setup(selection: SheetSelection | null, rowCount: number | null = 1000, server = new FakeSheetsServer()) {
+  server.installFetch(vi.stubGlobal);
+  const source = new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: TAB, sleep: async () => {} });
+  const onGoToRow = vi.fn();
+  const props = {
+    rowCount,
+    summarize: source.summary.bind(source),
+    onGoToRow,
+  };
+  const utils = render(<StatusBar selection={selection} {...props} />);
+  const rerender = (next: SheetSelection | null) => utils.rerender(<StatusBar selection={next} {...props} />);
+  return { server, source, onGoToRow, rerender };
+}
+
+describe("StatusBar", () => {
+  it("summarises a one-column range with /summary rows {from,to} and shows the decimals as the server sent them", async () => {
+    const { server } = setup({ kind: "cells", column: "order_id", from: 10, to: 25 });
+
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+    expect(server.summaries).toHaveLength(1);
+    expect(server.summaries[0]).toMatchObject({ column: "order_id", rows: { from: 10, to: 25 } });
+    const bar = screen.getByRole("group", { name: "Selection summary" });
+    expect(bar.textContent).toContain("Count15");
+    expect(bar.textContent).toContain("Avg1234567890123456789.0125");
+    expect(bar.textContent).toContain("Min0.10");
+    expect(bar.textContent).toContain("Max12345678901234567890.10");
+  });
+
+  it("summarises a whole column with rows `all`", async () => {
+    const { server } = setup({ kind: "column", column: "order_id" }, 2_000_000);
+
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+    expect(server.summaries.map(s => s.rows)).toEqual(["all"]);
+  });
+
+  it("shows only the count for a text column", async () => {
+    setup({ kind: "column", column: "status" });
+
+    const bar = await screen.findByRole("group", { name: "Selection summary" });
+    await vi.waitFor(() => expect(bar.textContent).toContain("Count1,000"));
+    expect(bar.textContent).not.toMatch(/Sum|Avg/);
+  });
+
+  it("says a too-large range is too large without asking the server", async () => {
+    const { server } = setup({ kind: "cells", column: "order_id", from: 0, to: 100_002 }, 1_000_000);
+
+    expect(await screen.findByText("Selection too large to summarise")).toBeTruthy();
+    await new Promise(r => setTimeout(r, 300));
+    expect(server.summaries).toHaveLength(0);
+  });
+
+  it("shows a clear inline message on 400 unsupported_engine", async () => {
+    const server = new FakeSheetsServer();
+    server.onSummary = () => ({ status: 400, body: { error: "count, summary and edge support Trino sources only", code: "unsupported_engine" } });
+    setup({ kind: "column", column: "order_id" }, 1000, server);
+
+    expect(await screen.findByText("Summaries are available for Trino sources only.")).toBeTruthy();
+  });
+
+  it("waits out a 202 then shows the figures", async () => {
+    const server = new FakeSheetsServer();
+    server.onSummary = call => (call === 1 ? { status: 202, body: { building: true, progress: 0.3 }, headers: { "retry-after": "1" } } : null);
+    setup({ kind: "cells", column: "order_id", from: 0, to: 50 }, 1000, server);
+
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+    expect(server.summaries).toHaveLength(2);
+  });
+
+  it("re-opens once on 410 and still shows the figures", async () => {
+    const server = new FakeSheetsServer();
+    server.onSummary = call => (call === 1 ? { status: 410, body: { error: "expired", code: "session_expired" } } : null);
+    setup({ kind: "column", column: "order_id" }, 1000, server);
+
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+    expect(server.opens).toBe(2);
+  });
+
+  it("shows nothing to summarise for a single cell and a hint for several columns", async () => {
+    const { server, rerender } = setup({ kind: "cells", column: "order_id", from: 3, to: 4 });
+    expect(screen.queryByText(/Count/)).toBeNull();
+    rerender({ kind: "multi" });
+    expect(screen.getByText("Select cells in one column to see a summary")).toBeTruthy();
+    await new Promise(r => setTimeout(r, 300));
+    expect(server.summaries).toHaveLength(0);
+  });
+
+  it("drops a stale reply: only the latest selection's figures show", async () => {
+    const server = new FakeSheetsServer();
+    server.onSummary = (_call, request) =>
+      request.column === "order_id" ? null : { status: 200, body: { count: 7, sum: "1.5", avg: null, min: null, max: null } };
+    const { rerender } = setup({ kind: "column", column: "order_id" }, 1000, server);
+    rerender({ kind: "cells", column: "paid", from: 0, to: 7 });
+
+    expect(await screen.findByText("1.5")).toBeTruthy();
+    await new Promise(r => setTimeout(r, 300));
+    expect(screen.queryByText("98765432109876543210.55")).toBeNull();
+  });
+
+  it("clears the previous figures while the next selection is being summarised", async () => {
+    const server = new FakeSheetsServer();
+    let release!: () => void;
+    server.delay = (_method, path) =>
+      path.endsWith("/summary") && server.summaries.length === 2 ? new Promise<void>(resolve => { release = resolve; }) : null;
+    const { rerender } = setup({ kind: "column", column: "order_id" }, 1000, server);
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+
+    rerender({ kind: "cells", column: "order_id", from: 0, to: 5 });
+
+    expect(screen.queryByText("98765432109876543210.55")).toBeNull();
+    expect(await screen.findByText("Summarising…")).toBeTruthy();
+    await vi.waitFor(() => expect(server.summaries).toHaveLength(2));
+    release();
+    expect(await screen.findByText("98765432109876543210.55")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Selection summary" }).textContent).toContain("Count5");
+  });
+
+  it("shows the row count and opens Go to row", async () => {
+    const { onGoToRow } = setup(null, 1_000_000);
+    expect(screen.getByText("1,000,000 rows")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Go to row" }));
+    expect(onGoToRow).toHaveBeenCalledTimes(1);
+  });
+});

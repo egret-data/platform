@@ -1,9 +1,13 @@
 import { ApiError } from "@/api/client";
-import { sheetsOpenTab, sheetsReadWindow } from "@/api/generated/sheets/sheets";
+import { sheetsFindEdge, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
 import type {
   ColumnType,
+  EdgeDir,
+  EdgeResponse,
   OpenTabResponse,
+  RowsRange,
   SheetColumnMeta,
+  SummaryResponse,
   WindowBuilding,
   WindowResponse,
 } from "@/api/generated/model";
@@ -291,21 +295,68 @@ export class ServerWindowSource implements CellSource {
   }
 
   private async readWindow(from: number, limit: number, signal: AbortSignal): Promise<void> {
+    const window = await this.call<WindowResponse>(
+      "window",
+      // The generated fetcher, not a hook: one abort signal per window request (FE-DATA-2 exception).
+      session => sheetsReadWindow(this.ws, this.workbookId, this.tab, { offset: from, limit, session }, { signal }),
+      signal,
+    );
+    this.applyWindow(window);
+  }
+
+  /**
+   * Count, sum, avg, min and max of one column over the session's rows: a half-open `{from, to}` range
+   * (at most 100,000 rows, server-checked) or `"all"`. Every figure but `count` stays a decimal string.
+   */
+  summary(column: string, rows: RowsRange | "all", signal?: AbortSignal): Promise<SummaryResponse> {
+    const live = signal ?? new AbortController().signal;
+    if (live.aborted) return Promise.reject(abortError());
+    return this.withOpen(live, () =>
+      this.call<SummaryResponse>(
+        "summary",
+        session => sheetsSummarizeColumn(this.ws, this.workbookId, this.tab, { session, column, rows }, { signal: live }),
+        live,
+      ),
+    );
+  }
+
+  /** The Ctrl+Arrow target row from `fromRow` in one column (spec §6 `/edge`). */
+  async edge(column: string, fromRow: number, dir: EdgeDir, signal?: AbortSignal): Promise<number> {
+    const live = signal ?? new AbortController().signal;
+    if (live.aborted) throw abortError();
+    const reply = await this.withOpen(live, () =>
+      this.call<EdgeResponse>(
+        "edge",
+        session => sheetsFindEdge(this.ws, this.workbookId, this.tab, { session, column, from_row: fromRow, dir }, { signal: live }),
+        live,
+      ),
+    );
+    if (!Number.isInteger(reply.row) || reply.row < 0) throw new Error(`the edge route answered row ${String(reply.row)}`);
+    return reply.row;
+  }
+
+  private async withOpen<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    await this.open();
+    if (signal.aborted) throw abortError();
+    return run();
+  }
+
+  /**
+   * One session-bound request: a `202 building` reply is retried after its `Retry-After` (reporting progress)
+   * for at most a minute in total; a `410 session_expired` re-opens the tab once and retries.
+   */
+  private async call<T>(
+    route: string,
+    send: (session: string | null) => Promise<{ status: number; data: unknown; headers: Headers }>,
+    signal: AbortSignal,
+  ): Promise<T> {
     let reopened = false;
     let waited = 0;
     for (;;) {
-      const session = this.sessionToken;
       try {
-        // The generated fetcher, not a hook: one abort signal per window request (FE-DATA-2 exception).
-        const response = await sheetsReadWindow(
-          this.ws,
-          this.workbookId,
-          this.tab,
-          { offset: from, limit, session },
-          { signal },
-        );
+        const response = await send(this.sessionToken);
         if (response.status === 202) {
-          this.onProgress?.(response.data);
+          this.onProgress?.(response.data as WindowBuilding);
           const delay = retryAfterMs(response.headers.get("retry-after"));
           if (waited + delay > MAX_BUILD_WAIT_MS) {
             throw new Error("The sorted view is still building after a minute. Try again later.");
@@ -314,14 +365,14 @@ export class ServerWindowSource implements CellSource {
           await this.wait(delay, signal);
           continue;
         }
-        if (response.status !== 200) throw new Error(`the window route answered ${response.status}`);
+        if (response.status !== 200) throw new Error(`the ${route} route answered ${response.status}`);
         if (signal.aborted) throw abortError();
-        this.applyWindow(response.data);
-        return;
+        return response.data as T;
       } catch (error) {
         if (!reopened && isSessionExpired(error)) {
           reopened = true;
           await this.reopen();
+          if (signal.aborted) throw abortError();
           continue;
         }
         throw error;

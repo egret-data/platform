@@ -388,3 +388,90 @@ describe("workbook screen: negatives", () => {
     await waitFor(() => expect(server.requests.some(r => r.method === "POST" && r.path.endsWith(`/sheets/${WORKBOOK}/trash`))).toBe(true));
   });
 });
+
+describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
+  const canvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']")!;
+  const hasRow = (row: number) => server.windows.some(w => w.offset <= row && w.offset + w.limit > row);
+
+  beforeEach(() => {
+    // jsdom has no element scrolling; the grid's scroller may call it on a jump.
+    Element.prototype.scrollTo = (() => {}) as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+
+  async function ready() {
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+  }
+
+  it("shows the row count under the grid", async () => {
+    await ready();
+    expect(screen.getByRole("button", { name: "Go to row" })).toBeInTheDocument();
+  });
+
+  it("Go to row reads the window holding that exact row", async () => {
+    const u = user();
+    await ready();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "732{Enter}");
+
+    await waitFor(() => expect(hasRow(731)).toBe(true));
+    expect(screen.queryByRole("textbox", { name: "Row number" })).toBeNull();
+  });
+
+  it("Ctrl+G opens Go to row from the grid", async () => {
+    await ready();
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByRole("textbox", { name: "Row number" })).toBeInTheDocument();
+  });
+
+  it("Ctrl+Down asks /edge for the active cell's column and row, then loads the answer row", async () => {
+    server.onEdge = () => ({ status: 200, body: { row: 640 } });
+    const u = user();
+    await ready();
+    // Land on row 5 of the first column, then jump down.
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "6{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+
+    await waitFor(() => expect(server.edges).toHaveLength(1));
+    expect(server.edges[0]).toMatchObject({ column: "order_id", from_row: 5, dir: "down", session: server.sessions[0] });
+    await waitFor(() => expect(hasRow(640)).toBe(true));
+  });
+
+  it("Ctrl+Up on a source the engine cannot probe says so inline and keeps the grid", async () => {
+    server.onEdge = () => ({ status: 400, body: { error: "count, summary and edge support Trino sources only", code: "unsupported_engine" } });
+    const u = user();
+    await ready();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "10{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, bubbles: true }));
+    });
+
+    expect(await screen.findByText("Jumping to the edge of the data works on Trino sources only.")).toBeInTheDocument();
+    expect(canvas()).not.toBeNull();
+  });
+
+  it("Ctrl+Down re-opens an expired session once and still lands", async () => {
+    server.onEdge = call => (call === 1 ? { status: 410, body: { error: "expired", code: "session_expired" } } : { status: 200, body: { row: 900 } });
+    const u = user();
+    await ready();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "1{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+
+    await waitFor(() => expect(server.edges).toHaveLength(2));
+    expect(server.opens).toBe(2);
+    await waitFor(() => expect(hasRow(900)).toBe(true));
+  });
+});

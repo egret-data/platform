@@ -3,6 +3,8 @@ import {
   type DataEditorRef,
   type GridCell,
   type GridColumn,
+  type GridKeyEventArgs,
+  type GridSelection,
   type Item,
   type Rectangle,
 } from "@glide-grid";
@@ -38,6 +40,15 @@ export interface SheetGridProps {
   onColumnMove: (id: string, toVisibleIndex: number) => void;
   onHeaderMenu: (id: string, bounds: Rectangle) => void;
   onLoadError: (error: unknown) => void;
+  /** The grid's selection, held by the screen so the status bar can summarise it. */
+  selection?: GridSelection;
+  onSelectionChange?: (selection: GridSelection) => void;
+  /** Ctrl/Cmd+Down or Up on a cell: the screen asks `/edge` (visible column index, row, direction). */
+  onEdgeKey?: (col: number, row: number, dir: "down" | "up") => void;
+  /** Ctrl/Cmd+G: open Go to row. */
+  onGoToRowKey?: () => void;
+  /** Scroll to a row (go to row, an edge answer); a new `seq` repeats a jump to the same cell. */
+  jump?: { row: number; col: number; seq: number } | null;
 }
 
 /** The app's theme tokens, read again when the page's theme class flips (the provider applies it after children render). */
@@ -55,6 +66,14 @@ function useSheetTokens(mode: SheetThemeMode) {
 
 /** One glyph per column type; date and timestamp differ, as do the two on screen (`day` and `created`). */
 const TYPE_ICON: Record<ColumnType, string> = { n: "#", s: "Aa", b: "✓", d: "▦", ts: "◷" };
+
+/**
+ * The vendored fork's exact go-to-row handle (vendor/glide-data-grid/PATCHES.md). The fork patches the source, not
+ * the shipped `dist/dts`, so the prop is passed untyped through `virtualScrollProps`.
+ */
+interface VirtualScrollHandle {
+  readonly scrollToVirtualPx: (virtualPx: number) => void;
+}
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -75,8 +94,15 @@ export function SheetGrid({
   onColumnMove,
   onHeaderMenu,
   onLoadError,
+  selection,
+  onSelectionChange,
+  onEdgeKey,
+  onGoToRowKey,
+  jump,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
+  const virtualScrollRef = useRef<VirtualScrollHandle | null>(null);
+  const virtualScrollProps: Record<string, unknown> = { virtualScrollRef };
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [, setTick] = useState(0);
@@ -139,6 +165,43 @@ export function SheetGrid({
         setTick(t => t + 1);
       }),
     [columns.length, source],
+  );
+
+  // A jump scrolls the target row into the middle and loads it straight away, before the scroll settles.
+  // Vertically it goes through the virtual scroller: past the browser's tallest div the DOM scroll is scaled and
+  // Glide's scrollTo (a DOM delta) lands far from the row. Horizontally Glide's scrollTo is exact.
+  useEffect(() => {
+    if (jump == null) return;
+    const height = visibleRef.current.height;
+    const y = Math.max(0, jump.row - Math.floor(height / 2));
+    visibleRef.current = { y, height };
+    request(y, height);
+    const body = Math.max(SHEET_ROW_HEIGHT, size.height - SHEET_HEADER_HEIGHT);
+    virtualScrollRef.current?.scrollToVirtualPx(jump.row * SHEET_ROW_HEIGHT + SHEET_ROW_HEIGHT / 2 - body / 2);
+    gridRef.current?.scrollTo(jump.col, 0, "horizontal");
+    // `seq` is the trigger; `request` changing (a new session) must not replay an old jump.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump?.seq]);
+
+  // Ctrl/Cmd+Down/Up jump to the data's edge through the server (the grid's own version only sees loaded rows);
+  // Ctrl/Cmd+Shift+Arrow keeps the grid's selection extension.
+  const onKeyDown = useCallback(
+    (event: GridKeyEventArgs) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !event.shiftKey) {
+        if (onEdgeKey === undefined || event.location === undefined) return;
+        event.cancel();
+        event.preventDefault();
+        onEdgeKey(event.location[0], event.location[1], event.key === "ArrowDown" ? "down" : "up");
+        return;
+      }
+      if (event.key.toLowerCase() === "g" && !event.shiftKey && onGoToRowKey !== undefined) {
+        event.cancel();
+        event.preventDefault();
+        onGoToRowKey();
+      }
+    },
+    [onEdgeKey, onGoToRowKey],
   );
 
   // What the grid lays out: the stored width, else the one fitted to the data, else the type's default.
@@ -296,6 +359,7 @@ export function SheetGrid({
       {size.width > 0 && size.height > 0 && (
         <DataEditor
           ref={gridRef}
+          {...virtualScrollProps}
           width={size.width}
           height={size.height}
           columns={gridColumns}
@@ -310,6 +374,9 @@ export function SheetGrid({
           smoothScrollY
           drawHeader={drawHeader}
           getCellsForSelection
+          gridSelection={selection}
+          onGridSelectionChange={onSelectionChange}
+          onKeyDown={onKeyDown}
           onVisibleRegionChanged={onVisibleRegionChanged}
           onColumnResizeStart={() => {
             draggingRef.current = true;

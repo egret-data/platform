@@ -1,4 +1,5 @@
-import { act, render, screen } from "@testing-library/react";
+import { CompactSelection } from "@glide-grid";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ViewColumn } from "../../doc/docOps";
@@ -115,5 +116,95 @@ describe("SheetGrid with the real Glide grid", () => {
     outside.focus();
     expect(document.activeElement).toBe(outside);
     expect(document.querySelector('[data-name="sheet-grid"]')!.contains(outside)).toBe(false);
+  });
+});
+
+describe("SheetGrid: go to row and Ctrl+Arrow", () => {
+  // jsdom has no element scrolling; the grid's scroller may call it on a jump.
+  const scrollTo = vi.fn();
+  beforeEach(() => {
+    scrollTo.mockReset();
+    Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+  const at = (col: number, row: number) => ({
+    current: { cell: [col, row] as [number, number], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] },
+    columns: CompactSelection.empty(),
+    rows: CompactSelection.empty(),
+  });
+
+  async function ready(extra: Partial<React.ComponentProps<typeof SheetGrid>>) {
+    const server = new FakeSheetsServer();
+    const utils = mount(server, extra);
+    await vi.waitFor(() => expect(utils.source.rowCount()).toBe(1000));
+    const canvas = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']")!;
+    return { server, canvas, ...utils };
+  }
+
+  it.each([
+    ["ArrowDown", { ctrlKey: true }, "down"],
+    ["ArrowUp", { ctrlKey: true }, "up"],
+    ["ArrowDown", { metaKey: true }, "down"],
+  ] as const)("%s with %j asks for the edge from the active cell and stops the grid's own jump", async (key, mods, dir) => {
+    const onEdgeKey = vi.fn();
+    const onSelectionChange = vi.fn();
+    const { canvas } = await ready({ selection: at(1, 40), onSelectionChange, onEdgeKey });
+    onSelectionChange.mockClear();
+
+    fireEvent.keyDown(canvas, { key, ...mods });
+
+    expect(onEdgeKey).toHaveBeenCalledWith(1, 40, dir);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves Ctrl+Shift+Arrow, plain arrows and Ctrl+Left to the grid", async () => {
+    const onEdgeKey = vi.fn();
+    const { canvas } = await ready({ selection: at(1, 40), onSelectionChange: () => {}, onEdgeKey });
+
+    fireEvent.keyDown(canvas, { key: "ArrowDown", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(canvas, { key: "ArrowDown" });
+    fireEvent.keyDown(canvas, { key: "ArrowLeft", ctrlKey: true });
+
+    expect(onEdgeKey).not.toHaveBeenCalled();
+  });
+
+  it("Ctrl+G opens Go to row", async () => {
+    const onGoToRowKey = vi.fn();
+    const { canvas } = await ready({ selection: at(0, 0), onSelectionChange: () => {}, onGoToRowKey });
+
+    fireEvent.keyDown(canvas, { key: "g", ctrlKey: true });
+
+    expect(onGoToRowKey).toHaveBeenCalledTimes(1);
+  });
+
+  it("a jump loads the rows around the target row (the scroll itself needs layout: e2e)", async () => {
+    const { server, rerender, source } = await ready({ selection: at(0, 0), onSelectionChange: () => {} });
+    const before = server.windows.length;
+
+    rerender(
+      <div>
+        <SheetGrid
+          source={source}
+          columns={view}
+          frozen={0}
+          sort={[]}
+          filters={[]}
+          mode="light"
+          onColumnWidth={() => {}}
+          onColumnMove={() => {}}
+          onHeaderMenu={() => {}}
+          onLoadError={() => {}}
+          selection={at(0, 731)}
+          onSelectionChange={() => {}}
+          jump={{ row: 731, col: 0, seq: 1 }}
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => expect(source.peek(731, 0)).toEqual(server.cellAt(731, 0)));
+    const later = server.windows.slice(before);
+    expect(later.some(w => w.offset <= 731 && w.offset + w.limit > 731)).toBe(true);
   });
 });
