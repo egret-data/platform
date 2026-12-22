@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { useDatabases } from "@/api/databases";
@@ -52,21 +52,13 @@ function Picker({ label, placeholder, value, onChange, options }: {
   );
 }
 
-/**
- * "New workbook" (spec §7): pick what the first data tab reads — a catalog table, a dataset, a saved
- * query or a SQL statement — name the workbook, and create it. The name follows the source until the
- * person types their own. A `403 source_forbidden` stays in the dialog as words with the Access
- * requests link, because closing on it would hide the one thing they can act on.
- */
-export function OpenSourceDialog({
+function SourceForm({
   ws,
-  open,
   onOpenChange,
   onCreated,
   initial,
 }: {
   ws: string;
-  open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (id: string) => void;
   initial?: OpenSourceInitial;
@@ -82,17 +74,11 @@ export function OpenSourceDialog({
   const [typedName, setTypedName] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState<string | null>(null);
 
-  // The lists are read only while the dialog is open: a closed one costs no request.
-  const databases = useDatabases(ws, { enabled: open });
+  // Mounted only while the dialog is open (Radix unmounts the content), so a closed one costs no request and a reopened one starts clean.
+  const databases = useDatabases(ws);
   const datasets = useDatasets(ws);
   const queries = useSavedQueries(ws);
   const { create } = useWorkbookMutations(ws);
-
-  useEffect(() => {
-    if (!open) return;
-    setForbidden(null);
-    setTypedName(null);
-  }, [open]);
 
   const dbList = databases.data ?? [];
   const datasetName = datasets.data?.find((d) => d.id === datasetId)?.name;
@@ -131,12 +117,6 @@ export function OpenSourceDialog({
   const databasePicker = <Picker label="Database" placeholder="Choose a database…" value={databaseId} onChange={setDatabaseId} options={dbList} />;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>New workbook</DialogTitle>
-          <DialogDescription>Choose the data the first tab shows. It stays read-only and follows its source.</DialogDescription>
-        </DialogHeader>
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => { e.preventDefault(); void submit(); }}
@@ -192,6 +172,36 @@ export function OpenSourceDialog({
             </Button>
           </div>
         </form>
+  );
+}
+
+/**
+ * "New workbook" (spec §7): pick what the first data tab reads — a catalog table, a dataset, a saved
+ * query or a SQL statement — name the workbook, and create it. The name follows the source until the
+ * person types their own. A `403 source_forbidden` stays in the dialog as words with the Access
+ * requests link, because closing on it would hide the one thing they can act on.
+ */
+export function OpenSourceDialog({
+  ws,
+  open,
+  onOpenChange,
+  onCreated,
+  initial,
+}: {
+  ws: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated: (id: string) => void;
+  initial?: OpenSourceInitial;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>New workbook</DialogTitle>
+          <DialogDescription>Choose the data the first tab shows. It stays read-only and follows its source.</DialogDescription>
+        </DialogHeader>
+        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} initial={initial} />
       </DialogContent>
     </Dialog>
   );
