@@ -126,6 +126,7 @@ fn plans(t: &SheetTab) -> (CalcPlan, TabPlan) {
         columns: &cols,
         database: "db",
         lookups: &[],
+        engine: egret_query_api::Engine::Trino,
         now: calc::now_context(chrono::Utc::now()),
         max_calc_columns: 50,
     });

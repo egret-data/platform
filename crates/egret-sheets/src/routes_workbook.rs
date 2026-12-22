@@ -1378,14 +1378,14 @@ pub(crate) async fn read_window(
     {
         // Past the first screen, sorted/filtered, or with calculated columns (their values
         // and bound formula parameters): bounded seek over the viewer's boundary index.
-        let lookups = calc_lookups(&st, &ctx, &doc, tab, false).await;
+        let lookups = calc_lookups(&st, &ctx, &doc, tab, false, true).await;
         let plan = calc_plan(
             tab,
             &src,
             &pins,
             &columns,
             &lookups,
-            data_as_of,
+            calc::now_for(req.session.as_ref().map(|_| data_as_of), data_as_of),
             limits.max_calc_columns,
         );
         return deep_window(
@@ -1883,14 +1883,14 @@ async fn tab_context(
         .await
         .into_iter()
         .collect();
-    let lookups = calc_lookups(st, ctx, &doc, &tab, false).await;
+    let lookups = calc_lookups(st, ctx, &doc, &tab, false, true).await;
     let calc = calc_plan(
         &tab,
         &src,
         &pins,
         &columns,
         &lookups,
-        as_of,
+        calc::now_for(session.map(|_| as_of), as_of),
         max_calc_columns,
     );
     let plan = tab::plan_tab(&tab, &calc, &columns, &declared)?;
@@ -2171,21 +2171,27 @@ async fn viewer_snapshot(
     }
 }
 
-/// The other data tabs `tab`'s formulas read, resolved and described as the viewer (live, never
-/// pinned). A tab the viewer cannot resolve or read is left out: its formulas then show `#REF!`.
-/// Mask flags are read only when `with_masks` (the open response).
+/// The other data tabs `tab`'s formulas read, resolved and described as the viewer. A tab the
+/// viewer cannot resolve or read is left out: its formulas then show `#REF!`. Mask flags are read
+/// only when `with_masks` (the open response).
+///
+/// Lookups read live data. With `pin_current` (every route that reads rows or builds a boundary
+/// index) each lookup table is read `FOR VERSION AS OF` its current snapshot, so the compiled
+/// relation, and with it the calc fingerprint in the index key, changes when that table gets new
+/// data: an index built over the old lookup data is never reused. A lookup with no snapshot (a
+/// view, a SQL source) reads live and is bounded by the index's policy bucket only.
 pub(crate) async fn calc_lookups(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     doc: &WorkbookDoc,
     tab: &SheetTab,
     with_masks: bool,
+    pin_current: bool,
 ) -> Vec<calc::LookupSource> {
     let mut out = Vec::new();
     if tab.calculated.is_empty() {
         return out;
     }
-    let live = BTreeMap::new();
     for other in calc::lookup_tab_names(tab, &doc.tabs) {
         let Ok(spec) = data_source(other) else {
             continue;
@@ -2195,6 +2201,12 @@ pub(crate) async fn calc_lookups(
         };
         if src.engine != Engine::Trino {
             continue;
+        }
+        let mut live = BTreeMap::new();
+        if pin_current {
+            if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+                live.insert(key, snap);
+            }
         }
         let Ok(columns) = describe(st, ctx, &src, &live).await else {
             continue;
@@ -2239,6 +2251,7 @@ pub(crate) fn calc_plan(
         columns,
         database: &database,
         lookups,
+        engine: src.engine,
         now: calc::now_context(now),
         max_calc_columns,
     })
@@ -2291,7 +2304,7 @@ async fn open_or_refresh(
     );
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
-    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true).await;
+    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true, false).await;
     let plan = calc_plan(
         tab,
         &src,

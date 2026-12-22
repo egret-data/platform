@@ -429,6 +429,24 @@ mod tests {
     }
 
     #[test]
+    fn index_key_carries_the_calc_fingerprint() {
+        let tab = sheet_tab(Vec::new(), Vec::new());
+        let pins = BTreeMap::new();
+        let now = Utc::now();
+        let scope = IndexScope {
+            workspace_id: Uuid::from_u128(8),
+            database_id: Uuid::from_u128(9),
+            workbook_id: Uuid::from_u128(1),
+            viewer: Uuid::from_u128(2),
+        };
+        let k = |calc: &str| index_key(scope, &tab, "src", &pins, &[], calc, now);
+        assert_eq!(k("fp-a").calc, "fp-a");
+        // Count, summary and edge share this key: another formula never reuses the index.
+        assert_ne!(k("fp-a").cache_key(), k("fp-b").cache_key());
+        assert_ne!(k("fp-a").cache_key(), k("").cache_key());
+    }
+
+    #[test]
     fn boundary_rows_parse_into_typed_keys_and_total() {
         let types = vec!["decimal(12, 2)".to_string(), "bigint".to_string()];
         let rows = vec![

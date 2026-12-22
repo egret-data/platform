@@ -149,7 +149,7 @@ pub(crate) async fn check_formula(
         formula: req.formula.clone(),
     });
     let lookups = if src.engine == Engine::Trino {
-        calc_lookups(&st, &ctx, &wb.doc, &probe, false).await
+        calc_lookups(&st, &ctx, &wb.doc, &probe, false, false).await
     } else {
         Vec::new()
     };
@@ -162,6 +162,7 @@ pub(crate) async fn check_formula(
             columns: &columns,
             database: &database,
             lookups: &lookups,
+            engine: src.engine,
             now: calc::now_context(chrono::Utc::now()),
             max_calc_columns: usize::MAX,
         },

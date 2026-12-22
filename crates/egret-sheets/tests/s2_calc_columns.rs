@@ -29,6 +29,8 @@ struct FakeEngine {
     log: StdMutex<Vec<Call>>,
     /// Rows a window statement answers (already in the shape the statement selects).
     rows: StdMutex<Vec<Vec<Value>>>,
+    /// Current snapshot of the `prices` table (a lookup tab's source).
+    prices_snap: std::sync::atomic::AtomicI64,
 }
 
 impl FakeEngine {
@@ -121,6 +123,10 @@ impl QueryExecPort for FakeEngine {
                 params.len()
             )));
         }
+        if sql.contains("$history") && sql.contains("prices") {
+            let snap = self.prices_snap.load(std::sync::atomic::Ordering::SeqCst);
+            return Ok(table(vec![vec![json!(snap)]]));
+        }
         if sql.contains("$history") {
             return Ok(table(vec![vec![json!(7)]]));
         }
@@ -154,6 +160,7 @@ struct Fixture {
     app: Router,
     slug: String,
     database: Uuid,
+    starrocks: Uuid,
     owner_tok: String,
     viewer_tok: String,
     other_slug: String,
@@ -213,12 +220,17 @@ async fn token_for(sessions: &SessionService, uid: Uuid) -> String {
 }
 
 async fn insert_database(db: &Db, ws: Uuid) -> Uuid {
+    insert_engine_database(db, ws, "trino").await
+}
+
+async fn insert_engine_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
-         VALUES ($1, $2, 'trino', 'localhost', 8080) RETURNING id",
+         VALUES ($1, $2, $3, 'localhost', 8080) RETURNING id",
     )
     .bind(ws)
     .bind(format!("db_{}", Uuid::new_v4().simple()))
+    .bind(engine)
     .fetch_one(&db.pool)
     .await
     .expect("insert database")
@@ -235,6 +247,7 @@ async fn fixture() -> Fixture {
     add_member(&db, ws, viewer, "ws_viewer").await;
     add_member(&db, ws2, stranger, "ws_editor").await;
     let database = insert_database(&db, ws).await;
+    let starrocks = insert_engine_database(&db, ws, "starrocks").await;
     let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
         CedarPdp::build(db.clone(), &egret_events::EventBus::new())
             .await
@@ -249,6 +262,7 @@ async fn fixture() -> Fixture {
     let engine = Arc::new(FakeEngine {
         log: StdMutex::new(Vec::new()),
         rows: StdMutex::new(Vec::new()),
+        prices_snap: std::sync::atomic::AtomicI64::new(70),
     });
     let st = SheetsApiState {
         db: db.clone(),
@@ -270,6 +284,7 @@ async fn fixture() -> Fixture {
         slug,
         other_slug,
         database,
+        starrocks,
         engine,
     }
 }
@@ -803,6 +818,155 @@ async fn changing_a_formula_does_not_reuse_the_old_boundary_index() {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(f.engine.boundary_builds(), 2, "a stale index was reused");
+}
+
+#[tokio::test]
+async fn changing_a_formula_does_not_reuse_the_old_index_on_edge_or_count() {
+    let f = fixture().await;
+    let (wb, rev) = f.workbook(json!([f.data_tab("t1", "Orders", net())])).await;
+    let edge = |session: Value| {
+        let f = &f;
+        async move {
+            let (s, v) = f
+                .post(
+                    &format!("/{wb}/tabs/t1/edge"),
+                    &f.owner_tok,
+                    Some(json!({ "session": session, "column": "c_net",
+                                 "from_row": 0, "dir": "down" })),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+    };
+    let count = |session: Value| {
+        let f = &f;
+        async move {
+            let (s, v) = f
+                .post(
+                    &format!("/{wb}/tabs/t1/count"),
+                    &f.owner_tok,
+                    Some(json!({ "session": session })),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v["total"].as_u64().unwrap()
+        }
+    };
+    let open = f.open(wb, "t1").await;
+    edge(open["session"].clone()).await;
+    assert_eq!(f.engine.boundary_builds(), 1);
+    edge(open["session"].clone()).await;
+    assert_eq!(
+        f.engine.boundary_builds(),
+        1,
+        "the same edge reuses its index"
+    );
+    // The built index holds the total (900 in the fake), so count reads it.
+    assert_eq!(count(open["session"].clone()).await, 900);
+
+    let calcs = json!([{ "id": "c_net", "name": "Net", "formula": "=[@amount]*3" }]);
+    let doc = json!({ "schema": 1, "active_tab": "t1",
+                      "tabs": [f.data_tab("t1", "Orders", calcs)] });
+    let (s, v) = f.put_doc(wb, &f.owner_tok, doc, rev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let open = f.open(wb, "t1").await;
+    // Another formula: count runs (5 in the fake) instead of reading the old index's total.
+    assert_eq!(
+        count(open["session"].clone()).await,
+        5,
+        "count read the old formula's index"
+    );
+    edge(open["session"].clone()).await;
+    assert_eq!(
+        f.engine.boundary_builds(),
+        2,
+        "edge reused the old formula's index"
+    );
+}
+
+#[tokio::test]
+async fn a_lookup_tab_snapshot_change_rebuilds_the_boundary_index() {
+    let f = fixture().await;
+    let calcs =
+        json!([{ "id": "c_tot", "name": "Tot", "formula": "=SUM(Prices[price])+[@amount]" }]);
+    let mut prices = f.data_tab("t2", "Prices", json!([]));
+    prices["source"] = f.source("prices");
+    let (wb, _) = f
+        .workbook(json!([f.data_tab("t1", "Orders", calcs), prices]))
+        .await;
+    let open = f.open(wb, "t1").await;
+    let window = || async {
+        let (s, v) = f
+            .post(
+                &format!("/{wb}/tabs/t1/window"),
+                &f.owner_tok,
+                Some(window_body(&open["session"], 600)),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    };
+    window().await;
+    assert_eq!(f.engine.boundary_builds(), 1);
+    window().await;
+    assert_eq!(
+        f.engine.boundary_builds(),
+        1,
+        "unchanged lookup data reuses the index"
+    );
+    let build = f
+        .engine
+        .executed()
+        .into_iter()
+        .find(|c| c.sql.contains(" AS dup FROM ("))
+        .unwrap();
+    assert!(build.sql.contains("FOR VERSION AS OF 70"), "{}", build.sql);
+
+    // New data in the lookup tab's table: the index of the old snapshot is not reused.
+    f.engine
+        .prices_snap
+        .store(71, std::sync::atomic::Ordering::SeqCst);
+    window().await;
+    assert_eq!(
+        f.engine.boundary_builds(),
+        2,
+        "a stale lookup index was reused"
+    );
+}
+
+#[tokio::test]
+async fn calc_columns_on_a_starrocks_source_say_they_need_trino() {
+    let f = fixture().await;
+    let mut tab = f.data_tab("t1", "Orders", net());
+    tab["source"]["database_id"] = json!(f.starrocks);
+    let (wb, _) = f.workbook(json!([tab])).await;
+    let v = f.open(wb, "t1").await;
+    let cols = v["columns"].as_array().unwrap();
+    assert_eq!(cols[2]["id"], "c_net");
+    assert_eq!(cols[2]["error"]["code"], "#VALUE!");
+    assert_eq!(
+        cols[2]["error"]["message"],
+        "Calculated columns need a Trino connection"
+    );
+    let (s, v) = f
+        .post(
+            &format!("/{wb}/formula/check"),
+            &f.owner_tok,
+            Some(json!({ "tab": "t1", "formula": "=[@amount]+1" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], false);
+    assert_eq!(
+        v["error"]["message"],
+        "Calculated columns need a Trino connection"
+    );
+    assert!(
+        f.engine
+            .executed()
+            .iter()
+            .all(|c| !c.sql.contains("c_net__v")),
+        "no Trino calc SQL reaches a StarRocks engine"
+    );
 }
 
 // ── renames rewrite formulas (spec §4.1) ────────────────────────────────────

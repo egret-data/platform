@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egret_core::ColumnMeta as EngineColumn;
-use egret_query_api::Param;
+use egret_query_api::{Engine, Param};
 use egret_sheets_formula::errors::decode;
 use egret_sheets_formula::registry::{self, Category};
 use egret_sheets_formula::{
@@ -58,6 +58,8 @@ pub struct CalcInput<'a> {
     /// The database the source lives in; lookups from another database are refused.
     pub database: &'a str,
     pub lookups: &'a [LookupSource],
+    /// The engine the source runs on: formulas compile to Trino SQL only.
+    pub engine: Engine,
     pub now: NowContext,
     /// The workspace's `sheets.max_calc_columns`: columns past it are not compiled.
     pub max_calc_columns: usize,
@@ -189,6 +191,15 @@ fn over_limit() -> FormulaError {
     }
 }
 
+/// Formulas compile to Trino SQL only: on any other engine every calculated column is this error.
+pub const TRINO_ONLY: &str = "Calculated columns need a Trino connection";
+
+fn trino_only_error() -> FormulaError {
+    FormulaError::Unsupported {
+        message: TRINO_ONLY,
+    }
+}
+
 fn shadow_error() -> FormulaError {
     FormulaError::Unsupported {
         message: "A calculated column id cannot be the name of a source column",
@@ -208,6 +219,9 @@ pub fn plan(input: &CalcInput) -> CalcPlan {
             calcs: Vec::new(),
             fingerprint: String::new(),
         };
+    }
+    if input.engine != Engine::Trino {
+        return trino_only_plan(input);
     }
     let source_names: HashSet<&str> = input.columns.iter().map(|c| c.name.as_str()).collect();
     let limit = input.max_calc_columns.min(tab.calculated.len());
@@ -328,19 +342,78 @@ pub fn plan(input: &CalcInput) -> CalcPlan {
         quote_ident("__k"),
         quote_ident(RELATION_ALIAS)
     );
-    let mut h = Sha256::new();
-    h.update(relation.as_bytes());
-    for p in &params {
-        h.update(b"\0");
-        h.update(format!("{p:?}").as_bytes());
-    }
+    let fingerprint = fingerprint_of(&relation, &params);
     CalcPlan {
         relation,
         params,
         columns,
         n_source,
         calcs,
-        fingerprint: hex::encode(h.finalize()),
+        fingerprint,
+    }
+}
+
+fn fingerprint_of(relation: &str, params: &[Param]) -> String {
+    let mut h = Sha256::new();
+    h.update(relation.as_bytes());
+    for p in params {
+        h.update(b"\0");
+        h.update(format!("{p:?}").as_bytes());
+    }
+    hex::encode(h.finalize())
+}
+
+/// The plan of a tab with calculated columns on a non-Trino source: nothing is compiled (the
+/// compiler speaks Trino only), every calculated column is [`TRINO_ONLY`] on every row, and the
+/// source columns read through unchanged.
+fn trino_only_plan(input: &CalcInput) -> CalcPlan {
+    let err = trino_only_error();
+    let mut select: Vec<String> = input.columns.iter().map(|c| quote_ident(&c.name)).collect();
+    let mut params = Vec::new();
+    let mut columns = input.columns.to_vec();
+    let mut calcs = Vec::with_capacity(input.tab.calculated.len());
+    let source_names: HashSet<&str> = input.columns.iter().map(|c| c.name.as_str()).collect();
+    for c in &input.tab.calculated {
+        let (v, e, s) = (
+            quote_ident(&value_alias(&c.id)),
+            quote_ident(&error_alias(&c.id)),
+            quote_ident(&rank_alias(&c.id)),
+        );
+        select.push(format!(
+            "CAST(NULL AS varchar) AS {v}, CAST(? AS varchar) AS {e}, 1 AS {s}"
+        ));
+        params.push(Param::Str(err.encoded()));
+        let engine_ty = engine_type(SqlType::Varchar);
+        for (name, ty) in [
+            (value_alias(&c.id), engine_ty.clone()),
+            (error_alias(&c.id), "varchar".to_string()),
+            (rank_alias(&c.id), "integer".to_string()),
+        ] {
+            columns.push(EngineColumn { name, ty });
+        }
+        calcs.push(CalcOut {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            formula: c.formula.clone(),
+            engine_ty,
+            error: Some(err.clone()),
+            shadowed: source_names.contains(c.id.as_str()),
+        });
+    }
+    let relation = format!(
+        "(SELECT {} FROM {}) AS {}",
+        select.join(", "),
+        input.from_clause,
+        quote_ident(RELATION_ALIAS)
+    );
+    let fingerprint = fingerprint_of(&relation, &params);
+    CalcPlan {
+        relation,
+        params,
+        columns,
+        n_source: input.columns.len(),
+        calcs,
+        fingerprint,
     }
 }
 
@@ -664,6 +737,7 @@ pub fn check_data(input: &CalcInput, formula: &str) -> FormulaCheckResponse {
         columns: input.columns,
         database: input.database,
         lookups: input.lookups,
+        engine: input.engine,
         now: input.now.clone(),
         max_calc_columns: usize::MAX,
     });
@@ -839,6 +913,22 @@ pub fn lookup_tab_names<'a>(tab: &SheetTab, tabs: &'a [SheetTab]) -> Vec<&'a She
         .filter(|t| t.key != tab.key && t.kind == crate::dto::TabKind::Data)
         .filter(|t| !t.name.trim().is_empty() && text.contains(&t.name.trim().to_lowercase()))
         .collect()
+}
+
+/// The instant `NOW()`/`TODAY()` read for a request. A session reads its open time, so its
+/// boundary index keeps one key for the whole session. Without a session (an unpinned tab) it is
+/// the start of the current policy bucket ([`crate::index::POLICY_TTL_SECS`]): the index key
+/// already changes with that bucket, so a volatile formula no longer changes the calc
+/// fingerprint (and rebuilds the index) every minute.
+pub fn now_for(
+    session_issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    use crate::index::POLICY_TTL_SECS;
+    session_issued_at.unwrap_or_else(|| {
+        let start = now.timestamp().div_euclid(POLICY_TTL_SECS) * POLICY_TTL_SECS;
+        chrono::DateTime::from_timestamp(start, 0).unwrap_or(now)
+    })
 }
 
 /// `NOW()`/`TODAY()` read time: the session's open time (or now), to the minute, UTC.
@@ -1187,6 +1277,7 @@ mod tests {
             columns: c,
             database: "db",
             lookups,
+            engine: Engine::Trino,
             now: now_context(chrono::DateTime::UNIX_EPOCH),
             max_calc_columns: 50,
         }
@@ -1329,6 +1420,72 @@ mod tests {
             "#VALUE!"
         );
         assert_eq!(p.relation.matches('?').count(), p.params.len());
+    }
+
+    #[test]
+    fn a_non_trino_source_errors_every_calc_column_without_trino_sql() {
+        let t = tab(
+            "Orders",
+            &[("c_a", "A", "=[@amount]*2"), ("c_b", "B", "=NOW()")],
+        );
+        let c = cols();
+        let mut i = input(&t, &c, &[]);
+        i.engine = Engine::StarRocks;
+        let p = plan(&i);
+        assert_eq!(p.calcs.len(), 2);
+        for out in &p.calcs {
+            let e = out
+                .error
+                .as_ref()
+                .expect("a calc column on StarRocks is an error");
+            assert_eq!(
+                error_message(e),
+                "Calculated columns need a Trino connection"
+            );
+            assert_eq!(e.code().as_str(), "#VALUE!");
+        }
+        // Nothing Trino-specific was compiled: no lookup window, no formula SQL.
+        assert!(!p.relation.contains("row_number()"), "{}", p.relation);
+        assert!(!p.relation.contains("__k"), "{}", p.relation);
+        assert_eq!(p.relation.matches('?').count(), p.params.len());
+        let r = check_data(&i, "=[@amount]+1");
+        assert!(!r.ok);
+        assert_eq!(
+            r.error.unwrap().message,
+            "Calculated columns need a Trino connection"
+        );
+        // The same tab on Trino compiles.
+        i.engine = Engine::Trino;
+        assert!(plan(&i).calcs[0].error.is_none());
+    }
+
+    #[test]
+    fn now_is_the_session_open_time_or_the_policy_bucket_without_one() {
+        use crate::index::POLICY_TTL_SECS;
+        let t = tab(
+            "Orders",
+            &[("c_d", "D", "=TODAY()-1"), ("c_n", "N", "=NOW()")],
+        );
+        let c = cols();
+        let at = |s: i64| chrono::DateTime::from_timestamp(s, 0).unwrap();
+        let base = 1_800_000_000 / POLICY_TTL_SECS * POLICY_TTL_SECS;
+        let fp = |now| {
+            let mut i = input(&t, &c, &[]);
+            i.now = now_context(now);
+            plan(&i).fingerprint
+        };
+        // No session: requests minutes apart in one policy bucket read one NOW(), so the
+        // boundary index (keyed by that bucket already) is not rebuilt every minute.
+        assert_eq!(
+            fp(now_for(None, at(base + 60))),
+            fp(now_for(None, at(base + POLICY_TTL_SECS - 1)))
+        );
+        assert_ne!(
+            fp(now_for(None, at(base + 60))),
+            fp(now_for(None, at(base + POLICY_TTL_SECS + 60)))
+        );
+        // A session reads its open time, whatever the request time.
+        assert_eq!(now_for(Some(at(base + 7)), at(base + 5_000)), at(base + 7));
     }
 
     #[test]
