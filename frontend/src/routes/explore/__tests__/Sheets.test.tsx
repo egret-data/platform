@@ -191,7 +191,7 @@ describe("Trash view actions (Restore, Delete permanently: owner or sheet:manage
     renderPage();
     await screen.findByText("Revenue 2026");
     await userEvent.click(screen.getByRole("button", { name: "Trash" }));
-    await screen.findByText("Theirs");
+    await screen.findByText("Mine");
   }
   /** The Restore / Delete permanently items on a row's menu; [] when the row has no menu at all. */
   async function trashActionsFor(name: string) {
@@ -203,16 +203,29 @@ describe("Trash view actions (Restore, Delete permanently: owner or sheet:manage
     return items;
   }
 
-  it("an editor without sheet:manage gets Restore and Delete permanently on their own trashed workbook only", async () => {
+  it("an editor without sheet:manage sees only their own trashed workbook in the Trash, with both actions", async () => {
     h.perms = new Set(["sheet:read", "sheet:write"]);
     await openTrash();
     expect(await trashActionsFor("Mine")).toEqual(["Restore", "Delete permanently"]);
-    expect(await trashActionsFor("Theirs")).toEqual([]);
+    // Someone else's trashed workbook is not listed at all, not listed without actions.
+    expect(screen.queryByText("Theirs")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("row")).toHaveLength(2); // header + Mine
+  });
+
+  it("says the Trash is empty to an editor when it only holds other people's workbooks", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    h.userId = "u-nobody";
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.click(screen.getByRole("button", { name: "Trash" }));
+    expect(await screen.findByText("Trash is empty.")).toBeInTheDocument();
+    expect(screen.queryByText("Theirs")).not.toBeInTheDocument();
   });
 
   it("a sheet:manage holder gets both on someone else's trashed workbook, and Restore goes out", async () => {
     h.perms = new Set(["sheet:read", "sheet:manage"]);
     await openTrash();
+    expect(screen.getByText("Mine")).toBeInTheDocument();
     expect(await trashActionsFor("Theirs")).toEqual(["Restore", "Delete permanently"]);
     await userEvent.click(screen.getByRole("button", { name: "Actions for Theirs" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Restore" }));

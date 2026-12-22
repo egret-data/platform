@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Search, Sheet, Trash2 } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -53,7 +53,10 @@ export default function Sheets() {
   const { me } = useAuth();
   // Trash, Restore and Delete permanently follow the spec's API table: the owner, or a
   // sheet:manage holder; not every editor.
-  const canManageItem = (w: WorkbookSummary) => canManage || (!!me && w.created_by === me.user_id);
+  const canManageItem = useCallback(
+    (w: WorkbookSummary) => canManage || (!!me && w.created_by === me.user_id),
+    [canManage, me],
+  );
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
@@ -66,17 +69,22 @@ export default function Sheets() {
   const [pendingTrash, setPendingTrash] = useState<WorkbookSummary | null>(null);
   const [pendingDelete, setPendingDelete] = useState<WorkbookSummary | null>(null);
 
+  // In the Trash, someone without sheet:manage sees only what they could restore: their own.
+  const visible = useMemo(
+    () => (showTrash ? (data ?? []).filter(canManageItem) : (data ?? [])),
+    [data, showTrash, canManageItem],
+  );
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const r = (data ?? []).filter((w) => !q || w.name.toLowerCase().includes(q));
+    const r = visible.filter((w) => !q || w.name.toLowerCase().includes(q));
     return r.sort((a, b) => {
       const cmp = sort.key === "name" ? a.name.localeCompare(b.name) : a.updated_at.localeCompare(b.updated_at);
       return sort.dir === "asc" ? cmp : -cmp;
     });
-  }, [data, query, sort]);
+  }, [visible, query, sort]);
 
   const notEnabled = isSheetsNotEnabled(error);
-  const hasData = !!data && data.length > 0;
+  const hasData = visible.length > 0;
   const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
   const onSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   const closeDialog = (open: boolean) => {
