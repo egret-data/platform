@@ -541,11 +541,11 @@ fn d_a_row_equality_criterion_is_one_grouped_join_not_a_correlated_subquery() {
         "keyed on the cell value: {}",
         t.sql
     );
-    assert!(
-        !t.sql.contains("SELECT DISTINCT"),
-        "no per-distinct-value pass for plain equality: {}",
-        t.sql
-    );
+    // A number key never carries an operator: no per-distinct-value pass at all.
+    let n = one("=COUNTIF(Sales[Qty],[@Qty])");
+    assert_ok(&n);
+    assert!(n.sql.contains("__kt0"), "{}", n.sql);
+    assert!(!n.sql.contains("SELECT DISTINCT"), "{}", n.sql);
 }
 
 #[test]
