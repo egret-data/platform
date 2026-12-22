@@ -106,4 +106,28 @@ test.describe("Workbook screen polish, mock API", () => {
     await expect.poll(() => server.puts.length, { timeout: 8000 }).toBe(1);
     expect(server.puts[0]!.doc.tabs!.map((t) => t.name)).toEqual(["Orders", "Clients"]);
   });
+
+  test("sort Z→A, switch tab, come back: the grid reads a session over the saved sort", async ({ page }) => {
+    const server = seed();
+    await mockApi(page, server);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => localStorage.setItem("egret-theme", "light"));
+    await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
+    const grid = page.locator('[data-name="sheet-grid"]');
+    await expect(grid.locator("canvas").first()).toBeVisible();
+    const box = (await grid.boundingBox())!;
+    await page.mouse.click(box.x + 56 + 60, box.y + 22, { button: "right" });
+    await page.getByRole("menuitem", { name: "Sort Z → A" }).click();
+    await expect.poll(() => server.puts.length).toBe(1);
+    await page.getByRole("tab", { name: "Customers" }).click();
+    await expect.poll(() => server.openedTabs.at(-1)).toBe("t2");
+    await page.getByRole("tab", { name: "Orders" }).click();
+    await expect.poll(() => server.openedTabs.at(-1)).toBe("t1");
+    const session = server.sessions.at(-1)!;
+    await expect.poll(() => server.windows.at(-1)?.session).toBe(session);
+    expect(server.sessionDocs.get(session)!.tabs!.find((t) => t.key === "t1")!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: `${process.env.EGRET_E2E_SHOTS ?? "/tmp"}/s3d-repro.png` });
+    console.log("OPENS", JSON.stringify(server.openedTabs), "PUTS", server.puts.length, "WINDOWS", JSON.stringify(server.windows.map((w) => w.session)));
+  });
 });

@@ -81,8 +81,9 @@ describe("useWorkbookEditor: If-Match is the ETag, not the version", () => {
     expect(server.puts[0]!.ifMatch).toBe('"3"');
   });
 
-  it("on 409 it reads details.current_version, and Reload keeps it when the GET has no ETag", async () => {
+  it.each(["number", "quoted", "bare"] as const)("on 409 it reads details.current_version sent as %s, and Reload keeps it when the GET has no ETag", async shape => {
     const r = mount();
+    server.conflictVersionShape = shape;
     server.rev = 7;
     rename(r, "A");
     await advance(1600);

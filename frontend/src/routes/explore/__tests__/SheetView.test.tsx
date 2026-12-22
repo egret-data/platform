@@ -204,6 +204,62 @@ describe("workbook screen: columns, sort and filter", () => {
     expect(server.sessionDocs.get("s1")!.tabs![0]!.sort ?? []).toEqual([]);
   });
 
+  it("returning to a sorted tab opens a session over its saved sort again", async () => {
+    server.workbook.doc.tabs!.push({
+      key: "t2",
+      name: "Customers",
+      kind: "data",
+      source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "customers" },
+    });
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort descending" }));
+    await waitFor(() => expect(server.opens).toBe(2));
+    await u.click(screen.getByRole("tab", { name: "Customers" }));
+    await waitFor(() => expect(server.opens).toBe(3));
+    await u.click(screen.getByRole("tab", { name: "Orders" }));
+    await waitFor(() => expect(server.opens).toBe(4));
+    expect(server.openedTabs).toEqual([TAB, TAB, "t2", TAB]);
+    // The re-open carries the sort: the session the grid reads from is over a doc that sorts Orders descending.
+    const reopened = server.sessions[3]!;
+    expect(server.sessionDocs.get(reopened)!.tabs!.find(t => t.key === TAB)!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    // And the grid asks that session for its rows, not the first one.
+    await waitFor(() => expect(server.windows.at(-1)?.session).toBe(reopened));
+  });
+
+  it("switching tabs and back while the sort save is in flight still ends on a session over the sort", async () => {
+    server.workbook.doc.tabs!.push({
+      key: "t2",
+      name: "Customers",
+      kind: "data",
+      source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "customers" },
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    server.delay = async method => {
+      if (method === "PUT" && server.puts.length === 1) await held;
+    };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort descending" }));
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await u.click(screen.getByRole("tab", { name: "Customers" }));
+    await u.click(screen.getByRole("tab", { name: "Orders" }));
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(2000); });
+    await waitFor(() => expect(server.windows.length).toBeGreaterThan(0));
+    const last = server.windows.at(-1)!.session!;
+    expect(server.sessionTabs.get(last)).toBe(TAB);
+    expect(server.sessionDocs.get(last)!.tabs!.find(t => t.key === TAB)!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+  });
+
   it("filter is saved with a chip and reopens the session; removing it saves again", async () => {
     const u = user();
     renderScreen();

@@ -121,6 +121,10 @@ export class FakeSheetsServer {
   getWorkbookOverride: Reply | null = null;
   /** The saved doc each session was opened over, by session token. */
   sessionDocs = new Map<string, WorkbookDoc>();
+  /** The tab each session was opened for, by session token. */
+  sessionTabs = new Map<string, string>();
+  /** Tab keys of every `open` call, in order: a test asserts a re-open for the tab it switched back to. */
+  openedTabs: string[] = [];
 
   constructor() {
     const v1 = baseDoc();
@@ -153,9 +157,18 @@ export class FakeSheetsServer {
   /** Descending sort over the first column reverses the rows, so a reopened session is visibly different. */
   private rowFor(row: number, session: string | null | undefined): number {
     const doc = session ? this.sessionDocs.get(session) : undefined;
-    const sort = doc?.tabs?.find(t => t.key === TAB)?.sort ?? [];
+    const tabKey = session ? (this.sessionTabs.get(session) ?? TAB) : TAB;
+    const sort = doc?.tabs?.find(t => t.key === tabKey)?.sort ?? [];
     const total = this.total ?? 0;
     return sort[0]?.dir === "desc" && total > 0 ? total - 1 - row : row;
+  }
+
+  /** How a 409 reports `details.current_version`: B3 sends a number; the other shapes are what the client also accepts. */
+  conflictVersionShape: "number" | "quoted" | "bare" = "number";
+
+  private conflictVersion(): number | string {
+    if (this.conflictVersionShape === "number") return this.rev;
+    return this.conflictVersionShape === "quoted" ? `"${this.rev}"` : String(this.rev);
   }
 
   private etag(): Record<string, string> {
@@ -199,7 +212,7 @@ export class FakeSheetsServer {
       if (ifMatch.replace(/"/g, "") !== String(this.rev)) {
         return {
           status: 409,
-          body: { error: "The workbook changed", code: "version_conflict", details: { current_version: `"${this.rev}"` } },
+          body: { error: "The workbook changed", code: "version_conflict", details: { current_version: this.conflictVersion() } },
         };
       }
       const saved = this.bumpVersion(input.name, input.doc, null);
@@ -218,11 +231,15 @@ export class FakeSheetsServer {
         return { status: 200, body: restored, headers: this.restoreSendsEtag ? this.etag() : undefined };
       }
     }
-    if (method === "POST" && path === `${BASE}/open`) {
+    const tabRoute = path.startsWith(`${WB_URL}/tabs/`) ? path.slice(`${WB_URL}/tabs/`.length).split("/") : null;
+    const routeTab = tabRoute?.length === 2 ? tabRoute[0]! : null;
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "open") {
       this.opens += 1;
+      this.openedTabs.push(routeTab);
       const session = `s${this.opens}`;
       this.sessions.push(session);
       this.sessionDocs.set(session, this.workbook.doc);
+      this.sessionTabs.set(session, routeTab);
       const override = this.onOpen?.(this.opens) ?? null;
       if (override) return override;
       return {
@@ -230,7 +247,7 @@ export class FakeSheetsServer {
         body: { session, columns: this.columns, data_as_of: this.dataAsOf, pinned: true },
       };
     }
-    if (method === "POST" && path === `${BASE}/window`) {
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "window") {
       const request = body as WindowRequest;
       this.windows.push(request);
       if (this.maxWindowCalls !== null && this.windows.length > this.maxWindowCalls) {
