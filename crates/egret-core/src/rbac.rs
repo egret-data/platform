@@ -624,6 +624,33 @@ pub static PERMISSIONS: &[Permission] = &[
         "Manage data-app shares",
         Scope::Workspace
     ),
+    // Egret Sheets S1 (spec §3 S1-12): workspace-scoped, following the Data Apps
+    // pattern. `sheet:manage` is share management (like `app:manage`);
+    // `sheet:export` is reserved for S4.
+    perm!(
+        "sheet:read",
+        "Sheets",
+        "Open sheets and read their data",
+        Scope::Workspace
+    ),
+    perm!(
+        "sheet:write",
+        "Sheets",
+        "Create, edit and duplicate sheets",
+        Scope::Workspace
+    ),
+    perm!(
+        "sheet:manage",
+        "Sheets",
+        "Manage sheet shares",
+        Scope::Workspace
+    ),
+    perm!(
+        "sheet:export",
+        "Sheets",
+        "Export sheet data",
+        Scope::Workspace
+    ),
     perm!(
         "saved_query:read",
         "SQL Lab",
@@ -845,6 +872,19 @@ mod tests {
         // read permission keys as plain scope-blind strings, so one key with two
         // meanings would be ambiguous there.
         assert!(!is_known("catalog:read"));
+    }
+    #[test]
+    fn sheet_permissions_are_workspace_scoped() {
+        for k in ["sheet:read", "sheet:write", "sheet:manage", "sheet:export"] {
+            assert!(is_known(k), "{k} must be in the catalog");
+            assert!(
+                PERMISSIONS
+                    .iter()
+                    .any(|p| p.key == k && p.scope == Scope::Workspace),
+                "{k} must be workspace-scoped"
+            );
+            assert!(!is_admin_graph(k), "{k} must be grantable");
+        }
     }
     #[test]
     fn workspace_actions_present_and_scoped() {

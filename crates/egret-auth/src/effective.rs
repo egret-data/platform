@@ -288,6 +288,7 @@ impl AccessResolver {
             "saved_query" => Some("analytics.saved_queries"),
             "folder" => Some("analytics.folders"),
             "app" => Some("analytics.apps"),
+            "sheet" => Some("sheets.workbooks"),
             "workflow" => Some("workflow.flows"),
             "alert" => Some("automation.schedules"),
             _ => None,
