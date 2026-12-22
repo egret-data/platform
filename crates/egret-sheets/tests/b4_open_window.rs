@@ -806,14 +806,15 @@ async fn dataset_sources_physical_pinned_virtual_live_and_need_dataset_read() {
 async fn engine_403_is_source_forbidden_with_the_object() {
     let f = fixture().await;
     let wb = f.table_workbook().await;
+    // The table itself is refused: source_forbidden, whatever `$history` says.
     *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    *f.engine.forbid_reads.lock().unwrap() = true;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], json!("source_forbidden"));
     assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
 
     *f.engine.snap.lock().unwrap() = Snap::NotIceberg;
-    *f.engine.forbid_reads.lock().unwrap() = true;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
@@ -1350,4 +1351,25 @@ async fn w_rev(f: &Fixture, wb: Uuid) -> i64 {
     let resp = f.app.clone().oneshot(req).await.unwrap();
     let etag = resp.headers()["etag"].to_str().unwrap().trim_matches('"');
     etag.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_forbidden_history_probe_opens_the_table_live_and_unpinned() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    // The viewer may read `orders` but not `orders$history`.
+    *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    f.engine.clear();
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(false), "{v}");
+    assert_eq!(v["session"], Value::Null, "{v}");
+    assert!(f.engine.sqls().iter().any(|q| q.contains("$history")));
+    let (s, w) = f
+        .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let last = f.engine.sqls().last().unwrap().clone();
+    assert!(last.contains("\"orders\"\nLIMIT 5"), "{last}");
+    assert!(!last.contains("FOR VERSION AS OF"), "{last}");
 }

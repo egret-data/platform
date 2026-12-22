@@ -1507,9 +1507,10 @@ async fn current_snapshot(
             .and_then(|row| row.first())
             .and_then(snapshot_id)
             .map(|id| (key, id))),
-        Err(Error::Forbidden) => Err(domain(SheetsHttpError::SourceForbidden {
-            object: src.object.clone(),
-        })),
+        // The viewer may read the table but not its `$history` metadata table
+        // (Ranger often grants the table alone): read it live, unpinned. A
+        // viewer who cannot read the table itself is refused by `describe`.
+        Err(Error::Forbidden) => Ok(None),
         // No `$history` table: a view or a non-Iceberg table. Read live.
         Err(Error::NotFound(_) | Error::InvalidInput(_)) => Ok(None),
         Err(e) => Err(e.into()),
