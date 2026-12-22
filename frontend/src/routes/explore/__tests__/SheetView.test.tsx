@@ -1,0 +1,333 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThemeProvider } from "@/components/theme-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { FakeSheetsServer, TAB, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import SheetView from "../SheetView";
+
+const h = vi.hoisted(() => ({ perms: new Set<string>() }));
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
+    p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
+  useWorkspaceFeatures: () => ["sheets"],
+}));
+
+let server: FakeSheetsServer;
+
+function renderScreen() {
+  server.installFetch(vi.stubGlobal);
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ThemeProvider defaultTheme="light">
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
+            <Routes>
+              <Route path="/explore/:workspace/sheets" element={<p>the list</p>} />
+              <Route path="/explore/:workspace/sheets/:id" element={<SheetView />} />
+              <Route path="/explore/:workspace/settings/requests" element={<p>access requests page</p>} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+const lastPut = () => server.puts[server.puts.length - 1]!;
+const tabDoc = (doc: { tabs?: { key: string }[] }) => doc.tabs!.find(t => t.key === TAB) as import("@/api/generated/model").SheetTab;
+
+/** Advance past the autosave debounce and let the PUT settle. */
+const pastDebounce = () => act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+
+/** Opens a Radix select by its accessible name and picks an option by its text. */
+async function pick(u: ReturnType<typeof user>, name: string, option: string) {
+  await u.click(screen.getByRole("combobox", { name }));
+  await u.click(await screen.findByRole("option", { name: option }));
+}
+
+async function openColumnOptions(u: ReturnType<typeof user>, column: string) {
+  const toggle = screen.getByRole("button", { name: "Columns" });
+  if (toggle.getAttribute("aria-expanded") !== "true") await u.click(toggle);
+  const options = await screen.findByRole("button", { name: `Options for ${column}` });
+  if (options.getAttribute("aria-expanded") !== "true") await u.click(options);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  HTMLElement.prototype.getBoundingClientRect = () =>
+    ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect;
+  h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
+  server = new FakeSheetsServer();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("workbook screen: autosave", () => {
+  it("saves 1.5 s after the last change and says Saved", async () => {
+    const u = user();
+    renderScreen();
+    const name = await screen.findByRole("textbox", { name: "Workbook name" });
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+
+    await u.clear(name);
+    await u.type(name, "Revenue 2027");
+    expect(server.puts).toHaveLength(0);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1400); });
+    expect(server.puts).toHaveLength(0);
+    expect(screen.getByRole("status")).toHaveTextContent(/Saving|Not saved|Unsaved/i);
+
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(lastPut().name).toBe("Revenue 2027");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+  });
+
+  it("keeps changes made during a save and sends them next, still with If-Match", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await openColumnOptions(u, "paid");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts.map(p => p.ifMatch)).toEqual(['"3"', '"4"']);
+  });
+
+  it("on 409 shows Reload, stops saving, and keeps the local edit as an Unsaved copy", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.putOverride = () => ({ status: 409, body: { error: "The workbook changed", code: "version_conflict" } });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+
+    const status = await screen.findByRole("status");
+    await waitFor(() => expect(status).toHaveTextContent(/changed elsewhere|conflict/i));
+    const reload = within(status).getByRole("button", { name: "Reload" });
+    const puts = server.puts.length;
+    await pastDebounce();
+    expect(server.puts).toHaveLength(puts); // no retry loop
+
+    server.putOverride = null;
+    await u.click(reload);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+    await u.click(screen.getByRole("button", { name: "Version history" }));
+    expect(await screen.findByText("Unsaved copy")).toBeInTheDocument();
+  });
+
+  it("retries after a network error and says Not saved: reconnecting", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.putOverride = () => ({ status: 503, body: { error: "down", code: "unavailable" } });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Not saved: reconnecting"));
+    server.putOverride = null;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+  });
+});
+
+describe("workbook screen: columns, sort and filter", () => {
+  it("hide, label and width land in the saved doc", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await openColumnOptions(u, "paid");
+    const label = screen.getByRole("textbox", { name: "Label" });
+    await u.clear(label);
+    await u.type(label, "Paid?");
+    await u.click(screen.getByRole("button", { name: "Apply label" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const cols = tabDoc(lastPut().doc).columns!;
+    expect(cols.find(c => c.id === "status")?.hidden).toBe(true);
+    expect(cols.find(c => c.id === "paid")?.label).toBe("Paid?");
+  });
+
+  it("freeze and format are saved on the tab", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Freeze up to here" }));
+    await openColumnOptions(u, "order_id");
+    await pick(u, "Format", "Percent (12.3%)");
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tab = tabDoc(lastPut().doc);
+    expect(tab.frozen?.columns).toBe(2);
+    expect(tab.columns?.find(c => c.id === "order_id")?.format).toBeDefined();
+  });
+
+  it("sort is saved at once, then the grid opens a new session over the saved doc", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort descending" }));
+    // No 1.5 s wait: the server reads the sort from the saved doc.
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(tabDoc(lastPut().doc).sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    await waitFor(() => expect(server.opens).toBe(2));
+    expect(server.sessionDocs.get("s2")!.tabs![0]!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    // The session was opened after the save, never before it.
+    expect(server.sessionDocs.get("s1")!.tabs![0]!.sort ?? []).toEqual([]);
+  });
+
+  it("filter is saved with a chip and reopens the session; removing it saves again", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await pick(u, "Filter operator", "is");
+    await u.type(screen.getByRole("textbox", { name: "Filter value" }), "status-1");
+    await u.click(screen.getByRole("button", { name: "Apply filter" }));
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(tabDoc(lastPut().doc).filters).toEqual([{ column: "status", op: "eq", values: ["status-1"] }]);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await u.click(screen.getByRole("button", { name: "Remove filter on status" }));
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(tabDoc(lastPut().doc).filters ?? []).toEqual([]);
+    await waitFor(() => expect(server.opens).toBe(3));
+  });
+});
+
+describe("workbook screen: undo and redo", () => {
+  it("steps back and forward over column, name and filter changes", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const undo = screen.getByRole("button", { name: "Undo" });
+    const redo = screen.getByRole("button", { name: "Redo" });
+    expect(undo).toBeDisabled();
+    expect(redo).toBeDisabled();
+
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await openColumnOptions(u, "status");
+    await pick(u, "Filter operator", "is");
+    await u.type(screen.getByRole("textbox", { name: "Filter value" }), "x");
+    await u.click(screen.getByRole("button", { name: "Apply filter" }));
+    expect(screen.getByRole("button", { name: "Remove filter on status" })).toBeInTheDocument();
+
+    await u.click(undo); // the filter goes first
+    expect(screen.queryByRole("button", { name: "Remove filter on status" })).toBeNull();
+    await pastDebounce();
+    await waitFor(() => expect(tabDoc(lastPut().doc).filters ?? []).toEqual([]));
+    expect(tabDoc(lastPut().doc).columns?.find(c => c.id === "status")?.hidden).toBe(true);
+
+    await u.click(undo); // then the hide
+    await pastDebounce();
+    await waitFor(() => expect(tabDoc(lastPut().doc).columns?.find(c => c.id === "status")?.hidden ?? false).toBe(false));
+    expect(undo).toBeDisabled();
+
+    await u.click(redo);
+    await u.click(redo);
+    await pastDebounce();
+    await waitFor(() => expect(tabDoc(lastPut().doc).filters).toHaveLength(1));
+    expect(redo).toBeDisabled();
+  });
+});
+
+describe("workbook screen: version history", () => {
+  it("lists versions, previews one without changing the workbook, and restores it", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Version history" }));
+    const panel = await screen.findByRole("complementary", { name: "Version history" });
+    expect(await within(panel).findByText(/Grace Hopper/)).toBeInTheDocument();
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(3);
+
+    await u.click(within(panel).getByRole("button", { name: "Preview version 2" }));
+    expect(await within(panel).findByText(/1 column hidden/i)).toBeInTheDocument();
+    expect(server.puts).toHaveLength(0);
+
+    await u.click(within(panel).getByRole("button", { name: "Restore version 2" }));
+    await waitFor(() => expect(server.workbook.version).toBe(4));
+    expect(server.versions[0]!.label).toBe("Restored from v2");
+    // The screen now shows the restored doc: status is hidden.
+    await openColumnOptions(u, "status");
+    expect(screen.getByRole("button", { name: "Show column" })).toBeInTheDocument();
+  });
+});
+
+describe("workbook screen: negatives", () => {
+  it("a viewer without sheet:write sees a read-only workbook and never saves", async () => {
+    h.perms = new Set(["sheet:read"]);
+    const u = user();
+    renderScreen();
+    const name = await screen.findByRole("textbox", { name: "Workbook name" });
+    expect(name).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("View only");
+    await u.click(screen.getByRole("button", { name: "Columns" }));
+    await u.click(await screen.findByRole("button", { name: "Options for status" }));
+    expect(screen.queryByRole("button", { name: "Hide column" })).toBeNull();
+    await pastDebounce();
+    expect(server.puts).toHaveLength(0);
+    expect(server.requests.filter(r => r.method === "PUT")).toHaveLength(0);
+  });
+
+  it("every PUT carries If-Match and the server never answers 428", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort ascending" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    for (const put of server.puts) expect(put.ifMatch).toMatch(/^"?\d+"?$/);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/precondition/i);
+  });
+
+  it("503 sheets_not_enabled shows the disabled message", async () => {
+    server.getWorkbookOverride = { status: 503, body: { error: "off", code: "sheets_not_enabled" } };
+    renderScreen();
+    expect(await screen.findByText("Egret Sheets is not turned on for this workspace.")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Workbook name" })).toBeNull();
+  });
+
+  it("403 source_forbidden on open says there is no access, links Access requests, and still lets the workbook be trashed", async () => {
+    server.onOpen = () => ({ status: 403, body: { error: "no", code: "source_forbidden", object: "sales.orders" } });
+    const u = user();
+    renderScreen();
+    const alert = await screen.findByText(/sales\.orders/);
+    expect(alert).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Access requests" })).toHaveAttribute("href", `/explore/${WS}/settings/requests`);
+    expect(screen.getByRole("textbox", { name: "Workbook name" })).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Move to Trash" }));
+    await waitFor(() => expect(server.requests.some(r => r.method === "POST" && r.path.endsWith(`/sheets/${WORKBOOK}/trash`))).toBe(true));
+  });
+});

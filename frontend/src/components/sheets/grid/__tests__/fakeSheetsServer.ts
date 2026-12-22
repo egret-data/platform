@@ -6,12 +6,36 @@
  *
  * Pure: `handle(method, url, body)` returns a reply; `installFetch` wires it in.
  */
-import type { Cell, SheetColumnMeta, WindowRequest } from "@/api/generated/model";
+import type { Cell, SheetColumnMeta, VersionSummary, Workbook, WorkbookDoc, WindowRequest } from "@/api/generated/model";
 
 export const WS = "acme";
 export const WORKBOOK = "wb1";
 export const TAB = "t1";
-export const BASE = `/api/v1/ws/${WS}/sheets/${WORKBOOK}/tabs/${TAB}`;
+export const WB_URL = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
+export const BASE = `${WB_URL}/tabs/${TAB}`;
+
+/** A one-tab workbook document over a table source, as `newWorkbookBody` makes it. */
+export function baseDoc(): WorkbookDoc {
+  return {
+    schema: 1,
+    active_tab: TAB,
+    tabs: [
+      {
+        key: TAB,
+        name: "Orders",
+        kind: "data",
+        source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" },
+      },
+    ],
+  };
+}
+
+/** A request the fake workbook routes saw, with the headers `If-Match` rides in. */
+export interface IssuedPut {
+  name: string | null | undefined;
+  doc: WorkbookDoc;
+  ifMatch: string | null;
+}
 
 export interface Reply {
   status: number;
@@ -59,6 +83,43 @@ export class FakeSheetsServer {
    */
   maxWindowCalls: number | null = null;
 
+  // ---- workbook routes (GET/PUT/versions) ----
+  workbook: Workbook = {
+    id: WORKBOOK,
+    name: "Revenue 2026",
+    folder_id: null,
+    created_by: "u1",
+    created_at: "2026-12-01T08:00:00Z",
+    updated_at: "2026-12-10T09:30:00Z",
+    version: 3,
+    deleted_at: null,
+    doc: baseDoc(),
+  };
+  /** Every PUT, in order. */
+  puts: IssuedPut[] = [];
+  /** Doc of each version, by version number, for the preview and restore routes. */
+  versionDocs = new Map<number, WorkbookDoc>();
+  versions: VersionSummary[] = [
+    { version: 3, author: "Ada Lovelace", created_at: "2026-12-10T09:30:00Z", label: null },
+    { version: 2, author: "Grace Hopper", created_at: "2026-12-05T14:00:00Z", label: null },
+    { version: 1, author: "Ada Lovelace", created_at: "2026-12-01T08:00:00Z", label: null },
+  ];
+  /** Answers the next PUT with this reply instead of saving (409, 403, 500). */
+  putOverride: (() => Reply | null) | null = null;
+  /** Replaces the GET workbook reply (503 feature off, 404). */
+  getWorkbookOverride: Reply | null = null;
+  /** The saved doc each session was opened over, by session token. */
+  sessionDocs = new Map<string, WorkbookDoc>();
+
+  constructor() {
+    const v1 = baseDoc();
+    const v2 = baseDoc();
+    v2.tabs![0]!.columns = [{ id: "status", hidden: true, width: 140 }];
+    this.versionDocs.set(1, v1);
+    this.versionDocs.set(2, v2);
+    this.versionDocs.set(3, this.workbook.doc);
+  }
+
   /** The cell the default window body carries at a row and column. */
   cellAt(row: number, col: number): Cell {
     switch (col) {
@@ -78,12 +139,63 @@ export class FakeSheetsServer {
     }
   }
 
-  handle(method: string, url: string, body?: unknown): Reply {
+  /** Descending sort over the first column reverses the rows, so a reopened session is visibly different. */
+  private rowFor(row: number, session: string | null | undefined): number {
+    const doc = session ? this.sessionDocs.get(session) : undefined;
+    const sort = doc?.tabs?.find(t => t.key === TAB)?.sort ?? [];
+    const total = this.total ?? 0;
+    return sort[0]?.dir === "desc" && total > 0 ? total - 1 - row : row;
+  }
+
+  private bumpVersion(name: string | null | undefined, doc: WorkbookDoc, label: string | null): Workbook {
+    const version = this.workbook.version + 1;
+    this.workbook = {
+      ...this.workbook,
+      name: name ?? this.workbook.name,
+      doc,
+      version,
+      updated_at: "2026-12-22T08:00:00Z",
+    };
+    this.versionDocs.set(version, doc);
+    this.versions = [{ version, author: "Ada Lovelace", created_at: "2026-12-22T08:00:00Z", label }, ...this.versions];
+    return this.workbook;
+  }
+
+  handle(method: string, url: string, body?: unknown, headers: Headers = new Headers()): Reply {
     const [path] = url.split("?");
+    if (path === WB_URL && method === "GET") {
+      if (this.getWorkbookOverride) return this.getWorkbookOverride;
+      return { status: 200, body: this.workbook, headers: { etag: `"${this.workbook.version}"` } };
+    }
+    if (path === WB_URL && method === "PUT") {
+      const input = body as { name?: string | null; doc: WorkbookDoc };
+      const ifMatch = headers.get("if-match");
+      this.puts.push({ name: input.name, doc: input.doc, ifMatch });
+      const override = this.putOverride?.() ?? null;
+      if (override) return override;
+      if (ifMatch === null) return { status: 428, body: { error: "If-Match is required", code: "precondition_required" } };
+      if (ifMatch.replace(/"/g, "") !== String(this.workbook.version)) {
+        return { status: 409, body: { error: "The workbook changed", code: "version_conflict" } };
+      }
+      return { status: 200, body: this.bumpVersion(input.name, input.doc, null) };
+    }
+    if (path === `${WB_URL}/trash` && method === "POST") return { status: 204 };
+    if (path === `${WB_URL}/versions` && method === "GET") return { status: 200, body: { items: this.versions } };
+    const versionMatch = path.match(/\/versions\/(\d+)(\/restore)?$/);
+    if (versionMatch && path.startsWith(`${WB_URL}/versions/`)) {
+      const v = Number(versionMatch[1]);
+      const doc = this.versionDocs.get(v);
+      if (!doc) return { status: 404, body: { error: "no such version", code: "not_found" } };
+      if (method === "GET" && versionMatch[2] === undefined) return { status: 200, body: { version: v, doc } };
+      if (method === "POST" && versionMatch[2] !== undefined) {
+        return { status: 200, body: this.bumpVersion(null, doc, `Restored from v${v}`) };
+      }
+    }
     if (method === "POST" && path === `${BASE}/open`) {
       this.opens += 1;
       const session = `s${this.opens}`;
       this.sessions.push(session);
+      this.sessionDocs.set(session, this.workbook.doc);
       const override = this.onOpen?.(this.opens) ?? null;
       if (override) return override;
       return {
@@ -106,7 +218,8 @@ export class FakeSheetsServer {
       const end = Math.min(offset + request.limit, this.total ?? offset + request.limit);
       const rows: Cell[][] = [];
       for (let row = offset; row < end; row += 1) {
-        rows.push(this.columns.map((_, col) => this.cellAt(row, col)));
+        const source = this.rowFor(row, request.session);
+        rows.push(this.columns.map((_, col) => this.cellAt(source, col)));
       }
       return {
         status: 200,
@@ -130,7 +243,7 @@ export class FakeSheetsServer {
       const text = typeof init?.body === "string" ? init.body : undefined;
       const body = text === undefined ? undefined : JSON.parse(text);
       this.requests.push({ method, path: String(input), body, signal: init?.signal ?? null });
-      const reply = this.handle(method, String(input), body);
+      const reply = this.handle(method, String(input), body, new Headers(init?.headers));
       if (String(input).endsWith("/window") && this.windowReplyDelay !== null) await this.windowReplyDelay();
       return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
         status: reply.status,

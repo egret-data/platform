@@ -1,0 +1,283 @@
+import {
+  DataEditor,
+  type DataEditorRef,
+  type GridCell,
+  type GridColumn,
+  type Item,
+  type Rectangle,
+} from "@glide-grid";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import type { FilterSpec, SortSpec } from "@/api/generated/model";
+import { columnTitle, type ViewColumn } from "../doc/docOps";
+import { toGridCell } from "./cellMapping";
+import { rowGutterOptions } from "./RowGutter";
+import type { CellSource } from "./source/CellSource";
+import {
+  columnLetter,
+  SHEET_HEADER_HEIGHT,
+  SHEET_ROW_HEIGHT,
+  sheetTheme,
+  type SheetThemeMode,
+} from "./theme/sheetTheme";
+
+/** Rows asked for beyond the visible window, so a short scroll lands on cached data. */
+const PREFETCH_ROWS = 60;
+
+export interface SheetGridProps {
+  source: CellSource;
+  /** Visible columns, in display order. */
+  columns: readonly ViewColumn[];
+  frozen: number;
+  sort: readonly SortSpec[];
+  filters: readonly FilterSpec[];
+  mode: SheetThemeMode;
+  onColumnWidth: (id: string, width: number) => void;
+  onColumnMove: (id: string, toVisibleIndex: number) => void;
+  onHeaderMenu: (id: string, bounds: Rectangle) => void;
+  onLoadError: (error: unknown) => void;
+}
+
+function isAbort(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+/**
+ * The canvas grid over one tab: a frozen row-number gutter, A/B/C + field-name headers with a type
+ * icon, a sort arrow and a filter dot, and rows read through `source` as the viewport moves.
+ */
+export function SheetGrid({
+  source,
+  columns,
+  frozen,
+  sort,
+  filters,
+  mode,
+  onColumnWidth,
+  onColumnMove,
+  onHeaderMenu,
+  onLoadError,
+}: SheetGridProps) {
+  const gridRef = useRef<DataEditorRef | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [, setTick] = useState(0);
+  const visibleRef = useRef({ y: 0, height: 40 });
+  const abortRef = useRef<AbortController | null>(null);
+  const [resizing, setResizing] = useState<Record<string, number>>({});
+
+  const theme = useMemo(() => sheetTheme(mode), [mode]);
+  const rowMarkers = useMemo(() => rowGutterOptions(theme), [theme]);
+
+  useLayoutEffect(() => {
+    const el = frameRef.current;
+    if (el === null) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const width = Math.floor(rect.width);
+      const height = Math.floor(rect.height);
+      setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const request = useCallback(
+    (y: number, height: number) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const from = Math.max(0, y - PREFETCH_ROWS);
+      void source.ensure(from, height + PREFETCH_ROWS * 2, controller.signal).catch((error: unknown) => {
+        if (!isAbort(error)) onLoadError(error);
+      });
+    },
+    [onLoadError, source],
+  );
+
+  // First screen, and again whenever the source (a new session) or the column set changes.
+  useEffect(() => {
+    request(visibleRef.current.y, visibleRef.current.height);
+    return () => abortRef.current?.abort();
+  }, [request]);
+
+  useEffect(
+    () =>
+      source.subscribe(({ from, to }) => {
+        const { y, height } = visibleRef.current;
+        const start = Math.max(from, y);
+        const end = Math.min(to, y + height + PREFETCH_ROWS);
+        const damage: { cell: Item }[] = [];
+        for (let row = start; row < end; row += 1) {
+          for (let col = 0; col < columns.length; col += 1) damage.push({ cell: [col, row] });
+        }
+        if (damage.length > 0) gridRef.current?.updateCells(damage);
+        setTick(t => t + 1);
+      }),
+    [columns.length, source],
+  );
+
+  const sortByColumn = useMemo(() => new Map(sort.map(s => [s.column, s.dir] as const)), [sort]);
+  const filtered = useMemo(() => new Set(filters.map(f => f.column)), [filters]);
+
+  const gridColumns = useMemo<GridColumn[]>(
+    () =>
+      columns.map(c => ({
+        id: c.id,
+        title: columnTitle(c),
+        width: resizing[c.id] ?? c.width,
+        hasMenu: true,
+      })),
+    [columns, resizing],
+  );
+
+  const getCellContent = useCallback(
+    ([col, row]: Item): GridCell => {
+      const column = columns[col];
+      if (column === undefined) return toGridCell({ t: "null" }, columns[0]!);
+      return toGridCell(source.peek(row, column.index), column);
+    },
+    [columns, source],
+  );
+
+  const rows = source.rowCount() ?? 0;
+
+  const onVisibleRegionChanged = useCallback(
+    (range: Rectangle) => {
+      visibleRef.current = { y: range.y, height: range.height };
+      request(range.y, range.height);
+    },
+    [request],
+  );
+
+  const drawHeader = useCallback<NonNullable<React.ComponentProps<typeof DataEditor>["drawHeader"]>>(
+    ({ ctx, column, columnIndex, rect, theme: t, isSelected, hasSelectedCell, isHovered }, drawContent) => {
+      const id = column.id;
+      const dataIndex = columns.findIndex(c => c.id === id);
+      if (dataIndex < 0 || columnIndex < 0) {
+        drawContent();
+        return;
+      }
+      const view = columns[dataIndex]!;
+      const active = isSelected || hasSelectedCell;
+      const dir = sortByColumn.get(view.id);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rect.x, rect.y, rect.width, rect.height);
+      ctx.clip();
+      ctx.fillStyle = isSelected ? t.accentColor : active ? t.bgHeaderHasFocus : isHovered ? t.bgHeaderHovered : t.bgHeader;
+      ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      ctx.font = `500 11px ${t.fontFamily}`;
+      ctx.fillStyle = isSelected ? t.textHeaderSelected : active ? t.accentColor : t.textLight;
+      ctx.fillText(columnLetter(dataIndex), rect.x + rect.width / 2, rect.y + 13);
+      ctx.textAlign = "left";
+      const typeIcon = view.type === "n" ? "#" : view.type === "d" || view.type === "ts" ? "▦" : view.type === "b" ? "◪" : "Aa";
+      ctx.font = `600 12px ${t.fontFamily}`;
+      ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
+      const left = rect.x + 8;
+      ctx.fillText(typeIcon, left, rect.y + 30);
+      const iconWidth = Math.max(14, ctx.measureText(typeIcon).width + 4);
+      const reserved = 8 + (dir !== undefined ? 14 : 0) + (filtered.has(view.id) ? 12 : 0) + 18;
+      const maxText = Math.max(0, rect.width - 8 - iconWidth - reserved);
+      ctx.font = `600 13px ${t.fontFamily}`;
+      ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textHeader;
+      let label = columnTitle(view);
+      if (ctx.measureText(label).width > maxText) {
+        while (label.length > 1 && ctx.measureText(`${label}…`).width > maxText) label = label.slice(0, -1);
+        label = `${label}…`;
+      }
+      ctx.fillText(label, left + iconWidth, rect.y + 30);
+      let right = rect.x + rect.width - 8;
+      if (isHovered || active) {
+        ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
+        ctx.textAlign = "right";
+        ctx.fillText("▾", right, rect.y + 30);
+        right -= 14;
+      }
+      if (dir !== undefined) {
+        ctx.fillStyle = t.accentColor;
+        ctx.textAlign = "right";
+        ctx.fillText(dir === "asc" ? "↑" : "↓", right, rect.y + 30);
+        right -= 14;
+      }
+      if (filtered.has(view.id)) {
+        ctx.fillStyle = t.accentColor;
+        ctx.beginPath();
+        ctx.arc(right - 4, rect.y + 30, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    },
+    [columns, filtered, sortByColumn],
+  );
+
+  // A click on the canvas frame or its blank area leaves focus on `body` in some browsers; hand it to the grid.
+  const onFrameClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    const frame = event.currentTarget;
+    const active = document.activeElement;
+    if (active === null || active === document.body || !frame.contains(active)) {
+      if (active instanceof HTMLElement && active !== document.body && !frame.contains(active) && active.closest("[role='dialog'],[role='menu']")) return;
+      gridRef.current?.focus();
+    }
+  }, []);
+
+  return (
+    // The frame forwards a click to the grid; the canvas itself carries the keyboard handling.
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
+    <div
+      ref={frameRef}
+      data-name="sheet-grid"
+      className="relative h-full min-h-[240px] w-full overflow-hidden bg-background"
+      onClick={onFrameClick}
+    >
+      {size.width > 0 && size.height > 0 && (
+        <DataEditor
+          ref={gridRef}
+          width={size.width}
+          height={size.height}
+          columns={gridColumns}
+          rows={rows}
+          getCellContent={getCellContent}
+          theme={theme}
+          rowHeight={SHEET_ROW_HEIGHT}
+          headerHeight={SHEET_HEADER_HEIGHT}
+          rowMarkers={rowMarkers}
+          freezeColumns={frozen}
+          smoothScrollX
+          smoothScrollY
+          drawHeader={drawHeader}
+          getCellsForSelection
+          onVisibleRegionChanged={onVisibleRegionChanged}
+          onColumnResize={(column, width) => {
+            if (column.id !== undefined) setResizing(r => ({ ...r, [column.id!]: width }));
+          }}
+          onColumnResizeEnd={(column, width) => {
+            if (column.id === undefined) return;
+            setResizing(r => {
+              const { [column.id!]: _gone, ...rest } = r;
+              return rest;
+            });
+            onColumnWidth(column.id, Math.round(width));
+          }}
+          onColumnMoved={(from, to) => {
+            const column = columns[from];
+            if (column !== undefined) onColumnMove(column.id, to);
+          }}
+          onHeaderMenuClick={(col, bounds) => {
+            const column = columns[col];
+            if (column !== undefined) onHeaderMenu(column.id, bounds);
+          }}
+          onHeaderContextMenu={(col, event) => {
+            const column = columns[col];
+            if (column === undefined) return;
+            event.preventDefault();
+            onHeaderMenu(column.id, event.bounds);
+          }}
+        />
+      )}
+    </div>
+  );
+}

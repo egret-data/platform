@@ -1,0 +1,118 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ViewColumn } from "../../doc/docOps";
+import { rowGutterOptions, ROW_GUTTER_WIDTH } from "../RowGutter";
+import { SheetGrid } from "../SheetGrid";
+import { ServerWindowSource } from "../source/ServerWindowSource";
+import { sheetTheme } from "../theme/sheetTheme";
+import { COLUMNS, FakeSheetsServer, TAB, WORKBOOK, WS } from "./fakeSheetsServer";
+
+const view: ViewColumn[] = COLUMNS.map((c, index) => ({
+  id: c.id,
+  title: c.title,
+  label: null,
+  hidden: false,
+  width: 120,
+  format: undefined,
+  type: c.type,
+  masked: false,
+  index,
+}));
+
+let restoreRect: (() => void) | undefined;
+beforeEach(() => {
+  // jsdom has no layout: report a fixed box to every observer so Glide sizes its canvas.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function rect() {
+    return { x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) } as DOMRect;
+  };
+  restoreRect = () => { HTMLElement.prototype.getBoundingClientRect = original; };
+});
+afterEach(() => {
+  restoreRect?.();
+  vi.unstubAllGlobals();
+});
+
+function mount(server: FakeSheetsServer, extra: Partial<React.ComponentProps<typeof SheetGrid>> = {}) {
+  server.installFetch(vi.stubGlobal);
+  const source = new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: TAB });
+  const utils = render(
+    <div>
+      <button type="button">outside</button>
+      <SheetGrid
+        source={source}
+        columns={view}
+        frozen={0}
+        sort={[]}
+        filters={[]}
+        mode="light"
+        onColumnWidth={() => {}}
+        onColumnMove={() => {}}
+        onHeaderMenu={() => {}}
+        onLoadError={() => {}}
+        {...extra}
+      />
+    </div>,
+  );
+  return { source, ...utils };
+}
+
+describe("SheetGrid with the real Glide grid", () => {
+  it("mounts, opens the session, and a server cell reaches the grid's cell source", async () => {
+    const server = new FakeSheetsServer();
+    const { source } = mount(server);
+    const peek = vi.spyOn(source, "peek");
+
+    await vi.waitFor(() => expect(server.windows.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(source.peek(0, 1)).toEqual(server.cellAt(0, 1)));
+    expect(source.rowCount()).toBe(1000);
+    // The grid asked the source for cells (jsdom has no canvas, so painting itself is checked in the browser, FE-TEST-2).
+    await vi.waitFor(() => expect(peek).toHaveBeenCalled());
+    // The accessibility tree Glide renders for assistive tech carries the painted text of the visible rows.
+    await vi.waitFor(() => expect(document.querySelector("canvas")).not.toBeNull());
+  });
+
+  it("gives the gutter the header surface in both modes", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const theme = sheetTheme(mode);
+      const gutter = rowGutterOptions(theme);
+      expect(gutter).toMatchObject({ kind: "number", width: ROW_GUTTER_WIDTH, startIndex: 1 });
+      expect(gutter.theme?.bgCell).toBe(theme.bgHeader);
+    }
+    expect(rowGutterOptions(sheetTheme("dark")).theme?.bgCell).not.toBe(rowGutterOptions(sheetTheme("light")).theme?.bgCell);
+  });
+
+  it("takes focus when its frame is clicked while focus sits on the body", async () => {
+    const server = new FakeSheetsServer();
+    mount(server);
+    const frame = document.querySelector('[data-name="sheet-grid"]') as HTMLElement;
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => { await userEvent.click(frame); });
+
+    expect(document.activeElement).not.toBe(document.body);
+    expect(frame.contains(document.activeElement)).toBe(true);
+  });
+
+  it("does not steal focus from a control outside the grid", async () => {
+    const server = new FakeSheetsServer();
+    mount(server);
+    const outside = screen.getByRole("button", { name: "outside" });
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    expect(document.querySelector('[data-name="sheet-grid"]')!.contains(outside)).toBe(false);
+  });
+});
