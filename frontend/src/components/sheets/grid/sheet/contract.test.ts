@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import { contextTarget, cellFontStyle, drawUnderline } from "./cellPaint";
 import { createReadCells } from "./readCells";
-import { sheetOpsErrorText } from "./sheetOpsErrors";
+import { SHEET_TOO_LARGE_TEXT, sheetOpsErrorText } from "./sheetOpsErrors";
 import { headerOps } from "./headerOps";
 import { DEFAULT_COL_WIDTH, SheetCellSource } from "./SheetCellSource";
 import type { ApplyOpsResponse, SheetCell, SheetSnapshot } from "./types";
@@ -57,6 +57,24 @@ describe("B6 contract: reload, errors, defaults", () => {
     expect(sheetOpsErrorText(new ApiError(400, "raw", "invalid_op", { details: { index: 2, reason: "range is outside the sheet" } }), "f")).toBe("Change 3 could not be applied: range is outside the sheet.");
     expect(sheetOpsErrorText(new ApiError(410, "raw", "session_expired"), "f")).toMatch(/expired/i);
     expect(sheetOpsErrorText(new ApiError(500, "boom"), "fallback")).toMatch(/went wrong/i);
+  });
+  it("a 413 says the server's limit and the count from the error body", () => {
+    const touched = new ApiError(413, "One change can touch 100,000 cells; this one touches 120,000", "sheet_too_large", {
+      code: "sheet_too_large",
+      details: { limit: 100000, would: 120000 },
+    });
+    expect(sheetOpsErrorText(touched, "f")).toBe(
+      "Not saved: this change touches 120,000 cells, more than the 100,000 cells one change can touch at once. Change a smaller range.",
+    );
+    const filled = new ApiError(413, "This workbook can hold 200,000 filled cells; this change would make 213,400", "sheet_too_large", {
+      code: "sheet_too_large",
+      details: { limit: 200000, would: 213400 },
+    });
+    expect(sheetOpsErrorText(filled, "f")).toBe(
+      "Not saved: this workbook can hold 200,000 filled cells and this change would make 213,400. Remove some content, then try again.",
+    );
+    // Without numbers in the body the sentence stays general.
+    expect(sheetOpsErrorText(new ApiError(413, "raw", "sheet_too_large", { details: { limit: "x" } }), "f")).toBe(SHEET_TOO_LARGE_TEXT);
   });
 });
 

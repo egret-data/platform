@@ -49,6 +49,12 @@ const ALLOWLIST: Record<string, AllowEntry[]> = {
       reason: "pushFailure keeps the raw git stderr in its separate untranslated detail field.",
     },
   ],
+  "src/components/sheets/grid/sheet/sheetOpsErrors.ts": [
+    {
+      snippet: "if (/\\btouch/i.test(error.message)) {",
+      reason: "Tells the two 413 sheet_too_large limits apart (cells per change vs filled cells per workbook); the text is never shown, the numbers come from details.",
+    },
+  ],
   "src/components/sqllab/permissionMessage.ts": [
     {
       snippet: "err.message.trim().toLowerCase()",

@@ -1,7 +1,7 @@
 import { CompactSelection, type GridSelection } from "@glide-grid";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Clock3, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
@@ -23,6 +23,7 @@ import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
+import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
@@ -538,6 +539,39 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
 
+  // Ctrl+PgDn/PgUp and Alt+Down/Up in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
+  // its keys. Focus moves to the new tab's grid so the next press works too.
+  const focusGridFor = useRef<string | null>(null);
+  const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || isTextEntry(event.target)) return;
+    const step = tabStep(event);
+    if (step === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const tabs = value.doc.tabs ?? [];
+    const next = tabs[tabs.findIndex(t => t.key === activeKey) + step];
+    if (next === undefined) return;
+    focusGridFor.current = next.key;
+    edit(c => ({ ...c, doc: { ...c.doc, active_tab: next.key } }));
+  };
+  useEffect(() => {
+    if (focusGridFor.current !== activeKey) return;
+    // A sheet tab's grid can mount a moment later (after its first save); look for it for a few seconds.
+    const until = Date.now() + 3000;
+    let frame = 0;
+    const tryFocus = () => {
+      const canvas = gridArea.current?.querySelector<HTMLElement>('canvas[tabindex="0"]');
+      if (canvas) {
+        canvas.focus();
+        focusGridFor.current = null;
+      } else if (Date.now() < until) {
+        frame = requestAnimationFrame(tryFocus);
+      }
+    };
+    tryFocus();
+    return () => cancelAnimationFrame(frame);
+  }, [activeKey]);
+
   return (
     // A full-height column inside <main>: the grid takes whatever the header, tabs and chips leave, so the status bar
     // stays on screen at any window height (a fixed calc() of the viewport ran past the footer at 1440×900).
@@ -658,7 +692,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area">
+      <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area" onKeyDownCapture={onGridAreaKeyDown}>
         <div ref={gridArea} className="flex min-w-0 flex-1 flex-col">
           {sheetTab && (savedTab === undefined || tabKind(savedTab) !== "sheet") ? (
             // The server opens a tab from the saved document: a sheet tab added a moment ago waits for its first save.
