@@ -1092,6 +1092,12 @@ async fn read_window(
             let doc = store::get_version(&st.db, ctx.workspace_id, wb.id, claims.ver)
                 .await?
                 .ok_or_else(|| domain(SheetsHttpError::SessionExpired))?;
+            // That row can be rewritten in place: a changed source, sort or
+            // filters ends the session rather than reading the new tab at the
+            // old pins.
+            if !claims.matches_tab(find_tab(&doc, &tab_key)?) {
+                return Err(domain(SheetsHttpError::SessionExpired));
+            }
             // Pinned data is as of the open that issued the session.
             let as_of = claims.issued_at();
             (doc, claims.snaps, as_of)
@@ -1530,14 +1536,17 @@ async fn open_or_refresh(
     let now = chrono::Utc::now();
     let pinned = !pins.is_empty();
     let session = pinned.then(|| {
-        st.signer.encode(&SessionClaims::new(
-            wb.id,
-            tab.key.clone(),
-            ctx.principal.user_id.0,
-            wb.version,
-            pins,
-            now,
-        ))
+        st.signer.encode(
+            &SessionClaims::new(
+                wb.id,
+                tab.key.clone(),
+                ctx.principal.user_id.0,
+                wb.version,
+                pins,
+                now,
+            )
+            .for_tab(tab),
+        )
     });
     audit::emit(
         &st.audit,

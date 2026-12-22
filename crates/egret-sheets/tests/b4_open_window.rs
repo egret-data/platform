@@ -449,8 +449,11 @@ impl Fixture {
     ) -> String {
         let mut snaps = BTreeMap::new();
         snaps.insert("iceberg.sales.orders".to_string(), 42_i64);
+        // Bound to the tab `table_workbook` saves.
+        let sheet_tab: egret_sheets::dto::SheetTab =
+            serde_json::from_value(self.tab(tab, self.table_source())).unwrap();
         self.signer
-            .encode(&SessionClaims::new(wb, tab.into(), usr, ver, snaps, now))
+            .encode(&SessionClaims::new(wb, tab.into(), usr, ver, snaps, now).for_tab(&sheet_tab))
     }
 }
 
@@ -1262,4 +1265,89 @@ async fn sql_sources_need_query_run_to_create_save_open_or_duplicate() {
     // A table tab still opens for a viewer without query:run.
     let (s, v) = f.open(table_wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_tab_rewritten_under_its_session_version_expires_the_session() {
+    let f = fixture().await;
+    let (wb, v1) = f.workbook(vec![f.tab("t1", f.table_source())]).await;
+    let save = |tab: Value| json!({ "doc": { "schema": 1, "active_tab": "t1", "tabs": [tab] } });
+    let named = |name: &str| {
+        let mut t = f.tab("t1", f.table_source());
+        t["name"] = json!(name);
+        t
+    };
+    // Version 1 is never rewritten; the author's next save makes version 2,
+    // which their later saves within the autosave window rewrite in place.
+    let (s, w) = f
+        .call_with_if_match(wb, v1, &f.owner_tok, save(named("A")))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let v2 = w["version"].as_i64().unwrap();
+    assert_eq!(v2, v1 + 1, "{w}");
+    let (_, v) = f.open(wb, "t1", &f.owner_tok).await;
+    let session = v["session"].as_str().unwrap().to_string();
+    let window = |session: &str| json!({ "offset": 0, "limit": 5, "session": session });
+    let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+
+    let (s, w) = f
+        .call_with_if_match(wb, w_rev(&f, wb).await, &f.owner_tok, save(named("B")))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["version"].as_i64(), Some(v2), "rewritten in place: {w}");
+    // A name change leaves source, sort and filters alone: the session lives.
+    let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+
+    let mut lineitem = f.table_source();
+    lineitem["table"] = json!("lineitem");
+    let (s, w) = f
+        .call_with_if_match(
+            wb,
+            w_rev(&f, wb).await,
+            &f.owner_tok,
+            save(f.tab("t1", lineitem)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["version"].as_i64(), Some(v2), "{w}");
+    f.engine.clear();
+    let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+    assert_eq!(s, StatusCode::GONE, "{w}");
+    assert_eq!(w["code"], json!("session_expired"), "{w}");
+    assert!(f.engine.sqls().is_empty(), "{:?}", f.engine.sqls());
+
+    // Sort and filters are part of the session too.
+    for change in [
+        json!({ "sort": [{ "column": "amount", "dir": "desc" }] }),
+        json!({ "filters": [{ "column": "amount", "op": "gt", "values": ["5"] }] }),
+    ] {
+        let (_, v) = f.open(wb, "t1", &f.owner_tok).await;
+        let session = v["session"].as_str().unwrap().to_string();
+        let (_, cur) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+        let mut tab = cur["doc"]["tabs"][0].clone();
+        for (k, val) in change.as_object().unwrap() {
+            tab[k] = val.clone();
+        }
+        let (s, w) = f
+            .call_with_if_match(wb, w_rev(&f, wb).await, &f.owner_tok, save(tab))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        let (s, w) = f.window(wb, "t1", &f.owner_tok, window(&session)).await;
+        assert_eq!(s, StatusCode::GONE, "{change}: {w}");
+    }
+}
+
+/// The workbook's current ETag (its `rev`), which `If-Match` expects.
+async fn w_rev(f: &Fixture, wb: Uuid) -> i64 {
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/ws/{}/sheets/{wb}", f.slug))
+        .header("Cookie", format!("egret_session={}", f.owner_tok))
+        .body(Body::empty())
+        .unwrap();
+    let resp = f.app.clone().oneshot(req).await.unwrap();
+    let etag = resp.headers()["etag"].to_str().unwrap().trim_matches('"');
+    etag.parse().unwrap()
 }
