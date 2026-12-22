@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, TAB, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import { NOTHING_ORDERABLE_TEXT, TOO_LARGE_TEXT, UNAVAILABLE_TEXT, WINDOW_LIMIT_TEXT, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
+import { SHEET_HEADER_HEIGHT, SHEET_ROW_HEIGHT } from "@/components/sheets/grid/theme/sheetTheme";
 import SheetView from "../SheetView";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -152,7 +153,9 @@ describe("workbook screen: autosave", () => {
     await openColumnOptions(u, "status");
     await u.click(screen.getByRole("button", { name: "Hide column" }));
     await pastDebounce();
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(WORKBOOK_TOO_LARGE_TEXT));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^This workbook is too large to save\./));
+    expect(screen.getByRole("status")).toHaveTextContent(WORKBOOK_TOO_LARGE_TEXT);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/offline|reconnecting/i);
     const puts = server.puts.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(server.puts).toHaveLength(puts);
@@ -761,11 +764,18 @@ describe("workbook screen: window index and sort errors", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("a workspace window_max_rows of 100 still loads the rows", async () => {
+  it("a workspace window_max_rows of 100: no window asks for more than 100 rows and the viewport still fills", async () => {
     server.windowMaxRows = 100;
     renderScreen();
     expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
-    expect(server.windows.every(w => w.limit <= 100)).toBe(true);
+    // The first screen plus its prefetch is more than 100 rows, so it must arrive as several clamped windows.
+    await waitFor(() => expect(server.windows.length).toBeGreaterThan(1));
+    expect(server.windows.map(w => w.limit).filter(limit => limit > 100)).toEqual([]);
+    const visibleRows = Math.ceil((400 - SHEET_HEADER_HEIGHT) / SHEET_ROW_HEIGHT);
+    const unread = Array.from({ length: visibleRows }, (_, row) => row).filter(
+      row => !server.windows.some(w => w.offset <= row && w.offset + w.limit > row),
+    );
+    expect(unread).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
