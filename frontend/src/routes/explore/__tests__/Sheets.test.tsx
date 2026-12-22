@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -45,9 +45,10 @@ function defaultReply(path: string, init?: RequestInit): unknown {
 }
 
 function renderPage(url = "/explore/eng/sheets") {
-  return render(
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return { queryClient, ...render(
     <AuthContext.Provider value={{ me: { user_id: h.userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <MemoryRouter initialEntries={[url]}>
           <Routes>
@@ -58,7 +59,7 @@ function renderPage(url = "/explore/eng/sheets") {
       </TooltipProvider>
     </QueryClientProvider>
     </AuthContext.Provider>,
-  );
+  ) };
 }
 
 /** Open a Radix select by its accessible name and choose an option by its text. */
@@ -238,15 +239,28 @@ describe("Owner column", () => {
     expect(row).not.toHaveTextContent("u-gone");
   });
 
-  it("never requests /members (a 403 for people without manage_members)", async () => {
-    h.reply = listReply([workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me" } as never)]);
+  it("never requests /members, even a delayed one; with /members at 403 the Owner column shows no UUID and logs no error", async () => {
+    h.userId = "u-me";
+    h.reply = listReply([
+      workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me" } as never),
+      workbook({ id: "b", name: "Anns", created_by: "11111111-2222-3333-4444-555555555555", created_by_name: null } as never),
+    ]);
     // apiJson calls the module-internal apiFetch, so the apiFetch mock cannot see it: watch the wire instead.
     const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]", { status: 403 }));
-    renderPage();
-    // The list rendered (its rows came from the list call), so any /members request would already be on the wire.
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { queryClient } = renderPage();
     await screen.findByText("Mine");
+    // A request that starts after a delay is not on the wire yet when the rows appear: give timers a 60ms grace
+    // window (twice the 30ms the mutation check uses), then let every query it started settle.
+    await act(() => new Promise((r) => setTimeout(r, 60)));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(wire.mock.calls.some(([u]) => String(u).includes("/members"))).toBe(false);
+    const row = screen.getByText("Anns").closest("tr")!;
+    expect(within(row).getByText("—")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("11111111-2222");
+    expect(err).not.toHaveBeenCalled();
     wire.mockRestore();
+    err.mockRestore();
   });
 });
 
