@@ -372,3 +372,51 @@ describe("ServerWindowSource: window_max_rows (KI-467)", () => {
     expect(source.peek(249, 0)).toEqual(server.cellAt(249, 0));
   });
 });
+
+describe("ServerWindowSource: build progress for the screen", () => {
+  it("is null until a 202, follows each 202's progress, and clears once the window lands", async () => {
+    const server = new FakeSheetsServer();
+    server.onWindow = (call) => (call === 1
+      ? { status: 202, body: { building: true, progress: 0 }, headers: { "retry-after": "1" } }
+      : call === 2
+        ? { status: 202, body: { building: true, progress: 0.37 }, headers: { "retry-after": "1" } }
+        : null);
+    const seen: (number | null)[] = [];
+    const source = newSource(server, {
+      sleep: async () => { seen.push(source.building()); },
+    });
+    const notified = vi.fn(() => seen.push(source.building()));
+    source.subscribeBuilding(notified);
+    expect(source.building()).toBeNull();
+
+    await source.ensure(0, 100);
+
+    expect(seen).toContain(0);
+    expect(seen).toContain(0.37);
+    expect(source.building()).toBeNull();
+    expect(seen[seen.length - 1]).toBeNull();
+  });
+
+  it("clears when the build gives up with an error", async () => {
+    const server = new FakeSheetsServer();
+    server.onWindow = (call) => (call === 1
+      ? { status: 202, body: { building: true, progress: 0.5 }, headers: { "retry-after": "1" } }
+      : { status: 503, body: { error: "x", code: "window_build_unavailable" } });
+    const source = newSource(server, { sleep: async () => {} });
+
+    await expect(source.ensure(0, 100)).rejects.toBeTruthy();
+
+    expect(source.building()).toBeNull();
+  });
+
+  it("keeps the progress in 0..1 whatever the body says", async () => {
+    const server = new FakeSheetsServer();
+    let during: number | null = null;
+    server.onWindow = (call) => (call === 1 ? { status: 202, body: { building: true, progress: 7 }, headers: { "retry-after": "1" } } : null);
+    const source = newSource(server, { sleep: async () => { during = source.building(); } });
+
+    await source.ensure(0, 10);
+
+    expect(during).toBe(1);
+  });
+});

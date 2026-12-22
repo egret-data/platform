@@ -16,6 +16,9 @@ import type { Cell, CellSource } from "./CellSource.js";
 /** Spec §6: one window request reads at most this many rows (the workspace's `window_max_rows` can only lower it). */
 export const MAX_WINDOW_ROWS = 500;
 
+/** How long the build bar stays after its only read is aborted, so the read that replaces it can join. */
+const BUILDING_GRACE_MS = 300;
+
 /** Waited before retrying a `202 building` window that sends no `Retry-After`. */
 export const DEFAULT_RETRY_AFTER_MS = 500;
 
@@ -66,6 +69,7 @@ function abortError(): Error {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
+/** By name: an `AbortError` DOMException need not be an `Error` of this realm (jsdom's is not). */
 function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
@@ -156,6 +160,10 @@ export class ServerWindowSource implements CellSource {
   private readonly onOpen: ((opened: OpenTabResponse) => void) | undefined;
   private readonly cache = new Map<number, Cell[]>();
   private readonly listeners = new Set<Listener>();
+  private readonly buildingListeners = new Set<() => void>();
+  /** Requests now waiting on `202 building`, and the latest progress (0..1) any of them was told. */
+  private buildingCalls = 0;
+  private buildProgress: number | null = null;
   private maxRows = MAX_WINDOW_ROWS;
   private batch: PendingRequest[] = [];
   private flushScheduled = false;
@@ -226,6 +234,24 @@ export class ServerWindowSource implements CellSource {
       this.batch.push({ from, to, signal, resolve, reject, settled: false });
       this.scheduleFlush();
     });
+  }
+
+  /** Progress (0..1) of the window index the server is building for this tab, or null when nothing waits on one. */
+  building(): number | null {
+    return this.buildProgress;
+  }
+
+  subscribeBuilding(onChange: () => void): () => void {
+    this.buildingListeners.add(onChange);
+    return () => {
+      this.buildingListeners.delete(onChange);
+    };
+  }
+
+  private setBuilding(progress: number | null): void {
+    if (progress === this.buildProgress) return;
+    this.buildProgress = progress;
+    for (const listener of this.buildingListeners) listener();
   }
 
   subscribe(onChange: Listener): () => void {
@@ -396,31 +422,57 @@ export class ServerWindowSource implements CellSource {
     let reopened = false;
     let waited = 0;
     let building = 0;
-    for (;;) {
-      try {
-        const response = await send(this.sessionToken);
-        if (response.status === 202) {
-          this.onProgress?.(response.data as WindowBuilding);
-          building += 1;
-          const delay = retryAfterMs(response.headers.get("retry-after"));
-          if (building >= MAX_BUILD_ATTEMPTS || waited + delay > MAX_BUILD_WAIT_MS) {
-            throw new Error("The sorted view is still building after a minute. Try again later.");
+    // A request made while the index is building joins it, so a read the grid replaces (scrolling aborts the
+    // old one) does not blink the bar off and on.
+    let joined = this.buildProgress !== null;
+    if (joined) this.buildingCalls += 1;
+    let aborted = false;
+    try {
+      for (;;) {
+        try {
+          const response = await send(this.sessionToken);
+          if (response.status === 202) {
+            const reply = response.data as WindowBuilding;
+            this.onProgress?.(reply);
+            if (!joined) {
+              joined = true;
+              this.buildingCalls += 1;
+            }
+            building += 1;
+            const progress = typeof reply.progress === "number" && Number.isFinite(reply.progress) ? reply.progress : 0;
+            this.setBuilding(Math.min(1, Math.max(0, progress)));
+            const delay = retryAfterMs(response.headers.get("retry-after"));
+            if (building >= MAX_BUILD_ATTEMPTS || waited + delay > MAX_BUILD_WAIT_MS) {
+              throw new Error("The sorted view is still building after a minute. Try again later.");
+            }
+            waited += delay;
+            await this.wait(delay, signal);
+            continue;
           }
-          waited += delay;
-          await this.wait(delay, signal);
-          continue;
-        }
-        if (response.status !== 200) throw new Error(`the ${route} route answered ${response.status}`);
-        if (signal.aborted) throw abortError();
-        return response.data as T;
-      } catch (error) {
-        if (!reopened && isSessionExpired(error)) {
-          reopened = true;
-          await this.reopen();
+          if (response.status !== 200) throw new Error(`the ${route} route answered ${response.status}`);
           if (signal.aborted) throw abortError();
-          continue;
+          return response.data as T;
+        } catch (error) {
+          if (!reopened && isSessionExpired(error)) {
+            reopened = true;
+            await this.reopen();
+            if (signal.aborted) throw abortError();
+            continue;
+          }
+          throw error;
         }
-        throw error;
+      }
+    } catch (error) {
+      aborted = isAbortError(error);
+      throw error;
+    } finally {
+      if (joined) {
+        this.buildingCalls -= 1;
+        if (this.buildingCalls === 0) {
+          // An aborted read is usually replaced at once; give its successor a moment to join before clearing.
+          if (aborted) setTimeout(() => this.buildingCalls === 0 && this.setBuilding(null), BUILDING_GRACE_MS);
+          else this.setBuilding(null);
+        }
       }
     }
   }

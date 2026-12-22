@@ -352,3 +352,18 @@ code {
 .tabular {
   font-variant-numeric: tabular-nums;
 }
+
+/* `ui/progress.tsx`: an indeterminate bar (no value) slides a 40 % segment
+   across the track instead of showing an empty fill. Reduced motion stops it
+   in place, still visible. */
+@keyframes progress-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+.progress-indeterminate {
+  animation: progress-indeterminate 1.4s ease-in-out infinite;
+}

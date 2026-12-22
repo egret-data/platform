@@ -859,3 +859,72 @@ describe("workbook screen: window index and sort errors", () => {
     expect(screen.queryByText(/cannot be sorted: its type/)).toBeNull();
   });
 });
+
+describe("workbook screen: copy progress and build progress", () => {
+  const canvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+
+  beforeEach(() => {
+    Element.prototype.scrollTo = (() => {}) as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+
+  it("a copy that has to load rows says Copying… until it is written, then clears", async () => {
+    const writeText = vi.fn(async () => {});
+    // After user-event's setup, which puts its own clipboard on navigator.
+    const u = user();
+    vi.stubGlobal("navigator", { ...navigator, platform: navigator.platform, userAgent: navigator.userAgent, clipboard: { writeText } });
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "1{Enter}");
+    act(() => {
+      canvas()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    await waitFor(() => expect(document.activeElement?.closest("[data-name='sheet-grid']")).not.toBeNull());
+    const held: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => { held.push(resolve); });
+
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copy, "clipboardData", { value: { setData: vi.fn() } });
+    act(() => {
+      document.activeElement!.dispatchEvent(copy);
+    });
+
+    expect(await screen.findByText("Copying…")).toBeInTheDocument();
+    expect(screen.getByText("Copying…").closest("[role='status']")).not.toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+    server.windowReplyDelay = null;
+    for (const release of held) release();
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText("Copying…")).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a building window shows an indeterminate bar at 0, a determinate one once progress is reported, and no ETA", async () => {
+    // Every window read polls once a second; the build reports 0, then 40 %, then the rows are ready.
+    let progress: number | null = 0;
+    server.onWindow = () =>
+      progress === null ? null : { status: 202, body: { building: true, progress }, headers: { "retry-after": "1" } };
+    renderScreen();
+
+    const bar = await screen.findByRole("progressbar", { name: "Preparing rows" });
+    expect(bar).not.toHaveAttribute("aria-valuenow");
+    // Indeterminate is a sliding segment, not a 0 % (empty) fill.
+    const indicator = within(bar).getByTestId("progress-indicator");
+    expect(indicator).toHaveClass("progress-indeterminate");
+    expect(indicator.style.transform).not.toBe("translateX(-100%)");
+    expect(screen.getByText("Preparing rows…")).toBeInTheDocument();
+    progress = 0.4;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Preparing rows" })).toHaveAttribute("aria-valuenow", "40"));
+    expect(screen.getByText("Preparing rows… 40%")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/remaining|left|ETA|\bsec|\bmin/i);
+    progress = null;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await waitFor(() => expect(screen.queryByRole("progressbar", { name: "Preparing rows" })).toBeNull());
+    expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
+  });
+});

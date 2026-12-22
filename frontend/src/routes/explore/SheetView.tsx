@@ -17,6 +17,7 @@ import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
 import { VersionHistory } from "@/components/sheets/VersionHistory";
+import { copyNotice, type CopyNotice } from "@/components/sheets/copyNotice";
 import {
   addFilter,
   columnTitle,
@@ -41,6 +42,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/auth/useAuth";
 import { canManageWorkbook } from "@/lib/sheetPermissions";
+import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
@@ -75,13 +77,33 @@ function cellSelection(col: number, row: number): GridSelection {
   };
 }
 
+/** By name: an `AbortError` DOMException need not be an `Error` of this realm (jsdom's is not). */
 function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
 function prefersDark(theme: string): boolean {
   if (theme === "dark") return true;
   return theme === "system" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+/**
+ * The server is still building the window index a sort needs: a bar that fills with the reported progress,
+ * or moves without a figure until the first one arrives. No time estimate: the build reports none.
+ */
+function BuildingBar({ progress }: { progress: number }) {
+  const percent = Math.round(progress * 100);
+  const known = progress > 0;
+  return (
+    <div className="flex items-center gap-3 border-b px-3 py-1 text-sm text-muted-foreground">
+      <Progress
+        aria-label="Preparing rows"
+        value={known ? percent : null}
+        className="h-1.5 max-w-48"
+      />
+      <span>{known ? `Preparing rows… ${percent}%` : "Preparing rows…"}</span>
+    </div>
+  );
 }
 
 function RetryButton({ onClick }: { onClick: () => void }) {
@@ -272,26 +294,24 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const [picked, setPicked] = useState<{ source: ServerWindowSource; selection: GridSelection } | null>(null);
   const gridSelection = picked?.source === source ? picked.selection : NO_SELECTION;
   // A refused or failed copy is said under the toolbar until the selection changes.
-  const [copyNotice, setCopyNotice] = useState<{ source: ServerWindowSource; text: string } | null>(null);
-  const copyText = copyNotice?.source === source ? copyNotice.text : null;
+  const [copyState, setCopyState] = useState<{ source: ServerWindowSource; notice: CopyNotice } | null>(null);
+  const copyMessage = copyState?.source === source ? copyState.notice : null;
   const onCopy = useCallback(
     (outcome: CopyOutcome) => {
-      if (outcome.kind === "too_large") {
-        const cells = outcome.cells.toLocaleString("en-US");
-        const max = outcome.max.toLocaleString("en-US");
-        setCopyNotice({ source, text: `This selection has ${cells} cells. Copy takes up to ${max}: select fewer cells.` });
-      } else if (outcome.kind === "failed") {
-        setCopyNotice({ source, text: errorText(outcome.error, "Failed to copy the selection.") });
-      } else {
-        setCopyNotice(null);
-      }
+      const notice = copyNotice(outcome);
+      setCopyState(notice === null ? null : { source, notice });
     },
     [source],
+  );
+  // The window index the server is still building for a sort, with its progress when it has one.
+  const building = useSyncExternalStore(
+    useCallback(notify => source.subscribeBuilding(notify), [source]),
+    () => source.building(),
   );
   const setGridSelection = useCallback(
     (selection: GridSelection) => {
       setPicked({ source, selection });
-      setCopyNotice(null);
+      setCopyState(null);
     },
     [source],
   );
@@ -308,7 +328,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const landOn = useCallback(
     (col: number, row: number) => {
       setPicked({ source, selection: cellSelection(col, row) });
-      setCopyNotice(null);
+      setCopyState(null);
       setJump(j => ({ row, col, seq: (j?.seq ?? 0) + 1 }));
     },
     [source],
@@ -554,11 +574,17 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                   )}
                 </p>
               )}
-              {copyText !== null && (
-                <p role="alert" className="border-b px-3 py-1 text-sm text-destructive">
-                  {copyText}
-                </p>
-              )}
+              {copyMessage !== null &&
+                (copyMessage.tone === "status" ? (
+                  <p role="status" className="border-b px-3 py-1 text-sm text-muted-foreground">
+                    {copyMessage.text}
+                  </p>
+                ) : (
+                  <p role="alert" className="border-b px-3 py-1 text-sm text-destructive">
+                    {copyMessage.text}
+                  </p>
+                ))}
+              {building !== null && <BuildingBar progress={building} />}
               <div className="min-h-0 flex-1">
                 <SheetGrid
                   handleRef={gridHandle}

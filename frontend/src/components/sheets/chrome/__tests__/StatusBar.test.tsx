@@ -37,6 +37,13 @@ describe("StatusBar", () => {
     expect(bar.textContent).toContain("Max12345678901234567890.10");
   });
 
+  it("each figure carries its full value as a title, so a clipped Max can be read", async () => {
+    setup({ kind: "column", column: "order_id" });
+    const max = await screen.findByText("12345678901234567890.10");
+    expect(max.closest("[title]")).toHaveAttribute("title", "Max 12345678901234567890.10");
+    expect(screen.getByText("98765432109876543210.55").closest("[title]")).toHaveAttribute("title", "Sum 98765432109876543210.55");
+  });
+
   it("a new source with the same column and rows never shows the old source's figures", async () => {
     const selection: SheetSelection = { kind: "cells", column: "order_id", from: 0, to: 5 };
     const first = vi.fn(async () => ({ count: 5, sum: "111.11", avg: null, min: null, max: null }));

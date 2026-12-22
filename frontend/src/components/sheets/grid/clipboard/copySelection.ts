@@ -6,7 +6,7 @@ import { cellDisplayText } from "../cellMapping";
 import type { CellSource } from "../source/CellSource";
 import { MAX_WINDOW_ROWS } from "../source/ServerWindowSource";
 import { serializeClipboard } from "./excelHtml";
-import { ClipboardBudget, MAX_CLIPBOARD_CELLS, type ClipboardCell, type ClipboardGrid } from "./tsv";
+import { ClipboardBudget, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_CELLS, type ClipboardCell, type ClipboardGrid } from "./tsv";
 
 /** Spec §S1 / `sheets.copy_max_cells`: the default cap; the setting is not sent to the client yet. */
 export const COPY_MAX_CELLS = MAX_CLIPBOARD_CELLS;
@@ -21,9 +21,23 @@ export interface CopyPlan {
 
 /** What one Ctrl+C did, for the screen to say. */
 export type CopyOutcome =
+  | { kind: "copying"; cells: number }
   | { kind: "copied"; cells: number }
+  | { kind: "no_row_count" }
   | { kind: "too_large"; cells: number; max: number }
+  | { kind: "too_many_bytes"; bytes: number; max: number }
   | { kind: "failed"; error: unknown };
+
+/** The serialized copy is over `MAX_CLIPBOARD_BYTES` (UTF-8, the larger of its TSV and HTML flavours). */
+export class CopyPayloadTooLarge extends Error {
+  constructor(
+    readonly bytes: number,
+    readonly max: number,
+  ) {
+    super(`the copy is ${bytes} bytes, over ${max}`);
+    this.name = "CopyPayloadTooLarge";
+  }
+}
 
 function span(from: number, to: number): number[] {
   return Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
@@ -104,7 +118,23 @@ export async function loadCopyGrid(
   return { cells };
 }
 
-/** TSV and Excel HTML for the clipboard, charged against one `copy_max_cells` budget. */
-export function copyPayload(grid: ClipboardGrid, maxCells: number = COPY_MAX_CELLS): { text: string; html: string } {
-  return serializeClipboard(grid, { budget: new ClipboardBudget(maxCells) });
+/** UTF-8 length; a string's UTF-16 length is a lower bound, so a short one skips the encode. */
+function utf8Bytes(text: string, max: number): number {
+  if (text.length * 3 <= max) return text.length;
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * TSV and Excel HTML for the clipboard, charged against one `copy_max_cells` budget; either flavour over
+ * `maxBytes` (UTF-8) throws `CopyPayloadTooLarge`.
+ */
+export function copyPayload(
+  grid: ClipboardGrid,
+  maxCells: number = COPY_MAX_CELLS,
+  maxBytes: number = MAX_CLIPBOARD_BYTES,
+): { text: string; html: string } {
+  const payload = serializeClipboard(grid, { budget: new ClipboardBudget(maxCells) });
+  const bytes = Math.max(utf8Bytes(payload.text, maxBytes), utf8Bytes(payload.html, maxBytes));
+  if (bytes > maxBytes) throw new CopyPayloadTooLarge(bytes, maxBytes);
+  return payload;
 }

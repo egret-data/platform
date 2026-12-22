@@ -2,7 +2,8 @@ import { CompactSelection, type GridSelection } from "@glide-grid";
 import { describe, expect, it, vi } from "vitest";
 import type { ViewColumn } from "../../../doc/docOps";
 import type { Cell, CellSource } from "../../source/CellSource";
-import { COPY_MAX_CELLS, copyPayload, loadCopyGrid, peekCopyGrid, planCopy } from "../copySelection";
+import { COPY_MAX_CELLS, CopyPayloadTooLarge, copyPayload, loadCopyGrid, peekCopyGrid, planCopy } from "../copySelection";
+import { MAX_CLIPBOARD_BYTES } from "../tsv";
 
 const range = (x: number, y: number, width: number, height: number): GridSelection => ({
   current: { cell: [x, y], range: { x, y, width, height }, rangeStack: [] },
@@ -87,6 +88,31 @@ describe("copy grid", () => {
     expect(payload.text).toBe("r0c0\r\nr1c0");
     expect(payload.html).toContain("<td");
     expect(() => copyPayload(grid, 1)).toThrow(/over 1/);
+  });
+
+  it("refuses a payload over the byte cap with its UTF-8 size, and takes one at the cap", () => {
+    const grid = { cells: [[{ value: { t: "s" as const, v: "ééé" }, display: "ééé" }]] };
+    const payload = copyPayload(grid);
+    const htmlBytes = new TextEncoder().encode(payload.html).length;
+    expect(() => copyPayload(grid, COPY_MAX_CELLS, htmlBytes)).not.toThrow();
+    let caught: unknown;
+    try {
+      copyPayload(grid, COPY_MAX_CELLS, htmlBytes - 1);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CopyPayloadTooLarge);
+    expect((caught as CopyPayloadTooLarge).bytes).toBe(htmlBytes);
+    expect((caught as CopyPayloadTooLarge).max).toBe(htmlBytes - 1);
+    // Bytes, not UTF-16 units: "é" is two bytes, so a cap at the string length refuses it.
+    expect(htmlBytes).toBeGreaterThan(payload.html.length);
+    expect(() => copyPayload(grid, COPY_MAX_CELLS, payload.html.length)).toThrow(CopyPayloadTooLarge);
+  });
+
+  it("the byte cap defaults to 10 MB", () => {
+    expect(MAX_CLIPBOARD_BYTES).toBe(10_000_000);
+    const big = { cells: [[{ value: { t: "s" as const, v: "x".repeat(MAX_CLIPBOARD_BYTES) }, display: "x".repeat(MAX_CLIPBOARD_BYTES) }]] };
+    expect(() => copyPayload(big)).toThrow(CopyPayloadTooLarge);
   });
 
   it("the cap follows the spec's copy_max_cells default", () => {
