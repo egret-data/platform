@@ -52,6 +52,7 @@ pub const FEATURE_KEYS: &[&str] = &[
     "datasets",
     "charts",
     "dashboards",
+    "sheets",
     "apps",
     "alerts",
     "data_api",
@@ -230,6 +231,23 @@ pub const FEATURES: &[Feature] = &[
         label: "Dashboards",
         description: "Arrange charts into dashboards with filters and tabs.",
         rules: &[prefix("dashboards")],
+        default_enabled: true,
+    },
+    Feature {
+        key: "sheets",
+        label: "Egret Sheets",
+        description: "Open catalog tables, datasets and saved queries as workbooks with live data tabs.",
+        // No route rules, and that is deliberate rather than an omission: the sheets surface is
+        // frozen at `/api/v1/ws/{ws}/sheets…` (R5 S1 B1), which `ws_path_suffix` does not
+        // recognise — it reads `/api/ws/…` only — so the `WsContext` gate can never see these
+        // requests. The key is still the switch: `egret_sheets::settings::feature_gate` is one
+        // router-level layer in `sheets_app()` and answers `503 sheets_not_enabled`, the
+        // status the frozen contract declares for this surface, instead of the generic 403.
+        // Regenerating a rule here would therefore add nothing at request time; the admin
+        // surface (and the nav, from `/me/workspaces`) is what this catalog entry buys.
+        rules: &[],
+        // On: S1 ships the feature, and `sheets.enabled`'s spec default ("false until S1
+        // ships, then true") has landed. A workspace turns it off with one `false` row.
         default_enabled: true,
     },
     Feature {
@@ -743,6 +761,36 @@ mod tests {
             ])),
             None
         );
+    }
+
+    /// Egret Sheets (R5 S1 B7): catalogued (which is what puts the switch on the
+    /// admin surface and in `/me/workspaces` for the nav) and ON by default,
+    /// and it deliberately claims no URL prefix.
+    ///
+    /// The surface is frozen at `/api/v1/ws/{ws}/sheets…`, which
+    /// `ws_path_suffix` does not recognise, so a rule here would change nothing
+    /// at request time; the switch is enforced by the sheets router's own layer
+    /// (`egret_sheets::settings::feature_gate`, answering `503
+    /// sheets_not_enabled`), and that layer's tests are what pin it.
+    #[test]
+    fn sheets_is_catalogued_on_by_default_and_gates_no_prefix() {
+        assert!(is_known("sheets"));
+        assert_eq!(default_enabled("sheets"), Some(true));
+        let f = FEATURES
+            .iter()
+            .find(|f| f.key == "sheets")
+            .expect("sheets in FEATURES");
+        assert!(
+            f.rules.is_empty(),
+            "the sheets router enforces the switch; WsContext cannot see /api/v1/ws"
+        );
+        assert_eq!(gated_feature("sheets", "GET"), None);
+        // The UI order: right after Dashboards, as spec §7 asks for the nav.
+        let at = FEATURE_KEYS
+            .iter()
+            .position(|k| *k == "sheets")
+            .expect("in FEATURE_KEYS");
+        assert_eq!(FEATURE_KEYS[at - 1], "dashboards");
     }
 
     /// dbt Studio: `dbt` is catalogued last, OFF by default, and claims its whole URL prefix

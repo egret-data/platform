@@ -6,7 +6,7 @@
 //! count, summary, edge and the index eviction on refresh.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::header::ETAG;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -28,7 +28,7 @@ use crate::session::{SessionClaims, SessionError, SessionSigner};
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
-use crate::{audit, doc, store};
+use crate::{audit, doc, settings, store};
 use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
@@ -36,6 +36,8 @@ use std::collections::BTreeMap;
 const PERM_READ: &str = "sheet:read";
 const PERM_WRITE: &str = "sheet:write";
 const PERM_MANAGE: &str = "sheet:manage";
+/// Workspace admin: the permission behind the Workspace settings pages.
+const PERM_WS_ADMIN: &str = "workspace:manage_members";
 
 /// Shared state for the sheets routes.
 #[derive(Clone)]
@@ -175,6 +177,8 @@ pub enum SheetsHttpError {
     WindowBuildTooLarge,
     /// 503 `window_build_unavailable`: the boundary index could not be built (retryable).
     WindowBuildUnavailable,
+    /// 503 `sheets_not_enabled`: the workspace has the `sheets` feature off.
+    NotEnabled,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -315,6 +319,15 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::NotEnabled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "sheets are not enabled for this workspace".into(),
+                    code: Some(settings::NOT_ENABLED.into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
         }
     }
 }
@@ -324,7 +337,7 @@ type SheetsResult<T> = Result<T, ApiError<SheetsHttpError>>;
 /// Request body cap for sheets routes: the 1 MiB document cap plus room for the envelope.
 pub const SHEETS_BODY_LIMIT_BYTES: usize = crate::doc::MAX_DOC_BYTES + 64 * 1024;
 
-pub fn sheets_router() -> Router<SheetsApiState> {
+pub(crate) fn sheets_router() -> Router<SheetsApiState> {
     Router::new()
         .route(
             "/v1/ws/{workspace}/sheets",
@@ -335,6 +348,10 @@ pub fn sheets_router() -> Router<SheetsApiState> {
             get(get_workbook)
                 .put(update_workbook)
                 .delete(delete_workbook),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/settings",
+            get(get_settings).put(put_settings),
         )
         .route(
             "/v1/ws/{workspace}/sheets/{id}/duplicate",
@@ -386,6 +403,30 @@ pub fn sheets_router() -> Router<SheetsApiState> {
             post(refresh_tab),
         )
         .layer(DefaultBodyLimit::max(SHEETS_BODY_LIMIT_BYTES))
+}
+
+/// The sheets surface as it is mounted: [`sheets_router`] behind the B7
+/// workspace layer.
+///
+/// One layer, not a check per handler: it authenticates, refuses a workspace
+/// with the `sheets` feature off (`503 sheets_not_enabled`, before any handler
+/// runs) and publishes the workspace's settings to the handlers. A route added
+/// to [`sheets_router`] is covered without touching it — the shape whose
+/// absence the B7 mutations target.
+///
+/// State has to be applied here rather than by the caller: `middleware::from_fn`
+/// runs with unit state, so a middleware that reads `State<SheetsApiState>` must
+/// be built with `from_fn_with_state`, exactly as `ranger_router` does.
+pub fn sheets_app<S>(state: SheetsApiState) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    sheets_router()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            settings::feature_gate,
+        ))
+        .with_state(state)
 }
 
 #[derive(Deserialize)]
@@ -475,12 +516,12 @@ fn parse_folder_id(body: &Value) -> Result<Option<Uuid>, ValidationError> {
     }
 }
 
-fn parse_doc(body: &Value) -> Result<WorkbookDoc, ValidationError> {
+fn parse_doc(body: &Value, limits: &doc::Limits) -> Result<WorkbookDoc, ValidationError> {
     let value = body
         .get("doc")
         .cloned()
         .ok_or_else(|| ValidationError::new("doc", "doc is required"))?;
-    doc::parse(value)
+    doc::parse_with(value, limits)
 }
 
 fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
@@ -637,13 +678,14 @@ async fn list_workbooks(
 async fn create_workbook(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<(StatusCode, Json<Workbook>)> {
     require(&*st.pdp, &ctx, PERM_WRITE).await?;
     let raw = read_json(body)?;
     let name = required_name(&raw)?;
     let folder_id = parse_folder_id(&raw)?;
-    let doc = parse_doc(&raw)?;
+    let doc = parse_doc(&raw, &limits.doc_limits())?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
@@ -725,6 +767,7 @@ async fn update_workbook(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
     Path((_workspace, id)): Path<(String, Uuid)>,
+    Extension(limits): Extension<settings::SheetsSettings>,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
@@ -733,7 +776,7 @@ async fn update_workbook(
     let expected = if_match(&headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
-    let doc = parse_doc(&raw)?;
+    let doc = parse_doc(&raw, &limits.doc_limits())?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
     let outcome = store::update(
         &st.db,
@@ -821,6 +864,86 @@ async fn duplicate_workbook(
         json!({ "from": source.id }),
     );
     Ok((StatusCode::CREATED, Json(copy)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets/settings",
+    summary = "Read the workspace's Egret Sheets limits",
+    description = "The effective limits (defaults where the workspace set none). The grid reads `copy_max_cells` here.",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    responses(
+        (status = 200, description = "Effective limits", body = SheetsSettingsResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing sheet:read", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+async fn get_settings(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+) -> SheetsResult<Json<SheetsSettingsResponse>> {
+    require(&*st.pdp, &ctx, PERM_READ).await?;
+    let current = settings::load(&st.db, ctx.workspace_id).await?;
+    Ok(Json(settings_response(&current)))
+}
+
+fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
+    SheetsSettingsResponse {
+        max_tabs: s.max_tabs as u32,
+        window_max_rows: s.window_max_rows,
+        copy_max_cells: s.copy_max_cells,
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/ws/{ws}/sheets/settings",
+    summary = "Change the workspace's Egret Sheets limits",
+    description = "Workspace admin only. Absent fields are unchanged; one invalid field refuses the whole request.",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    request_body = SheetsSettingsUpdate,
+    responses(
+        (status = 200, description = "Effective limits after the change", body = SheetsSettingsResponse),
+        (status = 400, description = "Unknown field or value out of range; `details.field` names it", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not a workspace admin", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+async fn put_settings(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(before): Extension<settings::SheetsSettings>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<SheetsSettingsResponse>> {
+    require(&*st.pdp, &ctx, PERM_WS_ADMIN).await?;
+    let raw = read_json(body)?;
+    let Value::Object(map) = raw else {
+        return Err(ValidationError::new("body", "body must be a JSON object").into());
+    };
+    let updates: Vec<(String, Value)> = map.into_iter().collect();
+    let after = settings::set(&st.db, ctx.workspace_id, &updates)
+        .await
+        .map_err(|e| match e {
+            settings::SetError::Invalid(v) => ApiError::from(v),
+            settings::SetError::Db(e) => ApiError::from(e),
+        })?;
+    // A PUT that leaves the effective limits as they were is a 200 without an
+    // audit event: nothing changed.
+    if before != after {
+        audit::emit_settings(
+            &st.audit,
+            &ctx,
+            json!(settings_response(&before)),
+            json!(settings_response(&after)),
+        );
+    }
+    Ok(Json(settings_response(&after)))
 }
 
 #[utoipa::path(
@@ -1877,6 +2000,8 @@ async fn open_or_refresh(
 #[openapi(
     paths(
         list_workbooks,
+        get_settings,
+        put_settings,
         create_workbook,
         get_workbook,
         update_workbook,
@@ -1898,6 +2023,8 @@ async fn open_or_refresh(
     components(schemas(
         WorkbookSummary,
         WorkbookList,
+        SheetsSettingsResponse,
+        SheetsSettingsUpdate,
         Workbook,
         WorkbookCreate,
         WorkbookUpdate,

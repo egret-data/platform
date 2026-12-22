@@ -22,7 +22,7 @@ use egret_query_api::{EngineQueryState, Limits, Param, QueryExecPort, TrackedQue
 use egret_sheets::cancel::{CancelError, CancelPolicy, QueryControl, QueryState};
 use egret_sheets::deep::{BuildEngine, PortBuildEngine, WindowService};
 use egret_sheets::session::SessionSigner;
-use egret_sheets::{sheets_router, SheetsApiState};
+use egret_sheets::{sheets_app, SheetsApiState};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use tower::ServiceExt;
@@ -571,7 +571,7 @@ async fn fixture_full(builds: Builds, key_ttl: Option<Duration>) -> Fixture {
     Fixture {
         owner_tok: token_for(&sessions, owner).await,
         viewer_tok: token_for(&sessions, viewer).await,
-        app: sheets_router().with_state(st),
+        app: sheets_app(st),
         slug,
         database,
         owner,

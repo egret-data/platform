@@ -1180,7 +1180,7 @@ mod tests {
             _progress: &AtomicU8,
         ) -> Result<BoundaryIndex, String> {
             // The engine returned no rows: an empty filtered set.
-            Ok(BoundaryIndex::new(Vec::new(), 0, BOUNDARY_STEP))
+            Ok(BoundaryIndex::new(Vec::new(), Vec::new(), 0, BOUNDARY_STEP))
         }
     }
 

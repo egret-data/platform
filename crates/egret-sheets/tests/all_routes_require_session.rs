@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use egret_sheets::{sheets_router, SheetsApiState};
+use egret_sheets::{sheets_app, SheetsApiState};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -81,7 +81,7 @@ const ROUTES: &[(&str, &str)] = &[
 #[tokio::test]
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(ROUTES.len(), 18, "precondition: 18 operations in spec §6");
-    let app = sheets_router().with_state(SheetsApiState::default());
+    let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();
     for (method, uri) in ROUTES {
         assert!(uri.contains(ID) || *uri == "/v1/ws/ws1/sheets");

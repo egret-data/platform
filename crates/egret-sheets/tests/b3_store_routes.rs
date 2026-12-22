@@ -10,7 +10,7 @@ use egret_audit::{AuditEvent, AuditSink};
 use egret_auth::pdp::CedarPdp;
 use egret_auth::session::SessionService;
 use egret_metastore::Db;
-use egret_sheets::{doc, sheets_router, store, SheetsApiState};
+use egret_sheets::{doc, sheets_app, store, SheetsApiState};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
@@ -135,7 +135,7 @@ async fn fixture() -> Fixture {
     let outsider_tok = token_for(&sessions, outsider).await;
     Fixture {
         db,
-        app: sheets_router().with_state(st),
+        app: sheets_app(st),
         ws,
         slug,
         owner,

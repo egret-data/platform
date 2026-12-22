@@ -1218,6 +1218,8 @@ export * from './severity';
 export * from './sheetColumnMeta';
 export * from './sheetFilterOp';
 export * from './sheetsListWorkbooksParams';
+export * from './sheetsSettingsResponse';
+export * from './sheetsSettingsUpdate';
 export * from './sheetTab';
 export * from './skipReport';
 export * from './slackConfigBody';
