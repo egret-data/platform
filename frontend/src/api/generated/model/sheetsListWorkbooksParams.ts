@@ -16,7 +16,7 @@ q?: string;
  */
 folder_id?: string;
 /**
- * List the trash bin instead of live workbooks when true
+ * List the trash bin instead of live workbooks when true; the bin holds only workbooks the caller created or has `sheet:manage` on
  */
 trash?: boolean;
 };

@@ -45,6 +45,7 @@ struct SummaryRow {
     name: String,
     folder_id: Option<Uuid>,
     created_by: Uuid,
+    created_by_name: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     version: i64,
@@ -58,6 +59,7 @@ impl From<SummaryRow> for WorkbookSummary {
             name: r.name,
             folder_id: r.folder_id,
             created_by: r.created_by,
+            created_by_name: r.created_by_name,
             created_at: r.created_at,
             updated_at: r.updated_at,
             version: r.version,
@@ -136,6 +138,7 @@ pub async fn get(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Option<Workbook>>
 }
 
 /// Live (or trashed, when `trashed`) workbooks in `ws`, newest update first.
+/// Both list queries take the creator's name from one `LEFT JOIN users`.
 pub async fn list(
     db: &Db,
     ws: WorkspaceId,
@@ -144,13 +147,16 @@ pub async fn list(
     trashed: bool,
 ) -> Result<Vec<WorkbookSummary>> {
     let rows: Vec<SummaryRow> = sqlx::query_as(
-        "SELECT id, name, folder_id, created_by, created_at, updated_at, version, deleted_at \
-           FROM sheets.workbooks \
-          WHERE workspace_id = $1 \
-            AND (deleted_at IS NOT NULL) = $2 \
-            AND ($3::uuid IS NULL OR folder_id = $3) \
-            AND ($4::text IS NULL OR name ILIKE '%' || $4 || '%') \
-          ORDER BY updated_at DESC, id DESC",
+        "SELECT w.id, w.name, w.folder_id, w.created_by, \
+                NULLIF(btrim(u.name), '') AS created_by_name, \
+                w.created_at, w.updated_at, w.version, w.deleted_at \
+           FROM sheets.workbooks w \
+           LEFT JOIN users u ON u.id = w.created_by \
+          WHERE w.workspace_id = $1 \
+            AND (w.deleted_at IS NOT NULL) = $2 \
+            AND ($3::uuid IS NULL OR w.folder_id = $3) \
+            AND ($4::text IS NULL OR w.name ILIKE '%' || $4 || '%') \
+          ORDER BY w.updated_at DESC, w.id DESC",
     )
     .bind(ws.0)
     .bind(trashed)
@@ -174,9 +180,11 @@ pub async fn list_candidates_for_guest(
     trashed: bool,
 ) -> Result<Vec<WorkbookSummary>> {
     let rows: Vec<SummaryRow> = sqlx::query_as(
-        "SELECT w.id, w.name, w.folder_id, w.created_by, w.created_at, w.updated_at, \
+        "SELECT w.id, w.name, w.folder_id, w.created_by, \
+                NULLIF(btrim(cu.name), '') AS created_by_name, w.created_at, w.updated_at, \
                 w.version, w.deleted_at \
            FROM sheets.workbooks w \
+           LEFT JOIN users cu ON cu.id = w.created_by \
           WHERE w.workspace_id = $1 \
             AND (w.deleted_at IS NOT NULL) = $2 \
             AND ($3::uuid IS NULL OR w.folder_id = $3) \
