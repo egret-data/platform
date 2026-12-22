@@ -83757,7 +83757,7 @@
           },
           {
             "type": "object",
-            "description": "Paste literal inputs as given (external or values-only paste). `from_data_tab` names\nthe data tab the values were copied from (audited as `sheet.paste`, decision O2).",
+            "description": "Paste literal inputs as given (external or values-only paste). `from_data_tab` is the\n**key** of the data tab the values were copied from (a tab's id is its key); it must name\na data tab of this workbook, otherwise 400 `invalid_op` (audited as `sheet.paste`,\ndecision O2).",
             "required": [
               "r",
               "c",

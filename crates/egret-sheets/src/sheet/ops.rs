@@ -264,7 +264,23 @@ pub fn apply(
                     input: old,
                 }]
             }
-            CellOp::SetRange { r, c, inputs, .. } => {
+            CellOp::SetRange {
+                r,
+                c,
+                inputs,
+                from_data_tab,
+                ..
+            } => {
+                // TODO(B9): a paste from a data tab is refused with 403 `paste_blocked` when the
+                // `sheets.paste_from_data` switch is off, and audited as `sheet.paste`.
+                if let Some(from) = from_data_tab {
+                    if !data_tabs.contains(from) {
+                        return Err(invalid(
+                            index,
+                            format!("from_data_tab `{from}` is not a data tab in this workbook"),
+                        ));
+                    }
+                }
                 if inputs.is_empty() || inputs.iter().any(Vec::is_empty) {
                     return Err(invalid(
                         index,

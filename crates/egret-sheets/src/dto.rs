@@ -912,8 +912,10 @@ pub enum CellOp {
         c: u32,
         input: String,
     },
-    /// Paste literal inputs as given (external or values-only paste). `from_data_tab` names
-    /// the data tab the values were copied from (audited as `sheet.paste`, decision O2).
+    /// Paste literal inputs as given (external or values-only paste). `from_data_tab` is the
+    /// **key** of the data tab the values were copied from (a tab's id is its key); it must name
+    /// a data tab of this workbook, otherwise 400 `invalid_op` (audited as `sheet.paste`,
+    /// decision O2).
     SetRange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,

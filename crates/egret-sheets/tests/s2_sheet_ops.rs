@@ -839,6 +839,78 @@ async fn a_failing_op_names_its_index_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_quote_prefixed_input_reads_back_with_its_quote_as_text() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let (s, _, b) = ops(
+        &f,
+        id,
+        "in",
+        &etag,
+        json!([set(0, 0, "'=1+1"), set(0, 1, "'123"), set(0, 2, "=A1")]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let check = |cells: &Value, from: &str| {
+        let a1 = find_cell(cells, None, 0, 0).unwrap_or_else(|| panic!("{from}: A1 in {cells}"));
+        assert_eq!(a1["i"], "'=1+1", "{from}: editing keeps it as text");
+        assert_eq!(a1["v"], json!({"t": "s", "v": "=1+1"}), "{from}");
+        let b1 = find_cell(cells, None, 0, 1).unwrap();
+        assert_eq!(b1["i"], "'123", "{from}");
+        assert_eq!(
+            b1["v"],
+            json!({"t": "s", "v": "123"}),
+            "{from}: text, not a number"
+        );
+        let c1 = find_cell(cells, None, 0, 2).unwrap();
+        assert_eq!(
+            c1["v"],
+            json!({"t": "s", "v": "=1+1"}),
+            "{from}: refs see the text"
+        );
+    };
+    check(&b["changed"], "changed");
+
+    // A fresh model (another viewer's cache entry) rebuilds from the stored inputs.
+    let (s, o) = open(&f, &f.owner_tok, id, "in").await;
+    assert_eq!(s, StatusCode::OK, "{o}");
+    check(&o["sheet"]["cells"], "open");
+    let session = o["session"].as_str().unwrap().to_string();
+    let (s, _, r) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/tabs/in/cells/read", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        Some(json!({ "session": session, "range": { "r0": 0, "c0": 0, "r1": 0, "c1": 2 } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    check(&r["cells"], "cells/read");
+}
+
+#[tokio::test]
+async fn from_data_tab_must_name_a_data_tab_of_this_workbook() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let paste = |from: &str| {
+        json!([{ "op": "set_range", "r": 0, "c": 0,
+                 "inputs": [["Region", "Revenue"], ["EU", "12"]], "from_data_tab": from }])
+    };
+    for bad in ["in", "nope", "D", ""] {
+        let (s, _, b) = ops(&f, id, "in", &etag, paste(bad)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "from_data_tab `{bad}`: {b}");
+        assert_eq!(b["code"], "invalid_op", "{b}");
+        assert_eq!(b["details"]["index"], 0, "{b}");
+        let (_, now) = get(&f, id).await;
+        assert_eq!(now, etag, "nothing was written for `{bad}`");
+    }
+    let (s, _, b) = ops(&f, id, "in", &etag, paste("d")).await;
+    assert_eq!(s, StatusCode::OK, "the data tab's key: {b}");
+    assert_eq!(find_cell(&b["changed"], None, 1, 1).unwrap()["i"], "12");
+}
+
+#[tokio::test]
 async fn ops_built_in_b8_answer_501() {
     let f = fixture().await;
     let (id, etag) = two_sheet_workbook(&f).await;
