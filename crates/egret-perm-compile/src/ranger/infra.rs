@@ -90,6 +90,16 @@ pub(crate) fn render(
             bodies::QUERY_LOG_LOADER_POLICY_NAME,
             bodies::query_log_loader_policy(service_name),
         ),
+        InfraKind::DelegatorSnapshotRead => match (&s.target, engine) {
+            (Target::Infra(InfraObject::IcebergHistorySnapshotId), EngineType::Trino) => one(
+                bodies::DELEGATOR_SNAPSHOT_READ_POLICY_NAME,
+                bodies::delegator_snapshot_read_policy(service_name),
+            ),
+            (target, engine) => Err(CompileError::Db(format!(
+                "ranger::infra::render: no delegator snapshot-read body for {target:?} on \
+                 {engine:?}"
+            ))),
+        },
         InfraKind::QueryLogGuard => {
             egret_policy::default_policies::query_log_guard_bodies(service_name)
                 .map_err(crate::db_error::from_store)
@@ -128,6 +138,10 @@ mod tests {
         want.push((
             b::IMPERSONATE_POLICY_NAME.into(),
             b::delegator_impersonate_policy("svc"),
+        ));
+        want.push((
+            b::DELEGATOR_SNAPSHOT_READ_POLICY_NAME.into(),
+            b::delegator_snapshot_read_policy("svc"),
         ));
         want.extend(
             b::user_baseline_policies("svc")
@@ -175,6 +189,32 @@ mod tests {
             body["resources"]["systemproperty"]["values"][0],
             egret_perm_ir::lower::infra::QUERY_TIMEOUT_PROPERTY
         );
+    }
+
+    /// The snapshot read renders only for its own object on Trino.
+    #[test]
+    fn the_snapshot_read_refuses_another_object_or_starrocks() {
+        let s = lower_infra(&InfraInputs {
+            engine: EngineType::Trino,
+            admins: vec![],
+            delegating: true,
+            user_baseline: false,
+            delegator_impersonates: true,
+            native_monitor: false,
+            query_log: false,
+        });
+        let mut read = s
+            .into_iter()
+            .find(|s| {
+                s.source
+                    == Source::Infra {
+                        kind: InfraKind::DelegatorSnapshotRead,
+                    }
+            })
+            .expect("emitted");
+        assert!(render(&read, "svc", EngineType::StarRocks).is_err());
+        read.target = Target::Infra(InfraObject::WholeEp);
+        assert!(render(&read, "svc", EngineType::Trino).is_err());
     }
 
     #[test]

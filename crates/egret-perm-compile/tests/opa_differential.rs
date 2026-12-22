@@ -858,7 +858,260 @@ fn anchors() -> Vec<Anchor> {
         exempt: vec![],
     }];
 
+    // An impersonate engine: the delegator may select `snapshot_id` of any
+    // `$history` table (Sheets' snapshot pin) and nothing else; u0 reads t1.
+    let mut snapshot_read = empty_spec("impersonate+auth");
+    snapshot_read.grants = vec![grant_of(
+        false,
+        true,
+        false,
+        at(Some("s1"), Some("t1"), None),
+        vec![Who::User(0)],
+    )];
+    // The same engine under denies the delegator falls into: a row filter
+    // for everyone on t1 (its hidden-meta deny on t1$*), an admin deny of
+    // schema s2 to public, and a deny of t1$history itself to public. The
+    // snapshot read is an override: it beats them on the pin columns only.
+    let mut snapshot_over_denies = empty_spec("impersonate+auth");
+    snapshot_over_denies.grants = vec![
+        grant_of(
+            false,
+            true,
+            false,
+            at(Some("s1"), Some("t1"), None),
+            vec![Who::User(0)],
+        ),
+        grant_of(
+            true,
+            true,
+            false,
+            at(Some("s2"), None, None),
+            vec![Who::Public],
+        ),
+        grant_of(
+            true,
+            true,
+            false,
+            at(Some("s1"), Some("t1$history"), None),
+            vec![Who::Public],
+        ),
+    ];
+    snapshot_over_denies.rules = vec![RuleSpec {
+        effect: RuleEffect::Filter("region = 'eu'".into()),
+        target: RuleTarget::Path(at(Some("s1"), Some("t1"), None)),
+        exempt: vec![],
+    }];
+    let pins = || cols(&egret_core::engine_delegation::ICEBERG_HISTORY_PIN_COLUMNS);
+    const DG: &str = egret_core::engine_principals::DELEGATOR_PRINCIPAL;
+    let history = |c: &[&str]| table("s1", "t1$history", cols(c));
+
     vec![
+        Anchor {
+            name: "delegator-snapshot-read",
+            spec: snapshot_read,
+            questions: vec![
+                (
+                    ask(DG, "SelectFromColumns", history(&["snapshot_id"])),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s2", "t2$history", cols(&["snapshot_id"])),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        history(&["snapshot_id", "parent_id"]),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        history(&["snapshot_id", "is_current_ancestor", "made_current_at"]),
+                    ),
+                    Agree,
+                ),
+                (ask(DG, "SelectFromColumns", history(&[])), Agree),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1", cols(&["id"]))),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$snapshots", cols(&["snapshot_id"])),
+                    ),
+                    Agree,
+                ),
+                (ask(DG, "InsertIntoTable", history(&[])), Agree),
+                (ask(DG, "AccessCatalog", lake()), Agree),
+                (ask(DG, "FilterSchemas", schema("s1")), Agree),
+                (ask(DG, "FilterTables", history(&[])), Agree),
+                (ask(DG, "FilterTables", t1()), Agree),
+                (
+                    ask("u0", "SelectFromColumns", history(&["snapshot_id"])),
+                    Agree,
+                ),
+                (
+                    ask("u0", "SelectFromColumns", table("s1", "t1", cols(&["id"]))),
+                    Agree,
+                ),
+            ],
+        },
+        Anchor {
+            name: "delegator-snapshot-read-over-denies",
+            spec: snapshot_over_denies,
+            questions: vec![
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1$history", pins())),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s2", "t2$history", pins())),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        history(&["snapshot_id", "parent_id"]),
+                    ),
+                    Agree,
+                ),
+                (ask(DG, "SelectFromColumns", history(&["parent_id"])), Agree),
+                (ask(DG, "SelectFromColumns", history(&[])), Agree),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$files", cols(&["file_path"])),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$snapshots", cols(&["snapshot_id"])),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1", cols(&["id"]))),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s2", "t2", cols(&["id"]))),
+                    Agree,
+                ),
+                (ask(DG, "AccessCatalog", lake()), Agree),
+                (ask(DG, "FilterSchemas", schema("s2")), Agree),
+                (
+                    ask(DG, "FilterTables", table("s2", "t2$history", vec![])),
+                    Agree,
+                ),
+                (
+                    ask("u0", "SelectFromColumns", history(&["snapshot_id"])),
+                    Agree,
+                ),
+                (
+                    ask("u0", "SelectFromColumns", table("s1", "t1", cols(&["id"]))),
+                    Agree,
+                ),
+                (
+                    ask("u1", "SelectFromColumns", table("s2", "t2$history", pins())),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1$HISTORY", pins())),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1$history_x", pins())),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1$historyx", pins())),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$history$history", pins()),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1$hist", pins())),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "$history", pins())),
+                    Agree,
+                ),
+                (
+                    ask(DG, "SelectFromColumns", table("s1", "t1$history ", pins())),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$files$history", pins()),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        "EGRET_DELEGATOR",
+                        "SelectFromColumns",
+                        table("s1", "t1$history", pins()),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        "egret_delegator ",
+                        "SelectFromColumns",
+                        table("s1", "t1$history", pins()),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$history", cols(&["SNAPSHOT_ID"])),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$history", cols(&["snapshot_id*"])),
+                    ),
+                    Agree,
+                ),
+                (
+                    ask(
+                        DG,
+                        "SelectFromColumns",
+                        table("s1", "t1$history", cols(&["*"])),
+                    ),
+                    Agree,
+                ),
+            ],
+        },
         Anchor {
             name: "table-mask",
             spec: table_mask,

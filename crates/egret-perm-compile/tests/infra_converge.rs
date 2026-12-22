@@ -19,9 +19,9 @@ use egret_perm::PermStore;
 use egret_perm_compile::{converge_infra_policies, converge_infra_policy, recompile_service};
 use egret_policy::default_policies::{admin_all_access_bodies, query_log_guard_bodies};
 use egret_policy::infra_names::{
-    is_ir_infra_name, EXECUTE_QUERY_POLICY_NAME, IMPERSONATE_POLICY_NAME,
-    MONITOR_VIEW_QUERIES_POLICY_NAME, QUERY_LOG_LOADER_POLICY_NAME, QUERY_TIMEOUT_POLICY_NAME,
-    SELF_IMPERSONATE_POLICY_NAME, SYSTEM_METADATA_POLICY_NAME,
+    is_ir_infra_name, DELEGATOR_SNAPSHOT_READ_POLICY_NAME, EXECUTE_QUERY_POLICY_NAME,
+    IMPERSONATE_POLICY_NAME, MONITOR_VIEW_QUERIES_POLICY_NAME, QUERY_LOG_LOADER_POLICY_NAME,
+    QUERY_TIMEOUT_POLICY_NAME, SELF_IMPERSONATE_POLICY_NAME, SYSTEM_METADATA_POLICY_NAME,
 };
 use egret_policy::PolicyStore;
 use serde_json::{json, Value};
@@ -29,8 +29,9 @@ use uuid::Uuid;
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const FIXED: [&str; 6] = [
+const FIXED: [&str; 7] = [
     IMPERSONATE_POLICY_NAME,
+    DELEGATOR_SNAPSHOT_READ_POLICY_NAME,
     SELF_IMPERSONATE_POLICY_NAME,
     EXECUTE_QUERY_POLICY_NAME,
     QUERY_TIMEOUT_POLICY_NAME,
@@ -228,7 +229,7 @@ fn users_of(body: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_impersonate_trino_engine_gets_all_nineteen_rows() {
+async fn an_impersonate_trino_engine_gets_all_twenty_rows() {
     let _serial = SERIAL.lock().await;
     let Some(db) = test_db().await else { return };
     let admin = one_admin(&db).await;
@@ -249,7 +250,7 @@ async fn an_impersonate_trino_engine_gets_all_nineteen_rows() {
     assert_eq!(
         rows.keys().cloned().collect::<Vec<_>>(),
         want,
-        "13 egret-admin rows plus the six fixed names"
+        "13 egret-admin rows plus the seven fixed names"
     );
     for (row_name, row) in &rows {
         assert_eq!(
@@ -266,7 +267,7 @@ async fn an_impersonate_trino_engine_gets_all_nineteen_rows() {
         );
     }
     assert!(sync.changed, "the first convergence wrote");
-    assert_eq!(sync.added.len(), 19, "every row was inserted: {sync:?}");
+    assert_eq!(sync.added.len(), 20, "every row was inserted: {sync:?}");
     assert!(sync.removed.is_empty(), "nothing was deleted: {sync:?}");
     assert_eq!(
         policy_version(&db, svc).await,
@@ -287,7 +288,7 @@ async fn converging_twice_writes_nothing_the_second_time() {
         .expect("first convergence");
     let rows = infra_rows(&db, svc).await;
     let v1 = policy_version(&db, svc).await;
-    assert_eq!(rows.len(), 19, "the arrangement");
+    assert_eq!(rows.len(), 20, "the arrangement");
 
     let sync = converge_infra_policy(&db.pool, svc)
         .await
@@ -334,20 +335,25 @@ async fn impersonate_to_jwt_removes_the_delegator_grant_and_keeps_the_other_ids(
         !after.contains_key(IMPERSONATE_POLICY_NAME),
         "a jwt engine still carries the delegator's impersonation grant"
     );
+    assert!(
+        !after.contains_key(DELEGATOR_SNAPSHOT_READ_POLICY_NAME),
+        "a jwt engine still carries the delegator's snapshot read"
+    );
     // A jwt-only coordinator signs the monitor in as the viewer, so the
     // `egret-monitor` grant goes with the delegator's.
     let mut removed = sync.removed.clone();
     removed.sort();
     let mut gone = vec![
         IMPERSONATE_POLICY_NAME.to_string(),
+        DELEGATOR_SNAPSHOT_READ_POLICY_NAME.to_string(),
         MONITOR_VIEW_QUERIES_POLICY_NAME.to_string(),
     ];
     gone.sort();
     assert_eq!(removed, gone);
     assert_eq!(
         after.len(),
-        before.len() - 2,
-        "only the delegator and monitor rows went"
+        before.len() - 3,
+        "only the delegator's two rows and the monitor row went"
     );
     for (row_name, row) in &after {
         assert_eq!(
@@ -373,7 +379,7 @@ async fn unbinding_the_last_qualifying_engine_removes_every_ir_infra_row_but_not
     converge_infra_policy(&db.pool, svc)
         .await
         .expect("first convergence");
-    assert_eq!(infra_rows(&db, svc).await.len(), 19, "the arrangement");
+    assert_eq!(infra_rows(&db, svc).await.len(), 20, "the arrangement");
     let defaults_before: BTreeMap<String, Row> = all_rows(&db, svc)
         .await
         .into_iter()
@@ -398,7 +404,7 @@ async fn unbinding_the_last_qualifying_engine_removes_every_ir_infra_row_but_not
         infra_rows(&db, svc).await.is_empty(),
         "a profile with no qualifying engine keeps IR-owned infra rows"
     );
-    assert_eq!(sync.removed.len(), 19, "{sync:?}");
+    assert_eq!(sync.removed.len(), 20, "{sync:?}");
     let defaults_after: BTreeMap<String, Row> = all_rows(&db, svc)
         .await
         .into_iter()
@@ -675,7 +681,7 @@ async fn a_hand_written_profile_stays_manual() {
     .await
     .expect("recompile");
 
-    assert_eq!(infra_rows(&db, svc).await.len(), 19, "the arrangement");
+    assert_eq!(infra_rows(&db, svc).await.len(), 20, "the arrangement");
     let origin: String =
         sqlx::query_scalar("SELECT origin FROM policy.authz_services WHERE id = $1")
             .bind(svc)
@@ -721,7 +727,7 @@ async fn an_existing_row_is_adopted_in_place() {
         !sync.added.contains(&EXECUTE_QUERY_POLICY_NAME.to_string()),
         "the existing row was inserted again: {sync:?}"
     );
-    assert_eq!(after.len(), 19, "the other rows were added around it");
+    assert_eq!(after.len(), 20, "the other rows were added around it");
 }
 
 /// Fix round 1, Important 1: the query-log names are reserved on StarRocks

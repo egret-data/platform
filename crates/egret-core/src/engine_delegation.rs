@@ -120,6 +120,18 @@ pub fn needs_user_baseline(engine_type: &str, origin: &str) -> bool {
     engine_type == "trino" && origin != ORIGIN_EXTERNAL
 }
 
+/// The columns of an Iceberg `$history` metadata table that Sheets' snapshot
+/// pin query names, in the order `[selected, filter, order]`:
+/// `SELECT snapshot_id … WHERE is_current_ancestor ORDER BY made_current_at`.
+/// The pin is read as the engine's service identity, and Trino checks every
+/// column a query names, so the delegator's infrastructure grant on `*$history`
+/// (`egret_policy_api::infra_bodies::delegator_snapshot_read_policy`, and its
+/// OPA twin in `egret-perm-eval`) is exactly these and no other. One list, so
+/// the query and the grant cannot drift apart. All three are snapshot
+/// metadata; none carries row data.
+pub const ICEBERG_HISTORY_PIN_COLUMNS: [&str; 3] =
+    ["snapshot_id", "is_current_ancestor", "made_current_at"];
+
 #[cfg(test)]
 mod tests {
     use super::*;

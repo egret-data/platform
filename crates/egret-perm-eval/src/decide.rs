@@ -9,6 +9,7 @@ use std::fmt;
 use egret_perm_ir::audience::{Audience, MemberName};
 use egret_perm_ir::lineage::{kept_accesses, kept_only_on, KeptOn};
 use egret_perm_ir::lower::grants::level_is_a_wildcard_run;
+use egret_perm_ir::lower::infra::ICEBERG_HISTORY_PIN_COLUMNS;
 use egret_perm_ir::statement::{
     Effect, InfraObject, Level, Path, Privilege, Source, Statement, Target,
 };
@@ -578,6 +579,13 @@ impl Snapshot {
                 by: LINEAGE_READ_BY.into(),
             };
         }
+        // The snapshot read is an override (Ranger `policyPriority` 1): it is
+        // decided before any deny, on its pin columns only.
+        if p == Privilege::Read {
+            if let Some(by) = self.snapshot_read(user, o, false) {
+                return Decision::Allow { by };
+            }
+        }
         let classes = self.classes_of(o);
         let candidates = self.candidates(o.catalog, o.schema, o.table, &classes);
         let mut allow = None;
@@ -620,6 +628,13 @@ impl Snapshot {
         // chain (`egret_perm_ir::lineage::kept_accesses`), so only a Read
         // allow reaches for it, and no engine capability does.
         let lineage = self.lineage_principal == user;
+        // The snapshot read's `use` is an override too, decided before any
+        // deny hides the object.
+        if !lineage {
+            if let Some(by) = self.snapshot_read(user, o, true) {
+                return Decision::Allow { by };
+            }
+        }
         let classes = self.classes_of(o);
         let candidates = self.candidates(o.catalog, o.schema, o.table, &classes);
         let mut allow = None;
@@ -814,6 +829,30 @@ impl Snapshot {
                 _ => None,
             }
         })
+    }
+
+    /// The delegator's snapshot read (`InfraObject::IcebergHistorySnapshotId`),
+    /// if it applies to `o`: a pin column ([`ICEBERG_HISTORY_PIN_COLUMNS`]) of a
+    /// `*$history` table, the same object as Ranger's
+    /// `delegator_snapshot_read_policy`. `reach` also
+    /// lets it reach the catalog, schema and table on the way (Ranger's
+    /// `use`); a Read needs the column itself, so `count(*)` on `$history`
+    /// stays closed.
+    fn snapshot_read(&self, user: &str, o: &Obj, reach: bool) -> Option<String> {
+        let on_object = match (o.table, o.column) {
+            (None, _) => reach,
+            (Some(t), column) => {
+                t.to_lowercase().ends_with("$history")
+                    && match column {
+                        Some(c) => ICEBERG_HISTORY_PIN_COLUMNS.iter().any(|p| eq_ci(c, p)),
+                        None => reach,
+                    }
+            }
+        };
+        if !on_object {
+            return None;
+        }
+        self.infra_where(user, |i| matches!(i, InfraObject::IcebergHistorySnapshotId))
     }
 
     /// The all-access statement (`InfraObject::WholeEp`), if it applies.
