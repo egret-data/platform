@@ -56,6 +56,9 @@ struct FakeEngine {
     fail_boundaries: StdMutex<bool>,
     /// When set, count/summary/probe statements fail with this engine text.
     fail: StdMutex<Option<String>>,
+    /// When set, count/summary/probe statements are refused by engine policy
+    /// (the port turns Trino `PERMISSION_DENIED` into `Error::Forbidden`).
+    forbid: StdMutex<bool>,
     columns: Vec<ColumnMeta>,
 }
 
@@ -75,6 +78,7 @@ impl FakeEngine {
             hang_boundaries: StdMutex::new(false),
             fail_boundaries: StdMutex::new(false),
             fail: StdMutex::new(None),
+            forbid: StdMutex::new(false),
             columns: vec![col("amount", "decimal(12, 2)"), col("name", "varchar")],
         }
     }
@@ -183,6 +187,9 @@ impl QueryExecPort for FakeEngine {
                 json!(8),
                 json!(0),
             ]]));
+        }
+        if *self.forbid.lock().unwrap() {
+            return Err(Error::Forbidden);
         }
         if let Some(text) = self.fail.lock().unwrap().clone() {
             return Err(Error::InvalidInput(text));
@@ -990,6 +997,40 @@ async fn engine_errors_reach_the_client_as_a_generic_error() {
         let text = v.to_string();
         assert!(!text.contains("hr_private"), "{route} leaked: {text}");
         assert!(!text.contains("line 1:8"), "{route} leaked: {text}");
+    }
+}
+
+#[tokio::test]
+async fn an_engine_policy_denial_is_403_source_forbidden_without_column_names() {
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let session = f.open(wb, &f.viewer_tok).await;
+    *f.engine.forbid.lock().unwrap() = true;
+    for (route, body) in [
+        ("count", json!({ "session": session })),
+        (
+            "summary",
+            json!({ "session": session, "column": "amount", "rows": "all" }),
+        ),
+        (
+            "edge",
+            json!({ "session": session, "column": "name", "from_row": 0, "dir": "down" }),
+        ),
+    ] {
+        let (s, v) = f
+            .post(&format!("/{wb}/tabs/t1/{route}"), &f.viewer_tok, Some(body))
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{route}: {v}");
+        assert_eq!(v["code"], json!("source_forbidden"), "{route}");
+        assert_eq!(
+            v["details"]["object"],
+            json!("iceberg.sales.orders"),
+            "{route}"
+        );
+        let text = v.to_string();
+        for column in ["amount", "\"name\"", "Access Denied", "Cannot select"] {
+            assert!(!text.contains(column), "{route} leaked {column}: {text}");
+        }
     }
 }
 
