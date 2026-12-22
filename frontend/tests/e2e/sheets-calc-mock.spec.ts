@@ -5,7 +5,7 @@ import { FakeSheetsServer, WORKBOOK, WS } from "../../src/components/sheets/grid
 /**
  * Calculated columns on a data tab in a real browser, against the in-memory sheets server the component tests use:
  * a click on a calculated column's header puts its formula in the formula bar, an error cell says why on hover, and the
- * formula endpoints (B4/B5 still answer 501) leave a plain note. Proves the UI, not the backend.
+ * formula endpoints (answer 503 when Sheets is off) leave a plain note. Proves the UI, not the backend.
  * Opt-in: EGRET_E2E_SHEETS_CALC_MOCK=1 with Vite on EGRET_E2E_BASE_URL. Screenshots go to EGRET_E2E_SHOTS, never into the repo.
  */
 const ENABLED = process.env.EGRET_E2E_SHEETS_CALC_MOCK === "1";
@@ -43,9 +43,9 @@ async function mockApi(page: Page, server: FakeSheetsServer) {
     if (url.pathname === "/api/me/workspaces") {
       return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["sheets"], permissions: ["sheet:read", "sheet:write", "sheet:manage", "workspace:read"] }]);
     }
-    // B4 and B5 are 501 stubs on B1.
+    // Sheets off for formula help: the contract answers 503.
     if (url.pathname.endsWith("/sheets/functions") || url.pathname.endsWith("/formula/check")) {
-      return json({ error: "not implemented", code: "not_implemented" }, 501);
+      return json({ error: "Sheets is not enabled", code: "sheets_disabled" }, 503);
     }
     const reply = server.handle(req.method(), `${url.pathname}${url.search}`, req.postDataJSON() ?? undefined, new Headers(req.headers()));
     return route.fulfill({ status: reply.status, contentType: "application/json", headers: reply.headers, body: reply.body === undefined ? undefined : JSON.stringify(reply.body) });

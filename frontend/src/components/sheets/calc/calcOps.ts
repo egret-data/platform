@@ -103,3 +103,19 @@ export function deleteCalcColumn(tab: SheetTab, id: string): SheetTab {
     ...(tab.filters === undefined ? {} : { filters: tab.filters.filter(f => f.column !== id) }),
   };
 }
+
+/** Where a 400's `details.field` points in a calculated column: `tabs[i].calculated[j].id|name|formula`. */
+export interface CalcFieldTarget {
+  tab: string;
+  columnId: string;
+  part: "id" | "name" | "formula";
+}
+
+export function calcFieldTarget(field: string | null | undefined, doc: { tabs?: readonly SheetTab[] }): CalcFieldTarget | null {
+  const match = field === null || field === undefined ? null : /^tabs\[(\d+)\]\.calculated\[(\d+)\]\.(id|name|formula)$/.exec(field);
+  if (match === null) return null;
+  const tab = doc.tabs?.[Number(match[1])];
+  const column = tab?.calculated?.[Number(match[2])];
+  if (tab === undefined || column === undefined) return null;
+  return { tab: tab.key, columnId: column.id, part: match[3] as CalcFieldTarget["part"] };
+}

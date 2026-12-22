@@ -6,22 +6,30 @@ import { sheetsCheckFormula, useSheetsListFunctions } from "@/api/generated/shee
 
 export const FORMULA_HELP_UNAVAILABLE = "Formula help is not available yet. You can still save a formula; it is checked when the workbook saves.";
 
-/** 501 `not_implemented` (the route is frozen but not built) and 503 (Sheets off) mean "no help", not "broken". */
+/** 503 (Sheets off) means "no help", not "broken". The routes no longer answer 501: it is a failure like any other. */
 export function isHelpUnavailable(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 501 || error.status === 503);
+  return error instanceof ApiError && error.status === 503;
 }
 
 const NONE: readonly FunctionDoc[] = [];
 
+/** The function list changes only with a server release: one read per session is plenty. */
+export const FUNCTIONS_STALE_MS = 60 * 60_000;
+
+/** The spreadsheet functions the server knows (`GET /sheets/functions`), cached for an hour and kept for a day. */
+export function useFunctions(ws: string): { functions: readonly FunctionDoc[]; unavailable: boolean } {
+  const list = useSheetsListFunctions(ws, { query: { retry: false, staleTime: FUNCTIONS_STALE_MS, gcTime: 24 * 60 * 60_000, refetchOnWindowFocus: false } });
+  const functions = useMemo(() => (list.data?.status === 200 ? list.data.data.items : NONE), [list.data]);
+  return { functions, unavailable: isHelpUnavailable(list.error) };
+}
+
 /**
- * The function list and the live check for the formula editor, from the generated client. While B4 and B5 are stubs
- * both answer 501: the editor then has no autocomplete and no underline, and `unavailable` lets the screen say so.
+ * `POST /sheets/{id}/formula/check` as a plain function for the editor (which debounces it, 250 ms after the last keystroke, and keeps
+ * only the newest answer). Once the server says 503 the check stays off and `unavailable` is true.
  */
-export function useFormulaTools(ws: string, workbookId: string): { functions: readonly FunctionDoc[]; check: (req: FormulaCheckRequest) => Promise<FormulaCheckResponse>; unavailable: boolean } {
-  const list = useSheetsListFunctions(ws, { query: { retry: false, staleTime: 5 * 60_000 } });
+export function useFormulaCheck(ws: string, workbookId: string): { check: (req: FormulaCheckRequest) => Promise<FormulaCheckResponse>; unavailable: boolean } {
   const [checkOff, setCheckOff] = useState(false);
   const off = useRef(false);
-
   const check = useCallback(
     async (req: FormulaCheckRequest): Promise<FormulaCheckResponse> => {
       if (off.current) throw new Error("formula check unavailable");
@@ -39,9 +47,14 @@ export function useFormulaTools(ws: string, workbookId: string): { functions: re
     },
     [workbookId, ws],
   );
+  return { check, unavailable: checkOff };
+}
 
-  const functions = useMemo(() => (list.data?.status === 200 ? (list.data.data.items) : NONE), [list.data]);
-  return { functions, check, unavailable: checkOff || isHelpUnavailable(list.error) };
+/** Both, for a screen that shows the formula editor. */
+export function useFormulaTools(ws: string, workbookId: string): { functions: readonly FunctionDoc[]; check: (req: FormulaCheckRequest) => Promise<FormulaCheckResponse>; unavailable: boolean } {
+  const { functions, unavailable: listOff } = useFunctions(ws);
+  const { check, unavailable: checkOff } = useFormulaCheck(ws, workbookId);
+  return { functions, check, unavailable: checkOff || listOff };
 }
 
 /** The reason the server gives for a broken formula column: a sentence written for people (not a raw API error). */

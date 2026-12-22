@@ -962,6 +962,30 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(server.opens).toBe(2); // the data tab's session and the sheet tab's own
   });
 
+  it("one Reload clears the workbook banner and the sheet tab's banner together", async () => {
+    Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Add tab" }));
+    await u.click(await screen.findByRole("menuitem", { name: "New sheet tab" }));
+    const bar = await screen.findByRole("textbox", { name: "Formula bar" });
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    server.strictCellRev = true;
+    server.rev += 5; // someone else wrote the workbook
+    fireEvent.change(bar, { target: { value: "hello" } });
+    fireEvent.keyDown(bar, { key: "Enter" });
+    expect(await screen.findByText(/This sheet was changed by someone else/)).toBeInTheDocument();
+    expect(await screen.findByText(/This workbook changed elsewhere/)).toBeInTheDocument();
+    const opens = server.opens;
+    const workbookBanner = screen.getByText(/This workbook changed elsewhere/);
+    await u.click(within(workbookBanner).getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(screen.queryByText(/This sheet was changed by someone else/)).toBeNull());
+    expect(screen.queryByText(/This workbook changed elsewhere/)).toBeNull();
+    await waitFor(() => expect(server.opens).toBe(opens + 1));
+  });
+
   it("tab keys from the grid area switch tabs, but not while typing in the formula bar", async () => {
     const u = user();
     renderScreen();

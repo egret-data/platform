@@ -83,7 +83,7 @@ describe("FormulaBar", () => {
     expect(screen.queryByText(/not available yet/i)).toBeNull();
   });
 
-  it("shows a clear state when formula checking and function help are unavailable (501)", () => {
+  it("shows a clear state when formula checking and function help are unavailable (503)", () => {
     setup({ unavailable: true });
     expect(screen.getByText(/Formula help is not available yet/i)).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Formula" })).toBeEnabled();

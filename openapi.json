@@ -22619,16 +22619,6 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
@@ -23005,7 +22995,7 @@
             }
           },
           "400": {
-            "description": "Invalid name or workbook document",
+            "description": "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23055,7 +23045,7 @@
             }
           },
           "413": {
-            "description": "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`)",
+            "description": "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23260,7 +23250,7 @@
             }
           },
           "400": {
-            "description": "Invalid name",
+            "description": "Invalid name; `invalid_input`: the source document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23291,6 +23281,16 @@
           },
           "404": {
             "description": "No such workbook in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23413,16 +23413,6 @@
           },
           "404": {
             "description": "No such workbook or tab",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23555,7 +23545,7 @@
           "sheets"
         ],
         "summary": "Apply edit ops to a sheet tab",
-        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `set_all`, `copy`, `move`, `fill` and the insert/delete ops answer 501 until they are built.",
+        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
         "operationId": "apply_ops",
         "parameters": [
           {
@@ -23626,7 +23616,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`); `invalid_session`",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23646,7 +23636,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user)",
+            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`; nothing is written. Advisory: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23686,7 +23676,7 @@
             }
           },
           "413": {
-            "description": "`sheet_too_large` (over the filled-cell limit of the workbook or 100,000 cells touched); `payload_too_large` (body over the limit)",
+            "description": "`sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large` (body over the limit)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23697,16 +23687,6 @@
           },
           "428": {
             "description": "`precondition_required`: If-Match is missing",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Op not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25176,6 +25156,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid_input`: the restored document is over a workspace limit lowered since it was saved; `details.field` names it (`tabs`, `tabs[i].calculated` for `sheets.max_calc_columns`, `tabs[i].content` for a sheet tab using a row past `sheets.max_sheet_rows`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -25198,6 +25188,16 @@
           },
           "404": {
             "description": "No such workbook or version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`sheet_too_large` (`details.kind: filled`, `limit`, `would`): the sheet tabs would hold more filled cells than the workspace's `sheets.max_cells`",
             "content": {
               "application/json": {
                 "schema": {
@@ -83757,7 +83757,7 @@
           },
           {
             "type": "object",
-            "description": "Paste literal inputs as given (external or values-only paste). `from_data_tab` names\nthe data tab the values were copied from (audited as `sheet.paste`, decision O2).",
+            "description": "Paste literal inputs as given (external or values-only paste). `from_data_tab` is the\n**key** of the data tab the values were copied from (a tab's id is its key); it must name\na data tab of this workbook, otherwise 400 `invalid_op` (audited as `sheet.paste`,\ndecision O2). `from_data_tab` is declared by the client: the paste switch and the audit\nit drives are an advisory control, not enforcement.",
             "required": [
               "r",
               "c",
@@ -83794,7 +83794,8 @@
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "description": "Client-declared key of the data tab the values were copied from. Advisory: the server cannot tell where pasted values came from, so a client that leaves `from_data_tab` out writes a plain paste that `sheets.paste_from_data = block` does not refuse and `sheet.paste` does not audit."
               },
               "op": {
                 "type": "string",
@@ -104820,11 +104821,13 @@
           "start": {
             "type": "integer",
             "format": "int32",
+            "description": "Start of the span: UTF-16 code units from the start of the formula string, including\nthe leading `=` (computed with `utf16_span`).",
             "minimum": 0
           },
           "end": {
             "type": "integer",
             "format": "int32",
+            "description": "End of the span, exclusive, in the same UTF-16 units as `start`.",
             "minimum": 0
           }
         }
@@ -104849,7 +104852,7 @@
       },
       "FormulaRef": {
         "type": "object",
-        "description": "One reference found in a formula; `start`/`end` are character offsets into it.",
+        "description": "One reference found in a formula.",
         "required": [
           "text",
           "start",
@@ -104864,11 +104867,13 @@
           "start": {
             "type": "integer",
             "format": "int32",
+            "description": "Start of the reference: UTF-16 code units from the start of the formula string,\nincluding the leading `=` (computed with `utf16_span`).",
             "minimum": 0
           },
           "end": {
             "type": "integer",
             "format": "int32",
+            "description": "End of the reference, exclusive, in the same UTF-16 units as `start`.",
             "minimum": 0
           },
           "target": {
@@ -109164,6 +109169,14 @@
             ]
           }
         }
+      },
+      "PasteFromDataMode": {
+        "type": "string",
+        "description": "`sheets.paste_from_data` (S2 decision O2): `allow` writes the paste and audits it as\n`sheet.paste`; `block` refuses it with `403 paste_blocked`.\n\nClient-declared, advisory control: a paste counts as \"from a data tab\" only when the client\nsends `set_range.from_data_tab`. The server does not detect it, so a client that omits the\nfield (or types the values) is neither blocked nor audited as `sheet.paste`.",
+        "enum": [
+          "allow",
+          "block"
+        ]
       },
       "PdpDivergence": {
         "type": "object",
@@ -114288,6 +114301,7 @@
           "type",
           "key",
           "masked",
+          "calc",
           "formula",
           "error"
         ],
@@ -114314,7 +114328,7 @@
           },
           "calc": {
             "type": "boolean",
-            "description": "A calculated column (S2 spec §5)."
+            "description": "A calculated column (S2 spec §5). Always sent."
           },
           "formula": {
             "type": [
@@ -114524,7 +114538,11 @@
         "required": [
           "max_tabs",
           "window_max_rows",
-          "copy_max_cells"
+          "copy_max_cells",
+          "max_cells",
+          "max_calc_columns",
+          "max_sheet_rows",
+          "paste_from_data"
         ],
         "properties": {
           "max_tabs": {
@@ -114544,6 +114562,28 @@
             "format": "int32",
             "description": "Cells one clipboard copy may carry (1–1,000,000, default 100,000).",
             "minimum": 0
+          },
+          "max_cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Filled cells one workbook may hold across its sheet tabs (1–200,000, default 200,000).",
+            "minimum": 0
+          },
+          "max_calc_columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calculated columns one data tab may hold (1–50, default 50).",
+            "minimum": 0
+          },
+          "max_sheet_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows a sheet tab may use (1–100,000, default 100,000).",
+            "minimum": 0
+          },
+          "paste_from_data": {
+            "$ref": "#/components/schemas/PasteFromDataMode",
+            "description": "Whether data-tab values may be pasted into sheet tabs (default `allow`). Applies to\npastes the client declares with `from_data_tab`; an advisory control."
           }
         }
       },
@@ -114568,6 +114608,31 @@
             "format": "int32",
             "description": "Cells one clipboard copy may carry (1–1,000,000). Omit to keep; `null` is refused.",
             "minimum": 1
+          },
+          "max_cells": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Filled cells per workbook (1–200,000). Omit to keep; `null` is refused.",
+            "maximum": 200000,
+            "minimum": 1
+          },
+          "max_calc_columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calculated columns per data tab (1–50). Omit to keep; `null` is refused.",
+            "maximum": 50,
+            "minimum": 1
+          },
+          "max_sheet_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rows per sheet tab (1–100,000). Omit to keep; `null` is refused.",
+            "maximum": 100000,
+            "minimum": 1
+          },
+          "paste_from_data": {
+            "$ref": "#/components/schemas/PasteFromDataMode",
+            "description": "`allow` or `block` (advisory: applies to pastes the client declares with\n`from_data_tab`). Omit to keep; `null` is refused."
           }
         }
       },

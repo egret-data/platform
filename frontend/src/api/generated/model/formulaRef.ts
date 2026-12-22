@@ -8,13 +8,20 @@
 import type { RefTarget } from './refTarget';
 
 /**
- * One reference found in a formula; `start`/`end` are character offsets into it.
+ * One reference found in a formula.
  */
 export interface FormulaRef {
   text: string;
-  /** @minimum 0 */
+  /**
+     * Start of the reference: UTF-16 code units from the start of the formula string,
+     * including the leading `=` (computed with `utf16_span`).
+     * @minimum 0
+     */
   start: number;
-  /** @minimum 0 */
+  /**
+     * End of the reference, exclusive, in the same UTF-16 units as `start`.
+     * @minimum 0
+     */
   end: number;
   target: RefTarget;
   /**

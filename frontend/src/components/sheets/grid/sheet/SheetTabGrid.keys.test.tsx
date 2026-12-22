@@ -160,6 +160,12 @@ describe("SheetTabGrid: states the user must see", () => {
     await mount({ ...snapshot, cells: [{ r: 4, c: 2, i: "=1/0", v: { t: "e", v: "#DIV/0!", m: "Division by zero" }, f: null, s: 0 }] });
     expect(screen.getByRole("status")).toHaveTextContent("#DIV/0! Division by zero");
   });
+
+  it("passes a server sentence through as-is: #REF! from a masked source reads \"You do not have access to …\"", async () => {
+    const sentence = "You do not have access to ice.sales.orders. Ask a workspace admin for access.";
+    await mount({ ...snapshot, cells: [{ r: 4, c: 2, i: "=Orders!A1", v: { t: "e", v: "#REF!", m: sentence }, f: null, s: 0 }] });
+    expect(screen.getByRole("status")).toHaveTextContent(`#REF! ${sentence}`);
+  });
 });
 
 describe("SheetTabGrid: formula bar and Format menu", () => {

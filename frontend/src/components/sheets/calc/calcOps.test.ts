@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CALC_COLUMNS, addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "./calcOps";
+import { MAX_CALC_COLUMNS, addCalcColumn, calcFieldTarget, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "./calcOps";
 import { META_WITH_NET, SOURCE_META, dataTab } from "./calcFixtures";
 
 const ID = /^c_[a-z0-9_]{1,30}$/;
@@ -111,5 +111,24 @@ describe("edit, rename, delete", () => {
   it("deleting an unknown id returns the same tab", () => {
     expect(deleteCalcColumn(base, "c_missing")).toBe(base);
     expect(META_WITH_NET).toHaveLength(4);
+  });
+});
+
+describe("calcFieldTarget", () => {
+  const doc = {
+    tabs: [
+      { key: "t1", name: "Orders", kind: "data" as const },
+      { key: "t2", name: "Sales", kind: "data" as const, calculated: [{ id: "c_a", name: "A", formula: "=1" }, { id: "c_b", name: "B", formula: "=2" }] },
+    ],
+  };
+  it("maps tabs[i].calculated[j].part onto the column", () => {
+    expect(calcFieldTarget("tabs[1].calculated[1].formula", doc)).toEqual({ tab: "t2", columnId: "c_b", part: "formula" });
+    expect(calcFieldTarget("tabs[1].calculated[0].name", doc)).toEqual({ tab: "t2", columnId: "c_a", part: "name" });
+  });
+  it("gives null for other fields and indexes that point nowhere", () => {
+    expect(calcFieldTarget("tabs[1].calculated", doc)).toBeNull();
+    expect(calcFieldTarget("tabs[1].calculated[5].id", doc)).toBeNull();
+    expect(calcFieldTarget("name", doc)).toBeNull();
+    expect(calcFieldTarget(null, doc)).toBeNull();
   });
 });

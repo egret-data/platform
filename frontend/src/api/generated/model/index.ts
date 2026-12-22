@@ -1040,6 +1040,7 @@ export * from './paramSpec';
 export * from './paramType';
 export * from './partitionDto';
 export * from './party';
+export * from './pasteFromDataMode';
 export * from './pdpDivergence';
 export * from './peoplePage';
 export * from './permissionDto';

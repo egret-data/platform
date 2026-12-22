@@ -6,6 +6,7 @@ const src = (id: string, type: SheetColumnMeta["type"], over: Partial<SheetColum
   type,
   key: false,
   masked: false,
+  calc: false,
   formula: null,
   error: null,
   ...over,

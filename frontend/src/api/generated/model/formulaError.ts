@@ -12,8 +12,15 @@
 export interface FormulaError {
   code: string;
   message: string;
-  /** @minimum 0 */
+  /**
+     * Start of the span: UTF-16 code units from the start of the formula string, including
+     * the leading `=` (computed with `utf16_span`).
+     * @minimum 0
+     */
   start: number;
-  /** @minimum 0 */
+  /**
+     * End of the span, exclusive, in the same UTF-16 units as `start`.
+     * @minimum 0
+     */
   end: number;
 }

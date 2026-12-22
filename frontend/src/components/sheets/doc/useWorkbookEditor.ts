@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import type { Workbook, WorkbookDoc } from "@/api/generated/model";
 import { sheetsGetWorkbook, sheetsRestoreVersion, sheetsUpdateWorkbook } from "@/api/generated/sheets/sheets";
+import { errorText } from "@/lib/errorText";
 
 import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as undoHistory } from "./docHistory";
 import { sortFilterKey, tabByKey } from "./docOps";
@@ -27,12 +28,19 @@ export interface UnsavedCopy {
   value: EditorDoc;
 }
 
+export interface SaveRejection {
+  field: string | null;
+  message: string;
+}
+
 export interface WorkbookEditor {
   value: EditorDoc;
   /** The document the server holds, which is what a session reads sort and filters from. */
   saved: EditorDoc;
   version: number;
   status: SaveStatus;
+  /** The last save the server refused as invalid (400): its `details.field` path and its sentence; cleared by the next edit or save. */
+  rejection: SaveRejection | null;
   canUndo: boolean;
   canRedo: boolean;
   /** Replaces the document; `now` saves at once instead of after the debounce (sort and filters). */
@@ -78,6 +86,12 @@ function isNetworkTrouble(error: unknown): boolean {
   return !(error instanceof ApiError) || error.status >= 500 || error.status === 0;
 }
 
+/** A 400 from a save: the server's sentence and the `details.field` path it blames (`tabs[0].calculated[1].formula`). */
+function rejectionOf(error: ApiError): SaveRejection {
+  const field = (error.body as { details?: { field?: unknown } | null } | undefined)?.details?.field;
+  return { field: typeof field === "string" ? field : null, message: errorText(error) };
+}
+
 /** The revision a 409 reports in `details.current_version`, as an `If-Match` value. */
 function currentTagOf(body: unknown): string | null {
   const details = (body as { details?: { current_version?: unknown } } | undefined)?.details;
@@ -102,6 +116,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
   const [status, setStatus] = useState<SaveStatus>(canWrite ? "saved" : "readonly");
   // A 403 from a PUT: the server says no, whatever the permission list said.
   const [refused, setRefused] = useState(false);
+  const [rejection, setRejection] = useState<SaveRejection | null>(null);
   const [copies, setCopies] = useState<UnsavedCopy[]>([]);
 
   // The save loop reads these, not the render's values, so a change made while a PUT is in flight is not lost.
@@ -198,6 +213,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       } else {
         setStatusBoth("saved");
       }
+      setRejection(null);
     } catch (error) {
       inFlight.current = false;
       if (error instanceof ApiError && error.status === 409) {
@@ -215,6 +231,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
         timer.current = setTimeout(() => void flushRef.current(), RETRY_MS);
       } else {
         // 4xx we cannot fix by trying again (validation): stop and show the same state as a lost connection.
+        if (error instanceof ApiError && error.status === 400) setRejection(rejectionOf(error));
         setStatusBoth("offline");
       }
     }
@@ -376,6 +393,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       saved,
       version,
       status: shown,
+      rejection,
       canUndo: shown !== "readonly" && canUndo(history),
       canRedo: shown !== "readonly" && canRedo(history),
       edit,
@@ -391,6 +409,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved }: Opt
       unsavedCopies: copies,
       applyCopy,
     }),
-    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, noteConflict, redo, refreshRev, reload, restoreVersion, saved, shown, undo, version],
+    [adoptRev, applyCopy, copies, currentRev, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, saved, shown, undo, version],
   );
 }

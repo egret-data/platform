@@ -224,3 +224,21 @@ describe("useWorkbookEditor: refreshRev never overwrites a newer token", () => {
     expect(r.result.current.currentRev()).toBe(4);
   });
 });
+
+describe("useWorkbookEditor: a 400 on save keeps the server's field and sentence", () => {
+  it("records details.field and the message, and clears it once a save works", async () => {
+    const r = mount();
+    server.putOverride = () => ({
+      status: 400,
+      body: { error: "The formula cannot be parsed.", code: "invalid_input", details: { field: "tabs[0].calculated[1].formula" } },
+    });
+    rename(r, "A");
+    await advance(1600);
+    await waitFor(() => expect(r.result.current.rejection).toEqual({ field: "tabs[0].calculated[1].formula", message: "The formula cannot be parsed." }));
+    server.putOverride = null;
+    rename(r, "B", true);
+    await advance(100);
+    await waitFor(() => expect(r.result.current.status).toBe("saved"));
+    expect(r.result.current.rejection).toBeNull();
+  });
+});

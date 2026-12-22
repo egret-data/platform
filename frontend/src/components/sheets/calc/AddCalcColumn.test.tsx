@@ -68,7 +68,7 @@ describe("AddCalcColumn", () => {
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
-  it("says formula checking is not available yet when the endpoints answer 501", () => {
+  it("says formula checking is not available yet when the endpoints answer 503", () => {
     setup({ unavailable: true });
     expect(screen.getByText(/Formula help is not available yet/i)).toBeVisible();
   });

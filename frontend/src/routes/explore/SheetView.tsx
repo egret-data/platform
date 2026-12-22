@@ -15,7 +15,7 @@ import { ColumnMenu, type MenuAnchor } from "@/components/sheets/ColumnMenu";
 import { ColumnsPanel, FilterChips, type ColumnActions } from "@/components/sheets/ColumnsPanel";
 import { AddCalcColumn } from "@/components/sheets/calc/AddCalcColumn";
 import { BrokenFormulas } from "@/components/sheets/calc/BrokenFormulas";
-import { addCalcColumn, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "@/components/sheets/calc/calcOps";
+import { addCalcColumn, calcFieldTarget, calcNameError, canAddCalc, deleteCalcColumn, renameCalcColumn, setCalcFormula } from "@/components/sheets/calc/calcOps";
 import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
@@ -210,6 +210,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
   }, []);
+  // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
+  // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
+  const reloadAll = useCallback(() => {
+    const ops = sheetOps.current;
+    if (ops === null) void editor.reload();
+    else ops.reload();
+  }, [editor]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   const valueRef = useRef(value);
   useEffect(() => {
@@ -397,6 +404,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     };
   }, []);
 
+  const rejection = editor.rejection;
+  const rejected = useMemo(() => {
+    const target = rejection === null ? null : calcFieldTarget(rejection.field, editor.value.doc);
+    return rejection === null || target === null ? null : { columnId: target.columnId, part: target.part, message: rejection.message };
+  }, [editor.value.doc, rejection]);
   const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
 
@@ -630,7 +642,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           {status === "conflict" ? (
             <span className="inline-flex items-center gap-2">
               This workbook changed elsewhere. Your edit is kept as an unsaved copy.
-              <Button type="button" size="sm" variant="outline" onClick={() => void editor.reload()}>
+              <Button type="button" size="sm" variant="outline" onClick={reloadAll}>
                 Reload
               </Button>
             </span>
@@ -714,7 +726,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
 
       {tab !== undefined && !sheetTab && (
         <div className="mt-2">
-          <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} />
+          <BrokenFormulas columns={columns} onFix={focusFormula} canWrite={writable} rejected={rejected} />
           <FormulaBar
             column={selectedColumn}
             tab={activeKey}

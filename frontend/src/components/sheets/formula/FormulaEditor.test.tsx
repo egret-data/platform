@@ -139,6 +139,17 @@ describe("FormulaEditor: live check", () => {
     expect(screen.getByRole("status")).toHaveTextContent("There is no column Cost on Sales");
   });
 
+  it("the error span is a UTF-16 offset into the text with its leading =, so an emoji before it counts for two", async () => {
+    const text = '="\u{1F600}"+Cost';
+    const start = text.indexOf("Cost");
+    expect(start).toBe(6);
+    const check = vi.fn(async () => ({ ...OK, ok: false, kind: null, type: null, error: { code: "unknown_column", message: "There is no column Cost on Sales", start, end: start + 4 } }));
+    const { u, box } = setup({ check });
+    await u.type(box, text);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(document.querySelector("[data-formula-error]")).toHaveTextContent(/^Cost$/);
+  });
+
   it("a stale answer never overwrites a newer one", async () => {
     let first!: (r: FormulaCheckResponse) => void;
     const check = vi
