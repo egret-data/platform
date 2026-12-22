@@ -543,3 +543,29 @@ fn no_tab_formula_raises_a_trino_error_on_edge_values() {
         failures.join("\n")
     );
 }
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn an_error_cell_carries_no_value() {
+    // QA B4 S4: the value next to a #NUM! was `Infinity` or a clamped date; it is NULL whenever the error is set.
+    let overflow = format!("t.n1 = DOUBLE '1e300' AND {A_ROW}");
+    for (f, w) in [
+        ("=1e308*10", overflow.as_str()),
+        ("=[@n1]*[@n1]", overflow.as_str()),
+        (
+            "=TEXT([@n1],\"yyyy\")",
+            "t.n1 = DOUBLE '1e30' AND t.n2 = 0 AND t.n3 = 0 AND t.\"n1__e\" IS NULL",
+        ),
+        (
+            "=TEXT([@n1],\"yyyy-mm-dd\")",
+            "t.n1 = DOUBLE '-3.5' AND t.n2 = 0 AND t.n3 = 0 AND t.\"n1__e\" IS NULL",
+        ),
+    ] {
+        let (v, e) = one(f, 'A', w);
+        assert!(e.starts_with("#NUM!"), "{f}: {e:?}");
+        assert_eq!(v, "", "{f}: the value beside {e:?}");
+    }
+    // No error, value kept.
+    let (v, e) = one("=[@n1]*2", 'A', &format!("t.n1 = DOUBLE '2.5' AND {A_ROW}"));
+    assert_eq!((v.as_str(), e.as_str()), ("5", ""));
+}

@@ -38,11 +38,18 @@ pub const MAX_TAB_SQL_BYTES: usize = 2 * 1024 * 1024;
 /// compares every row with every source row. Above it the column answers `too_many_rows`.
 pub const MAX_CORRELATED_SOURCE_ROWS: usize = 50_000;
 
+/// Most (criterion, source row) pairs a correlated criterion may compare: distinct criteria times source rows,
+/// or rows times source rows when the criterion reads a join. The work is quadratic; on the demo Trino QA
+/// measured 1M pairs at 1.5 s and 4M at 4.1 s (about 0.9 s per extra million), so 10M is about 10 s.
+/// Above it the column answers `too_many_rows`.
+pub const MAX_CORRELATED_PAIRS: u64 = 10_000_000;
+
 /// The limits [`compile_tab`] applies. Public so tests can use small ones; production uses the defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct TabLimits {
     pub tab_bytes: usize,
     pub correlated_rows: usize,
+    pub correlated_pairs: u64,
 }
 
 impl Default for TabLimits {
@@ -50,6 +57,7 @@ impl Default for TabLimits {
         TabLimits {
             tab_bytes: MAX_TAB_SQL_BYTES,
             correlated_rows: MAX_CORRELATED_SOURCE_ROWS,
+            correlated_pairs: MAX_CORRELATED_PAIRS,
         }
     }
 }
@@ -180,6 +188,7 @@ pub(crate) struct TabCtx<'a> {
     pub(crate) prev: Frag,
     pub(crate) joins: RefCell<Vec<Join>>,
     pub(crate) correlated_rows: usize,
+    pub(crate) correlated_pairs: u64,
 }
 
 impl TabCtx<'_> {
@@ -880,7 +889,7 @@ impl Compiler<'_> {
             // Plain equality criteria (the usual `[@Key]`): one `GROUP BY` of the source joined on the
             // criterion's value. Operators and wildcards read from a cell cannot be keyed: they are evaluated
             // once per *distinct* such value (an uncorrelated cross join, empty when no row has one) over at
-            // most `correlated_rows` source rows. Criteria that cannot be keyed at all take that form for
+            // most `correlated_rows` source rows and `correlated_pairs` (criterion, source row) pairs. Criteria that cannot be keyed at all take that form for
             // every row.
             let eligible = !static_special
                 && row_crits
@@ -895,44 +904,12 @@ impl Compiler<'_> {
                 (!parts.is_empty()).then(|| sql!["(", Frag::join(&parts, " OR "), ")"])
             };
             let cap = Frag::trusted(ctx.correlated_rows.to_string());
+            // A DOUBLE: the product of two counts must not overflow BIGINT, and a test may pass `u64::MAX`.
+            let pair_cap = Frag::trusted(format!("{}E0", ctx.correlated_pairs));
             let need_slow = !eligible || special.is_some();
-            let rows_alias = need_slow.then(|| {
-                self.join_agg(
-                    format!("rows|{}", rel.sql()),
-                    sql!["SELECT COUNT(*) AS \"a\" FROM (", rel.clone(), ") s"],
-                )
-            });
-            let too_many = rows_alias
-                .as_ref()
-                .map(|a| sql![qa(a, "a"), " > ", &cap])
-                .unwrap_or_default();
-            // (value, "no row matched" test, error) of the slow form.
-            let slow: Option<(Frag, Option<Frag>, Option<Frag>)> = if !need_slow {
-                None
-            } else if crit_uses_joins {
-                // The criterion reads another join: correlated per row, same cap.
-                let a = rows_alias.as_ref().expect("counted");
-                let capped = sql![
-                    "SELECT * FROM (",
-                    rel.clone(),
-                    ") s0 WHERE ",
-                    qa(a, "a"),
-                    " <= ",
-                    &cap
-                ];
-                let scalar = |sel: Frag| sql!["(", from_where(sel, &capped, &where_), ")"];
-                let v = if averaging {
-                    sql!["COALESCE(", scalar(agg.clone()), ", 0.0)"]
-                } else {
-                    scalar(agg.clone())
-                };
-                Some((
-                    v,
-                    averaging.then(|| sql![scalar(count_of_numbers.clone()), " = 0"]),
-                    err_agg.clone().map(scalar),
-                ))
-            } else {
-                let kcols: Vec<String> = (0..row_crits.len()).map(|i| format!("__k{i}")).collect();
+            let kcols: Vec<String> = (0..row_crits.len()).map(|i| format!("__k{i}")).collect();
+            // The distinct criteria the cross join compares (when the criteria read no other join).
+            let distinct = {
                 let distinct_select = Frag::join(
                     &row_crits
                         .iter()
@@ -945,6 +922,69 @@ impl Compiler<'_> {
                     (Some(sp), true) => sql![" WHERE ", sp],
                     _ => Frag::new(),
                 };
+                sql![
+                    "SELECT DISTINCT ",
+                    distinct_select,
+                    " FROM (",
+                    ctx.prev.clone(),
+                    ") t",
+                    only_special
+                ]
+            };
+            // The work is (criteria evaluated) x (source rows): distinct criteria on the cross join, every row
+            // when the criterion reads a join and is correlated per row.
+            let crits_body = if crit_uses_joins {
+                sql!["SELECT COUNT(*) AS \"a\" FROM (", ctx.prev.clone(), ") s"]
+            } else {
+                sql!["SELECT COUNT(*) AS \"a\" FROM (", distinct.clone(), ") d"]
+            };
+            let counts = need_slow.then(|| {
+                let rows = self.join_agg(
+                    format!("rows|{}", rel.sql()),
+                    sql!["SELECT COUNT(*) AS \"a\" FROM (", rel.clone(), ") s"],
+                );
+                let crits = self.join_agg(
+                    format!("crits|{}|{:?}", crits_body.sql(), crits_body.params()),
+                    crits_body,
+                );
+                (rows, crits)
+            });
+            let too_many = counts
+                .as_ref()
+                .map(|(r, c)| {
+                    sql![
+                        "(",
+                        qa(r, "a"),
+                        " > ",
+                        &cap,
+                        " OR CAST(",
+                        qa(r, "a"),
+                        " AS DOUBLE) * ",
+                        qa(c, "a"),
+                        " > ",
+                        &pair_cap,
+                        ")"
+                    ]
+                })
+                .unwrap_or_default();
+            // (value, "no row matched" test, error) of the slow form.
+            let slow: Option<(Frag, Option<Frag>, Option<Frag>)> = if !need_slow {
+                None
+            } else if crit_uses_joins {
+                // The criterion reads another join: correlated per row, same caps.
+                let capped = sql!["SELECT * FROM (", rel.clone(), ") s0 WHERE NOT ", &too_many];
+                let scalar = |sel: Frag| sql!["(", from_where(sel, &capped, &where_), ")"];
+                let v = if averaging {
+                    sql!["COALESCE(", scalar(agg.clone()), ", 0.0)"]
+                } else {
+                    scalar(agg.clone())
+                };
+                Some((
+                    v,
+                    averaging.then(|| sql![scalar(count_of_numbers.clone()), " = 0"]),
+                    err_agg.clone().map(scalar),
+                ))
+            } else {
                 // The criteria again, over the distinct values `c."__k<i>"`, in the order of the pairs.
                 let mut slow_preds = const_preds.clone();
                 for ((cv, col), k) in row_crits.iter().zip(&kcols) {
@@ -977,18 +1017,20 @@ impl Compiler<'_> {
                 let body = sql![
                     "SELECT ",
                     select,
-                    " FROM (SELECT DISTINCT ",
-                    distinct_select,
                     " FROM (",
-                    ctx.prev.clone(),
-                    ") t",
-                    only_special,
+                    distinct.clone(),
                     ") c CROSS JOIN (SELECT * FROM (",
                     rel.clone(),
                     ") s0 WHERE (SELECT COUNT(*) FROM (",
                     rel.clone(),
                     ") s1) <= ",
                     &cap,
+                    " AND CAST((SELECT COUNT(*) FROM (",
+                    rel.clone(),
+                    ") s2) AS DOUBLE) * (SELECT COUNT(*) FROM (",
+                    distinct,
+                    ") d) <= ",
+                    &pair_cap,
                     ") s WHERE ",
                     wh,
                     " GROUP BY ",
@@ -1280,6 +1322,7 @@ pub fn compile_tab_with_limits(
             prev: prev.clone(),
             joins: RefCell::new(Vec::new()),
             correlated_rows: limits.correlated_rows,
+            correlated_pairs: limits.correlated_pairs,
         };
         let mut selects: Vec<Frag> = Vec::new();
         let mut added: Vec<Column> = Vec::new();

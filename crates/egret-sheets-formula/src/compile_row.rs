@@ -1157,8 +1157,12 @@ pub(crate) fn compile_frag(
 ) -> Result<RowFrag, FormulaError> {
     let c = Compiler { schema, now, tab };
     let val = c.expr(&ast.root)?;
-    let e = val.e.unwrap_or_else(|| Frag::lit(NULL_ERROR));
-    if val.v.len() + e.len() > MAX_SQL_BYTES {
+    // A cell with an error has no value: `1e308*10` is `#NUM!`, not `Infinity` beside it.
+    let (v, e) = match val.e {
+        Some(e) => (sql!["CASE WHEN (", &e, ") IS NULL THEN ", val.v, " END"], e),
+        None => (val.v, Frag::lit(NULL_ERROR)),
+    };
+    if v.len() + e.len() > MAX_SQL_BYTES {
         return Err(FormulaError::TooLarge(Limit::SqlBytes));
     }
     let mut deps: Vec<String> = Vec::new();
@@ -1181,7 +1185,7 @@ pub(crate) fn compile_frag(
         _ => {}
     });
     Ok(RowFrag {
-        v: val.v,
+        v,
         e,
         ty: val.ty,
         deps,

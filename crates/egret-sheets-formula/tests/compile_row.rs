@@ -41,10 +41,39 @@ fn text(s: &str) -> SqlParam {
     SqlParam::Text(s.to_string())
 }
 
+/// The value without its error guard: a column with an error expression emits
+/// `CASE WHEN (<e_sql>) IS NULL THEN <value> END`, so an error cell has no value.
+fn value(c: &CompiledColumn) -> &str {
+    let guard = format!("CASE WHEN ({}) IS NULL THEN ", c.e_sql);
+    match c.v_sql.strip_prefix(&guard) {
+        Some(rest) => rest.strip_suffix(" END").expect("guard closes"),
+        None => {
+            assert_eq!(
+                c.e_sql, "CAST(NULL AS VARCHAR)",
+                "an error with an unguarded value"
+            );
+            &c.v_sql
+        }
+    }
+}
+
+#[test]
+fn a_value_is_null_whenever_its_error_is_set() {
+    let c = ok("=1e308*10");
+    assert!(
+        c.v_sql
+            .starts_with(&format!("CASE WHEN ({}) IS NULL THEN ", c.e_sql)),
+        "{}",
+        c.v_sql
+    );
+    // No error expression, no guard.
+    assert_eq!(ok("=[@Revenue]").v_sql, "t.\"Revenue\"");
+}
+
 #[test]
 fn column_reference_is_a_quoted_identifier_with_no_error() {
     let c = ok("=[@Revenue]");
-    assert_eq!(c.v_sql, "t.\"Revenue\"");
+    assert_eq!(value(&c), "t.\"Revenue\"");
     assert_eq!(c.e_sql, "CAST(NULL AS VARCHAR)");
     assert_eq!(c.ty, SqlType::Double);
     assert_eq!(c.deps, vec!["Revenue".to_string()]);
@@ -59,7 +88,7 @@ fn short_form_column_means_this_row() {
 #[test]
 fn blank_is_zero_in_arithmetic() {
     let c = ok("=[@Revenue]+1");
-    assert_eq!(c.v_sql, "((COALESCE(CAST((t.\"Revenue\") AS DOUBLE), 0.0)) + (COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0)))");
+    assert_eq!(value(&c), "((COALESCE(CAST((t.\"Revenue\") AS DOUBLE), 0.0)) + (COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0)))");
     // Only the overflow check: a blank is 0, not an error.
     assert_eq!(
         c.e_sql,
@@ -72,7 +101,7 @@ fn blank_is_zero_in_arithmetic() {
 fn blank_is_empty_text_in_concat() {
     let c = ok("=[@Region]&\"x\"");
     assert_eq!(
-        c.v_sql,
+        value(&c),
         "((COALESCE((t.\"Region\"), '')) || (COALESCE((?), '')))"
     );
     assert_eq!(c.params, vec![text("x")]);
@@ -83,13 +112,13 @@ fn blank_is_empty_text_in_concat() {
 fn numeric_text_coerces_in_arithmetic_and_bad_text_is_value_error() {
     let c = ok("=\"3\"+1");
     assert!(
-        c.v_sql
-            .contains("TRY_CAST(NULLIF(TRIM((?)), '') AS DOUBLE)"),
+        value(&c).contains("TRY_CAST(NULLIF(TRIM((?)), '') AS DOUBLE)"),
         "{}",
-        c.v_sql
+        value(&c)
     );
     assert!(c.e_sql.contains("'#VALUE!|bad_number|'"), "{}", c.e_sql);
-    assert_eq!(c.params, vec![text("3"); 8]);
+    // The guard repeats the error expression in the value: its parameters bind twice.
+    assert_eq!(c.params, vec![text("3"); 14]);
     // "a"+1 has the same shape; the text is a bound parameter either way.
     let a = ok("=\"a\"+1");
     assert!(a.e_sql.contains("'#VALUE!|bad_number|'"));
@@ -104,7 +133,7 @@ fn division_by_zero_literal_names_no_column() {
         "{}",
         c.e_sql
     );
-    assert_eq!(c.v_sql, "CASE WHEN (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0)) = 0.0 THEN 0.0 ELSE ((COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0)) / (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0))) END");
+    assert_eq!(value(&c), "CASE WHEN (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0)) = 0.0 THEN 0.0 ELSE ((COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0)) / (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0))) END");
     assert!(c.params.is_empty());
 }
 
@@ -112,7 +141,7 @@ fn division_by_zero_literal_names_no_column() {
 fn division_by_a_column_names_it_as_a_parameter() {
     let c = ok("=[@Revenue]/[@Cost]");
     assert!(c.e_sql.contains("THEN ? END"), "{}", c.e_sql);
-    assert_eq!(c.params, vec![text("#DIV/0!|div_zero|Cost")]);
+    assert_eq!(c.params, vec![text("#DIV/0!|div_zero|Cost"); 2]);
     assert!(!c.e_sql.contains("div_zero|Cost"));
 }
 
@@ -120,21 +149,21 @@ fn division_by_a_column_names_it_as_a_parameter() {
 fn comparison_treats_blank_as_zero_and_empty_text() {
     let n = ok("=[@Revenue]=0");
     assert_eq!(
-        n.v_sql,
+        value(&n),
         "((COALESCE(CAST((t.\"Revenue\") AS DOUBLE), 0.0)) = (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0)))"
     );
     assert_eq!(n.ty, SqlType::Boolean);
     let s = ok("=[@Region]=\"\"");
     assert_eq!(
-        s.v_sql,
+        value(&s),
         "((UPPER(COALESCE((t.\"Region\"), ''))) = (UPPER(COALESCE((?), ''))))"
     );
     // Blank number against text compares as empty text.
     let m = ok("=[@Revenue]=[@Region]");
     assert!(
-        m.v_sql.contains("(t.\"Revenue\") IS NULL THEN"),
+        value(&m).contains("(t.\"Revenue\") IS NULL THEN"),
         "{}",
-        m.v_sql
+        value(&m)
     );
 }
 
@@ -153,10 +182,9 @@ fn if_propagates_only_the_taken_branch_error() {
         c.e_sql
     );
     assert!(
-        c.v_sql
-            .starts_with("CASE WHEN (COALESCE((t.\"Ok\"), FALSE)) THEN "),
+        value(&c).starts_with("CASE WHEN (COALESCE((t.\"Ok\"), FALSE)) THEN "),
         "{}",
-        c.v_sql
+        value(&c)
     );
     // Not-taken branch error never leaks into a flat COALESCE.
     assert!(!c.e_sql.starts_with("COALESCE("));
@@ -166,8 +194,8 @@ fn if_propagates_only_the_taken_branch_error() {
 fn iferror_clears_the_error() {
     let c = ok("=IFERROR([@Revenue]/[@Cost],0)");
     assert_eq!(c.e_sql, "CAST(NULL AS VARCHAR)");
-    assert!(c.v_sql.starts_with("CASE WHEN ("), "{}", c.v_sql);
-    assert!(c.v_sql.contains("IS NOT NULL THEN"), "{}", c.v_sql);
+    assert!(value(&c).starts_with("CASE WHEN ("), "{}", value(&c));
+    assert!(value(&c).contains("IS NOT NULL THEN"), "{}", value(&c));
     assert_eq!(c.ty, SqlType::Double);
 }
 
@@ -182,29 +210,33 @@ fn round_is_half_away_from_zero_with_a_double_path_above_1e25() {
     let c = ok("=ROUND(-2.5,0)");
     // DECIMAL(38,12) path rounds half away from zero; at or above 1e25 the DOUBLE path takes over.
     assert!(
-        c.v_sql.starts_with("CASE WHEN ABS(CASE WHEN IS_FINITE(("),
+        value(&c).starts_with("CASE WHEN ABS(CASE WHEN IS_FINITE(("),
         "{}",
-        c.v_sql
+        value(&c)
     );
     assert!(
-        c.v_sql.contains(") >= 1e25 THEN CAST(ROUND("),
+        value(&c).contains(") >= 1e25 THEN CAST(ROUND("),
         "{}",
-        c.v_sql
+        value(&c)
     );
-    assert!(c.v_sql.contains("ELSE CAST(ROUND(CAST("), "{}", c.v_sql);
+    assert!(value(&c).contains("ELSE CAST(ROUND(CAST("), "{}", value(&c));
     assert!(
-        c.v_sql
-            .contains(" AS DECIMAL(38,12)), CAST(LEAST(GREATEST("),
+        value(&c).contains(" AS DECIMAL(38,12)), CAST(LEAST(GREATEST("),
         "{}",
-        c.v_sql
+        value(&c)
     );
-    assert!(c.v_sql.ends_with(" AS DOUBLE) END"), "{}", c.v_sql);
-    assert!(!c.v_sql.contains("TRUNCATE"));
+    assert!(value(&c).ends_with(" AS DOUBLE) END"), "{}", value(&c));
+    assert!(!value(&c).contains("TRUNCATE"));
     // Exactly one rounding CASE and no halving trick: a half-even or rescaled variant must not slip in.
-    assert_eq!(c.v_sql.matches(") >= 1e25 THEN").count(), 1, "{}", c.v_sql);
-    assert!(!c.v_sql.contains("/ 2.0"), "{}", c.v_sql);
-    assert!(!c.v_sql.contains("POWER("), "{}", c.v_sql);
-    assert_eq!(c.v_sql.matches("ROUND(").count(), 2, "{}", c.v_sql);
+    assert_eq!(
+        value(&c).matches(") >= 1e25 THEN").count(),
+        1,
+        "{}",
+        value(&c)
+    );
+    assert!(!value(&c).contains("/ 2.0"), "{}", value(&c));
+    assert!(!value(&c).contains("POWER("), "{}", value(&c));
+    assert_eq!(value(&c).matches("ROUND(").count(), 2, "{}", value(&c));
     assert_eq!(c.ty, SqlType::Double);
 }
 
@@ -239,7 +271,7 @@ fn today_and_now_bind_the_session_time() {
 fn value_and_error_params_keep_placeholder_order() {
     // v then e: a repeated text keeps one parameter per placeholder.
     let c = ok("=IF([@Region]=\"a\",\"b\",\"c\")");
-    let placeholders = c.v_sql.matches('?').count() + c.e_sql.matches('?').count();
+    let placeholders = value(&c).matches('?').count() + c.e_sql.matches('?').count();
     assert_eq!(placeholders, c.params.len());
 }
 
@@ -349,9 +381,9 @@ fn rounding_a_non_finite_number_is_a_num_error_not_a_decimal_cast() {
     for f in ["ROUND", "ROUNDUP", "ROUNDDOWN"] {
         let c = ok(&format!("={f}([@Revenue],[@Cost])"));
         assert!(
-            c.v_sql.contains("CASE WHEN IS_FINITE(("),
+            value(&c).contains("CASE WHEN IS_FINITE(("),
             "{f}: {}",
-            c.v_sql
+            value(&c)
         );
         assert!(c.e_sql.contains("NOT IS_FINITE(("), "{f}: {}", c.e_sql);
         assert!(
@@ -361,7 +393,8 @@ fn rounding_a_non_finite_number_is_a_num_error_not_a_decimal_cast() {
         );
         // The DECIMAL cast only ever sees the guarded value.
         assert!(
-            !c.v_sql.contains("DECIMAL(38,12)") || c.v_sql.contains("CAST(CASE WHEN IS_FINITE((")
+            !value(&c).contains("DECIMAL(38,12)")
+                || value(&c).contains("CAST(CASE WHEN IS_FINITE((")
         );
     }
 }
@@ -374,9 +407,9 @@ fn text_counts_and_positions_are_clamped_and_guarded() {
         "MID([@Region],[@Revenue],[@Cost])",
     ] {
         let c = ok(&format!("={f}"));
-        assert!(c.v_sql.contains("LEAST("), "{f}: {}", c.v_sql);
-        assert!(c.v_sql.contains("2147483647.0"), "{f}: {}", c.v_sql);
-        assert!(c.v_sql.contains("IS_FINITE(("), "{f}: {}", c.v_sql);
+        assert!(value(&c).contains("LEAST("), "{f}: {}", value(&c));
+        assert!(value(&c).contains("2147483647.0"), "{f}: {}", value(&c));
+        assert!(value(&c).contains("IS_FINITE(("), "{f}: {}", value(&c));
         assert!(
             c.e_sql.contains("'#NUM!|out_of_range|'"),
             "{f}: {}",
@@ -384,10 +417,10 @@ fn text_counts_and_positions_are_clamped_and_guarded() {
         );
         // Every BIGINT cast sits directly on a clamped FLOOR.
         assert_eq!(
-            c.v_sql.matches("AS BIGINT)").count(),
-            c.v_sql.matches("CAST(FLOOR(LEAST(").count(),
+            value(&c).matches("AS BIGINT)").count(),
+            value(&c).matches("CAST(FLOOR(LEAST(").count(),
             "{f}: {}",
-            c.v_sql
+            value(&c)
         );
     }
 }
@@ -395,7 +428,7 @@ fn text_counts_and_positions_are_clamped_and_guarded() {
 #[test]
 fn text_that_parses_to_nan_or_infinity_is_not_a_number() {
     let c = ok("=[@Region]+1");
-    assert!(c.v_sql.contains("IS_FINITE(TRY_CAST("), "{}", c.v_sql);
+    assert!(value(&c).contains("IS_FINITE(TRY_CAST("), "{}", value(&c));
     assert!(c.e_sql.contains("IS_FINITE(TRY_CAST("), "{}", c.e_sql);
     assert!(c.e_sql.contains("#VALUE!|bad_number|"), "{}", c.e_sql);
 }
@@ -418,24 +451,24 @@ fn error_detection_never_uses_a_raising_cast() {
 #[test]
 fn text_from_a_number_never_casts_nan_or_huge_values_to_decimal() {
     let c = ok("=[@Revenue]&\"x\"");
-    assert!(c.v_sql.contains("IS_FINITE(("), "{}", c.v_sql);
-    assert!(c.v_sql.contains(")) < 1e25 THEN"), "{}", c.v_sql);
+    assert!(value(&c).contains("IS_FINITE(("), "{}", value(&c));
+    assert!(value(&c).contains(")) < 1e25 THEN"), "{}", value(&c));
 }
 
 #[test]
 fn min_max_average_skip_blank_arguments() {
     for f in ["MIN", "MAX", "AVERAGE"] {
         let c = ok(&format!("={f}([@Revenue],[@Cost])"));
-        assert!(c.v_sql.contains("FILTER(ARRAY["), "{f}: {}", c.v_sql);
+        assert!(value(&c).contains("FILTER(ARRAY["), "{f}: {}", value(&c));
         assert!(
-            c.v_sql.contains("IS NULL THEN CAST(NULL AS DOUBLE)"),
+            value(&c).contains("IS NULL THEN CAST(NULL AS DOUBLE)"),
             "{f}: {}",
-            c.v_sql
+            value(&c)
         );
         assert!(
-            !c.v_sql.contains("LEAST(") && !c.v_sql.contains("GREATEST("),
+            !value(&c).contains("LEAST(") && !value(&c).contains("GREATEST("),
             "{f}: {}",
-            c.v_sql
+            value(&c)
         );
     }
     assert!(ok("=AVERAGE([@Revenue])")

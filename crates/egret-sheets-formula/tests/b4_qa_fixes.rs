@@ -138,3 +138,71 @@ fn a_blank_text_criterion_counts_empty_strings_and_nulls_in_the_sql() {
     let t = tab(&[def(0, "=COUNTIF(Sales[Region],\"<>\")".into())]);
     assert!(t.sql.contains("<> ''"), "{}", t.sql);
 }
+
+fn with_caps(formula: &str, rows: usize, pairs: u64) -> CompiledTab {
+    let s = schema();
+    let defs = [def(0, formula.into())];
+    compile_tab_with_limits(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: "SELECT * FROM sales_src",
+            schema: &s,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+        TabLimits {
+            correlated_rows: rows,
+            correlated_pairs: pairs,
+            ..TabLimits::default()
+        },
+    )
+}
+
+#[test]
+fn a_correlated_criterion_is_capped_on_source_rows_and_on_criteria_times_rows() {
+    // Distinct criteria cross joined with the source; a criterion through a join, correlated per row.
+    let distinct = with_caps("=COUNTIF(Sales[Revenue],\">\"&[@Revenue])", 7, 400);
+    let joined = with_caps(
+        "=COUNTIF(Sales[Region],\"<>\"&[@Region]&IF(COUNTIF(Sales[Region],\"zzz\")>0,\"x\",\"\"))",
+        7,
+        400,
+    );
+    for t in [&distinct, &joined] {
+        assert!(t.broken.is_empty(), "{:?}", t.broken);
+        assert!(t.sql.contains("too_many_rows"), "{}", t.sql);
+        assert!(t.sql.contains(" > 7 OR CAST("), "{}", t.sql);
+        assert!(t.sql.contains(" > 400E0)"), "{}", t.sql);
+    }
+    // The cross join itself is empty past either cap.
+    assert!(distinct.sql.contains(" <= 7 AND CAST("), "{}", distinct.sql);
+    assert!(
+        distinct.sql.contains(" <= 400E0) s WHERE"),
+        "{}",
+        distinct.sql
+    );
+    assert!(!joined.sql.contains("SELECT DISTINCT"), "{}", joined.sql);
+    assert!(joined.sql.contains(") s0 WHERE NOT ("), "{}", joined.sql);
+    // The default pair cap.
+    let t = with_caps(
+        "=COUNTIF(Sales[Revenue],\">\"&[@Revenue])",
+        50_000,
+        egret_sheets_formula::MAX_CORRELATED_PAIRS,
+    );
+    assert!(t.sql.contains("> 10000000E0)"), "{}", t.sql);
+}
+
+#[test]
+fn an_error_cell_has_a_null_value_in_the_sql() {
+    let t = tab(&[def(0, "=[@Revenue]*1e300".into())]);
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    assert!(
+        t.sql.contains("CASE WHEN (CASE WHEN NOT IS_FINITE("),
+        "{}",
+        t.sql
+    );
+}

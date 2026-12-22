@@ -20,8 +20,8 @@ pub use ast::{Ast, Expr};
 pub use compile_row::compile_row;
 pub use compile_tab::{
     compile_tab, compile_tab_with_limits, BrokenColumn, CalcColumnDef, CompiledTab,
-    CompiledTabColumn, Dialect, LookupTabInput, TabInput, TabLimits, MAX_CORRELATED_SOURCE_ROWS,
-    MAX_TAB_SQL_BYTES,
+    CompiledTabColumn, Dialect, LookupTabInput, TabInput, TabLimits, MAX_CORRELATED_PAIRS,
+    MAX_CORRELATED_SOURCE_ROWS, MAX_TAB_SQL_BYTES,
 };
 pub use errors::{ErrorCode, FormulaError, Reason};
 pub use params::{Frag, SqlParam};

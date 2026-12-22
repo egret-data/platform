@@ -12,19 +12,24 @@ use egret_sheets_formula::{
 use std::process::Command;
 
 fn run(sql: &str) -> Vec<Vec<String>> {
+    use std::io::Write;
+    use std::process::Stdio;
     let c = std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER");
-    let out = Command::new("docker")
-        .args([
-            "exec",
-            &c,
-            "trino",
-            "--output-format",
-            "CSV_UNQUOTED",
-            "--execute",
-            sql,
-        ])
-        .output()
+    // On stdin, not `--execute`: a tab query can outgrow one command-line argument (128 KiB).
+    let mut child = Command::new("docker")
+        .args(["exec", "-i", &c, "trino", "--output-format", "CSV_UNQUOTED"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("docker");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(format!("{sql};\n").as_bytes())
+        .expect("write sql");
+    let out = child.wait_with_output().expect("docker");
     assert!(
         out.status.success(),
         "{}\n{}",
@@ -245,6 +250,68 @@ fn row_dependent_equality_criteria_do_not_grow_quadratically() {
     assert!(secs < 10.0 && secs_sum < 10.0, "{secs}s / {secs_sum}s");
 }
 
+// ----- the correlated-criteria caps, at their exact boundaries (QA B4 S2 / test gap) -----
+
+const TOO_MANY: &str = "#VALUE!|too_many_rows|";
+
+/// Row 1 of a 20-row [`generated`] tab with `formula` under `rows` / `pairs` caps.
+fn first_cell(formula: &str, rows: usize, pairs: u64) -> String {
+    let limits = egret_sheets_formula::TabLimits {
+        correlated_rows: rows,
+        correlated_pairs: pairs,
+        ..egret_sheets_formula::TabLimits::default()
+    };
+    let (cells, _) = timed(20, formula, limits);
+    assert_eq!(cells.len(), 20);
+    cells[0].clone()
+}
+
+/// An operator read from a cell: 20 distinct criteria over 20 source rows, 400 pairs.
+const DISTINCT_FORM: &str = "=COUNTIF(Sales[Num],\">\"&[@Num])";
+/// A criterion through a join (a conditional aggregate, here 0) is evaluated per row: 20 rows over 20 source
+/// rows. Names are k1..k20, so row 1 matches the 19 others. (A number turned into the criterion text through a
+/// join fails Trino's codegen on this form already; see the report.)
+const JOINED_FORM: &str =
+    "=COUNTIF(Sales[Name],\"<>\"&[@Name]&IF(COUNTIF(Sales[Name],\"zzz\")>0,\"x\",\"\"))";
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn the_source_row_cap_holds_at_its_boundary_on_both_forms() {
+    for f in [DISTINCT_FORM, JOINED_FORM] {
+        // Num 1..=20, row 1 has Num 1: 19 rows are greater.
+        assert_eq!(first_cell(f, 20, u64::MAX), "19|", "{f} at the cap");
+        assert_eq!(
+            first_cell(f, 19, u64::MAX),
+            format!("|{TOO_MANY}"),
+            "{f} one over"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn the_criteria_times_rows_cap_holds_at_its_boundary_on_both_forms() {
+    for f in [DISTINCT_FORM, JOINED_FORM] {
+        assert_eq!(first_cell(f, 50_000, 400), "19|", "{f} at the cap");
+        assert_eq!(
+            first_cell(f, 50_000, 399),
+            format!("|{TOO_MANY}"),
+            "{f} one over"
+        );
+    }
+    // The distinct form counts distinct criteria, not rows: 100 rows hold Num = x % 50, 50 distinct values,
+    // so 50 x 100 = 5,000 pairs (not 10,000). Row 1 has Num 1: 48 values above it, each twice = 96.
+    let at = |pairs: u64| {
+        let limits = egret_sheets_formula::TabLimits {
+            correlated_pairs: pairs,
+            ..egret_sheets_formula::TabLimits::default()
+        };
+        timed(100, DISTINCT_FORM, limits).0[0].clone()
+    };
+    assert_eq!(at(5_000), "96|");
+    assert_eq!(at(4_999), format!("|{TOO_MANY}"));
+}
+
 // ----- criteria that look like special floats (QA B4 S3-4) -----
 
 /// Runs `formula` as the one calculated column of `Sales` over `src` and returns `v|e` per row by `__ord`.
@@ -391,4 +458,20 @@ fn whole_column_aggregates_count_error_cells_report_the_first_error_and_skip_bla
     assert_eq!(n(&rows[2][4]), -3.0, "{rows:?}");
     // A text column whose #N/A cells have a NULL value: still counted by COUNTA (2 values + 2 errors).
     assert_eq!(rows[0][5], "4", "{rows:?}");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn an_error_cell_in_a_tab_carries_no_value() {
+    let src = "SELECT * FROM (VALUES (DOUBLE '1e30', CAST(1 AS BIGINT)), (DOUBLE '2.5', 2)) x(\"n\", \"__ord\")";
+    let s = ColumnSchema::new(vec![
+        Column::new("n", SqlType::Double),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let limits = egret_sheets_formula::TabLimits::default();
+    let over = rows_over(src, &s, "=[@n]*1e300", limits);
+    assert!(over[0].starts_with("|#NUM!"), "{over:?}");
+    let text = rows_over(src, &s, "=TEXT([@n],\"yyyy\")", limits);
+    assert!(text[0].starts_with("|#NUM!"), "{text:?}");
+    assert_eq!(text[1], "1900|", "{text:?}");
 }
