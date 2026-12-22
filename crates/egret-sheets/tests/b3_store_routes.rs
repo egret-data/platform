@@ -531,7 +531,7 @@ async fn autosave_coalesces_same_user_within_60s_and_other_user_creates_a_versio
 
     let mut doc_d = minimal_doc();
     doc_d["tabs"][0]["name"] = json!("D");
-    let (status, _, body) = put_workbook(&f, &f.editor_tok, id, Some("2"), None, doc_d).await;
+    let (status, _, body) = put_workbook(&f, &f.editor_tok, id, Some("3"), None, doc_d).await;
     assert_eq!(status, StatusCode::OK, "other user: {body}");
     assert_eq!(
         body["version"], 3,
@@ -998,4 +998,245 @@ async fn negative_permissions_and_cross_workspace_ids() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-workspace id: {body}");
+}
+
+fn wb_id(v: &Value) -> Uuid {
+    Uuid::parse_str(v["id"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn two_tabs_of_the_same_user_cannot_overwrite_each_other_inside_the_coalesce_window() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+
+    // Tab A and tab B both read the workbook, so both hold the same ETag.
+    let (_, headers, _) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    let stale = headers["etag"].to_str().unwrap().to_string();
+
+    // Two saves land inside the 60 s window; the second coalesces into the first one's row.
+    let mut d1 = minimal_doc();
+    d1["tabs"][0]["name"] = json!("first");
+    let (s, h1, b) = put_workbook(&f, &f.owner_tok, id, Some(&stale), None, d1).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let tag1 = h1["etag"].to_str().unwrap().to_string();
+    assert_ne!(tag1, stale, "a write changes the ETag");
+    let mut d2 = minimal_doc();
+    d2["tabs"][0]["name"] = json!("second");
+    let (s, h2, b) = put_workbook(&f, &f.owner_tok, id, Some(&tag1), None, d2).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["version"], 2, "second save coalesced into version 2");
+    let tag2 = h2["etag"].to_str().unwrap().to_string();
+    assert_ne!(tag2, tag1, "a coalesced write still changes the ETag");
+
+    // The second tab still holds `tag1`: it must lose, not overwrite.
+    let mut d3 = minimal_doc();
+    d3["tabs"][0]["name"] = json!("tab B");
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&tag1), None, d3).await;
+    assert_eq!(s, StatusCode::CONFLICT, "stale tab must get 409: {b}");
+    assert_eq!(b["code"], "version_conflict");
+}
+
+#[tokio::test]
+async fn a_trashed_workbook_is_read_only_put_restore_version_and_duplicate_are_404() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, minimal_doc()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _, _) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/trash", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some("2"), None, minimal_doc()).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "PUT on trashed: {b}");
+    let (s, _, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/versions/1/restore", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "restore-version on trashed: {b}");
+    let (s, _, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/duplicate", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        Some(json!({ "name": "Copy" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "duplicate of trashed: {b}");
+
+    let versions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sheets.workbook_versions WHERE workbook_id = $1")
+            .bind(id)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(versions, 2, "nothing was written to the trashed workbook");
+    let copies: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sheets.workbooks WHERE workspace_id = $1 AND name = 'Copy'",
+    )
+    .bind(f.ws)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(copies, 0);
+}
+
+#[tokio::test]
+async fn concurrent_puts_with_the_same_if_match_yield_exactly_one_200_and_one_409() {
+    let f = fixture().await;
+    for round in 0..5 {
+        let (_, created) = create_workbook(&f, &f.owner_tok, "Race", minimal_doc()).await;
+        let id = wb_id(&created);
+        let mut da = minimal_doc();
+        da["tabs"][0]["name"] = json!(format!("a{round}"));
+        let mut db_ = minimal_doc();
+        db_["tabs"][0]["name"] = json!(format!("b{round}"));
+        let ((sa, _, ba), (sb, _, bb)) = tokio::join!(
+            put_workbook(&f, &f.owner_tok, id, Some("1"), None, da),
+            put_workbook(&f, &f.editor_tok, id, Some("1"), None, db_),
+        );
+        let mut codes = vec![sa.as_u16(), sb.as_u16()];
+        codes.sort_unstable();
+        assert_eq!(codes, vec![200, 409], "round {round}: {ba} / {bb}");
+        let versions: Vec<i64> = sqlx::query_scalar(
+            "SELECT version FROM sheets.workbook_versions WHERE workbook_id = $1 ORDER BY 1",
+        )
+        .bind(id)
+        .fetch_all(&f.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            versions,
+            vec![1, 2],
+            "round {round}: one winner, one new version"
+        );
+    }
+}
+
+#[tokio::test]
+async fn doc_validation_s4_json_path_duplicate_keys_active_tab_and_body_limit() {
+    let f = fixture().await;
+    let tab =
+        |key: &str| json!({ "key": key, "name": "T", "kind": "data", "source": table_source() });
+
+    // serde error names the JSON path, not just `doc`.
+    let mut bad = doc_with_tabs(vec![tab("t1")]);
+    bad["tabs"][0]["kind"] = json!("nonsense");
+    let (s, b) = create_workbook(&f, &f.owner_tok, "Bad", bad).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "tabs[0].kind", "{b}");
+
+    // duplicate tab keys
+    let dup = doc_with_tabs(vec![tab("t1"), tab("t1")]);
+    let (s, b) = create_workbook(&f, &f.owner_tok, "Bad", dup).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "tabs[1].key", "{b}");
+
+    // active_tab points nowhere
+    let mut nowhere = doc_with_tabs(vec![tab("t1")]);
+    nowhere["active_tab"] = json!("zz");
+    let (s, b) = create_workbook(&f, &f.owner_tok, "Bad", nowhere).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["details"]["field"], "active_tab", "{b}");
+
+    // body limit slightly above the 1 MiB document cap: 413 before the doc is parsed
+    let huge = doc_with_tabs(vec![json!({
+        "key": "t1", "name": "Huge", "kind": "data",
+        "source": { "type": "sql", "database_id": "00000000-0000-0000-0000-000000000001",
+                    "sql": "x".repeat(1_300_000) }
+    })]);
+    let (s, _) = create_workbook(&f, &f.owner_tok, "Huge", huge).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn update_and_restore_return_the_state_written_in_their_own_transaction() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    let ws = egret_core::ids::WorkspaceId(f.ws);
+    let mut d = minimal_doc();
+    d["tabs"][0]["name"] = json!("B");
+    let parsed = doc::parse(d).unwrap();
+    let out = store::update(
+        &f.db,
+        ws,
+        id,
+        egret_core::ids::UserId(f.owner),
+        Some("Renamed"),
+        &parsed,
+        1,
+    )
+    .await
+    .unwrap();
+    let store::UpdateOutcome::Updated(wb) = out else {
+        panic!("expected Updated");
+    };
+    assert_eq!(wb.name, "Renamed");
+    assert_eq!(wb.version, 2);
+    assert_eq!(wb.doc, parsed);
+}
+
+#[tokio::test]
+async fn restore_version_moves_the_etag_so_a_stale_tab_cannot_overwrite_the_restore() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    let mut d = minimal_doc();
+    d["tabs"][0]["name"] = json!("B");
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    d["tabs"][0]["name"] = json!("C");
+    let (s, h, b) = put_workbook(&f, &f.owner_tok, id, Some("2"), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let before = h["etag"].to_str().unwrap().to_string();
+
+    let (s, _, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/versions/1/restore", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, h, _) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_ne!(
+        h["etag"].to_str().unwrap(),
+        before,
+        "restore changes the ETag"
+    );
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&before), None, d).await;
+    assert_eq!(s, StatusCode::CONFLICT, "stale tab after restore: {b}");
 }

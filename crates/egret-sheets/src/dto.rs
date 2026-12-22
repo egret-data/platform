@@ -80,6 +80,11 @@ pub struct Workbook {
     pub version: i64,
     pub deleted_at: Option<DateTime<Utc>>,
     pub doc: WorkbookDoc,
+    /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
+    /// that keeps `version`. Server-internal: never serialised, so the HTTP contract is unchanged.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub rev: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
