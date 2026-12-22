@@ -22,6 +22,12 @@ export const DEFAULT_RETRY_AFTER_MS = 500;
 /** Total time one window read waits on `202 building` replies before it gives up. */
 export const MAX_BUILD_WAIT_MS = 60_000;
 
+/** The least wait between `202 building` attempts: `Retry-After: 0` (or a past date) must not spin the loop. */
+export const MIN_RETRY_AFTER_MS = 250;
+
+/** `202 building` replies one request takes before it gives up, whatever `Retry-After` says. */
+export const MAX_BUILD_ATTEMPTS = 120;
+
 const DEFAULT_WIDTHS: Record<ColumnType, number> = { n: 110, s: 140, b: 80, d: 110, ts: 170 };
 
 type ColumnHeader = CellSource["columns"][number];
@@ -68,13 +74,13 @@ function isSessionExpired(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "session_expired";
 }
 
-/** `Retry-After` is either a delay in seconds or an HTTP date. */
+/** `Retry-After` is either a delay in seconds or an HTTP date; never less than `MIN_RETRY_AFTER_MS`. */
 function retryAfterMs(value: string | null): number {
   if (value === null) return DEFAULT_RETRY_AFTER_MS;
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  if (value.trim() !== "" && Number.isFinite(seconds) && seconds >= 0) return Math.max(MIN_RETRY_AFTER_MS, Math.round(seconds * 1000));
   const at = Date.parse(value);
-  if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+  if (!Number.isNaN(at)) return Math.max(MIN_RETRY_AFTER_MS, at - Date.now());
   return DEFAULT_RETRY_AFTER_MS;
 }
 
@@ -342,8 +348,8 @@ export class ServerWindowSource implements CellSource {
   }
 
   /**
-   * One session-bound request: a `202 building` reply is retried after its `Retry-After` (reporting progress)
-   * for at most a minute in total; a `410 session_expired` re-opens the tab once and retries.
+   * One session-bound request: a `202 building` reply is retried after its `Retry-After` (at least 250 ms,
+   * reporting progress) for at most a minute and `MAX_BUILD_ATTEMPTS` replies in total; a `410 session_expired` re-opens the tab once and retries.
    */
   private async call<T>(
     route: string,
@@ -352,13 +358,15 @@ export class ServerWindowSource implements CellSource {
   ): Promise<T> {
     let reopened = false;
     let waited = 0;
+    let building = 0;
     for (;;) {
       try {
         const response = await send(this.sessionToken);
         if (response.status === 202) {
           this.onProgress?.(response.data as WindowBuilding);
+          building += 1;
           const delay = retryAfterMs(response.headers.get("retry-after"));
-          if (waited + delay > MAX_BUILD_WAIT_MS) {
+          if (building >= MAX_BUILD_ATTEMPTS || waited + delay > MAX_BUILD_WAIT_MS) {
             throw new Error("The sorted view is still building after a minute. Try again later.");
           }
           waited += delay;

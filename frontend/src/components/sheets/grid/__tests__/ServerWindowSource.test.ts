@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ServerWindowSource } from "../source/ServerWindowSource.js";
+import { MAX_BUILD_ATTEMPTS, MIN_RETRY_AFTER_MS, ServerWindowSource } from "../source/ServerWindowSource.js";
 import { COLUMNS, FakeSheetsServer, TAB, WORKBOOK, WS } from "./fakeSheetsServer.js";
 
 function newSource(server: FakeSheetsServer, overrides: Partial<ConstructorParameters<typeof ServerWindowSource>[0]> = {}) {
@@ -111,6 +111,48 @@ describe("ServerWindowSource: building windows", () => {
     expect(server.windows).toHaveLength(2);
     expect(server.windows[1]).toMatchObject({ offset: 0, limit: 100 });
     expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+  });
+});
+
+describe("ServerWindowSource: a Retry-After that asks for no wait", () => {
+  it.each([
+    ["0", "zero seconds"],
+    [new Date(Date.now() - 60_000).toUTCString(), "an HTTP date in the past"],
+  ])("Retry-After %s (%s) still waits the floor between attempts", async (retryAfter) => {
+    const server = new FakeSheetsServer();
+    server.onWindow = (call) => call <= 3
+      ? { status: 202, body: { building: true, progress: 0.5 }, headers: { "retry-after": retryAfter } }
+      : null;
+    const sleeps: number[] = [];
+    const source = newSource(server, { sleep: async (ms) => { sleeps.push(ms); } });
+
+    await source.ensure(0, 100);
+
+    expect(MIN_RETRY_AFTER_MS).toBe(250);
+    expect(sleeps).toEqual([250, 250, 250]);
+    expect(source.peek(0, 0)).toEqual(server.cellAt(0, 0));
+  });
+
+  it("gives up after a bounded number of attempts when every reply says Retry-After: 0", async () => {
+    const server = new FakeSheetsServer();
+    server.onWindow = () => ({ status: 202, body: { building: true, progress: 0.1 }, headers: { "retry-after": "0" } });
+    const source = newSource(server, { sleep: async () => {} });
+
+    await expect(source.ensure(0, 100)).rejects.toThrow(/still building/i);
+
+    expect(server.windows).toHaveLength(MAX_BUILD_ATTEMPTS);
+    expect(MAX_BUILD_ATTEMPTS).toBeLessThanOrEqual(120);
+  });
+
+  it("the attempt cap applies to the summary route too", async () => {
+    const server = new FakeSheetsServer();
+    const source = newSource(server, { sleep: async () => {} });
+    await source.ensure(0, 10);
+    server.onSummary = () => ({ status: 202, body: { building: true, progress: 0.1 }, headers: { "retry-after": "0" } });
+
+    await expect(source.summary("order_id", "all")).rejects.toThrow(/still building/i);
+
+    expect(server.summaries).toHaveLength(MAX_BUILD_ATTEMPTS);
   });
 });
 
