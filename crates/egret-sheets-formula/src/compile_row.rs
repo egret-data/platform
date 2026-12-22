@@ -15,26 +15,26 @@ use crate::registry;
 use crate::sql;
 use crate::{ColumnSchema, CompiledColumn, NowContext, SqlType, MAX_SQL_BYTES};
 
-const E_BAD_NUMBER: &str = "#VALUE!|bad_number|";
+pub(crate) const E_BAD_NUMBER: &str = "#VALUE!|bad_number|";
 const E_BAD_VALUE: &str = "#VALUE!|bad_value|";
 const E_BAD_DATE: &str = "#VALUE!|bad_date|";
 const E_OUT_OF_RANGE: &str = "#NUM!|out_of_range|";
-const E_DIV_ZERO: &str = "#DIV/0!|div_zero|";
-const NULL_ERROR: &str = "CAST(NULL AS VARCHAR)";
-const SERIAL_EPOCH: &str = "DATE '1899-12-30'";
-const SERIAL_EPOCH_TS: &str = "TIMESTAMP '1899-12-30 00:00:00'";
+pub(crate) const E_DIV_ZERO: &str = "#DIV/0!|div_zero|";
+pub(crate) const NULL_ERROR: &str = "CAST(NULL AS VARCHAR)";
+pub(crate) const SERIAL_EPOCH: &str = "DATE '1899-12-30'";
+pub(crate) const SERIAL_EPOCH_TS: &str = "TIMESTAMP '1899-12-30 00:00:00'";
 
-struct Val {
-    v: Frag,
-    e: Option<Frag>,
-    ty: SqlType,
+pub(crate) struct Val {
+    pub(crate) v: Frag,
+    pub(crate) e: Option<Frag>,
+    pub(crate) ty: SqlType,
 }
 
-fn paren(f: &Frag) -> Frag {
+pub(crate) fn paren(f: &Frag) -> Frag {
     sql!["(", f, ")"]
 }
 
-fn merge(list: Vec<Option<Frag>>) -> Option<Frag> {
+pub(crate) fn merge(list: Vec<Option<Frag>>) -> Option<Frag> {
     let mut parts: Vec<Frag> = list.into_iter().flatten().collect();
     match parts.len() {
         0 => None,
@@ -48,7 +48,7 @@ fn err_lit(code: &'static str) -> Frag {
 }
 
 /// `CASE WHEN cond THEN 'CODE|reason|' END`
-fn own_error(cond: Frag, code: &'static str) -> Frag {
+pub(crate) fn own_error(cond: Frag, code: &'static str) -> Frag {
     sql!["CASE WHEN ", cond, " THEN ", err_lit(code), " END"]
 }
 
@@ -57,7 +57,7 @@ fn is_numeric_like(ty: SqlType) -> bool {
 }
 
 /// Coerces to a DOUBLE with blank = 0. Returns the value and the error the coercion itself can raise.
-fn num(x: &Val) -> (Frag, Option<Frag>) {
+pub(crate) fn num(x: &Val) -> (Frag, Option<Frag>) {
     let v = &x.v;
     match x.ty {
         SqlType::Bigint | SqlType::Double | SqlType::Decimal { .. } => {
@@ -109,7 +109,7 @@ fn num(x: &Val) -> (Frag, Option<Frag>) {
     }
 }
 
-fn number_to_text(x: &Frag) -> Frag {
+pub(crate) fn number_to_text(x: &Frag) -> Frag {
     sql![
         "TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(CAST(ROUND((",
         x,
@@ -118,7 +118,7 @@ fn number_to_text(x: &Frag) -> Frag {
 }
 
 /// Coerces to text with blank = ''.
-fn text(x: &Val) -> Frag {
+pub(crate) fn text(x: &Val) -> Frag {
     let v = &x.v;
     match x.ty {
         SqlType::Varchar => sql!["COALESCE((", v, "), '')"],
@@ -159,7 +159,7 @@ fn text(x: &Val) -> Frag {
 }
 
 /// Coerces to BOOLEAN with blank = FALSE. Text must be TRUE/FALSE or it is a `#VALUE!`.
-fn boolean(x: &Val) -> (Frag, Option<Frag>) {
+pub(crate) fn boolean(x: &Val) -> (Frag, Option<Frag>) {
     let v = &x.v;
     match x.ty {
         SqlType::Boolean => (sql!["COALESCE((", v, "), FALSE)"], None),
@@ -192,7 +192,7 @@ fn boolean(x: &Val) -> (Frag, Option<Frag>) {
     }
 }
 
-fn cast_to(x: &Val, target: SqlType) -> Frag {
+pub(crate) fn cast_to(x: &Val, target: SqlType) -> Frag {
     if x.ty == target {
         return x.v.clone();
     }
@@ -209,13 +209,26 @@ fn cast_to(x: &Val, target: SqlType) -> Frag {
     }
 }
 
-fn unify(a: SqlType, b: SqlType) -> SqlType {
+/// The one type two branches share (S2-12): equal types, or both numbers. Anything else is a compile error.
+pub(crate) fn reconcile(func: &str, a: SqlType, b: SqlType) -> Result<SqlType, FormulaError> {
     if a == b {
-        a
+        Ok(a)
     } else if a.is_numeric() && b.is_numeric() {
-        SqlType::Double
+        Ok(SqlType::Double)
     } else {
-        SqlType::Varchar
+        Err(FormulaError::Type {
+            message: match func {
+                "IF" => "Both results of IF must be numbers, or both text",
+                "IFERROR" => "Both results of IFERROR must be numbers, or both text",
+                "IFNA" => "Both results of IFNA must be numbers, or both text",
+                "IFS" => "All results of IFS must be numbers, or all text",
+                "SWITCH" => "All results of SWITCH must be numbers, or all text",
+                "XLOOKUP" | "INDEX" => {
+                    "The found value and the fallback must both be numbers, or both text"
+                }
+                _ => "All results must be numbers, or all text",
+            },
+        })
     }
 }
 
@@ -311,13 +324,15 @@ fn compare(op: BinOp, l: &Val, r: &Val) -> Frag {
     const_by_rank(op, rl, rr)
 }
 
-struct Compiler<'a> {
-    schema: &'a ColumnSchema,
-    now: &'a NowContext,
+pub(crate) struct Compiler<'a> {
+    pub(crate) schema: &'a ColumnSchema,
+    pub(crate) now: &'a NowContext,
+    /// Set when compiling a data-tab column: whole-column aggregates and lookups are available.
+    pub(crate) tab: Option<&'a crate::compile_tab::TabCtx<'a>>,
 }
 
 impl Compiler<'_> {
-    fn expr(&self, e: &Expr) -> Result<Val, FormulaError> {
+    pub(crate) fn expr(&self, e: &Expr) -> Result<Val, FormulaError> {
         match e {
             Expr::Number(n) => Ok(Val {
                 v: Frag::trusted(crate::trino::double_literal(*n)),
@@ -349,7 +364,7 @@ impl Compiler<'_> {
                         end: 0,
                     })?;
                 Ok(Val {
-                    v: sql!["t.", Frag::ident(&col.name)],
+                    v: sql!["t.", Frag::ident(col.sql_name())],
                     e: col
                         .error_column
                         .as_ref()
@@ -555,7 +570,7 @@ impl Compiler<'_> {
         })
     }
 
-    fn call(&self, name: &'static str, args: &[Expr]) -> Result<Val, FormulaError> {
+    pub(crate) fn call(&self, name: &'static str, args: &[Expr]) -> Result<Val, FormulaError> {
         let doc = registry::lookup(name).ok_or_else(|| FormulaError::UnknownFunction {
             name: name.to_string(),
             start: 0,
@@ -570,6 +585,12 @@ impl Compiler<'_> {
                 got: args.len(),
             });
         }
+        if let Some(r) = self.tab_call(name, args) {
+            return r;
+        }
+        if let Some(r) = self.extra_call(name, args) {
+            return r;
+        }
         match name {
             "IF" => {
                 let c = self.expr(&args[0])?;
@@ -583,7 +604,18 @@ impl Compiler<'_> {
                         ty: SqlType::Boolean,
                     },
                 };
-                let ty = unify(t.ty, f.ty);
+                let (f, ty) = if args.len() == 2 && t.ty != SqlType::Boolean {
+                    // No else branch: Excel shows FALSE; a typed column shows blank instead.
+                    let blank = Val {
+                        v: sql!["CAST(NULL AS ", Frag::trusted(t.ty.sql_name()), ")"],
+                        e: None,
+                        ty: t.ty,
+                    };
+                    (blank, t.ty)
+                } else {
+                    let ty = reconcile("IF", t.ty, f.ty)?;
+                    (f, ty)
+                };
                 let branch_e = match (t.e.clone(), f.e.clone()) {
                     (None, None) => None,
                     (te, fe) => Some(sql![
@@ -621,7 +653,7 @@ impl Compiler<'_> {
                 } else {
                     sql!["STARTS_WITH((", xe, "), '#N/A')"]
                 };
-                let ty = unify(x.ty, fb.ty);
+                let ty = reconcile(name, x.ty, fb.ty)?;
                 let e = match (name, fb.e.clone()) {
                     ("IFERROR", None) => None,
                     ("IFERROR", Some(fe)) => {
@@ -928,28 +960,60 @@ pub fn compile_row(
     schema: &ColumnSchema,
     now: &NowContext,
 ) -> Result<CompiledColumn, FormulaError> {
-    let c = Compiler { schema, now };
+    let c = compile_frag(ast, schema, now, None)?;
+    let mut params = c.v.params().to_vec();
+    params.extend(c.e.params().iter().cloned());
+    Ok(CompiledColumn {
+        v_sql: c.v.sql().to_string(),
+        e_sql: c.e.sql().to_string(),
+        params,
+        ty: c.ty,
+        deps: c.deps,
+    })
+}
+
+/// A compiled column as fragments, so a layer can splice it in with its parameters in text order.
+pub(crate) struct RowFrag {
+    pub(crate) v: Frag,
+    pub(crate) e: Frag,
+    pub(crate) ty: SqlType,
+    pub(crate) deps: Vec<String>,
+}
+
+pub(crate) fn compile_frag(
+    ast: &Ast,
+    schema: &ColumnSchema,
+    now: &NowContext,
+    tab: Option<&crate::compile_tab::TabCtx<'_>>,
+) -> Result<RowFrag, FormulaError> {
+    let c = Compiler { schema, now, tab };
     let val = c.expr(&ast.root)?;
     let e = val.e.unwrap_or_else(|| Frag::lit(NULL_ERROR));
     if val.v.len() + e.len() > MAX_SQL_BYTES {
         return Err(FormulaError::TooLarge(Limit::SqlBytes));
     }
     let mut deps: Vec<String> = Vec::new();
-    ast.root.walk(&mut |x| {
-        if let Expr::RowCol(name) = x {
+    let own = tab.map(|t| t.input.tab_name.to_lowercase());
+    ast.root.walk(&mut |x| match x {
+        Expr::RowCol(name) => {
             if let Some(col) = schema.find(name) {
                 if !deps.contains(&col.name) {
                     deps.push(col.name.clone());
                 }
             }
         }
+        Expr::TableCol { tab: t, col } if own.as_deref() == Some(&t.to_lowercase()) => {
+            if let Some(col) = schema.find(col) {
+                if !deps.contains(&col.name) {
+                    deps.push(col.name.clone());
+                }
+            }
+        }
+        _ => {}
     });
-    let mut params = val.v.params().to_vec();
-    params.extend(e.params().iter().cloned());
-    Ok(CompiledColumn {
-        v_sql: val.v.sql().to_string(),
-        e_sql: e.sql().to_string(),
-        params,
+    Ok(RowFrag {
+        v: val.v,
+        e,
         ty: val.ty,
         deps,
     })

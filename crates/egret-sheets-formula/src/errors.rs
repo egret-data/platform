@@ -64,10 +64,12 @@ pub enum Reason {
     WrongArgs,
     BadReference,
     NeedsAggregate,
+    TypeMismatch,
+    Unsupported,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 18] = [
+    pub const ALL: [Reason; 20] = [
         Reason::DivZero,
         Reason::NotFound,
         Reason::BadNumber,
@@ -86,6 +88,8 @@ impl Reason {
         Reason::WrongArgs,
         Reason::BadReference,
         Reason::NeedsAggregate,
+        Reason::TypeMismatch,
+        Reason::Unsupported,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -108,6 +112,8 @@ impl Reason {
             Reason::WrongArgs => "wrong_args",
             Reason::BadReference => "bad_reference",
             Reason::NeedsAggregate => "needs_aggregate",
+            Reason::TypeMismatch => "type_mismatch",
+            Reason::Unsupported => "unsupported",
         }
     }
 
@@ -142,6 +148,8 @@ impl Reason {
                 "Cell references work on sheet tabs only; use [@Column] here".to_string()
             }
             Reason::NeedsAggregate => format!("{arg} needs a whole column or another tab"),
+            // `arg` is the whole sentence: these two carry their own fixed text from the compiler.
+            Reason::TypeMismatch | Reason::Unsupported => arg.to_string(),
         }
     }
 }
@@ -218,6 +226,18 @@ pub enum FormulaError {
         func: String,
     },
     TooLarge(Limit),
+    /// Result types cannot be reconciled (S2-12). `message` is a fixed sentence written in this crate.
+    Type {
+        message: &'static str,
+    },
+    /// Valid Excel that data tabs do not do. `message` is a fixed sentence written in this crate.
+    Unsupported {
+        message: &'static str,
+    },
+    /// Calculated columns that refer to each other. `through` is the chain, `A → B → A`.
+    Circular {
+        through: String,
+    },
 }
 
 impl FormulaError {
@@ -226,12 +246,15 @@ impl FormulaError {
             FormulaError::Parse { .. } => ErrorCode::Name,
             FormulaError::UnknownColumn { .. }
             | FormulaError::UnknownTab { .. }
+            | FormulaError::Circular { .. }
             | FormulaError::BadReference { .. } => ErrorCode::Ref,
             FormulaError::UnknownFunction { .. } => ErrorCode::Name,
             FormulaError::WrongArgs { .. }
             | FormulaError::BadValue { .. }
             | FormulaError::UnsupportedFormat { .. }
             | FormulaError::NeedsAggregate { .. }
+            | FormulaError::Type { .. }
+            | FormulaError::Unsupported { .. }
             | FormulaError::TooLarge(_) => ErrorCode::Value,
         }
     }
@@ -248,6 +271,9 @@ impl FormulaError {
             FormulaError::UnsupportedFormat { .. } => Reason::UnsupportedFormat,
             FormulaError::NeedsAggregate { .. } => Reason::NeedsAggregate,
             FormulaError::TooLarge(_) => Reason::TooLarge,
+            FormulaError::Type { .. } => Reason::TypeMismatch,
+            FormulaError::Unsupported { .. } => Reason::Unsupported,
+            FormulaError::Circular { .. } => Reason::Circular,
         }
     }
 
@@ -261,6 +287,8 @@ impl FormulaError {
             | FormulaError::BadValue { func }
             | FormulaError::UnsupportedFormat { func }
             | FormulaError::NeedsAggregate { func } => func,
+            FormulaError::Type { message } | FormulaError::Unsupported { message } => message,
+            FormulaError::Circular { through } => through,
             FormulaError::Parse { .. }
             | FormulaError::BadReference { .. }
             | FormulaError::TooLarge(_) => "",

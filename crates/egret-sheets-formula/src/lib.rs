@@ -4,8 +4,13 @@
 //! identifiers go through [`trino::q_ident`]. See `params.rs`.
 
 pub mod ast;
+mod compile_fn;
 pub mod compile_row;
+pub mod compile_tab;
+pub mod criteria;
+pub mod dag;
 pub mod errors;
+pub mod lookup;
 pub mod params;
 pub mod parse;
 pub mod registry;
@@ -13,6 +18,10 @@ pub mod trino;
 
 pub use ast::{Ast, Expr};
 pub use compile_row::compile_row;
+pub use compile_tab::{
+    compile_tab, BrokenColumn, CalcColumnDef, CompiledTab, CompiledTabColumn, Dialect,
+    LookupTabInput, TabInput,
+};
 pub use errors::{ErrorCode, FormulaError, Reason};
 pub use params::{Frag, SqlParam};
 pub use parse::{parse, ParseContext};
@@ -66,6 +75,8 @@ pub struct Column {
     pub ty: SqlType,
     /// For a calculated column: the (quoted-by-us) alias of its `e` column in the layer below. `None` = cannot error.
     pub error_column: Option<String>,
+    /// For a calculated column: the SQL alias of its value in the layer below, when it differs from `name`.
+    pub alias: Option<String>,
 }
 
 impl Column {
@@ -74,9 +85,18 @@ impl Column {
             name: name.into(),
             ty,
             error_column: None,
+            alias: None,
         }
     }
+
+    /// The identifier this column has in SQL.
+    pub fn sql_name(&self) -> &str {
+        self.alias.as_deref().unwrap_or(&self.name)
+    }
 }
+
+/// The order column every lookup source exposes: it decides which duplicate key wins (the first by `__ord`).
+pub const ORD_COLUMN: &str = "__ord";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColumnSchema {
