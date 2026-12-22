@@ -23,18 +23,26 @@ use uuid::Uuid;
 
 const SECRET: &[u8] = b"b4-test-secret";
 
+/// Logged as the principal of the service-identity snapshot read: no user has it.
+const SERVICE: Uuid = Uuid::from_u128(u128::MAX);
+
 #[derive(Clone, Copy, PartialEq)]
 enum Snap {
     Id(i64),
     StringId(i64),
     NotIceberg,
     Empty,
+    /// The service identity itself is denied on `$history`.
     Forbidden,
+    /// The engine is unreachable for the service read.
+    Down,
 }
 
 struct FakeEngine {
     log: StdMutex<Vec<(Uuid, String)>>,
     snap: StdMutex<Snap>,
+    /// `Some(id)`: the viewer may read `$history` themselves and sees `id`.
+    viewer_history: StdMutex<Option<i64>>,
     forbid_reads: StdMutex<bool>,
     columns: Vec<ColumnMeta>,
     rows: Vec<Vec<Value>>,
@@ -45,6 +53,7 @@ impl FakeEngine {
         Self {
             log: StdMutex::new(Vec::new()),
             snap: StdMutex::new(Snap::Id(42)),
+            viewer_history: StdMutex::new(None),
             forbid_reads: StdMutex::new(false),
             columns: vec![
                 col("amount", "decimal(12, 2)"),
@@ -85,6 +94,25 @@ impl FakeEngine {
     fn clear(&self) {
         self.log.lock().unwrap().clear();
     }
+    /// The service identity ran only the snapshot read; every other statement
+    /// (describe, window, count…) ran as `viewer`.
+    fn assert_data_as(&self, viewer: Uuid) {
+        let log = self.log.lock().unwrap().clone();
+        assert!(
+            log.iter().any(|(p, _)| *p != SERVICE),
+            "no data statement: {log:?}"
+        );
+        for (p, sql) in &log {
+            if *p == SERVICE {
+                assert!(
+                    sql.starts_with("SELECT snapshot_id FROM ") && sql.ends_with("$history\" WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1"),
+                    "service identity ran a data statement: {sql}"
+                );
+            } else {
+                assert_eq!(*p, viewer, "{sql:?} ran as {p}, not the viewer {viewer}");
+            }
+        }
+    }
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -113,6 +141,28 @@ impl QueryExecPort for FakeEngine {
         Ok(self.columns.clone())
     }
 
+    async fn current_snapshot_as_service(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        _timeout: std::time::Duration,
+    ) -> Result<Option<i64>, Error> {
+        self.log.lock().unwrap().push((
+            SERVICE,
+            egret_query_api::iceberg_snapshot_sql(catalog, schema, table),
+        ));
+        match *self.snap.lock().unwrap() {
+            Snap::Id(id) | Snap::StringId(id) => Ok(Some(id)),
+            Snap::Empty => Ok(None),
+            Snap::NotIceberg => Err(Error::NotFound("orders$history".into())),
+            Snap::Forbidden => Err(Error::Forbidden),
+            Snap::Down => Err(Error::Internal(anyhow::anyhow!("connect refused"))),
+        }
+    }
+
     async fn execute_as(
         &self,
         _ws: Uuid,
@@ -126,27 +176,16 @@ impl QueryExecPort for FakeEngine {
             .unwrap()
             .push((principal.0, sql.to_string()));
         if sql.contains("$history") {
-            let snap = *self.snap.lock().unwrap();
-            let col = vec![col("snapshot_id", "bigint")];
-            return match snap {
-                Snap::Id(id) => Ok(TabularResult {
-                    columns: col,
-                    rows: vec![vec![json!(id)]],
-                    row_count: 1,
-                    ..Default::default()
-                }),
-                Snap::StringId(id) => Ok(TabularResult {
-                    columns: col,
+            // By default like the demo stack's Ranger policy: a viewer holds no
+            // grant on Iceberg metadata tables, only on the table itself.
+            return match *self.viewer_history.lock().unwrap() {
+                Some(id) => Ok(TabularResult {
+                    columns: vec![col("snapshot_id", "bigint")],
                     rows: vec![vec![json!(id.to_string())]],
                     row_count: 1,
                     ..Default::default()
                 }),
-                Snap::Empty => Ok(TabularResult {
-                    columns: col,
-                    ..Default::default()
-                }),
-                Snap::NotIceberg => Err(Error::NotFound("orders$history".into())),
-                Snap::Forbidden => Err(Error::Forbidden),
+                None => Err(Error::Forbidden),
             };
         }
         if *self.forbid_reads.lock().unwrap() {
@@ -173,6 +212,8 @@ struct Fixture {
     owner_tok: String,
     editor_tok: String,
     viewer_tok: String,
+    /// The `viewer_tok` user: every source statement must run as this id.
+    viewer: Uuid,
     limited: Uuid,
     limited_tok: String,
     /// `sheet:read` + `sheet:write`, no `query:run`.
@@ -332,6 +373,7 @@ async fn fixture() -> Fixture {
         owner_tok: token_for(&sessions, owner).await,
         editor_tok: token_for(&sessions, editor).await,
         viewer_tok: token_for(&sessions, viewer).await,
+        viewer,
         limited_tok: token_for(&sessions, limited).await,
         writer_tok: token_for(&sessions, writer).await,
         db,
@@ -529,9 +571,10 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
         sqls[1],
         "DESCRIBE SELECT * FROM \"iceberg\".\"sales\".\"orders\" FOR VERSION AS OF 42"
     );
-    // Everything ran as the viewer, never a service identity.
-    let viewer_id = f.engine.principals()[0];
-    assert!(f.engine.principals().iter().all(|p| *p == viewer_id));
+    // The pin was read as the service; the describe ran as the viewer, never
+    // the workbook's creator.
+    assert_eq!(f.engine.principals()[0], SERVICE);
+    f.engine.assert_data_as(f.viewer);
     let events = f.drain_audit().await;
     let open = sheet_mutation(&events, "sheet.open", wb).expect("sheet.open audited");
     assert_eq!(open["version"], json!(1));
@@ -550,6 +593,10 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{w}");
+    // The window statement ran as the viewer (row filters and masks are per
+    // viewer), and the service identity was not used at all.
+    assert!(!f.engine.principals().contains(&SERVICE));
+    f.engine.assert_data_as(f.viewer);
     let sqls = f.engine.sqls();
     assert!(
         sqls.iter().all(|q| !q.contains("$history")),
@@ -596,6 +643,7 @@ async fn open_table_pins_the_iceberg_snapshot_and_window_reads_it() {
         .sqls()
         .iter()
         .any(|q| q.contains("FOR VERSION AS OF 99")));
+    f.engine.assert_data_as(f.viewer);
     assert!(sheet_mutation(&f.drain_audit().await, "sheet.refresh", wb).is_some());
 }
 
@@ -803,16 +851,109 @@ async fn dataset_sources_physical_pinned_virtual_live_and_need_dataset_read() {
 }
 
 #[tokio::test]
+async fn viewer_without_history_grant_gets_a_pinned_session() {
+    // The fake denies the viewer on `$history` (as Ranger does on the demo
+    // stack); the open must still pin, because the id is read as the service.
+    let f = fixture().await;
+    let wb = f.table_workbook().await;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(true));
+    let session = v["session"].as_str().expect("pinned session").to_string();
+    // No statement asked the viewer's identity for `$history`.
+    let log = f.engine.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .all(|(p, q)| !q.contains("$history") || *p == SERVICE),
+        "{log:?}"
+    );
+    f.engine.assert_data_as(f.viewer);
+    f.engine.clear();
+    let (s, w) = f
+        .window(
+            wb,
+            "t1",
+            &f.viewer_tok,
+            json!({ "offset": 0, "limit": 5, "session": session }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert!(f
+        .engine
+        .sqls()
+        .last()
+        .unwrap()
+        .contains("FOR VERSION AS OF 42"));
+    f.engine.assert_data_as(f.viewer);
+}
+
+#[tokio::test]
+async fn a_failed_service_read_opens_unpinned_and_reads_live_as_the_viewer() {
+    for snap in [Snap::Forbidden, Snap::Down] {
+        let f = fixture().await;
+        *f.engine.snap.lock().unwrap() = snap;
+        let wb = f.table_workbook().await;
+        f.drain_audit().await;
+        let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["pinned"], json!(false));
+        assert_eq!(v["session"], Value::Null);
+        let open = sheet_mutation(&f.drain_audit().await, "sheet.open", wb).expect("audited");
+        assert_eq!(open["pinned"], json!(false));
+        let (s, w) = f
+            .window(wb, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 10 }))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        assert!(f
+            .engine
+            .sqls()
+            .iter()
+            .all(|q| !q.contains("FOR VERSION AS OF")));
+        f.engine.assert_data_as(f.viewer);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_service_read_falls_back_to_the_viewers_own_history_grant() {
+    let f = fixture().await;
+    *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    *f.engine.viewer_history.lock().unwrap() = Some(77);
+    let wb = f.table_workbook().await;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], json!(true));
+    assert!(v["session"].is_string());
+    let log = f.engine.log.lock().unwrap().clone();
+    assert_eq!(log[0].0, SERVICE, "{log:?}");
+    assert_eq!(log[1].0, f.viewer, "{log:?}");
+    assert!(log[1].1.contains("$history"), "{log:?}");
+    assert!(log
+        .iter()
+        .any(|(_, q)| q.starts_with("DESCRIBE ") && q.ends_with("FOR VERSION AS OF 77")));
+    f.engine.assert_data_as(f.viewer);
+}
+
+#[tokio::test]
 async fn engine_403_is_source_forbidden_with_the_object() {
     let f = fixture().await;
     let wb = f.table_workbook().await;
-    // The table itself is refused: source_forbidden, whatever `$history` says.
-    *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    // The pin reads fine as the service; the viewer's own read is denied.
     *f.engine.forbid_reads.lock().unwrap() = true;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["code"], json!("source_forbidden"));
     assert_eq!(v["details"]["object"], json!("iceberg.sales.orders"));
+    assert!(
+        v.get("session").is_none(),
+        "no session for a denied viewer: {v}"
+    );
+
+    // The table itself is refused: source_forbidden, whatever `$history` says.
+    *f.engine.snap.lock().unwrap() = Snap::Forbidden;
+    let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], json!("source_forbidden"));
+    assert!(v.get("session").is_none(), "{v}");
 
     *f.engine.snap.lock().unwrap() = Snap::NotIceberg;
     let (s, v) = f.open(wb, "t1", &f.viewer_tok).await;

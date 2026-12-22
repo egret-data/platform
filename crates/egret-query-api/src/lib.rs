@@ -34,7 +34,7 @@ pub use dialect::{quote_ident, quote_string};
 pub mod catalog_listing;
 
 pub mod port;
-pub use port::QueryExecPort;
+pub use port::{iceberg_snapshot_sql, QueryExecPort};
 
 pub mod tracked;
 pub use tracked::{EngineQueryState, TrackedQueryPort};

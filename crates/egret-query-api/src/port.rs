@@ -17,7 +17,22 @@
 
 use uuid::Uuid;
 
-use crate::{ColumnMeta, Limits, Param, TabularResult};
+use std::time::Duration;
+
+use crate::{quote_ident, ColumnMeta, Engine, Limits, Param, TabularResult};
+
+/// The one statement [`QueryExecPort::current_snapshot_as_service`] runs: the
+/// current Iceberg snapshot id of `catalog.schema.table`, read from Trino's
+/// `$history` metadata table. Public so a test fake can recognise it.
+pub fn iceberg_snapshot_sql(catalog: &str, schema: &str, table: &str) -> String {
+    let [selected, filter, order] = egret_core::engine_delegation::ICEBERG_HISTORY_PIN_COLUMNS;
+    format!(
+        "SELECT {selected} FROM {}.{}.{} WHERE {filter} ORDER BY {order} DESC LIMIT 1",
+        quote_ident(Engine::Trino, catalog),
+        quote_ident(Engine::Trino, schema),
+        quote_ident(Engine::Trino, &format!("{table}$history")),
+    )
+}
 
 #[async_trait::async_trait]
 pub trait QueryExecPort: Send + Sync {
@@ -213,5 +228,42 @@ pub trait QueryExecPort: Send + Sync {
                 "this QueryExecPort implementation does not support bound parameters"
             )))
         }
+    }
+
+    /// Current Iceberg snapshot id of `catalog.schema.table`, read with the
+    /// connection's own **service** identity rather than any viewer's.
+    ///
+    /// Sheets pins a session to a snapshot so every window of one session reads
+    /// the same data. The id is metadata, not row data, and a viewer must not
+    /// need a grant on `$history` to get a consistent session — so the id is
+    /// read as the service, and every data statement still runs as the viewer
+    /// through [`Self::execute_as`] with `FOR VERSION AS OF <id>`.
+    ///
+    /// Deliberately narrow: the caller names a table, never SQL. The only
+    /// statement this can run is [`iceberg_snapshot_sql`], so the service
+    /// identity cannot be pointed at row data through this seam.
+    ///
+    /// The scoping obligation of [`Self::describe_as`] holds: `database_id` must
+    /// belong to `ws`, else [`egret_core::Error::NotFound`].
+    ///
+    /// `Ok(None)` when the table cannot be pinned (an engine without Iceberg
+    /// snapshots, a table without history). The default answers
+    /// [`egret_core::Error::DependencyUnavailable`]: an implementation without a
+    /// service read has not *decided* the table is unpinnable, so the caller
+    /// falls back to the viewer's own read of `$history` (and opens unpinned
+    /// only if that is refused too) instead of silently dropping the pin.
+    async fn current_snapshot_as_service(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        timeout: Duration,
+    ) -> Result<Option<i64>, egret_core::Error> {
+        let _ = (ws, database_id, catalog, schema, table, timeout);
+        Err(egret_core::Error::DependencyUnavailable(
+            "this engine port has no service snapshot read".into(),
+        ))
     }
 }
