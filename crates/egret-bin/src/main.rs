@@ -3992,6 +3992,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             )),
             egret_sheets::cancel::CancelPolicy::default(),
         ),
+        // Sheet-tab model cache (per viewer, byte-capped) and the default cell limits.
+        sheets: egret_sheets::sheet::SheetService::default(),
     });
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

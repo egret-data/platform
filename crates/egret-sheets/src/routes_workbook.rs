@@ -33,8 +33,8 @@ use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
 
-const PERM_READ: &str = "sheet:read";
-const PERM_WRITE: &str = "sheet:write";
+pub(crate) const PERM_READ: &str = "sheet:read";
+pub(crate) const PERM_WRITE: &str = "sheet:write";
 const PERM_MANAGE: &str = "sheet:manage";
 /// Workspace admin: the permission behind the Workspace settings pages.
 const PERM_WS_ADMIN: &str = "workspace:manage_members";
@@ -54,6 +54,8 @@ pub struct SheetsApiState {
     pub signer: SessionSigner,
     /// Boundary-index cache and cancellable builds for windows past the first screen.
     pub windows: crate::deep::WindowService,
+    /// Sheet-tab models (per-viewer cache) and the cell limits.
+    pub sheets: crate::sheet::SheetService,
 }
 
 impl Default for SheetsApiState {
@@ -74,6 +76,7 @@ impl Default for SheetsApiState {
             exec: Arc::new(NoEngine),
             signer: SessionSigner::from_key(rand_key()),
             windows: crate::deep::WindowService::default(),
+            sheets: crate::sheet::SheetService::default(),
             db,
         }
     }
@@ -179,6 +182,14 @@ pub enum SheetsHttpError {
     WindowBuildUnavailable,
     /// 503 `sheets_not_enabled`: the workspace has the `sheets` feature off.
     NotEnabled,
+    /// 400 `invalid_op`: op `index` cannot apply; `reason` says why.
+    InvalidOp { index: usize, reason: String },
+    /// 413 `sheet_too_large`: the workbook would hold more filled cells than `limit`.
+    SheetTooLarge { limit: u64, would: u64 },
+    /// 413 `sheet_too_large`: one request touches more cells than `limit`.
+    TooManyCellsTouched { limit: u64, would: u64 },
+    /// 503 `sheet_eval_timeout`: evaluation ran over the time cap.
+    SheetEvalTimeout,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -193,7 +204,7 @@ impl From<ValidationError> for ApiError<SheetsHttpError> {
     }
 }
 
-fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
+pub(crate) fn domain(e: SheetsHttpError) -> ApiError<SheetsHttpError> {
     ApiError::Domain(e)
 }
 
@@ -319,6 +330,50 @@ impl IntoResponse for SheetsHttpError {
                 }),
             )
                 .into_response(),
+            Self::InvalidOp { index, reason } => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody {
+                    error: format!("op {index}: {reason}"),
+                    code: Some("invalid_op".into()),
+                    details: Some(serde_json::json!({ "index": index, "reason": reason })),
+                }),
+            )
+                .into_response(),
+            Self::SheetTooLarge { limit, would } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: format!(
+                        "This workbook can hold {} filled cells; this change would make {}",
+                        thousands(limit),
+                        thousands(would)
+                    ),
+                    code: Some("sheet_too_large".into()),
+                    details: Some(serde_json::json!({ "limit": limit, "would": would })),
+                }),
+            )
+                .into_response(),
+            Self::TooManyCellsTouched { limit, would } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: format!(
+                        "One change can touch {} cells; this one touches {}",
+                        thousands(limit),
+                        thousands(would)
+                    ),
+                    code: Some("sheet_too_large".into()),
+                    details: Some(serde_json::json!({ "limit": limit, "would": would })),
+                }),
+            )
+                .into_response(),
+            Self::SheetEvalTimeout => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "This workbook took too long to calculate".into(),
+                    code: Some("sheet_eval_timeout".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
             Self::NotEnabled => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(ErrorBody {
@@ -332,6 +387,19 @@ impl IntoResponse for SheetsHttpError {
     }
 }
 
+/// `213400` → `213,400` for messages.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub(crate) type SheetsResult<T> = Result<T, ApiError<SheetsHttpError>>;
 
 #[derive(Deserialize)]
@@ -342,11 +410,11 @@ pub(crate) struct ListQuery {
     trash: bool,
 }
 
-fn etag(version: i64) -> HeaderValue {
+pub(crate) fn etag(version: i64) -> HeaderValue {
     HeaderValue::from_str(&format!("\"{version}\"")).expect("digits and quotes are a valid header")
 }
 
-fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
+pub(crate) fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
     let Some(raw) = headers.get("if-match") else {
         return Err(domain(SheetsHttpError::PreconditionRequired));
     };
@@ -364,7 +432,7 @@ fn if_match(headers: &HeaderMap) -> SheetsResult<i64> {
     s.parse::<i64>().map_err(|_| bad())
 }
 
-fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
+pub(crate) fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
     match body {
         Ok(Json(v)) => Ok(v),
         Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
@@ -454,7 +522,7 @@ fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
     }
 }
 
-async fn resolve(
+pub(crate) async fn resolve(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
@@ -709,7 +777,7 @@ pub(crate) async fn get_workbook(
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
-        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`)", body = ErrorBody),
+        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`)", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -730,7 +798,7 @@ pub(crate) async fn update_workbook(
     let name = optional_name(&raw)?;
     let doc = parse_doc(&raw, &limits.doc_limits())?;
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&stored.doc)).await?;
-    let outcome = store::update(
+    let outcome = store::update_doc(
         &st.db,
         ctx.workspace_id,
         id,
@@ -738,6 +806,7 @@ pub(crate) async fn update_workbook(
         name.as_deref(),
         &doc,
         expected,
+        st.sheets.limits.max_filled_cells,
     )
     .await?;
     match outcome {
@@ -755,6 +824,9 @@ pub(crate) async fn update_workbook(
         store::UpdateOutcome::NotFound => Err(Error::NotFound("sheet".into()).into()),
         store::UpdateOutcome::VersionConflict { current_rev } => {
             Err(domain(SheetsHttpError::VersionConflict { current_rev }))
+        }
+        store::UpdateOutcome::SheetTooLarge { limit, would } => {
+            Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
     }
 }
@@ -1127,7 +1199,7 @@ pub(crate) async fn restore_version(
 #[utoipa::path(
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/open",
-    summary = "Open a workbook data tab",
+    summary = "Open a workbook tab",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -1135,12 +1207,12 @@ pub(crate) async fn restore_version(
         ("tab" = String, Path, description = "Tab key"),
     ),
     responses(
-        (status = 200, description = "Session pin, column metadata and data timestamp", body = OpenTabResponse),
+        (status = 200, description = "Data tab: session pin, column metadata and data timestamp. Sheet tab: session and the computed grid (`sheet`, first 50,000 cells by row)", body = OpenTabResponse),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); a sheet tab took too long to calculate (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
 pub(crate) async fn open_tab(
@@ -1788,7 +1860,7 @@ const WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SNAPSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The workbook, if it is live (not trashed) and the caller may read it.
-async fn readable_workbook(
+pub(crate) async fn readable_workbook(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
@@ -1808,14 +1880,14 @@ fn data_source(tab: &SheetTab) -> SheetsResult<&TabSource> {
         .ok_or_else(|| domain(SheetsHttpError::NotImplemented))
 }
 
-fn find_tab<'a>(doc: &'a WorkbookDoc, key: &str) -> SheetsResult<&'a SheetTab> {
+pub(crate) fn find_tab<'a>(doc: &'a WorkbookDoc, key: &str) -> SheetsResult<&'a SheetTab> {
     doc.tabs
         .iter()
         .find(|t| t.key == key)
         .ok_or_else(|| Error::NotFound("tab".into()).into())
 }
 
-fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
+pub(crate) fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
     domain(match e {
         SessionError::Invalid => SheetsHttpError::InvalidSession,
         SessionError::WrongViewer => SheetsHttpError::SessionForbidden,
@@ -1910,6 +1982,9 @@ async fn open_or_refresh(
 ) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
+    if tab.kind == TabKind::Sheet {
+        return crate::routes_cells::open_sheet(st, ctx, &wb, tab, action).await;
+    }
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(tab)?)
         .await
         .map_err(source_error)?;

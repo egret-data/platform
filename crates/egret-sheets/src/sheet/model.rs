@@ -1,0 +1,525 @@
+//! One IronCalc model per workbook and viewer session (S2 spec §4.4).
+//!
+//! The model holds every sheet tab (named as the tab, in doc order) plus the very-hidden sheet
+//! `__x`. The tabs' [`Grid`]s are the source of truth for inputs and styles; IronCalc only
+//! evaluates. A formula the whitelist refuses is evaluated as `=#NAME?` / `=#REF!` (the typed
+//! text is kept in the grid), so dependents see the error and the refused function never runs.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use ironcalc_base::cell::CellValue;
+use ironcalc_base::types::{CellType, SheetState, Style};
+use ironcalc_base::Model;
+
+use crate::dto::{Cell, CellRange, CellStyle, SheetCell, SheetFrozen, SheetSnapshot};
+use crate::sheet::content::{Grid, GridCell, StyleAttrs};
+use crate::sheet::whitelist::{self, HIDDEN_SHEET};
+
+/// Cells a snapshot carries before it is `truncated` (spec §7.1).
+pub const SNAPSHOT_MAX_CELLS: usize = 50_000;
+
+/// One sheet tab of the model.
+#[derive(Debug, Clone)]
+pub struct ModelTab {
+    pub key: String,
+    pub name: String,
+    pub sheet: u32,
+    pub grid: Grid,
+}
+
+/// Computed value and formatted text of one cell.
+type Computed = (Cell, Option<String>);
+
+pub struct SheetModel {
+    model: Model<'static>,
+    tabs: Vec<ModelTab>,
+    /// Sentences for cells whose formula the whitelist replaced, by (sheet, row, col).
+    notes: HashMap<(u32, u32, u32), String>,
+    /// Last computed value of every grid cell, to report what an edit changed.
+    values: HashMap<(u32, u32, u32), Computed>,
+}
+
+impl std::fmt::Debug for SheetModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SheetModel")
+            .field("tabs", &self.tabs)
+            .finish_non_exhaustive()
+    }
+}
+
+fn ic(e: String) -> String {
+    format!("sheet model: {e}")
+}
+
+/// Decimal text of a number: the shortest form that round-trips.
+fn number_text(n: f64) -> String {
+    if n == 0.0 {
+        return "0".into();
+    }
+    format!("{n}")
+}
+
+impl SheetModel {
+    /// Build from the sheet tabs (key, name, grid) in doc order, then evaluate.
+    pub fn build(tabs: Vec<(String, String, Grid)>) -> Result<Self, String> {
+        let mut model = Model::new_empty("egret", "en", "UTC", "en").map_err(ic)?;
+        let mut out = Vec::with_capacity(tabs.len());
+        for (i, (key, name, grid)) in tabs.into_iter().enumerate() {
+            if i == 0 {
+                model.rename_sheet("Sheet1", &name).map_err(ic)?;
+            } else {
+                model.add_sheet(&name).map_err(ic)?;
+            }
+            out.push(ModelTab {
+                key,
+                name,
+                sheet: i as u32,
+                grid,
+            });
+        }
+        if out.is_empty() {
+            model.rename_sheet("Sheet1", HIDDEN_SHEET).map_err(ic)?;
+        } else {
+            model.add_sheet(HIDDEN_SHEET).map_err(ic)?;
+        }
+        let hidden = out.len() as u32;
+        model
+            .set_sheet_state(hidden, SheetState::VeryHidden)
+            .map_err(ic)?;
+        let mut me = Self {
+            model,
+            tabs: out,
+            notes: HashMap::new(),
+            values: HashMap::new(),
+        };
+        for t in 0..me.tabs.len() {
+            let sheet = me.tabs[t].sheet;
+            let cells: Vec<((u32, u32), GridCell)> = me.tabs[t]
+                .grid
+                .cells
+                .iter()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect();
+            for ((r, c), cell) in cells {
+                me.write_cell(sheet, r, c, Some(&cell))?;
+            }
+        }
+        me.model.evaluate();
+        let keys = me.all_cell_keys();
+        for k in keys {
+            let v = me.compute(k.0, k.1, k.2);
+            me.values.insert(k, v);
+        }
+        Ok(me)
+    }
+
+    pub fn tabs(&self) -> &[ModelTab] {
+        &self.tabs
+    }
+
+    pub fn tab(&self, key: &str) -> Option<&ModelTab> {
+        self.tabs.iter().find(|t| t.key == key)
+    }
+
+    /// Every tab's grid by key, for [`crate::sheet::ops::apply`]. Ops change the grids only;
+    /// [`Self::sync`] pushes the touched cells into IronCalc afterwards.
+    pub fn grids_mut(&mut self) -> std::collections::BTreeMap<String, &mut Grid> {
+        self.tabs
+            .iter_mut()
+            .map(|t| (t.key.clone(), &mut t.grid))
+            .collect()
+    }
+
+    /// Filled cells across every sheet tab (the workbook cap counts these).
+    pub fn filled(&self) -> u64 {
+        self.tabs.iter().map(|t| u64::from(t.grid.filled())).sum()
+    }
+
+    /// Rough memory footprint for the cache byte cap.
+    pub fn approx_bytes(&self) -> usize {
+        let mut n = 64 * 1024;
+        for t in &self.tabs {
+            for cell in t.grid.cells.values() {
+                n += 256 + cell.input.len() * 2;
+            }
+        }
+        n
+    }
+
+    fn all_cell_keys(&self) -> Vec<(u32, u32, u32)> {
+        let mut out = Vec::new();
+        for t in &self.tabs {
+            for (r, c) in t.grid.cells.keys() {
+                out.push((t.sheet, *r, *c));
+            }
+        }
+        out
+    }
+
+    /// Push one grid cell (or its absence) into IronCalc. Style first, then the input (IronCalc
+    /// may pick a number format from what was typed, e.g. `10%`), then an explicit format.
+    fn write_cell(
+        &mut self,
+        sheet: u32,
+        r: u32,
+        c: u32,
+        cell: Option<&GridCell>,
+    ) -> Result<(), String> {
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        self.notes.remove(&(sheet, r, c));
+        self.model
+            .set_cell_style(sheet, row, col, &Style::default())
+            .map_err(ic)?;
+        let input = cell.map(|x| x.input.as_str()).unwrap_or("");
+        let verdict = whitelist::check(input);
+        let fed = match verdict.substitute() {
+            Some((sub, note)) => {
+                self.notes.insert((sheet, r, c), note);
+                sub.to_string()
+            }
+            None => input.to_string(),
+        };
+        self.model
+            .set_user_input(sheet, row, col, fed)
+            .map_err(ic)?;
+        if let Some(fmt) = cell.and_then(|x| x.style.num_fmt.as_ref()) {
+            let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
+            style.num_fmt = fmt.clone();
+            self.model
+                .set_cell_style(sheet, row, col, &style)
+                .map_err(ic)?;
+        }
+        Ok(())
+    }
+
+    fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        let value = self
+            .model
+            .get_cell_value_by_index(sheet, row, col)
+            .unwrap_or(CellValue::None);
+        let kind = self.model.get_cell_type(sheet, row, col).ok();
+        let v = match (value, kind) {
+            (CellValue::String(s), Some(CellType::ErrorValue)) => Cell::E {
+                v: s,
+                m: self.notes.get(&(sheet, r, c)).cloned(),
+            },
+            (CellValue::None, _) => Cell::Null,
+            (CellValue::String(s), _) => Cell::S { v: s },
+            (CellValue::Number(n), _) => Cell::N { v: number_text(n) },
+            (CellValue::Boolean(b), _) => Cell::B { v: b },
+        };
+        let plain = match &v {
+            Cell::N { v } | Cell::S { v } | Cell::E { v, .. } => v.clone(),
+            Cell::B { v } => if *v { "TRUE" } else { "FALSE" }.to_string(),
+            _ => String::new(),
+        };
+        let f = match &v {
+            Cell::Null => None,
+            _ => self
+                .model
+                .get_formatted_cell_value(sheet, row, col)
+                .ok()
+                .filter(|f| *f != plain),
+        };
+        (v, f)
+    }
+
+    fn sheet_cell(
+        &self,
+        tab: &ModelTab,
+        table: &BTreeMap<u32, StyleAttrs>,
+        r: u32,
+        c: u32,
+    ) -> SheetCell {
+        let cell = tab.grid.cells.get(&(r, c));
+        let (v, f) = match cell {
+            Some(_) => self
+                .values
+                .get(&(tab.sheet, r, c))
+                .cloned()
+                .unwrap_or((Cell::Null, None)),
+            None => (Cell::Null, None),
+        };
+        SheetCell {
+            tab: None,
+            r,
+            c,
+            i: cell
+                .filter(|x| !x.input.is_empty())
+                .map(|x| x.input.clone()),
+            v,
+            f,
+            s: cell.map(|x| Grid::style_id(table, &x.style)).unwrap_or(0),
+        }
+    }
+
+    fn api_styles(table: &BTreeMap<u32, StyleAttrs>) -> Vec<CellStyle> {
+        table.iter().map(|(id, a)| a.api(*id)).collect()
+    }
+
+    /// The tab as the viewer sees it: the first `max_cells` cells by row.
+    pub fn snapshot(&self, key: &str, max_cells: usize) -> Option<SheetSnapshot> {
+        let tab = self.tab(key)?;
+        let table = tab.grid.style_table();
+        let content = tab.grid.to_content();
+        let cells: Vec<SheetCell> = tab
+            .grid
+            .cells
+            .keys()
+            .take(max_cells)
+            .map(|(r, c)| self.sheet_cell(tab, &table, *r, *c))
+            .collect();
+        Some(SheetSnapshot {
+            rows: content.rows,
+            cols: content.cols,
+            truncated: tab.grid.cells.len() > max_cells,
+            cells,
+            styles: Self::api_styles(&table),
+            col_widths: content.col_widths,
+            row_heights: content.row_heights,
+            frozen: SheetFrozen {
+                rows: content.frozen.rows,
+                columns: content.frozen.columns,
+            },
+        })
+    }
+
+    /// Cells of `range` that hold an input or a style.
+    pub fn read(&self, key: &str, range: CellRange) -> Option<Vec<SheetCell>> {
+        let tab = self.tab(key)?;
+        let table = tab.grid.style_table();
+        Some(
+            tab.grid
+                .cells
+                .range((range.r0, 0)..=(range.r1, u32::MAX))
+                .filter(|((_, c), _)| *c >= range.c0 && *c <= range.c1)
+                .map(|((r, c), _)| self.sheet_cell(tab, &table, *r, *c))
+                .collect(),
+        )
+    }
+
+    /// Push the `touched` cells (tab key → cells) from the grids into IronCalc, evaluate, and
+    /// return every cell whose input, style, value or formatted text changed (tab key, cell),
+    /// plus the style table of each tab that has a changed cell.
+    #[allow(clippy::type_complexity)]
+    pub fn sync(
+        &mut self,
+        touched: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+    ) -> Result<(Vec<(String, SheetCell)>, Vec<CellStyle>), String> {
+        for (key, cells) in touched {
+            let Some(t) = self.tabs.iter().position(|t| &t.key == key) else {
+                continue;
+            };
+            let sheet = self.tabs[t].sheet;
+            for (r, c) in cells {
+                let cell = self.tabs[t].grid.cells.get(&(*r, *c)).cloned();
+                self.write_cell(sheet, *r, *c, cell.as_ref())?;
+            }
+        }
+        self.model.evaluate();
+        let mut changed_keys: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
+        for (key, cells) in touched {
+            if let Some(t) = self.tab(key) {
+                for (r, c) in cells {
+                    changed_keys.insert((t.sheet, *r, *c));
+                }
+            }
+        }
+        let mut fresh: HashMap<(u32, u32, u32), Computed> = HashMap::new();
+        for k in self.all_cell_keys() {
+            let v = self.compute(k.0, k.1, k.2);
+            if self.values.get(&k) != Some(&v) {
+                changed_keys.insert(k);
+            }
+            fresh.insert(k, v);
+        }
+        self.values = fresh;
+        let mut out = Vec::with_capacity(changed_keys.len());
+        let mut styles: BTreeMap<u32, CellStyle> = BTreeMap::new();
+        for t in &self.tabs {
+            let mine: Vec<&(u32, u32, u32)> =
+                changed_keys.iter().filter(|k| k.0 == t.sheet).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let table = t.grid.style_table();
+            for s in Self::api_styles(&table) {
+                styles.insert(s.id, s);
+            }
+            for k in mine {
+                out.push((t.key.clone(), self.sheet_cell(t, &table, k.1, k.2)));
+            }
+        }
+        Ok((out, styles.into_values().collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(cells: &[(u32, u32, &str)]) -> Grid {
+        let mut g = Grid::default();
+        for (r, c, input) in cells {
+            g.cells.insert(
+                (*r, *c),
+                GridCell {
+                    input: input.to_string(),
+                    style: StyleAttrs::default(),
+                },
+            );
+        }
+        g
+    }
+
+    fn value(m: &SheetModel, key: &str, r: u32, c: u32) -> Cell {
+        m.read(
+            key,
+            CellRange {
+                r0: r,
+                c0: c,
+                r1: r,
+                c1: c,
+            },
+        )
+        .unwrap()
+        .pop()
+        .map(|x| x.v)
+        .unwrap_or(Cell::Null)
+    }
+
+    #[test]
+    fn evaluates_across_sheet_tabs_by_name() {
+        let m = SheetModel::build(vec![
+            ("t1".into(), "Inputs".into(), grid(&[(1, 1, "21")])),
+            (
+                "t2".into(),
+                "Summary".into(),
+                grid(&[(2, 2, "=Inputs!B2*2")]),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(value(&m, "t2", 2, 2), Cell::N { v: "42".into() });
+    }
+
+    #[test]
+    fn refused_functions_show_name_error_with_the_sentence_and_propagate() {
+        let m = SheetModel::build(vec![(
+            "t1".into(),
+            "S".into(),
+            grid(&[
+                (0, 0, "=WEBSERVICE(\"x\")"),
+                (0, 1, "=INDIRECT(\"C1\")"),
+                (0, 2, "5"),
+                (0, 3, "=CELL(\"filename\")"),
+                (0, 4, "=FILTER(A:A,B:B)"),
+                (1, 0, "=A1+1"),
+                (2, 0, "=__x!A1"),
+            ]),
+        )])
+        .unwrap();
+        for (c, name) in [
+            (0, "WEBSERVICE"),
+            (1, "INDIRECT"),
+            (3, "CELL"),
+            (4, "FILTER"),
+        ] {
+            assert_eq!(
+                value(&m, "t1", 0, c),
+                Cell::E {
+                    v: "#NAME?".into(),
+                    m: Some(format!("Egret does not support {name} yet"))
+                }
+            );
+        }
+        assert!(matches!(value(&m, "t1", 1, 0), Cell::E { v, .. } if v == "#NAME?"));
+        assert!(matches!(value(&m, "t1", 2, 0), Cell::E { v, .. } if v == "#REF!"));
+        // The typed text is what the cell shows as input.
+        let cell = m
+            .read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 1,
+                    r1: 0,
+                    c1: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(cell[0].i.as_deref(), Some("=INDIRECT(\"C1\")"));
+    }
+
+    #[test]
+    fn number_formats_give_formatted_text() {
+        let mut g = grid(&[(0, 0, "1234.5"), (0, 1, "abc"), (0, 2, "=1/0")]);
+        g.cells.get_mut(&(0, 0)).unwrap().style.num_fmt = Some("#,##0.00".into());
+        let m = SheetModel::build(vec![("t1".into(), "S".into(), g)]).unwrap();
+        let cells = m
+            .read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: 0,
+                    c1: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(cells[0].v, Cell::N { v: "1234.5".into() });
+        assert_eq!(cells[0].f.as_deref(), Some("1,234.50"));
+        assert_ne!(cells[0].s, 0);
+        assert_eq!(cells[1].f, None, "plain text needs no formatted copy");
+        assert!(matches!(&cells[2].v, Cell::E { v, m: None } if v == "#DIV/0!"));
+    }
+
+    #[test]
+    fn the_hidden_sheet_is_very_hidden_and_not_a_tab() {
+        let m = SheetModel::build(vec![("t1".into(), "S".into(), Grid::default())]).unwrap();
+        let props = m.model.get_worksheets_properties();
+        let hidden = props.iter().find(|p| p.name == HIDDEN_SHEET).unwrap();
+        assert_eq!(hidden.state, "veryHidden");
+        assert_eq!(m.tabs().len(), 1);
+    }
+
+    #[test]
+    fn snapshot_truncates_by_row_order() {
+        let cells: Vec<(u32, u32, String)> = (0..10).map(|r| (r, 0, r.to_string())).collect();
+        let refs: Vec<(u32, u32, &str)> =
+            cells.iter().map(|(r, c, s)| (*r, *c, s.as_str())).collect();
+        let m = SheetModel::build(vec![("t1".into(), "S".into(), grid(&refs))]).unwrap();
+        let snap = m.snapshot("t1", 4).unwrap();
+        assert!(snap.truncated);
+        assert_eq!(
+            snap.cells.iter().map(|c| c.r).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        assert!(!m.snapshot("t1", 10).unwrap().truncated);
+    }
+
+    #[test]
+    fn sync_reports_dependents_in_other_tabs() {
+        let mut m = SheetModel::build(vec![
+            ("t1".into(), "Inputs".into(), grid(&[(1, 1, "21")])),
+            (
+                "t2".into(),
+                "Summary".into(),
+                grid(&[(2, 2, "=Inputs!B2*2"), (0, 0, "x")]),
+            ),
+        ])
+        .unwrap();
+        m.grids_mut()
+            .get_mut("t1")
+            .unwrap()
+            .cells
+            .get_mut(&(1, 1))
+            .unwrap()
+            .input = "5".into();
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(1, 1)]))]);
+        let (changed, _) = m.sync(&touched).unwrap();
+        let keys: Vec<(String, u32, u32)> =
+            changed.iter().map(|(k, c)| (k.clone(), c.r, c.c)).collect();
+        assert_eq!(keys, vec![("t1".into(), 1, 1), ("t2".into(), 2, 2)]);
+        assert_eq!(changed[1].1.v, Cell::N { v: "10".into() });
+    }
+}

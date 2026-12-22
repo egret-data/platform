@@ -23055,7 +23055,7 @@
             }
           },
           "413": {
-            "description": "Request body over the sheets body limit (`payload_too_large`)",
+            "description": "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23555,6 +23555,7 @@
           "sheets"
         ],
         "summary": "Apply edit ops to a sheet tab",
+        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `set_all`, `copy`, `move`, `fill` and the insert/delete ops answer 501 until they are built.",
         "operationId": "apply_ops",
         "parameters": [
           {
@@ -23608,6 +23609,14 @@
         "responses": {
           "200": {
             "description": "New rev and version, changed cells and the inverse ops",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Quoted new workbook rev"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -23617,7 +23626,7 @@
             }
           },
           "400": {
-            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`)",
+            "description": "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`); `invalid_op` (op `index` cannot apply: `reason`); `invalid_session`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23637,7 +23646,7 @@
             }
           },
           "403": {
-            "description": "No write access to the workbook",
+            "description": "No write access to the workbook; `session_forbidden` (the session belongs to another user)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23658,6 +23667,16 @@
           },
           "409": {
             "description": "`version_conflict`: the workbook changed since it was read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Session expired (`session_expired`); open the tab again",
             "content": {
               "application/json": {
                 "schema": {
@@ -23687,7 +23706,7 @@
             }
           },
           "501": {
-            "description": "Not built yet (`not_implemented`)",
+            "description": "Op not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23697,7 +23716,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23725,6 +23744,7 @@
           "sheets"
         ],
         "summary": "Read computed cells of a sheet tab by range",
+        "description": "Cells in the range that hold an input or a style, computed for the viewer. At most 100,000 cells per range.",
         "operationId": "read_cells",
         "parameters": [
           {
@@ -23778,7 +23798,7 @@
             }
           },
           "400": {
-            "description": "Invalid range or session",
+            "description": "Invalid range (`invalid_input`), a data tab (`invalid_input`) or an invalid session (`invalid_session`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23798,7 +23818,7 @@
             }
           },
           "403": {
-            "description": "No read access to the workbook",
+            "description": "No read access to the workbook; `session_forbidden` (the session belongs to another user)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23827,18 +23847,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24165,7 +24175,7 @@
         "tags": [
           "sheets"
         ],
-        "summary": "Open a workbook data tab",
+        "summary": "Open a workbook tab",
         "operationId": "open_tab",
         "parameters": [
           {
@@ -24199,7 +24209,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Session pin, column metadata and data timestamp",
+            "description": "Data tab: session pin, column metadata and data timestamp. Sheet tab: session and the computed grid (`sheet`, first 50,000 cells by row)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24249,7 +24259,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); a sheet tab took too long to calculate (`sheet_eval_timeout`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -114226,6 +114236,13 @@
           "s"
         ],
         "properties": {
+          "tab": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tab the cell is on, set only when it differs from the tab in the request path\n(an op's `changed` list includes dependents on other sheet tabs)."
+          },
           "r": {
             "type": "integer",
             "format": "int32",
@@ -114469,7 +114486,7 @@
               "string",
               "null"
             ],
-            "description": "Content hash of a sheet tab (`sha256:…`). Set by the server; a client value is ignored."
+            "description": "Content ref of a sheet tab (`sha256:…`), set by the server. On save, an existing sheet\ntab keeps its stored content whatever the client sends. A new sheet tab keeps the sent\nref only when it names content already stored for this workbook (duplicating a tab:\nsend the source tab's `content`); any other value, or none, gives an empty sheet."
           },
           "columns": {
             "type": "array",

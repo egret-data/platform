@@ -11,6 +11,12 @@ import type { Cell } from './cell';
  * One computed cell of a sheet tab.
  */
 export interface SheetCell {
+  /**
+     * The tab the cell is on, set only when it differs from the tab in the request path
+     * (an op's `changed` list includes dependents on other sheet tabs).
+     * @nullable
+     */
+  tab?: string | null;
   /** @minimum 0 */
   r: number;
   /** @minimum 0 */
