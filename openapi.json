@@ -22619,16 +22619,6 @@
               }
             }
           },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
@@ -23423,16 +23413,6 @@
           },
           "404": {
             "description": "No such workbook or tab",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {

@@ -251,6 +251,9 @@ pub struct WindowCall<'a> {
     /// Columns described for the session, in source order.
     pub columns: &'a [EngineColumn],
     pub tab: &'a SheetTab,
+    /// The tab's calculated columns compiled over `source_sql` (`CalcPlan::bare` without any):
+    /// every statement but the key probe reads `calc.relation`.
+    pub calc: &'a crate::calc::CalcPlan,
     pub offset: u64,
     pub limit: u32,
 }
@@ -386,13 +389,18 @@ impl WindowService {
         exec: Arc<dyn QueryExecPort>,
         call: WindowCall<'_>,
     ) -> Result<WindowOutcome, DeepError> {
-        let names: Vec<String> = call.columns.iter().map(|c| c.name.clone()).collect();
         let types: HashMap<String, ColumnType> = call
             .columns
             .iter()
             .map(|c| (c.name.clone(), window::column_type(&c.ty)))
             .collect();
-        let clause: FilterClause = filters::compile(&call.tab.filters, &types)?;
+        let mut clause: FilterClause =
+            filters::compile_with_calc(&call.tab.filters, &types, &call.calc.calc_types())?;
+        // The relation is the `FROM` of every statement: its placeholders come first.
+        let mut params = call.calc.params.clone();
+        params.append(&mut clause.params);
+        clause.params = params;
+        let relation = call.calc.relation.as_str();
         // Validate the sort before any engine call, then order by the sort plus
         // the source's unique key when it has one (S1-7), else every column.
         let unorderable: Vec<String> = call
@@ -401,7 +409,9 @@ impl WindowService {
             .filter(|c| !window::is_orderable(&c.ty))
             .map(|c| c.name.clone())
             .collect();
-        sort_keys(&call.tab.sort, &[], &[], &names, &unorderable)?;
+        let sort = call.calc.expand_sort(&call.tab.sort)?;
+        let names = call.calc.sortable_names(&sort);
+        sort_keys(&sort, &[], &[], &names, &unorderable)?;
         let declared: Vec<String> = self
             .tie_key(
                 &exec,
@@ -414,7 +424,7 @@ impl WindowService {
             .await
             .into_iter()
             .collect();
-        let keys: Vec<SortKey> = sort_keys(&call.tab.sort, &declared, &[], &names, &unorderable)?;
+        let keys: Vec<SortKey> = sort_keys(&sort, &declared, &[], &names, &unorderable)?;
         let filter_sql = (!clause.is_empty()).then_some(clause.sql.as_str());
 
         let (after, before, skip, total, index);
@@ -438,11 +448,13 @@ impl WindowService {
                 policy: PolicyFingerprint::fallback(chrono::Utc::now()),
                 snapshot_ids: call.pins.values().copied().collect(),
                 order: keys.iter().map(|k| k.column.clone()).collect(),
+                calc: call.calc.fingerprint.clone(),
             };
             let key_types: Vec<String> = keys
                 .iter()
                 .map(|k| {
-                    call.columns
+                    call.calc
+                        .columns
                         .iter()
                         .find(|c| c.name == k.column)
                         .map(|c| c.ty.clone())
@@ -450,7 +462,7 @@ impl WindowService {
                 })
                 .collect();
             let sql = seek::boundary_index_sql_typed(
-                call.source_sql,
+                relation,
                 &keys,
                 &key_types,
                 BOUNDARY_STEP,
@@ -481,7 +493,7 @@ impl WindowService {
             if call.offset >= ix.total {
                 return Ok(WindowOutcome::Rows {
                     result: TabularResult {
-                        columns: call.columns.to_vec(),
+                        columns: call.calc.columns.clone(),
                         ..Default::default()
                     },
                     total: Some(ix.total),
@@ -498,7 +510,7 @@ impl WindowService {
             total = Some(ix.total);
         }
         let sql = seek::window_sql(
-            call.source_sql,
+            relation,
             &keys,
             after.as_deref(),
             before.as_deref(),

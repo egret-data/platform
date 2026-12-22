@@ -719,6 +719,7 @@ async fn save_doc(
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
             if let Some(previous) = &previous {
+                crate::calc::rename_in_calc_formulas(&mut doc, previous);
                 rename_in_formulas(&mut tx, id, &mut doc, previous).await?;
             }
             let would = sheet_cells(&mut tx, id, &doc).await?;

@@ -15,6 +15,7 @@
 //! other change.
 
 pub mod audit;
+pub mod calc;
 pub mod cancel;
 pub mod count;
 pub mod deep;

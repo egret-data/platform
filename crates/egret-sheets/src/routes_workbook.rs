@@ -28,7 +28,7 @@ use crate::session::{SessionClaims, SessionError, SessionSigner};
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::ViewerExec;
 use crate::window::{self, FIRST_SCREEN_ROWS};
-use crate::{audit, doc, settings, store};
+use crate::{audit, calc, doc, settings, store};
 use crate::{count, edge, seek, summary, tab};
 use egret_query_api::{Engine, Limits, QueryExecPort};
 use std::collections::BTreeMap;
@@ -1290,9 +1290,10 @@ pub(crate) async fn restore_version(
 pub(crate) async fn open_tab(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
 ) -> SheetsResult<Json<OpenTabResponse>> {
-    open_or_refresh(&st, &ctx, id, &tab, audit::OPEN)
+    open_or_refresh(&st, &ctx, id, &tab, audit::OPEN, limits.max_calc_columns)
         .await
         .map(Json)
 }
@@ -1368,11 +1369,25 @@ pub(crate) async fn read_window(
         .await
         .map_err(source_error)?;
     let columns = describe(&st, &ctx, &src, &pins).await?;
-    if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
-        // Past the first screen, or sorted/filtered: bounded seek over the
-        // viewer's boundary index (Task B5).
+    if req.offset >= FIRST_SCREEN_ROWS
+        || !tab.sort.is_empty()
+        || !tab.filters.is_empty()
+        || !tab.calculated.is_empty()
+    {
+        // Past the first screen, sorted/filtered, or with calculated columns (their values
+        // and bound formula parameters): bounded seek over the viewer's boundary index.
+        let lookups = calc_lookups(&st, &ctx, &doc, tab, false).await;
+        let plan = calc_plan(
+            tab,
+            &src,
+            &pins,
+            &columns,
+            &lookups,
+            data_as_of,
+            limits.max_calc_columns,
+        );
         return deep_window(
-            &st, &ctx, wb.id, tab, &src, &pins, &columns, &req, data_as_of,
+            &st, &ctx, wb.id, tab, &src, &pins, &columns, &plan, &req, data_as_of,
         )
         .await;
     }
@@ -1431,6 +1446,7 @@ async fn deep_window(
     src: &ResolvedSource,
     pins: &BTreeMap<String, i64>,
     columns: &[egret_core::ColumnMeta],
+    plan: &calc::CalcPlan,
     req: &WindowRequest,
     data_as_of: chrono::DateTime<chrono::Utc>,
 ) -> SheetsResult<Response> {
@@ -1456,6 +1472,7 @@ async fn deep_window(
                 pins,
                 columns,
                 tab,
+                calc: plan,
                 offset: req.offset,
                 limit: req.limit,
             },
@@ -1488,7 +1505,14 @@ async fn deep_window(
                 .rows
                 .iter()
                 .take(req.limit as usize)
-                .map(|r| window::row_cells(tag_columns, r))
+                .map(|r| {
+                    if plan.has_calc() {
+                        // Cells by the plan's own column types: errors become sentences.
+                        plan.row_cells(r)
+                    } else {
+                        window::row_cells(tag_columns, r)
+                    }
+                })
                 .collect();
             Ok(Json(WindowResponse {
                 offset: req.offset,
@@ -1579,11 +1603,20 @@ pub(crate) async fn cancel_window_build(
 pub(crate) async fn count_rows(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<CountResponse>> {
     let req: CountRequest = parse_body(body)?;
-    let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
+    let tc = tab_context(
+        &st,
+        &ctx,
+        id,
+        &tab_key,
+        req.session.as_deref(),
+        limits.max_calc_columns,
+    )
+    .await?;
     // A built boundary index already holds the exact filtered total.
     if let CacheStatus::Ready(index) = st.windows.cache.status(&tc.cache_key) {
         return Ok(Json(CountResponse {
@@ -1624,13 +1657,24 @@ pub(crate) async fn count_rows(
 pub(crate) async fn summarize_column(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
     let req: SummaryRequest = parse_body(body)?;
-    let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
-    // Fail fast on a bad column before any index build.
-    tc.plan.resolved.column_type("column", &req.column)?;
+    let tc = tab_context(
+        &st,
+        &ctx,
+        id,
+        &tab_key,
+        req.session.as_deref(),
+        limits.max_calc_columns,
+    )
+    .await?;
+    // A calculated column summarizes its value column. Fail fast on a bad column before any
+    // index build.
+    let column = tc.calc.summary_column(&req.column);
+    tc.plan.resolved.column_type("column", &column)?;
     if let SummaryRows::Range(range) = &req.rows {
         summary::check_range(range)?;
     }
@@ -1644,7 +1688,7 @@ pub(crate) async fn summarize_column(
     summary::summary(
         &tc.plan.resolved,
         &tc.exec,
-        &req.column,
+        &column,
         &req.rows,
         index.as_deref(),
     )
@@ -1680,12 +1724,23 @@ pub(crate) async fn summarize_column(
 pub(crate) async fn find_edge(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
     let req: EdgeRequest = parse_body(body)?;
-    let tc = tab_context(&st, &ctx, id, &tab_key, req.session.as_deref()).await?;
-    tc.plan.resolved.column_type("column", &req.column)?;
+    let tc = tab_context(
+        &st,
+        &ctx,
+        id,
+        &tab_key,
+        req.session.as_deref(),
+        limits.max_calc_columns,
+    )
+    .await?;
+    // A calculated column reads its rank: a formula cell is empty only when its value is.
+    let column = tc.calc.edge_column(&req.column);
+    tc.plan.resolved.column_type("column", &column)?;
     let index = match ensure_index(&st, &ctx, &tc).await? {
         Ok(index) => index,
         Err(progress) => return Ok(building(progress)),
@@ -1694,7 +1749,7 @@ pub(crate) async fn find_edge(
         &tc.plan.resolved,
         &tc.exec,
         &index,
-        &req.column,
+        &column,
         req.from_row,
         req.dir,
         edge::EdgeLimits::default(),
@@ -1726,9 +1781,11 @@ pub(crate) async fn find_edge(
 pub(crate) async fn refresh_tab(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     Path((_workspace, id, tab)): Path<(String, Uuid, String)>,
 ) -> SheetsResult<Json<OpenTabResponse>> {
-    let opened = open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH).await?;
+    let opened =
+        open_or_refresh(&st, &ctx, id, &tab, audit::REFRESH, limits.max_calc_columns).await?;
     // The old session's indexes (any pin, sort, filter) are this viewer's only.
     st.windows.cache.evict_scope(&IndexScope {
         workbook_id: id,
@@ -1746,6 +1803,7 @@ const BUILDING_RETRY_AFTER_SECS: &str = "2";
 /// One tab of one session, resolved for the caller.
 struct TabContext {
     src: ResolvedSource,
+    calc: calc::CalcPlan,
     plan: tab::TabPlan,
     exec: ViewerExec,
     index_key: crate::index::BoundaryIndexKey,
@@ -1767,10 +1825,11 @@ async fn tab_context(
     id: Uuid,
     tab_key: &str,
     session: Option<&str>,
+    max_calc_columns: usize,
 ) -> SheetsResult<TabContext> {
     let wb = readable_workbook(st, ctx, id).await?;
     let viewer = ctx.principal.user_id.0;
-    let (doc, pins) = match session {
+    let (doc, pins, as_of) = match session {
         Some(token) => {
             let claims = st
                 .signer
@@ -1784,9 +1843,10 @@ async fn tab_context(
             if !claims.matches_tab(find_tab(&doc, tab_key)?) {
                 return Err(domain(SheetsHttpError::SessionExpired));
             }
-            (doc, claims.snaps)
+            let as_of = claims.issued_at();
+            (doc, claims.snaps, as_of)
         }
-        None => (wb.doc.clone(), BTreeMap::new()),
+        None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
     let tab = find_tab(&doc, tab_key)?.clone();
     let src = source::resolve(&st.db, &*st.pdp, ctx, data_source(&tab)?)
@@ -1821,7 +1881,17 @@ async fn tab_context(
         .await
         .into_iter()
         .collect();
-    let plan = tab::plan_tab(&tab, source_sql.clone(), &columns, &declared)?;
+    let lookups = calc_lookups(st, ctx, &doc, &tab, false).await;
+    let calc = calc_plan(
+        &tab,
+        &src,
+        &pins,
+        &columns,
+        &lookups,
+        as_of,
+        max_calc_columns,
+    );
+    let plan = tab::plan_tab(&tab, &calc, &columns, &declared)?;
     let index_key = tab::index_key(
         tab::IndexScope {
             workspace_id: ctx.workspace_id.0,
@@ -1833,6 +1903,7 @@ async fn tab_context(
         &source_sql,
         &pins,
         &plan.resolved.keys,
+        &calc.fingerprint,
         chrono::Utc::now(),
     );
     let cache_key = index_key.cache_key();
@@ -1844,6 +1915,7 @@ async fn tab_context(
     };
     Ok(TabContext {
         src,
+        calc,
         plan,
         exec,
         index_key,
@@ -1946,7 +2018,7 @@ pub(crate) async fn readable_workbook(
 }
 
 /// The source of a data tab. Sheet tabs have none; their routes answer `501` until B6.
-fn data_source(tab: &SheetTab) -> SheetsResult<&TabSource> {
+pub(crate) fn data_source(tab: &SheetTab) -> SheetsResult<&TabSource> {
     tab.source
         .as_ref()
         .ok_or_else(|| domain(SheetsHttpError::NotImplemented))
@@ -1967,7 +2039,7 @@ pub(crate) fn session_error(e: SessionError) -> ApiError<SheetsHttpError> {
     })
 }
 
-fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
+pub(crate) fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
     match e {
         SourceError::Forbidden { object } => domain(SheetsHttpError::SourceForbidden { object }),
         SourceError::NotFound(what) => Error::NotFound(what).into(),
@@ -1976,7 +2048,7 @@ fn source_error(e: SourceError) -> ApiError<SheetsHttpError> {
     }
 }
 
-async fn describe(
+pub(crate) async fn describe(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,
@@ -2097,12 +2169,86 @@ async fn viewer_snapshot(
     }
 }
 
+/// The other data tabs `tab`'s formulas read, resolved and described as the viewer (live, never
+/// pinned). A tab the viewer cannot resolve or read is left out: its formulas then show `#REF!`.
+/// Mask flags are read only when `with_masks` (the open response).
+pub(crate) async fn calc_lookups(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    doc: &WorkbookDoc,
+    tab: &SheetTab,
+    with_masks: bool,
+) -> Vec<calc::LookupSource> {
+    let mut out = Vec::new();
+    if tab.calculated.is_empty() {
+        return out;
+    }
+    let live = BTreeMap::new();
+    for other in calc::lookup_tab_names(tab, &doc.tabs) {
+        let Ok(spec) = data_source(other) else {
+            continue;
+        };
+        let Ok(src) = source::resolve(&st.db, &*st.pdp, ctx, spec).await else {
+            continue;
+        };
+        if src.engine != Engine::Trino {
+            continue;
+        }
+        let Ok(columns) = describe(st, ctx, &src, &live).await else {
+            continue;
+        };
+        let masked = if with_masks {
+            let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+            crate::mask::flags(&st.db.pool, ctx, &src, &names).await
+        } else {
+            Vec::new()
+        };
+        out.push(calc::LookupSource {
+            name: other.name.clone(),
+            from_clause: src.from_clause(&live),
+            columns,
+            database: src.database_id.to_string(),
+            masked,
+        });
+    }
+    out
+}
+
+/// `tab`'s calculated columns compiled over its pinned source for this viewer; the bare source
+/// when it has none.
+#[allow(clippy::too_many_arguments)]
+fn calc_plan(
+    tab: &SheetTab,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+    columns: &[egret_core::ColumnMeta],
+    lookups: &[calc::LookupSource],
+    now: chrono::DateTime<chrono::Utc>,
+    max_calc_columns: usize,
+) -> calc::CalcPlan {
+    let from = src.from_clause(pins);
+    if tab.calculated.is_empty() {
+        return calc::CalcPlan::bare(&from, columns);
+    }
+    let database = src.database_id.to_string();
+    calc::plan(&calc::CalcInput {
+        tab,
+        from_clause: &from,
+        columns,
+        database: &database,
+        lookups,
+        now: calc::now_context(now),
+        max_calc_columns,
+    })
+}
+
 async fn open_or_refresh(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     id: Uuid,
     tab_key: &str,
     action: &str,
+    max_calc_columns: usize,
 ) -> SheetsResult<OpenTabResponse> {
     let wb = readable_workbook(st, ctx, id).await?;
     let tab = find_tab(&wb.doc, tab_key)?;
@@ -2119,6 +2265,7 @@ async fn open_or_refresh(
     let columns = describe(st, ctx, &src, &pins).await?;
     let now = chrono::Utc::now();
     let pinned = !pins.is_empty();
+    let open_pins = pins.clone();
     let session = pinned.then(|| {
         st.signer.encode(
             &SessionClaims::new(
@@ -2142,10 +2289,20 @@ async fn open_or_refresh(
     );
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let masked = crate::mask::flags(&st.db.pool, ctx, &src, &names).await;
+    let lookups = calc_lookups(st, ctx, &wb.doc, tab, true).await;
+    let plan = calc_plan(
+        tab,
+        &src,
+        &open_pins,
+        &columns,
+        &lookups,
+        now,
+        max_calc_columns,
+    );
     Ok(OpenTabResponse {
         kind: TabKind::Data,
         session,
-        columns: window::open_columns(&columns, tab, &masked),
+        columns: plan.open_columns(tab, &masked, &lookups),
         data_as_of: now,
         pinned,
         sheet: None,

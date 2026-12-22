@@ -15,6 +15,7 @@ use egret_query_api::{Limits, Param, QueryExecPort};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::calc::{self, CalcPlan};
 use crate::dto::{SheetTab, ValidationError};
 use crate::filters;
 use crate::index::{self, BoundaryFetcher, BoundaryIndex, BoundaryIndexKey, PolicyFingerprint};
@@ -37,40 +38,51 @@ pub struct TabPlan {
     pub key_types: Vec<String>,
 }
 
-/// Resolve `tab` over `source_sql` (pinned form) with the engine's columns:
-/// the type map, the total sort order (`index::sort_keys`, tie-broken by `declared_key`, the
-/// source's proven unique key, else every column) and the compiled, bound filters.
+/// Resolve `tab` over its calculated relation (`calc.relation`, the pinned source when the tab
+/// has no calculated column) with the engine's source columns: the type map, the total sort
+/// order (`index::sort_keys`, tie-broken by `declared_key`, the source's proven unique key, else
+/// every source column; a calculated column sorts by its rank, then its value) and the compiled,
+/// bound filters. The relation's parameters come first in `filters.params`: every statement
+/// reads `FROM <relation> WHERE <filters>`.
 pub fn plan_tab(
     tab: &SheetTab,
-    source_sql: String,
+    calc: &CalcPlan,
     engine_columns: &[EngineColumn],
     declared_key: &[String],
 ) -> Result<TabPlan, ValidationError> {
-    let columns: HashMap<String, _> = engine_columns
+    let mut columns: HashMap<String, _> = engine_columns
         .iter()
         .map(|c| (c.name.clone(), column_type(&c.ty)))
         .collect();
-    let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
     let unorderable: Vec<String> = engine_columns
         .iter()
         .filter(|c| !is_orderable(&c.ty))
         .map(|c| c.name.clone())
         .collect();
-    let keys = index::sort_keys(&tab.sort, declared_key, &[], &names, &unorderable)?;
-    let filters = filters::compile(&tab.filters, &columns)?;
+    let sort = calc.expand_sort(&tab.sort)?;
+    let names = calc.sortable_names(&sort);
+    let keys = index::sort_keys(&sort, declared_key, &[], &names, &unorderable)?;
+    let mut filters = filters::compile_with_calc(&tab.filters, &columns, &calc.calc_types())?;
+    let mut params = calc.params.clone();
+    params.append(&mut filters.params);
+    filters.params = params;
     let key_types = keys
         .iter()
         .map(|k| {
-            engine_columns
+            calc.columns
                 .iter()
                 .find(|c| c.name == k.column)
                 .map(|c| c.ty.clone())
                 .unwrap_or_default()
         })
         .collect();
+    for c in calc.calcs.iter().filter(|c| !c.shadowed) {
+        columns.insert(calc::value_alias(&c.id), column_type(&c.engine_ty));
+        columns.insert(calc::rank_alias(&c.id), crate::dto::ColumnType::N);
+    }
     Ok(TabPlan {
         resolved: ResolvedTab {
-            source_sql,
+            source_sql: calc.relation.clone(),
             columns,
             keys,
             filters,
@@ -96,6 +108,7 @@ pub fn index_key(
     source_sql: &str,
     pins: &BTreeMap<String, i64>,
     order: &[SortKey],
+    calc: &str,
     now: DateTime<Utc>,
 ) -> BoundaryIndexKey {
     BoundaryIndexKey {
@@ -110,6 +123,7 @@ pub fn index_key(
         policy: PolicyFingerprint::fallback(now),
         snapshot_ids: pins.values().copied().collect(),
         order: order.iter().map(|k| k.column.clone()).collect(),
+        calc: calc.to_string(),
     }
 }
 
@@ -326,7 +340,7 @@ mod tests {
                 values: Some(vec!["'; DROP TABLE x; --".into()]),
             }],
         );
-        let plan = plan_tab(&tab, "\"t\"".into(), &cols(), &[]).unwrap();
+        let plan = plan_tab(&tab, &CalcPlan::bare("\"t\"", &cols()), &cols(), &[]).unwrap();
         let keys: Vec<(&str, bool)> = plan
             .resolved
             .keys
@@ -353,7 +367,7 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            plan_tab(&bad_sort, "t".into(), &cols(), &[])
+            plan_tab(&bad_sort, &CalcPlan::bare("t", &cols()), &cols(), &[])
                 .unwrap_err()
                 .field,
             "sort[0].column"
@@ -367,7 +381,7 @@ mod tests {
             }],
         );
         assert_eq!(
-            plan_tab(&bad_filter, "t".into(), &cols(), &[])
+            plan_tab(&bad_filter, &CalcPlan::bare("t", &cols()), &cols(), &[])
                 .unwrap_err()
                 .field,
             "filters[0].column"
@@ -391,6 +405,7 @@ mod tests {
             "src",
             &pins,
             &[],
+            "",
             now,
         );
         assert_eq!(a.snapshot_ids, vec![42]);
@@ -407,6 +422,7 @@ mod tests {
             "src",
             &pins,
             &[],
+            "",
             now,
         );
         assert_ne!(a.cache_key(), b.cache_key());

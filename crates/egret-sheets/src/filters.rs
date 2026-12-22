@@ -40,16 +40,42 @@ pub fn compile(
     filters: &[FilterSpec],
     columns: &HashMap<String, ColumnType>,
 ) -> Result<FilterClause, ValidationError> {
+    compile_with_calc(filters, columns, &HashMap::new())
+}
+
+/// What a filter reads: a source column, or a calculated column's value, rank and error
+/// (`<id>__v`, `<id>__s`, `<id>__e`; see `crate::calc`).
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Source(&'a str),
+    Calc(&'a str),
+}
+
+/// [`compile`] for a tab with calculated columns: `calc` maps a calculated column id to its type.
+/// A source column of the same name wins. On a calculated column, value operators read the
+/// value, `is_null`/`not_null` mean a blank cell (no value and no error) and `is_error` reads
+/// the error (spec §4.3).
+pub fn compile_with_calc(
+    filters: &[FilterSpec],
+    columns: &HashMap<String, ColumnType>,
+    calc: &HashMap<String, ColumnType>,
+) -> Result<FilterClause, ValidationError> {
     let mut clauses = Vec::with_capacity(filters.len());
     let mut params = Vec::new();
     for (index, filter) in filters.iter().enumerate() {
-        let ty = columns.get(&filter.column).copied().ok_or_else(|| {
-            ValidationError::new(
-                format!("filters[{index}].column"),
-                format!("unknown column {:?}", filter.column),
-            )
-        })?;
-        let (sql, mut bound) = compile_one(index, filter, ty)?;
+        let (target, ty) = match columns.get(&filter.column) {
+            Some(ty) => (Target::Source(&filter.column), *ty),
+            None => match calc.get(&filter.column) {
+                Some(ty) => (Target::Calc(&filter.column), *ty),
+                None => {
+                    return Err(ValidationError::new(
+                        format!("filters[{index}].column"),
+                        format!("unknown column {:?}", filter.column),
+                    ))
+                }
+            },
+        };
+        let (sql, mut bound) = compile_one(index, filter, target, ty)?;
         clauses.push(sql);
         params.append(&mut bound);
     }
@@ -62,9 +88,13 @@ pub fn compile(
 fn compile_one(
     index: usize,
     filter: &FilterSpec,
+    target: Target<'_>,
     ty: ColumnType,
 ) -> Result<(String, Vec<Param>), ValidationError> {
-    let column = quote_ident(&filter.column);
+    let column = match target {
+        Target::Source(name) => quote_ident(name),
+        Target::Calc(id) => quote_ident(&crate::calc::value_alias(id)),
+    };
     let values = filter.values.as_deref().unwrap_or(&[]);
     let wrong_count = || {
         ValidationError::new(
@@ -76,6 +106,16 @@ fn compile_one(
         FilterOp::IsNull | FilterOp::NotNull => {
             if !values.is_empty() {
                 return Err(wrong_count());
+            }
+            if let Target::Calc(id) = target {
+                // Blank = rank 2: no value and no error.
+                let rank = quote_ident(&crate::calc::rank_alias(id));
+                let op = if filter.op == FilterOp::IsNull {
+                    "="
+                } else {
+                    "<>"
+                };
+                return Ok((format!("{rank} {op} 2"), Vec::new()));
             }
             let keyword = if filter.op == FilterOp::IsNull {
                 "IS NULL"
@@ -145,13 +185,18 @@ fn compile_one(
             let high = typed_value(index, 1, ty, &values[1])?;
             Ok((format!("{column} BETWEEN ? AND ?"), vec![low, high]))
         }
-        // A source cell never holds an error value; calculated columns (B5) compile their own
-        // error predicate.
         FilterOp::IsError => {
             if !values.is_empty() {
                 return Err(wrong_count());
             }
-            Ok(("FALSE".to_string(), Vec::new()))
+            match target {
+                Target::Calc(id) => Ok((
+                    format!("{} IS NOT NULL", quote_ident(&crate::calc::error_alias(id))),
+                    Vec::new(),
+                )),
+                // A source cell never holds an error value.
+                Target::Source(_) => Ok(("FALSE".to_string(), Vec::new())),
+            }
         }
     }
 }

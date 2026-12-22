@@ -356,11 +356,6 @@ export type sheetsListFunctionsResponse403 = {
   status: 403
 }
 
-export type sheetsListFunctionsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsListFunctionsResponse503 = {
   data: ErrorBody
   status: 503
@@ -369,7 +364,7 @@ export type sheetsListFunctionsResponse503 = {
 export type sheetsListFunctionsResponseSuccess = (sheetsListFunctionsResponse200) & {
   headers: Headers;
 };
-export type sheetsListFunctionsResponseError = (sheetsListFunctionsResponse401 | sheetsListFunctionsResponse403 | sheetsListFunctionsResponse501 | sheetsListFunctionsResponse503) & {
+export type sheetsListFunctionsResponseError = (sheetsListFunctionsResponse401 | sheetsListFunctionsResponse403 | sheetsListFunctionsResponse503) & {
   headers: Headers;
 };
 
@@ -1263,11 +1258,6 @@ export type sheetsCheckFormulaResponse404 = {
   status: 404
 }
 
-export type sheetsCheckFormulaResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsCheckFormulaResponse503 = {
   data: ErrorBody
   status: 503
@@ -1276,7 +1266,7 @@ export type sheetsCheckFormulaResponse503 = {
 export type sheetsCheckFormulaResponseSuccess = (sheetsCheckFormulaResponse200) & {
   headers: Headers;
 };
-export type sheetsCheckFormulaResponseError = (sheetsCheckFormulaResponse400 | sheetsCheckFormulaResponse401 | sheetsCheckFormulaResponse403 | sheetsCheckFormulaResponse404 | sheetsCheckFormulaResponse501 | sheetsCheckFormulaResponse503) & {
+export type sheetsCheckFormulaResponseError = (sheetsCheckFormulaResponse400 | sheetsCheckFormulaResponse401 | sheetsCheckFormulaResponse403 | sheetsCheckFormulaResponse404 | sheetsCheckFormulaResponse503) & {
   headers: Headers;
 };
 

@@ -108,6 +108,11 @@ pub struct BoundaryIndexKey {
     /// only valid for the order it was built in, and the tie-breaker can differ
     /// between a proven unique key and every column.
     pub order: Vec<String>,
+    /// Fingerprint of the tab's compiled calculated columns (`crate::calc::CalcPlan`); empty
+    /// without any, so keys of tabs without calculated columns are unchanged. A changed formula
+    /// sorts or filters differently and must not reuse an old index.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub calc: String,
 }
 
 impl BoundaryIndexKey {
@@ -641,6 +646,7 @@ mod tests {
             policy: PolicyFingerprint::Evaluator("policy-a".to_string()),
             snapshot_ids: vec![10, 20],
             order: vec!["shipdate".to_string(), "id".to_string()],
+            calc: String::new(),
         }
     }
 

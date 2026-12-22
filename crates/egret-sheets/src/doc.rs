@@ -198,6 +198,76 @@ pub fn check_calc_columns(
     Ok(())
 }
 
+/// Longest formula a calculated column may hold (characters).
+pub const MAX_FORMULA_CHARS: usize = 8192;
+
+fn valid_calc_id(id: &str) -> bool {
+    id.strip_prefix("c_").is_some_and(|rest| {
+        (1..=30).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+/// Calculated column ids, names and formulas (S2 spec §5): an id matches `c_[a-z0-9_]{1,30}`
+/// and is unique; a name is not blank and, trimmed and case-folded, names no other calculated
+/// column and no source column the tab lists; a formula starts with `=`.
+fn validate_calc(i: usize, tab: &crate::dto::SheetTab) -> Result<(), ValidationError> {
+    let fold = |s: &str| s.trim().to_lowercase();
+    let source: std::collections::HashSet<String> = tab
+        .columns
+        .iter()
+        .map(|c| c.id.as_str())
+        .chain(tab.order.iter().map(String::as_str))
+        .filter(|id| !tab.calculated.iter().any(|c| c.id == *id))
+        .map(fold)
+        .collect();
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for (j, c) in tab.calculated.iter().enumerate() {
+        let at = |f: &str| format!("tabs[{i}].calculated[{j}].{f}");
+        if !valid_calc_id(&c.id) {
+            return Err(ValidationError::new(
+                at("id"),
+                "a calculated column id must match c_[a-z0-9_]{1,30}",
+            ));
+        }
+        if !ids.insert(c.id.as_str()) {
+            return Err(ValidationError::new(
+                at("id"),
+                format!("duplicate calculated column id `{}`", c.id),
+            ));
+        }
+        let name = fold(&c.name);
+        if name.is_empty() {
+            return Err(ValidationError::new(
+                at("name"),
+                "a calculated column needs a name",
+            ));
+        }
+        if source.contains(&name) || !names.insert(name) {
+            return Err(ValidationError::new(
+                at("name"),
+                format!("another column is already named `{}`", c.name.trim()),
+            ));
+        }
+        if !c.formula.starts_with('=') {
+            return Err(ValidationError::new(
+                at("formula"),
+                "a formula starts with `=`",
+            ));
+        }
+        if c.formula.chars().count() > MAX_FORMULA_CHARS {
+            return Err(ValidationError::new(
+                at("formula"),
+                format!("a formula is at most {MAX_FORMULA_CHARS} characters"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate a typed document against the spec §5 limits.
 pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
     validate_with(doc, &Limits::default())
@@ -261,6 +331,7 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
                 ),
             ));
         }
+        validate_calc(i, tab)?;
         if tab.columns.len() > limits.max_columns_per_tab {
             return Err(ValidationError::new(
                 format!("tabs[{i}].columns"),
