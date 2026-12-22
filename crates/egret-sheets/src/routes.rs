@@ -1477,7 +1477,7 @@ async fn cancel_window_build(
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "`sheets_not_enabled` (Sheets are off for this workspace); `window_build_too_large` (the engine cannot index this sort/filter); `window_build_unavailable` (the row index could not be built; retry)", body = ErrorBody),
+        (status = 503, description = "`sheets_not_enabled` (Sheets are off for this workspace). Count never builds the row index, so it has no `window_build_*` errors", body = ErrorBody),
     ),
 )]
 async fn count_rows(

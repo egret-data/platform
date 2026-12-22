@@ -503,6 +503,16 @@ fn index_backed_routes_document_202_window_building() {
     assert!(doc["paths"][&count]["post"]["responses"]
         .get("202")
         .is_none());
+    // Nor does it answer a build failure: no `window_build_*` 503 on count.
+    let unavailable = doc["paths"][&count]["post"]["responses"]["503"]["description"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !unavailable.contains("`window_build_unavailable`")
+            && !unavailable.contains("`window_build_too_large`"),
+        "{unavailable}"
+    );
 }
 
 fn op(doc: &Value, method: &str, path: &str) -> Value {
