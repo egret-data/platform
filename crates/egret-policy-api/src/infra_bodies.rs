@@ -11,9 +11,10 @@ use egret_core::engine_principals::{
 };
 
 pub use crate::infra_names::{
-    EXECUTE_QUERY_POLICY_NAME, IMPERSONATE_POLICY_NAME, MONITOR_VIEW_QUERIES_POLICY_NAME,
-    QUERY_LOG_DATABASE, QUERY_LOG_LOADER_POLICY_NAME, QUERY_LOG_TABLE, QUERY_TIMEOUT_POLICY_NAME,
-    SELF_IMPERSONATE_POLICY_NAME, SYSTEM_METADATA_POLICY_NAME,
+    DELEGATOR_SNAPSHOT_READ_POLICY_NAME, EXECUTE_QUERY_POLICY_NAME, IMPERSONATE_POLICY_NAME,
+    MONITOR_VIEW_QUERIES_POLICY_NAME, QUERY_LOG_DATABASE, QUERY_LOG_LOADER_POLICY_NAME,
+    QUERY_LOG_TABLE, QUERY_TIMEOUT_POLICY_NAME, SELF_IMPERSONATE_POLICY_NAME,
+    SYSTEM_METADATA_POLICY_NAME,
 };
 
 /// The one system session property egret's connector sets on each statement.
@@ -162,6 +163,48 @@ pub fn system_metadata_policy(service: &str) -> Value {
         { "type": "select", "isAllowed": true },
         { "type": "use", "isAllowed": true }
     ]);
+    p
+}
+
+/// The delegator may `select` the snapshot-pin columns of any Iceberg
+/// `$history` table (`catalog = *`, `schema = *`, `table = *$history`,
+/// `column =` [`ICEBERG_HISTORY_PIN_COLUMNS`](egret_core::engine_delegation::ICEBERG_HISTORY_PIN_COLUMNS):
+/// `snapshot_id`, `is_current_ancestor`, `made_current_at`), with `use` so
+/// Trino lets it reach the catalog and schema on the way. No other column
+/// (`parent_id`), no other table: snapshot metadata carries no row data.
+/// Sheets reads a tab's pin this way and then runs every data query as the
+/// viewer (`FOR VERSION AS OF <id>`), so a viewer needs no grant on
+/// `$history` and the delegator still reads no data.
+///
+/// An **override** (`policyPriority: 1`): Ranger decides it before every
+/// normal-priority policy, so it beats the hidden-meta deny the compiler puts
+/// on `<table>$*` of a masked or row-filtered table, and any admin deny
+/// covering `$history`, but only on these resources. Every other column and
+/// metadata table those denies cover (`$files`, `$snapshots`, `parent_id`, the
+/// table itself) stays refused. Only this infrastructure policy is an override.
+pub fn delegator_snapshot_read_policy(service: &str) -> Value {
+    let one = |v: &str| json!({ "values": [v], "isExcludes": false, "isRecursive": false });
+    let mut p = policy(
+        service,
+        DELEGATOR_SNAPSHOT_READ_POLICY_NAME,
+        json!({
+            "catalog": one("*"),
+            "schema": one("*"),
+            "table": one("*$history"),
+            "column": {
+                "values": egret_core::engine_delegation::ICEBERG_HISTORY_PIN_COLUMNS,
+                "isExcludes": false,
+                "isRecursive": false
+            }
+        }),
+        json!([DELEGATOR_PRINCIPAL]),
+        "select",
+    );
+    p["policyItems"][0]["accesses"] = json!([
+        { "type": "select", "isAllowed": true },
+        { "type": "use", "isAllowed": true }
+    ]);
+    p["policyPriority"] = json!(1);
     p
 }
 
@@ -333,6 +376,62 @@ mod tests {
             .map(|a| a["type"].as_str().unwrap())
             .collect();
         assert_eq!(types, ["select", "use"]);
+    }
+
+    /// The delegator's snapshot read names one column of `$history` tables,
+    /// for the delegator only: never `*` columns, never a plain table, never
+    /// `{USER}` or a group.
+    #[test]
+    fn delegator_snapshot_read_policy_opens_only_history_snapshot_ids_to_the_delegator() {
+        let p = delegator_snapshot_read_policy("rgr2");
+        assert_eq!(p["name"], DELEGATOR_SNAPSHOT_READ_POLICY_NAME);
+        assert_eq!(p["service"], "rgr2");
+        let r = &p["resources"];
+        assert_eq!(r["catalog"]["values"], json!(["*"]));
+        assert_eq!(r["schema"]["values"], json!(["*"]));
+        assert_eq!(r["table"]["values"], json!(["*$history"]));
+        assert_eq!(
+            r["column"]["values"],
+            json!(["snapshot_id", "is_current_ancestor", "made_current_at"])
+        );
+        for level in ["catalog", "schema", "table", "column"] {
+            assert_eq!(r[level]["isExcludes"], false, "{level}");
+        }
+        assert_eq!(r.as_object().unwrap().len(), 4);
+        let items = p["policyItems"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["users"], json!([DELEGATOR_PRINCIPAL]));
+        assert_eq!(items[0]["groups"], json!([]));
+        assert_eq!(items[0]["roles"], json!([]));
+        let types: Vec<&str> = items[0]["accesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["select", "use"]);
+        assert_eq!(p["denyPolicyItems"], json!([]));
+        // An override: it beats normal-priority denies (the hidden-meta deny
+        // of a restricted table, an admin's deny) on exactly these resources.
+        assert_eq!(p["policyPriority"], 1);
+        assert_eq!(p["allowExceptions"], json!([]));
+        assert_eq!(p["denyExceptions"], json!([]));
+    }
+
+    /// Every other infrastructure policy stays at normal priority: only the
+    /// snapshot read may beat a deny.
+    #[test]
+    fn only_the_snapshot_read_is_an_override() {
+        let s = "rgr2";
+        for p in [
+            delegator_impersonate_policy(s),
+            execute_query_policy(s),
+            query_timeout_policy(s),
+            system_metadata_policy(s),
+            self_impersonate_policy(s),
+        ] {
+            assert_eq!(p["policyPriority"], 0, "{}", p["name"]);
+        }
     }
 
     #[test]

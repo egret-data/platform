@@ -73,6 +73,28 @@ demo-reset:
 demo-seed:
     ./deploy/demo/seed.sh
 
+# Egret Sheets rights fixture (E2E ONLY): engine sheets-e2e, a 1M-row table, three users, a row filter and a mask (see deploy/demo/sheets-e2e/README.md)
+demo-sheets-e2e-seed:
+    ./deploy/demo/sheets-e2e/seed.sh
+
+# Check what each Sheets fixture user sees (direct Trino query as that user)
+demo-sheets-e2e-counts:
+    ./deploy/demo/sheets-e2e/counts.sh
+
+# API-level rights check on the fixture: open/window/count/summary/edge/refresh per user (needs Node 18+; see deploy/demo/sheets-e2e/api-rights.mjs)
+demo-sheets-e2e-api:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    CALLER_PORT="${DEMO_PORT:-}"; CALLER_URL="${DEMO_URL:-}"
+    set -a; . deploy/demo/demo.env; set +a
+    [ -z "$CALLER_PORT" ] || DEMO_PORT="$CALLER_PORT"
+    [ -z "$CALLER_URL" ] || DEMO_URL="$CALLER_URL"
+    exec node deploy/demo/sheets-e2e/api-rights.mjs
+
+# Remove everything demo-sheets-e2e-seed made (idempotent)
+demo-sheets-e2e-teardown:
+    ./deploy/demo/sheets-e2e/teardown.sh
+
 # Follow the demo's logs (optionally one service: just demo-logs egret)
 demo-logs service="":
     {{demo_dbt_compose}} logs -f {{service}}

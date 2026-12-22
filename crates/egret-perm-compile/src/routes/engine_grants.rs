@@ -33,9 +33,9 @@ use egret_perm::{
 };
 use egret_policy::catalogs_for_service_via;
 use egret_policy_api::infra_names::{
-    ADMIN_ALL_ACCESS_NAME_PREFIX, DEFAULT_ALL_ACCESS_NAME_PREFIX, EXECUTE_QUERY_POLICY_NAME,
-    IMPERSONATE_POLICY_NAME, QUERY_TIMEOUT_POLICY_NAME, SELF_IMPERSONATE_POLICY_NAME,
-    SYSTEM_METADATA_POLICY_NAME,
+    ADMIN_ALL_ACCESS_NAME_PREFIX, DEFAULT_ALL_ACCESS_NAME_PREFIX,
+    DELEGATOR_SNAPSHOT_READ_POLICY_NAME, EXECUTE_QUERY_POLICY_NAME, IMPERSONATE_POLICY_NAME,
+    QUERY_TIMEOUT_POLICY_NAME, SELF_IMPERSONATE_POLICY_NAME, SYSTEM_METADATA_POLICY_NAME,
 };
 
 use super::{lock_named_groups, CompileResponse, PermHttpError, PermState};
@@ -166,7 +166,8 @@ pub struct EngineGrantView {
 pub enum ManagedKind {
     /// The per-user baseline every delegating Trino engine gets.
     UserBaseline,
-    /// The delegator's impersonate-anyone policy (impersonate mode).
+    /// The delegator's policies (impersonate mode): impersonate anyone, and
+    /// `select` on the snapshot-pin columns of `$history` tables.
     Delegator,
     /// `egret-admin - <chain>`: platform admins, every hierarchy.
     AdminAllAccess,
@@ -349,7 +350,7 @@ async fn grant_view(
 
 /// The kind of a managed policy, from its name (`infra_names`).
 fn managed_kind(name: &str) -> ManagedKind {
-    if name == IMPERSONATE_POLICY_NAME {
+    if name == IMPERSONATE_POLICY_NAME || name == DELEGATOR_SNAPSHOT_READ_POLICY_NAME {
         ManagedKind::Delegator
     } else if name == SELF_IMPERSONATE_POLICY_NAME
         || name == EXECUTE_QUERY_POLICY_NAME
@@ -1134,6 +1135,10 @@ mod tests {
         );
         assert_eq!(
             managed_kind(IMPERSONATE_POLICY_NAME),
+            ManagedKind::Delegator
+        );
+        assert_eq!(
+            managed_kind(DELEGATOR_SNAPSHOT_READ_POLICY_NAME),
             ManagedKind::Delegator
         );
         assert_eq!(

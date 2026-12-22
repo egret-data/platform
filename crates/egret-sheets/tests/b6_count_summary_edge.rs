@@ -153,6 +153,18 @@ impl QueryExecPort for FakeEngine {
             .await
     }
 
+    async fn current_snapshot_as_service(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        _catalog: &str,
+        _schema: &str,
+        _table: &str,
+        _timeout: std::time::Duration,
+    ) -> Result<Option<i64>, Error> {
+        Ok(Some(*self.snap.lock().unwrap()))
+    }
+
     async fn execute_as_with_params(
         &self,
         _ws: Uuid,
@@ -169,8 +181,9 @@ impl QueryExecPort for FakeEngine {
             limits: Some((limits.max_rows, limits.timeout)),
         });
         if sql.contains("$history") {
-            let snap = *self.snap.lock().unwrap();
-            return Ok(table(vec![vec![json!(snap)]]));
+            // A viewer holds no grant on Iceberg metadata tables; the pin is
+            // read through `current_snapshot_as_service` only.
+            return Err(Error::Forbidden);
         }
         if sql.contains("row_number() OVER") {
             if *self.hang_boundaries.lock().unwrap() {

@@ -1982,3 +1982,203 @@ fn a_schema_scoped_read_opens_information_schema_but_lists_only_that_schema() {
     ];
     assert_eq!(s.filter("ann", "FilterColumns", &columns), vec![0, 2]);
 }
+
+fn snapshot_read() -> Statement {
+    infra(
+        InfraKind::DelegatorSnapshotRead,
+        who(&["egret_delegator"], &[]),
+        InfraObject::IcebergHistorySnapshotId,
+        "select",
+    )
+}
+
+/// Sheets reads a tab's snapshot pin as the delegator. On OPA, as on Ranger
+/// (`infra_bodies::delegator_snapshot_read_policy`), the delegator may select
+/// column `snapshot_id` of any `$history` table and reach it on the way.
+#[test]
+fn the_delegator_may_select_snapshot_id_of_any_history_table() {
+    let s = snap(vec![snapshot_read()], vec![]);
+    let d = "egret_delegator";
+    // The pin query (`egret_query_api::iceberg_snapshot_sql`) selects
+    // snapshot_id, filters on is_current_ancestor and orders by
+    // made_current_at; Trino checks every column a query names.
+    let h = cols(
+        "lake",
+        "sales",
+        "orders$history",
+        &["snapshot_id", "is_current_ancestor", "made_current_at"],
+    );
+    assert!(
+        allowed(&s.decide(d, "SelectFromColumns", &h)),
+        "{:?}",
+        s.decide(d, "SelectFromColumns", &h)
+    );
+    assert!(allowed(&s.decide(
+        d,
+        "SelectFromColumns",
+        &cols("other", "x", "T$HISTORY", &["SNAPSHOT_ID"])
+    )));
+    assert!(allowed(&s.decide(
+        d,
+        "AccessCatalog",
+        &Resource::Catalog("lake".into())
+    )));
+    assert!(allowed(&s.decide(
+        d,
+        "FilterSchemas",
+        &Resource::Schema {
+            catalog: "lake".into(),
+            schema: "sales".into()
+        }
+    )));
+    assert!(allowed(&s.decide(
+        d,
+        "FilterTables",
+        &cols("lake", "sales", "orders$history", &[])
+    )));
+}
+
+/// Negative: nothing else. No data column of `$history`, no `count(*)` on
+/// it, no column of the base table or any other metadata table, and no
+/// reach into a plain table; nobody but the delegator gets it.
+#[test]
+fn the_delegator_still_cannot_select_data_columns_or_other_tables() {
+    let s = snap(vec![snapshot_read()], vec![]);
+    let d = "egret_delegator";
+    let sel = |r: &Resource| allowed(&s.decide(d, "SelectFromColumns", r));
+    for (table, columns) in [
+        ("orders$history", &["parent_id"][..]),
+        ("orders$history", &["snapshot_id", "parent_id"][..]),
+        (
+            "orders$history",
+            &[
+                "snapshot_id",
+                "made_current_at",
+                "is_current_ancestor",
+                "parent_id",
+            ][..],
+        ),
+        ("orders$history", &[][..]),
+        ("orders", &["snapshot_id"][..]),
+        ("orders", &["amount"][..]),
+        ("orders", &[][..]),
+        ("orders$snapshots", &["snapshot_id"][..]),
+        ("orders$files", &["file_path"][..]),
+        ("history", &["snapshot_id"][..]),
+        ("orders$history_x", &["snapshot_id"][..]),
+    ] {
+        assert!(
+            !sel(&cols("lake", "sales", table, columns)),
+            "{table} {columns:?} must stay closed to the delegator"
+        );
+    }
+    assert!(!allowed(&s.decide(
+        d,
+        "FilterTables",
+        &cols("lake", "sales", "orders", &[])
+    )));
+    assert!(!allowed(&s.decide(
+        d,
+        "InsertIntoTable",
+        &cols("lake", "sales", "orders$history", &[])
+    )));
+    assert!(!allowed(&s.decide(
+        "ann",
+        "SelectFromColumns",
+        &cols("lake", "sales", "orders$history", &["snapshot_id"])
+    )));
+}
+
+/// The snapshot read is an override (Ranger `policyPriority` 1): it beats
+/// every deny, admin-written ones and the hidden-meta deny of a restricted
+/// table alike, but only on the pin columns of a `$history` table and only for
+/// the delegator. Everything else those denies cover stays refused, and an
+/// ordinary user keeps the hidden-meta deny on `$history`.
+#[test]
+fn the_snapshot_read_beats_denies_only_on_history_pin_columns() {
+    let read = || Effect::Allow {
+        privileges: vec![Privilege::Read],
+    };
+    let deny = || Effect::Deny {
+        privileges: vec![Privilege::Read],
+    };
+    let s = snap(
+        vec![
+            snapshot_read(),
+            st(
+                1,
+                who(&["ann"], &[]),
+                path("lake", None, None, None),
+                read(),
+            ),
+            // A row filter for everyone: the hidden-meta deny on orders$*.
+            st(
+                2,
+                who(&["*"], &[]),
+                path("lake", Some("sales"), Some("orders"), None),
+                Effect::RowFilter {
+                    expression: "region = 'us'".into(),
+                },
+            ),
+            // Admin-written denies: a whole schema, and orders$history itself.
+            st(
+                3,
+                who(&["*"], &[]),
+                path("lake", Some("hr"), None, None),
+                deny(),
+            ),
+            st(
+                4,
+                who(&["*"], &[]),
+                path("lake", Some("sales"), Some("orders$history"), None),
+                deny(),
+            ),
+        ],
+        vec![],
+    );
+    let d = "egret_delegator";
+    let pins = ["snapshot_id", "is_current_ancestor", "made_current_at"];
+    for (schema, table) in [("sales", "orders$history"), ("hr", "people$history")] {
+        let r = cols("lake", schema, table, &pins);
+        assert!(
+            allowed(&s.decide(d, "SelectFromColumns", &r)),
+            "{schema}.{table}: {:?}",
+            s.decide(d, "SelectFromColumns", &r)
+        );
+    }
+    assert!(allowed(&s.decide(
+        d,
+        "FilterTables",
+        &cols("lake", "hr", "people$history", &[])
+    )));
+    for (schema, table, columns) in [
+        ("sales", "orders$history", &["snapshot_id", "parent_id"][..]),
+        ("sales", "orders$history", &["parent_id"][..]),
+        ("sales", "orders$history", &[][..]),
+        ("sales", "orders$files", &["file_path"][..]),
+        ("sales", "orders$snapshots", &["snapshot_id"][..]),
+        ("sales", "orders", &["amount"][..]),
+        ("hr", "people", &["name"][..]),
+        ("hr", "people$files", &["file_path"][..]),
+    ] {
+        assert!(
+            !allowed(&s.decide(
+                d,
+                "SelectFromColumns",
+                &cols("lake", schema, table, columns)
+            )),
+            "{schema}.{table} {columns:?} must stay closed to the delegator"
+        );
+    }
+    // Only the delegator: an ordinary user keeps every deny on $history.
+    assert!(!allowed(&s.decide(
+        "ann",
+        "SelectFromColumns",
+        &cols("lake", "sales", "orders$history", &["snapshot_id"])
+    )));
+    assert!(allowed(&s.decide(
+        "ann",
+        "SelectFromColumns",
+        &cols("lake", "sales", "orders", &["amount"])
+    )));
+}

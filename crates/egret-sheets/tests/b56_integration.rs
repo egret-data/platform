@@ -297,6 +297,20 @@ impl FakeEngine {
 
 #[async_trait::async_trait]
 impl QueryExecPort for FakeEngine {
+    /// The pin is read as the service (production's path); the viewer never
+    /// touches `$history` here. Not logged: only viewer statements are.
+    async fn current_snapshot_as_service(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        _catalog: &str,
+        _schema: &str,
+        _table: &str,
+        _timeout: std::time::Duration,
+    ) -> Result<Option<i64>, Error> {
+        Ok(Some(*self.snap.lock().unwrap()))
+    }
+
     async fn describe_as(
         &self,
         _ws: Uuid,

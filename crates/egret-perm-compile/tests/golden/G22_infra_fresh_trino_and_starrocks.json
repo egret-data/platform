@@ -864,6 +864,72 @@
         "id": 14,
         "isDenyAllElse": false,
         "isEnabled": true,
+        "name": "egret-delegator-history-snapshot",
+        "policyItems": [
+          {
+            "accesses": [
+              {
+                "isAllowed": true,
+                "type": "select"
+              },
+              {
+                "isAllowed": true,
+                "type": "use"
+              }
+            ],
+            "delegateAdmin": false,
+            "groups": [],
+            "roles": [],
+            "users": [
+              "egret_delegator"
+            ]
+          }
+        ],
+        "policyPriority": 1,
+        "policyType": 0,
+        "resources": {
+          "catalog": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          },
+          "column": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "snapshot_id",
+              "is_current_ancestor",
+              "made_current_at"
+            ]
+          },
+          "schema": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          },
+          "table": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*$history"
+            ]
+          }
+        },
+        "service": "{g22.trino}",
+        "serviceType": "trino",
+        "version": 1
+      },
+      {
+        "allowExceptions": [],
+        "denyExceptions": [],
+        "denyPolicyItems": [],
+        "id": 15,
+        "isDenyAllElse": false,
+        "isEnabled": true,
         "name": "egret-user-impersonate-self",
         "policyItems": [
           {
@@ -900,7 +966,7 @@
         "allowExceptions": [],
         "denyExceptions": [],
         "denyPolicyItems": [],
-        "id": 15,
+        "id": 16,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "egret-user-execute-query",
@@ -939,7 +1005,7 @@
         "allowExceptions": [],
         "denyExceptions": [],
         "denyPolicyItems": [],
-        "id": 16,
+        "id": 17,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "egret-query-timeout",
@@ -978,7 +1044,7 @@
         "allowExceptions": [],
         "denyExceptions": [],
         "denyPolicyItems": [],
-        "id": 17,
+        "id": 18,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "egret-user-system-metadata",
@@ -1042,7 +1108,7 @@
         "allowExceptions": [],
         "denyExceptions": [],
         "denyPolicyItems": [],
-        "id": 18,
+        "id": 19,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "egret-monitor-view-queries",

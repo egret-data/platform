@@ -83,6 +83,14 @@ pub const SYSTEM_METADATA_POLICY_NAME: &str = "egret-user-system-metadata";
 /// query owned by that user. Trino profiles only.
 pub const MONITOR_VIEW_QUERIES_POLICY_NAME: &str = "egret-monitor-view-queries";
 
+/// The delegator's allow: `egret_delegator` may `select` (and `use` to reach
+/// it) the snapshot-pin columns (`snapshot_id`, `is_current_ancestor`,
+/// `made_current_at`) of any `*$history` table, nothing else. Sheets
+/// reads a tab's snapshot pin as the engine's service identity and then runs
+/// every data query as the viewer. Trino profiles with an impersonate engine
+/// only (`infra_bodies::delegator_snapshot_read_policy`).
+pub const DELEGATOR_SNAPSHOT_READ_POLICY_NAME: &str = "egret-delegator-history-snapshot";
+
 /// The StarRocks AuditLoader's allow: `insert` on the query-log table for
 /// `egret_core::engine_principals::QUERY_LOG_LOADER_PRINCIPAL`
 /// (`infra_bodies::query_log_loader_policy`). StarRocks profiles only.
@@ -136,6 +144,7 @@ pub fn is_egret_infrastructure_policy(service_type: &str, name: &str) -> bool {
         || name == EXECUTE_QUERY_POLICY_NAME
         || name == SYSTEM_METADATA_POLICY_NAME
         || name == MONITOR_VIEW_QUERIES_POLICY_NAME
+        || name == DELEGATOR_SNAPSHOT_READ_POLICY_NAME
         || is_seeded_hierarchy_name(name, ADMIN_ALL_ACCESS_NAME_PREFIX)
         || (service_type == DEFAULT_ALL_ACCESS_SERVICE_TYPE
             && is_seeded_hierarchy_name(name, DEFAULT_ALL_ACCESS_NAME_PREFIX))
@@ -181,6 +190,7 @@ pub fn is_ir_infra_name(service_type: &str, name: &str) -> bool {
         || name == SYSTEM_METADATA_POLICY_NAME
         || name == QUERY_TIMEOUT_POLICY_NAME
         || name == MONITOR_VIEW_QUERIES_POLICY_NAME
+        || name == DELEGATOR_SNAPSHOT_READ_POLICY_NAME
         || (service_type == QUERY_LOG_SERVICE_TYPE && is_query_log_name(name))
 }
 
@@ -216,6 +226,7 @@ mod tests {
             QUERY_TIMEOUT_POLICY_NAME,
             SYSTEM_METADATA_POLICY_NAME,
             MONITOR_VIEW_QUERIES_POLICY_NAME,
+            DELEGATOR_SNAPSHOT_READ_POLICY_NAME,
         ] {
             assert!(is_ir_infra_name("starrocks", fixed), "{fixed} is IR-owned");
         }

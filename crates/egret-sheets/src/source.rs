@@ -74,11 +74,10 @@ impl PinTarget {
     pub fn snapshot_sql(&self, engine: Engine) -> Option<String> {
         let catalog = self.catalog.as_ref()?;
         match engine {
-            Engine::Trino => Some(format!(
-                "SELECT snapshot_id FROM {}.{}.{} WHERE is_current_ancestor ORDER BY made_current_at DESC LIMIT 1",
-                quote_ident(engine, catalog),
-                quote_ident(engine, &self.schema),
-                quote_ident(engine, &format!("{}$history", self.table)),
+            Engine::Trino => Some(egret_query_api::iceberg_snapshot_sql(
+                catalog,
+                &self.schema,
+                &self.table,
             )),
             Engine::StarRocks => None,
         }

@@ -250,6 +250,33 @@ pub(crate) async fn connect_as(
     ))
 }
 
+/// The connection as its own configured service user: no impersonated
+/// session user, no viewer JWT. Used ONLY by `current_snapshot_as_service`,
+/// whose statement is fixed metadata SQL — never for a caller's statement.
+///
+/// Same fail-closed workspace scope check as [`connect_as`], before any secret
+/// is opened or connection made.
+async fn connect_as_service(
+    st: &EngineState,
+    ws: Uuid,
+    database_id: Uuid,
+) -> Result<(ConnSpec, crate::Engine), Error> {
+    let db = st
+        .databases
+        .get_in_workspace(ws, database_id)
+        .await
+        .map_err(|e| match e {
+            crate::registry::DatabaseError::NotFound(s) => Error::NotFound(s),
+            other => Error::Internal(anyhow::anyhow!("resolve database: {other}")),
+        })?;
+    let secret = st
+        .databases
+        .open_secret(database_id)
+        .await
+        .map_err(|e| Error::Internal(anyhow::anyhow!("open secret: {e}")))?;
+    Ok((ConnSpec::from_database(&db, secret), db.engine))
+}
+
 #[async_trait::async_trait]
 impl egret_query_api::QueryExecPort for EngineState {
     async fn describe_as(
@@ -312,6 +339,42 @@ impl egret_query_api::QueryExecPort for EngineState {
         // easiest to forget here (see `run_bounded`'s comment).
         let spec = connect_as(self, ws, database_id, principal).await?;
         run_bounded(&spec, sql, params, limits).await
+    }
+
+    async fn current_snapshot_as_service(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        timeout: Duration,
+    ) -> Result<Option<i64>, Error> {
+        let (spec, engine) = connect_as_service(self, ws, database_id).await?;
+        // Only Trino exposes Iceberg `$history`; elsewhere the table reads live.
+        if engine != crate::Engine::Trino {
+            return Ok(None);
+        }
+        let sql = egret_query_api::iceberg_snapshot_sql(catalog, schema, table);
+        let res = run_bounded(
+            &spec,
+            &sql,
+            &[],
+            Limits {
+                max_rows: 1,
+                timeout,
+            },
+        )
+        .await?;
+        Ok(res
+            .rows
+            .first()
+            .and_then(|r| r.first())
+            .and_then(|v| match v {
+                serde_json::Value::Number(n) => n.as_i64(),
+                serde_json::Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            }))
     }
 }
 

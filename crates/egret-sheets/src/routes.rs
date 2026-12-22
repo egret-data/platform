@@ -1945,9 +1945,19 @@ fn snapshot_id(v: &Value) -> Option<i64> {
     }
 }
 
-/// Current Iceberg snapshot of the source table, read as the viewer. `None`
-/// when the source is not a pinnable table (view, SQL, StarRocks, not Iceberg,
-/// empty table): such tabs read live.
+/// Current Iceberg snapshot of the source table. `None` when the source is not
+/// a pinnable table (view, SQL, StarRocks, not Iceberg, empty table): such tabs
+/// read live and open with `pinned: false` and no session.
+///
+/// The id is read with the connection's **service** identity: it is metadata,
+/// and a viewer must never need a grant on `$history` to get a pinned session.
+/// Nothing else runs as the service — the caller's `describe` and every window,
+/// count, summary and edge statement run as the viewer, `FOR VERSION AS OF` this
+/// id, so the viewer's row filters and masks still apply. Any failure of the
+/// service read falls back to the viewer's own read of `$history`
+/// ([`viewer_snapshot`]), which opens unpinned when the viewer is refused or
+/// there is no `$history`: access to the data is decided by the viewer's own
+/// `describe` right after.
 async fn current_snapshot(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -1956,7 +1966,49 @@ async fn current_snapshot(
     let Some(target) = src.pin_target() else {
         return Ok(None);
     };
-    let (Some(sql), Some(key)) = (target.snapshot_sql(src.engine), target.key()) else {
+    let (Some(catalog), Some(key)) = (target.catalog.as_deref(), target.key()) else {
+        return Ok(None);
+    };
+    // Engines without Iceberg snapshots read live.
+    if target.snapshot_sql(src.engine).is_none() {
+        return Ok(None);
+    }
+    match st
+        .exec
+        .current_snapshot_as_service(
+            ctx.workspace_id.0,
+            src.database_id,
+            catalog,
+            &target.schema,
+            &target.table,
+            SNAPSHOT_TIMEOUT,
+        )
+        .await
+    {
+        Ok(id) => Ok(id.map(|id| (key, id))),
+        Err(e) => {
+            // The service may hold no grant on the catalog (a governed engine's
+            // delegator only impersonates). A viewer who can read `$history`
+            // themselves still gets a pin; otherwise open unpinned.
+            let viewer = viewer_snapshot(st, ctx, src, &key).await?;
+            if viewer.is_none() {
+                tracing::warn!(error = %e, table = %key, "sheets snapshot read failed; opening unpinned");
+            }
+            Ok(viewer)
+        }
+    }
+}
+
+/// The snapshot id read as the viewer: the fallback when the service read
+/// fails. A refusal or a missing `$history` is "no pin" (the viewer's
+/// `describe` decides access); any other engine error fails the open.
+async fn viewer_snapshot(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    key: &str,
+) -> SheetsResult<Option<(String, i64)>> {
+    let Some(sql) = src.pin_target().and_then(|t| t.snapshot_sql(src.engine)) else {
         return Ok(None);
     };
     let res = st
@@ -1978,7 +2030,7 @@ async fn current_snapshot(
             .first()
             .and_then(|row| row.first())
             .and_then(snapshot_id)
-            .map(|id| (key, id))),
+            .map(|id| (key.to_string(), id))),
         // The viewer may read the table but not its `$history` metadata table
         // (Ranger often grants the table alone): read it live, unpinned. A
         // viewer who cannot read the table itself is refused by `describe`.

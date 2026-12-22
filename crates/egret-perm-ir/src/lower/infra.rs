@@ -7,6 +7,10 @@ use egret_core::engine_principals::{
 };
 use egret_perm::EngineType;
 
+/// The `$history` columns the delegator's snapshot read covers; re-exported
+/// so the OPA evaluator reads the one list.
+pub use egret_core::engine_delegation::ICEBERG_HISTORY_PIN_COLUMNS;
+
 use crate::audience::{Audience, Member, MemberName, Via};
 use crate::statement::{
     Derivation, Effect, InfraKind, InfraObject, Privilege, Source, Statement, Target,
@@ -74,8 +78,9 @@ fn statement(
 
 /// The infrastructure statements for `i`, in the order `AdminAllAccess`,
 /// `QueryLogLoader`, `QueryLogGuard` (StarRocks only), `DelegatorImpersonate`,
-/// `SelfImpersonate`, `ExecuteQuery`, `QueryTimeout`, `MonitorViewQueries`
-/// (the last four Trino only).
+/// `DelegatorSnapshotRead` (Trino only), `SelfImpersonate`, `ExecuteQuery`,
+/// `QueryTimeout`, `SystemMetadataRead`, `MonitorViewQueries` (the last five
+/// Trino only).
 ///
 /// `AdminAllAccess` and the delegator grant need a delegating engine, the
 /// three Trino per-user statements a delegating or open Trino engine; the
@@ -138,6 +143,12 @@ pub fn lower_infra(i: &InfraInputs) -> Vec<Statement> {
             vec![user(DELEGATOR_PRINCIPAL)],
             InfraObject::AnyUser,
             "impersonate",
+        ));
+        out.push(statement(
+            InfraKind::DelegatorSnapshotRead,
+            vec![user(DELEGATOR_PRINCIPAL)],
+            InfraObject::IcebergHistorySnapshotId,
+            "select",
         ));
     }
     let everyone = vec![Member {
@@ -216,13 +227,14 @@ mod tests {
     }
 
     #[test]
-    fn trino_impersonate_emits_all_six_in_order() {
+    fn trino_impersonate_emits_all_seven_in_order() {
         let s = lower_infra(&inputs(EngineType::Trino, &["a", "b"], true, true));
         assert_eq!(
             kinds(&s),
             vec![
                 InfraKind::AdminAllAccess,
                 InfraKind::DelegatorImpersonate,
+                InfraKind::DelegatorSnapshotRead,
                 InfraKind::SelfImpersonate,
                 InfraKind::ExecuteQuery,
                 InfraKind::QueryTimeout,
@@ -251,11 +263,11 @@ mod tests {
             s[1].audience.include[0].name,
             MemberName::User(DELEGATOR_PRINCIPAL.into())
         );
-        assert_eq!(s[2].target, Target::Infra(InfraObject::SessionUser));
-        assert_eq!(s[2].audience.include[0].name, MemberName::Everyone);
-        assert_eq!(s[3].target, Target::Infra(InfraObject::AnyQuery));
+        assert_eq!(s[3].target, Target::Infra(InfraObject::SessionUser));
+        assert_eq!(s[3].audience.include[0].name, MemberName::Everyone);
+        assert_eq!(s[4].target, Target::Infra(InfraObject::AnyQuery));
         assert_eq!(
-            s[4].target,
+            s[5].target,
             Target::Infra(InfraObject::SystemProperty("query_max_run_time".into()))
         );
     }
@@ -501,5 +513,85 @@ mod tests {
                 "query_log changed a Trino lowering"
             );
         }
+    }
+
+    fn snapshot_reads(v: &[Statement]) -> Vec<&Statement> {
+        v.iter()
+            .filter(|s| {
+                s.source
+                    == Source::Infra {
+                        kind: InfraKind::DelegatorSnapshotRead,
+                    }
+            })
+            .collect()
+    }
+
+    /// Sheets pins a tab by reading the current snapshot id as the engine's
+    /// service identity. The delegator gets `select` on exactly one object,
+    /// column `snapshot_id` of the `$history` tables, and nobody else does.
+    #[test]
+    fn a_trino_impersonate_engine_lets_only_the_delegator_select_history_snapshot_ids() {
+        let s = lower_infra(&inputs(EngineType::Trino, &["a"], true, true));
+        let reads = snapshot_reads(&s);
+        assert_eq!(reads.len(), 1, "{:?}", kinds(&s));
+        let r = reads[0];
+        assert_eq!(r.audience.include, vec![user(DELEGATOR_PRINCIPAL)]);
+        assert!(r.audience.except.is_empty());
+        assert_eq!(
+            r.target,
+            Target::Infra(InfraObject::IcebergHistorySnapshotId)
+        );
+        assert_eq!(
+            r.effect,
+            Effect::EnginePrivilege {
+                capability: "select".into()
+            }
+        );
+    }
+
+    /// Negative: the delegator's new statement is its ONLY one on data. It
+    /// gets no `Target::Path` (no data column, no other table), no whole-EP
+    /// grant, and no other select.
+    #[test]
+    fn the_delegator_gets_no_other_data_statement() {
+        let s = lower_infra(&inputs(EngineType::Trino, &["a"], true, true));
+        let mine: Vec<&Statement> = s
+            .iter()
+            .filter(|s| {
+                s.audience
+                    .include
+                    .iter()
+                    .any(|m| m.name == MemberName::User(DELEGATOR_PRINCIPAL.into()))
+            })
+            .collect();
+        assert_eq!(
+            kinds(&mine.iter().map(|s| (*s).clone()).collect::<Vec<_>>()),
+            vec![
+                InfraKind::DelegatorImpersonate,
+                InfraKind::DelegatorSnapshotRead
+            ]
+        );
+        assert!(mine.iter().all(|s| matches!(s.target, Target::Infra(_))));
+        assert!(!mine
+            .iter()
+            .any(|s| s.target == Target::Infra(InfraObject::WholeEp)));
+    }
+
+    /// Negative: no snapshot read without the delegator (jwt), without
+    /// delegation (open), or on StarRocks.
+    #[test]
+    fn no_snapshot_read_for_jwt_open_or_starrocks() {
+        let jwt = lower_infra(&inputs(EngineType::Trino, &["a"], true, false));
+        assert!(snapshot_reads(&jwt).is_empty(), "jwt: {:?}", kinds(&jwt));
+        let mut open = inputs(EngineType::Trino, &["a"], false, true);
+        open.user_baseline = true;
+        let open = lower_infra(&open);
+        assert!(snapshot_reads(&open).is_empty(), "open: {:?}", kinds(&open));
+        let sr = lower_infra(&inputs(EngineType::StarRocks, &["a"], true, true));
+        assert!(
+            snapshot_reads(&sr).is_empty(),
+            "starrocks: {:?}",
+            kinds(&sr)
+        );
     }
 }

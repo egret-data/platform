@@ -1986,6 +1986,72 @@
         "id": 31,
         "isDenyAllElse": false,
         "isEnabled": true,
+        "name": "egret-delegator-history-snapshot",
+        "policyItems": [
+          {
+            "accesses": [
+              {
+                "isAllowed": true,
+                "type": "select"
+              },
+              {
+                "isAllowed": true,
+                "type": "use"
+              }
+            ],
+            "delegateAdmin": false,
+            "groups": [],
+            "roles": [],
+            "users": [
+              "egret_delegator"
+            ]
+          }
+        ],
+        "policyPriority": 1,
+        "policyType": 0,
+        "resources": {
+          "catalog": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          },
+          "column": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "snapshot_id",
+              "is_current_ancestor",
+              "made_current_at"
+            ]
+          },
+          "schema": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          },
+          "table": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*$history"
+            ]
+          }
+        },
+        "service": "{g16.trino}",
+        "serviceType": "trino",
+        "version": 1
+      },
+      {
+        "allowExceptions": [],
+        "denyExceptions": [],
+        "denyPolicyItems": [],
+        "id": 32,
+        "isDenyAllElse": false,
+        "isEnabled": true,
         "name": "egret-user-system-metadata",
         "policyItems": [
           {
@@ -2047,7 +2113,7 @@
         "allowExceptions": [],
         "denyExceptions": [],
         "denyPolicyItems": [],
-        "id": 32,
+        "id": 33,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "egret-monitor-view-queries",
@@ -2088,7 +2154,7 @@
         "denyExceptions": [],
         "denyPolicyItems": [],
         "description": "",
-        "id": 33,
+        "id": 34,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-grant-{g16.read}",
@@ -2151,7 +2217,7 @@
         "denyExceptions": [],
         "denyPolicyItems": [],
         "description": "",
-        "id": 34,
+        "id": 35,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-grant-{g16.read}-information-schema",

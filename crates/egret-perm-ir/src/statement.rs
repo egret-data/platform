@@ -47,6 +47,12 @@ pub enum InfraKind {
     QueryLogLoader,
     /// The deny on the query-log database for everyone but the loader.
     QueryLogGuard,
+    /// The delegator's `select` on the snapshot-pin columns
+    /// (`egret_core::engine_delegation::ICEBERG_HISTORY_PIN_COLUMNS`) of every
+    /// Iceberg `$history` table, and nothing else: Sheets reads the snapshot pin as
+    /// the engine's service identity, then reads data as the viewer.
+    /// Appended so the derived `Ord` of the others is unchanged.
+    DelegatorSnapshotRead,
 }
 
 /// One level of a [`Path`]: a value the author wrote, or none.
@@ -107,6 +113,10 @@ pub enum InfraObject {
     QueryLogTable,
     /// The StarRocks query-log database (`starrocks_audit_db__`) and everything in it.
     QueryLogDatabase,
+    /// The snapshot-pin columns (`snapshot_id`, `is_current_ancestor`,
+    /// `made_current_at`) of any Trino Iceberg `$history` metadata table
+    /// (`*.*.*$history`): snapshot metadata, no row data.
+    IcebergHistorySnapshotId,
 }
 
 /// A privilege a statement allows, denies or withholds.
