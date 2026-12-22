@@ -272,3 +272,27 @@ async fn a_catalog_no_profile_serves_is_unknown() {
         .expect("detach");
     assert_eq!(flags(&e, "anyone", &["email"]).await, vec![None]);
 }
+
+/// 200 columns in one call: every flag is right, and the wall time is printed
+/// (`--nocapture`) so the per-table cost can be compared release to release.
+#[tokio::test]
+async fn two_hundred_columns_are_answered_in_one_call() {
+    let Some(e) = env().await else { return };
+    let t = tag();
+    let east = format!("east_{t}");
+    let west = format!("west_{t}");
+    insert_user(&e.db.pool, &format!("{east}@x.local"), Some(&east)).await;
+    insert_user(&e.db.pool, &format!("{west}@x.local"), Some(&west)).await;
+    mask_email(&e, &t, &west).await;
+    let mut cols: Vec<String> = (0..199).map(|i| format!("c{i}")).collect();
+    cols.push("email".into());
+    let refs: Vec<&str> = cols.iter().map(String::as_str).collect();
+    let _ = flags(&e, &east, &refs).await; // warm the pool
+    let started = std::time::Instant::now();
+    let got = flags(&e, &east, &refs).await;
+    let elapsed = started.elapsed();
+    eprintln!("viewer_masks: 200 columns in {elapsed:?}");
+    let mut want = vec![Some(false); 199];
+    want.push(Some(true));
+    assert_eq!(got, want);
+}

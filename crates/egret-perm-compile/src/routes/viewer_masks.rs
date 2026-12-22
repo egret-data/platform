@@ -16,7 +16,7 @@
 
 use uuid::Uuid;
 
-use super::{explain_users, ExplainProfile, PermHttpError};
+use super::{explain_users_memo, ExplainMemo, ExplainProfile, PermHttpError};
 use crate::explain_wire::{WireMaskDecision, WireMechanism};
 use egret_perm::{Action, Scope};
 
@@ -50,9 +50,11 @@ pub(crate) fn agreed(profiles: &[ExplainProfile]) -> Option<bool> {
 }
 
 /// One flag per entry of `columns`, in order, for `user` (the engine username)
-/// reading `catalog_id`.`schema`.`table`. Costs one explain evaluation per
-/// column: the profiles' served artifacts are rebuilt from the metastore each
-/// time, so a caller asks once per open, never per window.
+/// reading `catalog_id`.`schema`.`table`. The profiles' inputs (served
+/// artifact, catalog map, plugin version, OPA snapshot) are read once for the
+/// whole table and shared by every column; what is left per column is the
+/// tag resolution and the in-memory evaluation. Still a metastore walk, so a
+/// caller asks once per open, never per window.
 pub async fn column_masks_for_user(
     conn: &mut sqlx::PgConnection,
     user: &str,
@@ -62,6 +64,7 @@ pub async fn column_masks_for_user(
     columns: &[String],
 ) -> Result<Vec<Option<bool>>, PermHttpError> {
     let users = [user.to_string()];
+    let mut memo = ExplainMemo::default();
     let mut out = Vec::with_capacity(columns.len());
     for column in columns {
         let target = Scope {
@@ -70,7 +73,8 @@ pub async fn column_masks_for_user(
             table: Some(table.to_string()),
             column: Some(column.clone()),
         };
-        let answer = explain_users(&mut *conn, &users, Action::Read, &target, None).await?;
+        let answer =
+            explain_users_memo(&mut *conn, &users, Action::Read, &target, None, &mut memo).await?;
         out.push(answer.first().and_then(|r| agreed(&r.profiles)));
     }
     Ok(out)
