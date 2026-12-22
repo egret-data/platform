@@ -343,3 +343,29 @@ fn dates_before_march_1900_use_the_excel_serial() {
     assert_eq!(one("=[@d]+0", 'C', &w("1900-02-28")).0, "59");
     assert_eq!(one("=[@d]+0", 'C', &w("1900-03-01")).0, "61");
 }
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn text_date_of_a_number_outside_the_date_range_is_a_num_error_not_a_year() {
+    for w in [
+        "is_nan(t.n1)",
+        "t.n1 = infinity()",
+        "t.n1 = -infinity()",
+        "t.n1 = DOUBLE '1e30'",
+        "t.n1 = DOUBLE '-1e30'",
+        "t.n1 = DOUBLE '-3.5'",
+    ] {
+        let (_, e) = one(
+            "=TEXT([@n1],\"yyyy\")",
+            'A',
+            &format!("{w} AND t.n2 = 0 AND t.n3 = 0 AND t.\"n1__e\" IS NULL"),
+        );
+        assert!(e.starts_with("#NUM!"), "{w}: {e:?}");
+    }
+    let (v, e) = one(
+        "=TEXT([@n1],\"yyyy\")",
+        'A',
+        "t.n1 = DOUBLE '2.5' AND t.n2 = 0 AND t.n3 = 0 AND t.\"n1__e\" IS NULL",
+    );
+    assert_eq!((v.as_str(), e.as_str()), ("1900", ""));
+}

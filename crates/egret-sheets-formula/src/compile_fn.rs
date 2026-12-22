@@ -2,7 +2,8 @@
 
 use crate::ast::Expr;
 use crate::compile_row::{
-    boolean, cast_to, finite, merge, num, reconcile, Compiler, Val, NULL_ERROR, SERIAL_EPOCH_TS,
+    boolean, cast_to, finite, merge, num, own_error, reconcile, Compiler, Val, E_OUT_OF_RANGE,
+    NULL_ERROR, SERIAL_EPOCH_TS,
 };
 use crate::errors::FormulaError;
 use crate::params::Frag;
@@ -314,7 +315,23 @@ impl Compiler<'_> {
                         ]
                     }
                 };
-                let (_, own) = num(&x);
+                let (n, own) = num(&x);
+                // A number NaN, infinite or outside Excel's date range (0 ..= 2958465) is `#NUM!`, not a
+                // clamped year; the clamp above only keeps the cast from raising.
+                let range = (x.ty != SqlType::Date && x.ty != SqlType::Timestamp).then(|| {
+                    own_error(
+                        sql![
+                            "NOT IS_FINITE((",
+                            n.clone(),
+                            ")) OR (",
+                            n.clone(),
+                            ") < 0.0 OR (",
+                            n,
+                            ") >= 2958466.0"
+                        ],
+                        E_OUT_OF_RANGE,
+                    )
+                });
                 let blank = sql!["(", &x.v, ") IS NULL"];
                 Ok(Val {
                     v: sql![
@@ -326,7 +343,11 @@ impl Compiler<'_> {
                         Frag::param(pattern),
                         ") END"
                     ],
-                    e: merge(vec![x.e.clone(), own.filter(|_| x.ty == SqlType::Varchar)]),
+                    e: merge(vec![
+                        x.e.clone(),
+                        own.filter(|_| x.ty == SqlType::Varchar),
+                        range,
+                    ]),
                     ty: SqlType::Varchar,
                 })
             }

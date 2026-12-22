@@ -32,7 +32,7 @@ use crate::{ColumnSchema, CompiledColumn, NowContext, SqlType, MAX_SQL_BYTES};
 pub(crate) const E_BAD_NUMBER: &str = "#VALUE!|bad_number|";
 const E_BAD_VALUE: &str = "#VALUE!|bad_value|";
 const E_BAD_DATE: &str = "#VALUE!|bad_date|";
-const E_OUT_OF_RANGE: &str = "#NUM!|out_of_range|";
+pub(crate) const E_OUT_OF_RANGE: &str = "#NUM!|out_of_range|";
 pub(crate) const E_DIV_ZERO: &str = "#DIV/0!|div_zero|";
 pub(crate) const NULL_ERROR: &str = "CAST(NULL AS VARCHAR)";
 pub(crate) const SERIAL_EPOCH: &str = "DATE '1899-12-30'";
