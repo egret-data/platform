@@ -468,3 +468,27 @@ fn feature_disabled_is_503_only_never_403() {
         problems.join("\n")
     );
 }
+
+#[test]
+fn index_backed_routes_document_202_window_building() {
+    let doc = doc();
+    for route in ["window", "summary", "edge"] {
+        let path = format!("{BASE}/{{id}}/tabs/{{tab}}/{route}");
+        let accepted = &doc["paths"][&path]["post"]["responses"]["202"];
+        let schema = &accepted["content"]["application/json"]["schema"]["$ref"];
+        assert_eq!(
+            ref_name(schema),
+            Some("WindowBuilding"),
+            "{path} must document 202 WindowBuilding: {accepted}"
+        );
+        assert!(
+            accepted["headers"].get("Retry-After").is_some(),
+            "{path} 202 must carry Retry-After: {accepted}"
+        );
+    }
+    // Count never waits on an index build.
+    let count = format!("{BASE}/{{id}}/tabs/{{tab}}/count");
+    assert!(doc["paths"][&count]["post"]["responses"]
+        .get("202")
+        .is_none());
+}

@@ -1233,6 +1233,8 @@ async fn count_rows(
     request_body = SummaryRequest,
     responses(
         (status = 200, description = "Aggregates as decimal strings; null for non-numeric values", body = SummaryResponse),
+        (status = 202, description = "Index is being built; retry after Retry-After", body = WindowBuilding,
+         headers(("Retry-After" = String, description = "Seconds until the next poll"))),
         (status = 400, description = "Invalid request or session", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or source", body = ErrorBody),
@@ -1291,6 +1293,8 @@ async fn summarize_column(
     request_body = EdgeRequest,
     responses(
         (status = 200, description = "Row index of the next non-empty/empty boundary", body = EdgeResponse),
+        (status = 202, description = "Index is being built; retry after Retry-After", body = WindowBuilding,
+         headers(("Retry-After" = String, description = "Seconds until the next poll"))),
         (status = 400, description = "Invalid request or session", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook or source", body = ErrorBody),
