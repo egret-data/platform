@@ -790,15 +790,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn ix(n: u64, total: u64) -> BoundaryIndex {
-        BoundaryIndex::new(
-            (0..n).map(|i| vec![Literal::Int(i as i64)]).collect(),
-            Vec::new(),
-            total,
-            10,
-        )
-    }
-
     fn ec(name: &str, ty: &str) -> EngineColumn {
         EngineColumn {
             name: name.into(),
