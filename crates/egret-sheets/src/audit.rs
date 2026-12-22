@@ -1,0 +1,79 @@
+//! Audit events for Egret Sheets (spec §6). Every event carries the workbook id
+//! (`resource_id`) and the workbook version (`detail.version`).
+
+use egret_audit::{mutation_for, AuditSink};
+use egret_core::WorkspaceContext;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+pub const RESOURCE_TYPE: &str = "sheet";
+
+pub const CREATE: &str = "sheet.create";
+pub const UPDATE: &str = "sheet.update";
+pub const DUPLICATE: &str = "sheet.duplicate";
+pub const TRASH: &str = "sheet.trash";
+pub const RESTORE: &str = "sheet.restore";
+pub const DELETE: &str = "sheet.delete";
+pub const VERSION_RESTORE: &str = "sheet.version_restore";
+pub const OPEN: &str = "sheet.open";
+pub const REFRESH: &str = "sheet.refresh";
+
+/// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
+pub fn emit(
+    sink: &AuditSink,
+    ctx: &WorkspaceContext,
+    action: &str,
+    workbook_id: Uuid,
+    version: i64,
+    extra: Value,
+) {
+    let mut detail = json!({ "version": version });
+    if let (Value::Object(extra), Some(detail_obj)) = (extra, detail.as_object_mut()) {
+        for (k, v) in extra {
+            if k != "version" {
+                detail_obj.insert(k, v);
+            }
+        }
+    }
+    sink.emit(mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        RESOURCE_TYPE,
+        Some(workbook_id.to_string()),
+        detail,
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_match_spec_events() {
+        assert_eq!(
+            [
+                CREATE,
+                UPDATE,
+                DUPLICATE,
+                TRASH,
+                RESTORE,
+                DELETE,
+                VERSION_RESTORE,
+                OPEN,
+                REFRESH
+            ],
+            [
+                "sheet.create",
+                "sheet.update",
+                "sheet.duplicate",
+                "sheet.trash",
+                "sheet.restore",
+                "sheet.delete",
+                "sheet.version_restore",
+                "sheet.open",
+                "sheet.refresh",
+            ]
+        );
+    }
+}

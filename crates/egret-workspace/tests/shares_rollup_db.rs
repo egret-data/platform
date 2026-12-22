@@ -364,6 +364,75 @@ async fn lists_app_grants_scoped_to_workspace() {
     assert_eq!(rows[0].role, "ws_viewer");
 }
 
+/// A share on a sheet workbook (kind `sheet`) is listed with the workbook's name,
+/// scoped to its workspace, and admits a non-member as an object-guest.
+#[tokio::test]
+async fn lists_sheet_grants_scoped_to_workspace() {
+    let Some(db) = connect().await else {
+        eprintln!("skip");
+        return;
+    };
+    let repo = AccessViewsRepo::new(db.clone());
+    let wrepo = WorkspaceRepo::new(db.clone());
+    let owner = seed_user_email(
+        &db,
+        &format!("own-{}@t.local", uuid::Uuid::new_v4().simple()),
+    )
+    .await;
+    let guest = seed_user_email(
+        &db,
+        &format!("gst-{}@t.local", uuid::Uuid::new_v4().simple()),
+    )
+    .await;
+    let w = wrepo.create(&uniq("ws"), "W", owner).await.unwrap();
+    let w2 = wrepo.create(&uniq("ws"), "W2", owner).await.unwrap();
+    let name = uniq("Sheet workbook");
+    let wb: Uuid = sqlx::query_scalar(
+        "INSERT INTO sheets.workbooks (id, workspace_id, name, created_by) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(w.id.0)
+    .bind(&name)
+    .bind(owner.0)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let other_wb: Uuid = sqlx::query_scalar(
+        "INSERT INTO sheets.workbooks (id, workspace_id, name, created_by) \
+         VALUES ($1, $2, 'Other sheet', $3) RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(w2.id.0)
+    .bind(owner.0)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let viewer = role_id(&db, "ws_viewer").await;
+    grant_object(&db, "user", guest.0, viewer, "sheet", wb, "allow").await;
+    grant_object(&db, "user", guest.0, viewer, "sheet", other_wb, "allow").await;
+
+    let rows = repo.list_object_grants(w.id).await.unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "only the share on this workspace's sheet: {rows:?}"
+    );
+    assert_eq!(rows[0].kind, "sheet");
+    assert_eq!(rows[0].object_id, wb);
+    assert_eq!(rows[0].object_name.as_deref(), Some(name.as_str()));
+    assert_eq!(rows[0].role, "ws_viewer");
+
+    let authz = egret_workspace::rbac::Authorizer::new(db.clone());
+    assert!(
+        authz
+            .has_object_grant_in_workspace(guest, w.id)
+            .await
+            .unwrap(),
+        "a sheet object grant admits the object-guest in its workspace"
+    );
+}
+
 /// Workflows (`workflow`) and schedules (`alert`) are rolled up with their name
 /// (workflow: `namespace.flow_id`), and a non-member holding an object grant on
 /// either is admitted as an object-guest — not for one in another workspace.

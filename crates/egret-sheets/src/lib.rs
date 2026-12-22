@@ -14,8 +14,10 @@
 //! [`index::PolicyFingerprint::Evaluator`] instead and the key tightens with no
 //! other change.
 
+pub mod audit;
 pub mod cancel;
 pub mod count;
+pub mod doc;
 pub mod dto;
 pub mod edge;
 pub mod filters;
@@ -23,7 +25,11 @@ pub mod index;
 pub mod resolved;
 pub mod routes;
 pub mod seek;
+pub mod session;
+pub mod source;
+pub mod store;
 pub mod summary;
+pub mod window;
 
 pub use dto::*;
 pub use routes::{sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};
