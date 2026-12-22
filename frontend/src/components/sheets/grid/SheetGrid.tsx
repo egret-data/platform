@@ -14,6 +14,7 @@ import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
 import { cellDisplayText, toGridCell } from "./cellMapping";
 import { copyPayload, loadCopyGrid, peekCopyGrid, planCopy, COPY_MAX_CELLS, type CopyOutcome } from "./clipboard/copySelection";
+import { drawMaskMark, MASK_MARK_WIDTH, MaskedHeaderTip } from "./maskedHeader";
 import { ROW_GUTTER_WIDTH, rowGutterOptions } from "./RowGutter";
 import type { CellSource } from "./source/CellSource";
 import { drawTypeIcon, TYPE_ICON_WIDTH } from "./typeIcons";
@@ -126,6 +127,8 @@ export function SheetGrid({
   // Widths fitted to the first rows for columns the document has no width for; never written to the document.
   const [fitted, setFitted] = useState<Record<string, number>>({});
   const draggingRef = useRef(false);
+  // The header the pointer rests on, for the masked tooltip (the canvas draws the mark, the DOM explains it).
+  const [hoverHeader, setHoverHeader] = useState<{ id: string; x: number; y: number } | null>(null);
 
   // The selection Ctrl+C copies: the controlled one, or the grid's own when the screen does not hold it.
   const [ownSelection, setOwnSelection] = useState<GridSelection | undefined>(undefined);
@@ -380,7 +383,8 @@ export function SheetGrid({
       const left = rect.x + 8;
       drawTypeIcon(ctx, view.type, left, rect.y + 30);
       const iconWidth = TYPE_ICON_WIDTH;
-      const reserved = 8 + (dir !== undefined ? 14 : 0) + (filtered.has(view.id) ? 12 : 0) + 18;
+      const masked = view.masked === true;
+      const reserved = 8 + (masked ? MASK_MARK_WIDTH : 0) + (dir !== undefined ? 14 : 0) + (filtered.has(view.id) ? 12 : 0) + 18;
       const maxText = Math.max(0, rect.width - 8 - iconWidth - reserved);
       ctx.font = `600 13px ${t.fontFamily}`;
       ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textHeader;
@@ -408,6 +412,11 @@ export function SheetGrid({
         ctx.beginPath();
         ctx.arc(right - 4, rect.y + 30, 3, 0, Math.PI * 2);
         ctx.fill();
+        right -= 12;
+      }
+      if (masked) {
+        ctx.fillStyle = isSelected ? t.textHeaderSelected : t.textMedium;
+        drawMaskMark(ctx, right - 12, rect.y + 30);
       }
       ctx.restore();
     },
@@ -462,6 +471,19 @@ export function SheetGrid({
           keybindings={KEYBINDINGS}
           onKeyDown={onKeyDown}
           onVisibleRegionChanged={onVisibleRegionChanged}
+          onItemHovered={args => {
+            if (args.kind !== "header") {
+              setHoverHeader(h => (h === null ? h : null));
+              return;
+            }
+            const column = columns[args.location[0]];
+            const frame = frameRef.current?.getBoundingClientRect();
+            if (column === undefined || column.masked !== true || frame === undefined) {
+              setHoverHeader(h => (h === null ? h : null));
+              return;
+            }
+            setHoverHeader({ id: column.id, x: Math.max(0, args.bounds.x - frame.left), y: args.bounds.y - frame.top + args.bounds.height + 4 });
+          }}
           onColumnResizeStart={() => {
             draggingRef.current = true;
           }}
@@ -496,6 +518,7 @@ export function SheetGrid({
           }}
         />
       )}
+      {hoverHeader !== null && <MaskedHeaderTip column={columns.find(c => c.id === hoverHeader.id)} x={hoverHeader.x} y={hoverHeader.y} />}
       {frozen > 0 && (
         <div
           aria-hidden

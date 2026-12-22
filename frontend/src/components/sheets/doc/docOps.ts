@@ -23,7 +23,8 @@ export interface ViewColumn {
   widthStored: boolean;
   format: ColumnFormat | undefined;
   type: ColumnType;
-  masked: boolean;
+  /** `true` the policy masks this column for the viewer, `false` it does not, `null` the server could not tell. */
+  masked: boolean | null;
   /** Position in the source's own column order, which is the column index the window rows use. */
   index: number;
 }
