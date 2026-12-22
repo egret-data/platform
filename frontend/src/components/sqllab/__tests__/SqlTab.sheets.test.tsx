@@ -49,12 +49,12 @@ vi.mock("@/api/datasets", () => ({
 }));
 
 import { SqlTab } from "@/components/sqllab/SqlTab";
+import type { SqlTabState } from "@/hooks/useTabs";
 
 beforeEach(() => { h.status = "finished"; h.write = true; h.submitted = []; vi.unstubAllGlobals(); });
 
-type Tab = { id: string; title: string; sql: string; dbId: string; limit: number };
 /** Holds the tab like SqlLabTabs does, so typing in the editor really changes `tab.sql`. */
-function Harness({ initial }: { initial: Tab }) {
+function Harness({ initial }: { initial: SqlTabState }) {
   const [tab, setTab] = useState(initial);
   return <SqlTab ws="eng" tab={tab} patch={(p) => setTab((t) => ({ ...t, ...p }))} onOpenSaved={vi.fn()} />;
 }
