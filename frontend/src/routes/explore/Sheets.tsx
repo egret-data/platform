@@ -7,6 +7,7 @@ import { isSheetsNotEnabled, useWorkbookMutations, useWorkbooks } from "@/api/sh
 import type { WorkbookSummary } from "@/api/generated/model";
 import { ConfirmTrashDialog } from "@/components/explore/ConfirmActionDialog";
 import { EmptyState } from "@/components/explore/EmptyState";
+import { useAuth } from "@/auth/useAuth";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
 import { ListToolbarButton } from "@/components/explore/ListToolbarButton";
@@ -45,8 +46,11 @@ export default function Sheets() {
   const nav = useNavigate();
   const can = useWorkspacePermission();
   const canWrite = can("sheet:write");
-  // The Trash lists what others trashed too, so it is a manage view (as Dashboards' is).
-  const canSeeTrash = can("sheet:manage");
+  const canManage = can("sheet:manage");
+  // Same rule as the workbook top bar and F3: owner or sheet:manage may trash, restore and delete.
+  const canSeeTrash = canManage || canWrite;
+  const { me } = useAuth();
+  const canManageItem = (w: { created_by: string }) => canManage || (!!me && w.created_by === me.user_id);
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
@@ -88,7 +92,7 @@ export default function Sheets() {
       </td>
       <td className="text-muted-foreground"><RelativeTime iso={w.updated_at} /></td>
       <td>
-        {(showTrash ? canWrite : true) && (
+        {(showTrash ? canManageItem(w) : true) && (
           <RowActionsMenu label={`Actions for ${w.name}`}>
             {showTrash ? (
               <>
@@ -102,13 +106,15 @@ export default function Sheets() {
               <>
                 <DropdownMenuItem onClick={() => open(w.id)}>Open</DropdownMenuItem>
                 {canWrite && (
+                  <DropdownMenuItem
+                    onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
+                  >
+                    Duplicate
+                  </DropdownMenuItem>
+                )}
+                {canManageItem(w) && (
                   <>
-                    <DropdownMenuItem
-                      onClick={() => guard(duplicate.mutateAsync({ id: w.id, name: `Copy of ${w.name}` }).then((c) => open(c.id)))}
-                    >
-                      Duplicate
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
+                    {canWrite && <DropdownMenuSeparator />}
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>
                       Move to Trash
                     </DropdownMenuItem>
