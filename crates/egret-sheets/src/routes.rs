@@ -164,6 +164,8 @@ pub enum SheetsHttpError {
     SessionForbidden,
     /// 410 `session_expired`: open the tab again.
     SessionExpired,
+    /// 503 `window_build_too_large`: the engine ran out of memory building the row index.
+    WindowBuildTooLarge,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -271,6 +273,17 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "the session has expired; open the tab again".into(),
                     code: Some("session_expired".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::WindowBuildTooLarge => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "this sort or filter is too large for the query engine to index; \
+                            narrow it with a filter or sort by a key column"
+                        .into(),
+                    code: Some("window_build_too_large".into()),
                     details: None,
                 }),
             )
@@ -1208,6 +1221,7 @@ async fn deep_window(
                 object: src.object.clone(),
             }),
             DeepError::Engine(e) => engine_error(e, src),
+            DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
             DeepError::Build(msg) => {
                 tracing::warn!(%msg, "sheets window: boundary index unavailable");
                 Error::DependencyUnavailable(

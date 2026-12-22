@@ -6,7 +6,7 @@
 //! `id desc`, the row at ordinal `k` has `id = N-1-k`, so a window's rows prove the
 //! boundary chosen, the skip and the upper bound are right.
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -69,6 +69,14 @@ struct FakeEngine {
     cancelled: Notify,
     is_cancelled: StdMutex<bool>,
     builds_started: AtomicUsize,
+    /// The key probe finds `id` unique and non-null (a keyed source).
+    id_unique: AtomicBool,
+    /// Key probes run (`count(DISTINCT …)`).
+    probes: AtomicUsize,
+    /// The boundary build fails as the engine running out of memory.
+    build_oom: AtomicBool,
+    /// Query ids `cancel_query` was called with.
+    cancelled_ids: StdMutex<Vec<String>>,
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -123,21 +131,28 @@ impl FakeEngine {
             .collect()
     }
 
-    fn boundary_result(&self) -> TabularResult {
+    /// Boundary entries for the build's key list: `(id[, name], rn, total)`.
+    fn boundary_result(&self, sql: &str) -> TabularResult {
+        let with_name = sql.contains("\"name\" ASC");
         let rows: Vec<Vec<Value>> = (0..N / STEP)
             .map(|i| {
                 let k = i * STEP;
                 let id = N - 1 - k;
-                vec![json!(id), json!(format!("r{id}")), json!(k + 1), json!(N)]
+                let mut r = vec![json!(id)];
+                if with_name {
+                    r.push(json!(format!("r{id}")));
+                }
+                r.extend([json!(k + 1), json!(N)]);
+                r
             })
             .collect();
+        let mut cols = vec![col("id", "bigint")];
+        if with_name {
+            cols.push(col("name", "varchar"));
+        }
+        cols.extend([col("rn", "bigint"), col("total", "bigint")]);
         TabularResult {
-            columns: vec![
-                col("id", "bigint"),
-                col("name", "varchar"),
-                col("rn", "bigint"),
-                col("total", "bigint"),
-            ],
+            columns: cols,
             row_count: rows.len() as u64,
             rows,
             ..Default::default()
@@ -185,9 +200,28 @@ impl FakeEngine {
                 ..Default::default()
             });
         }
+        if sql.contains("count(DISTINCT") {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            let d = if self.id_unique.load(Ordering::SeqCst) {
+                N
+            } else {
+                N - 7
+            };
+            return Ok(TabularResult {
+                columns: vec![col("n", "bigint"), col("nn", "bigint"), col("d", "bigint")],
+                rows: vec![vec![json!(N), json!(N), json!(d)]],
+                row_count: 1,
+                ..Default::default()
+            });
+        }
         if sql.contains("row_number()") {
             self.gate.pass().await;
-            return Ok(self.boundary_result());
+            if self.build_oom.load(Ordering::SeqCst) {
+                return Err(Error::InvalidInput(
+                    "Query exceeded per-node memory limit of 307MB [Allocated: 306.9MB]".into(),
+                ));
+            }
+            return Ok(self.boundary_result(sql));
         }
         if sql.starts_with("SELECT * FROM") {
             return Ok(self.window_result(sql));
@@ -253,6 +287,7 @@ impl QueryControl for FakeEngine {
     }
 
     async fn cancel_query(&self, id: &str) -> Result<(), CancelError> {
+        self.cancelled_ids.lock().unwrap().push(id.to_string());
         let state = self.query_state(id).await?;
         self.deletes.lock().unwrap().push(state);
         if state == QueryState::Running {
@@ -619,6 +654,74 @@ async fn unsorted_window_past_the_first_screen_uses_the_index() {
     let build = &f.engine.boundary_calls()[0].1;
     assert!(build.contains("ORDER BY \"id\" ASC"), "{build}");
     assert!(build.contains("\"name\" ASC"), "{build}");
+}
+
+#[tokio::test]
+async fn a_keyed_source_uses_only_its_key_as_tie_breaker() {
+    let f = fixture().await;
+    f.engine.id_unique.store(true, Ordering::SeqCst);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(build.contains("ORDER BY \"id\" ASC"), "{build}");
+    assert!(
+        !build.contains("\"name\""),
+        "keyed: no other column sorts: {build}"
+    );
+    let probe = f
+        .engine
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, s, _)| s.contains("count(DISTINCT"))
+        .map(|(_, s, _)| s.clone())
+        .expect("key probe ran");
+    assert!(
+        probe.contains("FOR VERSION AS OF 42"),
+        "probe is pinned: {probe}"
+    );
+    // The seek and the first screen order by the same key.
+    let seek = f.engine.window_calls().last().unwrap().1.clone();
+    assert!(!seek.contains("\"name\" ASC"), "{seek}");
+    let (s, _, _) = f.window(wb, &f.owner_tok, &session, 0, 3).await;
+    assert_eq!(s, StatusCode::OK);
+    let first = f.engine.window_calls().last().unwrap().1.clone();
+    assert!(!first.contains("\"name\" ASC"), "{first}");
+    // One probe per (source, viewer): cached.
+    let (s, _, _) = f.window(wb, &f.owner_tok, &session, 700_000, 3).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(f.engine.probes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_sorted_keyed_source_appends_only_the_key() {
+    let f = fixture().await;
+    f.engine.id_unique.store(true, Ordering::SeqCst);
+    let wb = f
+        .workbook(json!([{ "column": "name", "dir": "desc" }]), json!([]))
+        .await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let _ = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    let build = &f.engine.boundary_calls()[0].1;
+    assert!(
+        build.contains("ORDER BY \"name\" DESC NULLS LAST, \"id\" ASC NULLS LAST)"),
+        "{build}"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_out_of_memory_build_is_a_clear_503() {
+    let f = fixture().await;
+    f.engine.build_oom.store(true, Ordering::SeqCst);
+    let wb = f.workbook(json!([]), json!([])).await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 3).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], json!("window_build_too_large"));
+    assert!(!v["error"].as_str().unwrap().contains("307MB"), "{v}");
 }
 
 #[tokio::test]

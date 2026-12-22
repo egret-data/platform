@@ -41,6 +41,15 @@ use crate::window;
 pub const BUILD_FORBIDDEN: &str = "boundary index build: forbidden";
 /// Error text a build records when it was cancelled.
 pub const BUILD_CANCELLED: &str = "boundary index build cancelled";
+/// Error text a build records when the engine ran out of memory for it.
+pub const BUILD_TOO_LARGE: &str = "boundary index build: too large for the engine";
+
+/// Key candidates probed per source (S1-7 fallback when no key is declared).
+const MAX_KEY_CANDIDATES: usize = 3;
+/// Probe results kept before the cache is cleared.
+const MAX_KEY_CACHE: usize = 4096;
+/// Engine time allowed for one key probe.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Engine time allowed for one boundary-index build statement.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -65,6 +74,9 @@ pub trait BuildEngine: QueryControl {
     ) -> Result<TabularResult, Error>;
 }
 
+/// Tie-breaker key found per (database, viewer, pinned source): `None` = keyless.
+type KeyCache = Arc<Mutex<HashMap<String, Option<String>>>>;
+
 /// Running builds: scope (workbook/tab/viewer) → cache key → run.
 type RunMap = Arc<Mutex<HashMap<String, HashMap<String, Arc<BuildRun>>>>>;
 
@@ -86,6 +98,7 @@ pub struct WindowService {
     pub build_engine: Option<Arc<dyn BuildEngine>>,
     pub cancel_policy: CancelPolicy,
     runs: RunMap,
+    keys: KeyCache,
 }
 
 impl Default for WindowService {
@@ -97,6 +110,7 @@ impl Default for WindowService {
             build_engine: None,
             cancel_policy: CancelPolicy::default(),
             runs: Arc::new(Mutex::new(HashMap::new())),
+            keys: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -155,6 +169,8 @@ pub enum DeepError {
     Forbidden,
     Engine(Error),
     Build(String),
+    /// The engine ran out of memory building the index.
+    TooLarge,
 }
 
 impl From<ValidationError> for DeepError {
@@ -194,6 +210,51 @@ pub fn literal_for(engine_type: &str, value: &Value) -> Result<Literal, String> 
         ColumnType::Ts => Ok(Literal::Timestamp(text)),
         ColumnType::S => Ok(Literal::Text(text)),
     }
+}
+
+/// Columns worth probing as a unique key, in source order: named `id`, `*id`
+/// or `*key`, of an exactly comparable type (no floating point, no complex
+/// types). At most [`MAX_KEY_CANDIDATES`].
+pub fn key_candidates(columns: &[EngineColumn]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|c| {
+            let name = c.name.to_ascii_lowercase();
+            let ty = c.ty.trim().to_ascii_lowercase();
+            let named = name.ends_with("id") || name.ends_with("key");
+            let exact = [
+                "bigint", "integer", "int", "smallint", "tinyint", "varchar", "char", "uuid",
+                "date", "decimal",
+            ]
+            .iter()
+            .any(|t| ty.starts_with(t));
+            named && exact
+        })
+        .take(MAX_KEY_CANDIDATES)
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// One statement telling whether `column` is unique and non-null over `source`.
+pub fn key_probe_sql(source: &str, column: &str) -> String {
+    let c = seek::quote_ident(column);
+    format!("SELECT count(*) AS n, count({c}) AS nn, count(DISTINCT {c}) AS d FROM {source}")
+}
+
+/// A probe row `(n, nn, d)` proves a key when every row has a distinct non-null value.
+pub fn probe_proves_key(result: &TabularResult) -> bool {
+    let Some(row) = result.rows.first() else {
+        return false;
+    };
+    let counts: Vec<Option<u64>> = row.iter().take(3).map(count_of).collect();
+    matches!(counts.as_slice(), [Some(n), Some(nn), Some(d)] if n == nn && nn == d)
+}
+
+/// The engine ran out of memory (Trino `EXCEEDED_*_MEMORY_LIMIT`,
+/// `CLUSTER_OUT_OF_MEMORY`): the build is too large, not broken.
+pub fn is_engine_memory_error(e: &Error) -> bool {
+    let m = e.to_string().to_ascii_lowercase();
+    (m.contains("exceeded") && m.contains("memory limit")) || m.contains("out of memory")
 }
 
 /// Lower (exclusive) boundary, upper (inclusive) boundary and in-bucket skip
@@ -238,7 +299,11 @@ impl WindowService {
             .map(|c| (c.name.clone(), window::column_type(&c.ty)))
             .collect();
         let clause: FilterClause = filters::compile(&call.tab.filters, &types)?;
-        let keys: Vec<SortKey> = sort_keys(&call.tab.sort, &[], &[], &names)?;
+        // Validate the sort before any engine call, then order by the sort plus
+        // the source's unique key when it has one (S1-7), else every column.
+        sort_keys(&call.tab.sort, &[], &[], &names)?;
+        let declared: Vec<String> = self.tie_key(&exec, &call).await.into_iter().collect();
+        let keys: Vec<SortKey> = sort_keys(&call.tab.sort, &declared, &[], &names)?;
         let filter_sql = (!clause.is_empty()).then_some(clause.sql.as_str());
 
         let (after, before, skip, total, index);
@@ -299,6 +364,7 @@ impl WindowService {
                     return Ok(WindowOutcome::Building { progress })
                 }
                 Err(msg) if msg == BUILD_FORBIDDEN => return Err(DeepError::Forbidden),
+                Err(msg) if msg == BUILD_TOO_LARGE => return Err(DeepError::TooLarge),
                 Err(msg) => return Err(DeepError::Build(msg)),
             }
             let ix = index.as_deref().expect("index set above");
@@ -346,6 +412,62 @@ impl WindowService {
             })?;
         drop(index);
         Ok(WindowOutcome::Rows { result, total })
+    }
+
+    /// The source's unique non-null key column, probed once per (database,
+    /// viewer, pinned source) and cached. No catalog in S1 declares keys, so a
+    /// candidate is accepted only when the engine proves it unique over the
+    /// rows this viewer sees at the pinned snapshot. A failed probe means
+    /// keyless (every column breaks ties), never a failed window.
+    async fn tie_key(
+        &self,
+        exec: &Arc<dyn QueryExecPort>,
+        call: &WindowCall<'_>,
+    ) -> Option<String> {
+        let cache_key = format!(
+            "{}\n{}\n{}",
+            call.database_id, call.viewer.0, call.source_sql
+        );
+        if let Some(hit) = self
+            .keys
+            .lock()
+            .expect("key cache poisoned")
+            .get(&cache_key)
+        {
+            return hit.clone();
+        }
+        let mut found = None;
+        for column in key_candidates(call.columns) {
+            let probe = exec
+                .execute_as(
+                    call.ws,
+                    call.database_id,
+                    call.viewer,
+                    &key_probe_sql(call.source_sql, &column),
+                    Limits {
+                        max_rows: 1,
+                        timeout: PROBE_TIMEOUT,
+                    },
+                )
+                .await;
+            match probe {
+                Ok(result) if probe_proves_key(&result) => {
+                    found = Some(column);
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "sheets window: key probe failed; treating source as keyless");
+                    break;
+                }
+            }
+        }
+        let mut cache = self.keys.lock().expect("key cache poisoned");
+        if cache.len() >= MAX_KEY_CACHE {
+            cache.clear();
+        }
+        cache.insert(cache_key, found.clone());
+        found
     }
 
     /// Cancel the caller's builds for one tab. Idempotent: nothing running is
@@ -515,6 +637,10 @@ impl BoundaryFetcher for ExecFetcher {
         match outcome {
             None => Err(BUILD_CANCELLED.to_string()),
             Some(Err(Error::Forbidden)) => Err(BUILD_FORBIDDEN.to_string()),
+            Some(Err(e)) if is_engine_memory_error(&e) => {
+                tracing::warn!(error = %e, "sheets boundary index build: engine out of memory");
+                Err(BUILD_TOO_LARGE.to_string())
+            }
             Some(Err(e)) => {
                 tracing::warn!(error = %e, "sheets boundary index build failed");
                 Err("boundary index build failed".to_string())
@@ -558,6 +684,68 @@ mod tests {
         // past the last entry: no upper bound.
         let (_, b, _) = seek_plan(&index, 95, 5);
         assert_eq!(b, None);
+    }
+
+    fn ec(name: &str, ty: &str) -> EngineColumn {
+        EngineColumn {
+            name: name.into(),
+            ty: ty.into(),
+        }
+    }
+
+    #[test]
+    fn key_candidates_are_named_ids_or_keys_of_exact_types() {
+        let cols = [
+            ec("orderkey", "bigint"),
+            ec("custkey", "bigint"),
+            ec("orderstatus", "varchar(1)"),
+            ec("totalprice", "double"),
+            ec("price_id", "double"),
+            ec("comment", "varchar(79)"),
+            ec("uuid_id", "uuid"),
+            ec("row_key", "varchar"),
+        ];
+        assert_eq!(
+            key_candidates(&cols),
+            vec!["orderkey", "custkey", "uuid_id"]
+        );
+        assert!(key_candidates(&[ec("name", "varchar"), ec("amount", "bigint")]).is_empty());
+    }
+
+    #[test]
+    fn a_probe_proves_a_key_only_when_unique_and_non_null() {
+        let r = |n: Value, nn: Value, d: Value| TabularResult {
+            rows: vec![vec![n, nn, d]],
+            ..Default::default()
+        };
+        assert!(probe_proves_key(&r(json!(5), json!(5), json!(5))));
+        assert!(probe_proves_key(&r(json!("5"), json!("5"), json!(5))));
+        assert!(
+            !probe_proves_key(&r(json!(5), json!(5), json!(4))),
+            "a duplicate"
+        );
+        assert!(
+            !probe_proves_key(&r(json!(5), json!(4), json!(4))),
+            "a null"
+        );
+        assert!(!probe_proves_key(&TabularResult::default()));
+        assert_eq!(
+            key_probe_sql("t FOR VERSION AS OF 1", "a\"b"),
+            "SELECT count(*) AS n, count(\"a\"\"b\") AS nn, count(DISTINCT \"a\"\"b\") AS d FROM t FOR VERSION AS OF 1"
+        );
+    }
+
+    #[test]
+    fn engine_memory_errors_are_recognised() {
+        assert!(is_engine_memory_error(&Error::InvalidInput(
+            "Query exceeded per-node memory limit of 307MB".into()
+        )));
+        assert!(is_engine_memory_error(&Error::InvalidInput(
+            "Query killed because the cluster is out of memory".into()
+        )));
+        assert!(!is_engine_memory_error(&Error::InvalidInput(
+            "line 1:8: Column 'x' cannot be resolved".into()
+        )));
     }
 
     #[test]
