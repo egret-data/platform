@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEditState, reduceEditKey, type EditState } from "./editKeys";
+import { createEditState, reduceEditKey, syncCell, type EditState } from "./editKeys";
 import type { KeyEventLike } from "../input/keymap";
 
 const press = (state: EditState, ...keys: (string | KeyEventLike)[]): EditState =>
@@ -154,5 +154,19 @@ describe("editKeys: cancel, newline, set_all, delete", () => {
     const s = press(at(0, 0), "a", { key: "Enter", isComposing: true });
     expect(s.mode).toBe("enter");
     expect(s.intent).toBeNull();
+  });
+});
+
+describe("editKeys: syncCell between typing starts", () => {
+  it("keeps the Tab run when the grid syncs the cell the run landed on", () => {
+    const landed = press(at(4, 2), "a", "Tab");
+    expect(landed.tabStartCol).toBe(2);
+    expect(syncCell(landed, 4, 3, "").tabStartCol).toBe(2);
+  });
+
+  it("forgets the Tab run when the active cell is somewhere else", () => {
+    const landed = press(at(4, 2), "a", "Tab");
+    expect(syncCell(landed, 9, 3, "").tabStartCol).toBeNull();
+    expect(syncCell(landed, 4, 7, "").tabStartCol).toBeNull();
   });
 });

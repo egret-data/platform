@@ -1,0 +1,103 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FUNCTIONS } from "../../formula/fixtures";
+import { SheetCellSource } from "./SheetCellSource";
+import { SheetTabGrid } from "./SheetTabGrid";
+import type { CellOp, SheetSnapshot } from "./types";
+import type { SheetOps } from "./useSheetOps";
+
+const snapshot: SheetSnapshot = {
+  rows: 100,
+  cols: 26,
+  cells: [],
+  styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }],
+  col_widths: {},
+  row_heights: {},
+  frozen: { rows: 0, columns: 0 },
+  truncated: false,
+};
+
+function fakeOps(): SheetOps & { submit: ReturnType<typeof vi.fn> } {
+  return {
+    submit: vi.fn(async (_ops: CellOp[]) => {}),
+    undo: vi.fn(async () => {}),
+    redo: vi.fn(async () => {}),
+    canUndo: false,
+    canRedo: false,
+    pending: 0,
+    problem: null,
+    unsavedCopy: null,
+    reload: vi.fn(),
+    dismissProblem: vi.fn(),
+    dismissUnsavedCopy: vi.fn(),
+  } as unknown as SheetOps & { submit: ReturnType<typeof vi.fn> };
+}
+
+let restore: (() => void) | undefined;
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function rect() {
+    return { x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) } as DOMRect;
+  };
+  Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+  restore = () => {
+    HTMLElement.prototype.getBoundingClientRect = original;
+  };
+});
+afterEach(() => {
+  restore?.();
+  vi.unstubAllGlobals();
+  delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+});
+
+async function mount() {
+  const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+  const ops = fakeOps();
+  const utils = render(<SheetTabGrid source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }} />);
+  const canvas = await vi.waitFor(() => {
+    const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  return { source, ops, canvas };
+}
+
+const press = (canvas: HTMLElement, key: string) => fireEvent.keyDown(canvas, { key, keyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : undefined });
+
+describe("SheetTabGrid: typing runs through the real handlers", () => {
+  it("Tab-Tab-Enter returns to the column the run began in (start at row 4, column 2)", async () => {
+    const { ops, canvas } = await mount();
+    const u = userEvent.setup();
+    const typeAndCommit = async (text: string, key: "Tab" | "Enter") => {
+      press(canvas, text);
+      const box = await screen.findByRole("textbox", { name: "Formula" });
+      await act(async () => {
+        await u.keyboard(`{${key}}`);
+      });
+      void box;
+    };
+    await typeAndCommit("a", "Tab");
+    await typeAndCommit("b", "Tab");
+    await typeAndCommit("c", "Enter");
+    await typeAndCommit("z", "Enter");
+    const sent = ops.submit.mock.calls.map(call => (call[0] as CellOp[])[0]);
+    expect(sent).toEqual([
+      { op: "set", r: 4, c: 2, input: "a" },
+      { op: "set", r: 4, c: 3, input: "b" },
+      { op: "set", r: 4, c: 4, input: "c" },
+      { op: "set", r: 5, c: 2, input: "z" },
+    ]);
+  });
+});

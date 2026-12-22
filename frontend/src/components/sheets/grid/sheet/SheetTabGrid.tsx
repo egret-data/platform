@@ -26,6 +26,8 @@ export interface SheetTabGridProps {
   check?: FormulaCheckFn;
   /** Tests and screenshots: start with this cell already being edited. */
   initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" };
+  /** Tests and screenshots: start with this cell selected (jsdom cannot click the canvas). */
+  initialCell?: { row: number; col: number };
 }
 
 interface Editing {
@@ -45,12 +47,16 @@ function rangeOf(selection: GridSelection, fallback: { row: number; col: number 
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, check, initialEdit }: SheetTabGridProps) {
+export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell }: SheetTabGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [, tick] = useState(0);
-  const [selection, setSel] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: undefined });
+  const [selection, setSel] = useState<GridSelection>(() => ({
+    columns: CompactSelection.empty(),
+    rows: CompactSelection.empty(),
+    current: initialCell === undefined ? undefined : { cell: [initialCell.col, initialCell.row], range: { x: initialCell.col, y: initialCell.row, width: 1, height: 1 }, rangeStack: [] },
+  }));
   const [editing, setEditing] = useState<Editing | null>(initialEdit ?? null);
   const [refs, setRefs] = useState<EditorRef[]>([]);
   const [menu, setMenu] = useState<MenuState>(null);
@@ -86,6 +92,9 @@ export function SheetTabGrid({ source, ops, tab, mode, canWrite, functions, chec
         setAnchorBounds({ x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height });
       } else if (tries++ < 30) {
         id = requestAnimationFrame(place);
+      } else {
+        // The grid could not place the cell (hidden or off-screen): still show the editor, so typed keys are not lost.
+        setAnchorBounds({ x: 0, y: HEADER_HEIGHT, width: 160, height: SHEET_ROW_HEIGHT });
       }
     };
     id = requestAnimationFrame(place);

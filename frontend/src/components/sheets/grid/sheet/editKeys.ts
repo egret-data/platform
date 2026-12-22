@@ -88,7 +88,11 @@ function landOn(state: EditState, row: number, col: number): EditState {
 
 /** A key moved the active cell somewhere else: the grid tells the state what the new cell holds. */
 export function syncCell(state: EditState, row: number, col: number, value: string): EditState {
-  return { ...state, mode: "ready", row: clamp(row, state.rows - 1), col: clamp(col, state.cols - 1), original: value, buffer: value, caret: 0, intent: null, tabStartCol: null };
+  const r = clamp(row, state.rows - 1);
+  const c = clamp(col, state.cols - 1);
+  // The grid calls this before every typing start. Landing where the last Tab or Enter left us is not a move: the run of Tabs goes on.
+  const sameCell = r === state.row && c === state.col;
+  return { ...state, mode: "ready", row: r, col: c, original: value, buffer: value, caret: 0, intent: null, tabStartCol: sameCell ? state.tabStartCol : null };
 }
 
 export function setSelection(state: EditState, selection: CellRange): EditState {
