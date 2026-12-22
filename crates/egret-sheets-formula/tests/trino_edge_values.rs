@@ -455,3 +455,91 @@ fn switch_matches_a_blank_text_with_the_empty_string_and_skips_errors_in_other_a
     );
     assert!(e.starts_with("#N/A"), "{e:?}");
 }
+
+/// The data-tab compiler (aggregates, conditional aggregates, criteria, lookups, TEXT) over the same hostile values:
+/// the whole tab query must run, whatever the cells hold.
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn no_tab_formula_raises_a_trino_error_on_edge_values() {
+    use egret_sheets_formula::{compile_tab, CalcColumnDef, Dialect, TabInput};
+    let src = format!(
+        "SELECT * FROM {} a CROSS JOIN {} b CROSS JOIN (VALUES (CAST(1 AS BIGINT)), (2), (3)) o(\"__ord\")",
+        values1("n1", NUMS),
+        values1("s1", &TEXTS[..10]),
+    );
+    let schema = ColumnSchema::new(vec![
+        Column::new("n1", SqlType::Double),
+        Column::new("s1", SqlType::Varchar),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let formulas = [
+        "=SUM(Sales[n1])",
+        "=AVERAGE(Sales[n1],[@n1])",
+        "=MIN(Sales[n1],[@n1])",
+        "=MAX(Sales[s1],[@n1])",
+        "=COUNT(Sales[n1],[@s1])",
+        "=COUNTA(Sales[s1])",
+        "=COUNTIF(Sales[s1],[@s1])",
+        "=COUNTIF(Sales[n1],[@n1])",
+        "=COUNTIF(Sales[n1],\">\"&[@n1])",
+        "=COUNTIF(Sales[s1],\"NaN\")",
+        "=COUNTIF(Sales[s1],\"*\"&[@s1]&\"*\")",
+        "=SUMIFS(Sales[n1],Sales[s1],[@s1])",
+        "=SUMIFS(Sales[n1],Sales[n1],\">=\"&[@n1],Sales[s1],\"<>\")",
+        "=AVERAGEIFS(Sales[n1],Sales[s1],[@s1])",
+        "=MINIFS(Sales[n1],Sales[s1],[@s1])",
+        "=MAXIFS(Sales[n1],Sales[n1],[@n1])",
+        "=TEXT([@n1],\"yyyy\")",
+        "=TEXT([@n1],\"yyyy-mm-dd\")",
+        "=TEXT([@n1],\"#,##0.00\")",
+        "=TEXT([@s1],\"yyyy\")",
+        "=[@n1]*[@n1]",
+        "=[@n1]&[@s1]",
+        "=XLOOKUP([@s1],Sales[s1],Sales[n1])",
+        "=XLOOKUP([@n1],Sales[n1],Sales[s1],\"none\")",
+        "=INDEX(Sales[n1],[@n1])",
+        "=SWITCH([@s1],\"\",1,\"NaN\",2,3)",
+    ];
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for f in formulas {
+        let defs = [CalcColumnDef {
+            id: "c1".into(),
+            name: "X".into(),
+            formula: f.into(),
+        }];
+        let t = compile_tab(
+            &TabInput {
+                tab_name: "Sales",
+                database: "main",
+                source_sql: &src,
+                schema: &schema,
+                calculated: &defs,
+                lookups: &[],
+                now: now(),
+            },
+            Dialect::Trino,
+        );
+        if !t.broken.is_empty() {
+            eprintln!("refused: {f}: {:?}", t.broken[0].error);
+            continue; // refused with a plain message: not a runtime error
+        }
+        ran += 1;
+        let sql = inline(
+            &format!(
+                "SELECT COUNT(CAST(\"c1__v\" AS VARCHAR)), COUNT(\"c1__e\") FROM ({}) q",
+                t.sql
+            ),
+            &t.params,
+        );
+        if let Err(e) = trino(&sql) {
+            failures.push(format!("{f}: {}", e.chars().take(200).collect::<String>()));
+        }
+    }
+    assert!(ran >= 18, "the tab sweep ran too little: {ran}");
+    assert!(
+        failures.is_empty(),
+        "Trino runtime errors:\n{}",
+        failures.join("\n")
+    );
+}

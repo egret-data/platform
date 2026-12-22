@@ -60,7 +60,11 @@ fn short_form_column_means_this_row() {
 fn blank_is_zero_in_arithmetic() {
     let c = ok("=[@Revenue]+1");
     assert_eq!(c.v_sql, "((COALESCE(CAST((t.\"Revenue\") AS DOUBLE), 0.0)) + (COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0)))");
-    assert_eq!(c.e_sql, "CAST(NULL AS VARCHAR)");
+    // Only the overflow check: a blank is 0, not an error.
+    assert_eq!(
+        c.e_sql,
+        "CASE WHEN NOT IS_FINITE((((COALESCE(CAST((t.\"Revenue\") AS DOUBLE), 0.0)) + (COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0))))) THEN '#NUM!|out_of_range|' END"
+    );
     assert_eq!(c.ty, SqlType::Double);
 }
 
@@ -85,7 +89,7 @@ fn numeric_text_coerces_in_arithmetic_and_bad_text_is_value_error() {
         c.v_sql
     );
     assert!(c.e_sql.contains("'#VALUE!|bad_number|'"), "{}", c.e_sql);
-    assert_eq!(c.params, vec![text("3"); 6]);
+    assert_eq!(c.params, vec![text("3"); 8]);
     // "a"+1 has the same shape; the text is a bound parameter either way.
     let a = ok("=\"a\"+1");
     assert!(a.e_sql.contains("'#VALUE!|bad_number|'"));
@@ -95,9 +99,10 @@ fn numeric_text_coerces_in_arithmetic_and_bad_text_is_value_error() {
 #[test]
 fn division_by_zero_literal_names_no_column() {
     let c = ok("=1/0");
-    assert_eq!(
-        c.e_sql,
-        "CASE WHEN (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0)) = 0.0 THEN '#DIV/0!|div_zero|' END"
+    assert!(
+        c.e_sql.starts_with("COALESCE(CASE WHEN (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0)) = 0.0 THEN '#DIV/0!|div_zero|' END, "),
+        "{}",
+        c.e_sql
     );
     assert_eq!(c.v_sql, "CASE WHEN (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0)) = 0.0 THEN 0.0 ELSE ((COALESCE(CAST((DOUBLE '1') AS DOUBLE), 0.0)) / (COALESCE(CAST((DOUBLE '0') AS DOUBLE), 0.0))) END");
     assert!(c.params.is_empty());
@@ -319,6 +324,8 @@ fn deep_nesting_is_too_large() {
 fn without_safe_casts(sql: &str) -> String {
     sql.replace("TRY_CAST(", "")
         .replace("CAST(NULL AS VARCHAR)", "")
+        // A numeric literal widened to DOUBLE (the overflow check repeats the operands).
+        .replace("CAST((DOUBLE '1') AS DOUBLE)", "")
 }
 
 #[test]
