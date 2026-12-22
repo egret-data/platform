@@ -149,6 +149,29 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
     expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
   });
 
+  it("a creator with only sheet:read still reaches the Trash and Move to Trash for their own workbook", async () => {
+    h.perms = new Set(["sheet:read"]);
+    h.userId = "u-me";
+    h.reply = (path, init) =>
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+        ? { items: [workbook({ created_by: "u-me" })] }
+        : defaultReply(path, init);
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
+    expect(await screen.findByRole("menuitem", { name: "Move to Trash" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Duplicate" })).not.toBeInTheDocument();
+  });
+
+  it("a sheet:read user who created none of the listed workbooks gets no Trash button", async () => {
+    h.perms = new Set(["sheet:read"]);
+    h.userId = "u-stranger";
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.queryByRole("button", { name: "Trash" })).not.toBeInTheDocument();
+  });
+
   it("a ws_editor non-owner sees Trash but no per-item Move to Trash; the owner sees both", async () => {
     h.perms = new Set(["sheet:read", "sheet:write"]);
     h.reply = (path, init) =>

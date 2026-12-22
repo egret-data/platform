@@ -49,7 +49,6 @@ export default function Sheets() {
   const canWrite = can("sheet:write");
   const canManage = can("sheet:manage");
   // Same rule as the workbook top bar and F3: owner or sheet:manage may trash, restore and delete.
-  const canSeeTrash = canManage || canWrite;
   const { me } = useAuth();
   const canManageItem = (w: { created_by: string }) => canManageWorkbook(w, me, canManage);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -57,6 +56,8 @@ export default function Sheets() {
 
   const [showTrash, setShowTrash] = useState(false);
   const { data, isLoading, isError, error } = useWorkbooks(ws, { trashed: showTrash });
+  // A creator who lost sheet:write still reaches the Trash for their own workbooks.
+  const canSeeTrash = canManage || canWrite || showTrash || (data ?? []).some(canManageItem);
   const { duplicate, trash, restore, remove } = useWorkbookMutations(ws);
   const [dialogOpen, setDialogOpen] = useState(linked !== null);
   const [query, setQuery] = useState("");
