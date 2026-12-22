@@ -520,7 +520,7 @@ impl Compiler<'_> {
                             a.clone(),
                             ") = 0.0 AND (",
                             b.clone(),
-                            ") = 0.0) OR IS_NAN(POWER((",
+                            ") = 0.0) OR NOT IS_FINITE(POWER((",
                             a.clone(),
                             "), (",
                             b.clone(),
@@ -538,6 +538,10 @@ impl Compiler<'_> {
                         ]
                     }
                 };
+                // The result overflowed to ±Infinity (1e308*10): `#NUM!`, so ISERROR/IFERROR see it.
+                if op != BinOp::Power {
+                    own.push(Some(nonfinite_error(&v)));
+                }
                 Ok(Val {
                     v,
                     e: merge(own),
@@ -546,7 +550,13 @@ impl Compiler<'_> {
             }
             BinOp::Concat => Ok(Val {
                 v: sql!["((", text(&l), ") || (", text(&r), "))"],
-                e: merge(vec![l.e.clone(), r.e.clone()]),
+                // NaN/±Infinity has no text form: an error, not the word 'NaN'.
+                e: merge(vec![
+                    l.e.clone(),
+                    (l.ty == SqlType::Double).then(|| nonfinite_error(&l.v)),
+                    r.e.clone(),
+                    (r.ty == SqlType::Double).then(|| nonfinite_error(&r.v)),
+                ]),
                 ty: SqlType::Varchar,
             }),
             _ => Ok(Val {
@@ -879,6 +889,13 @@ impl Compiler<'_> {
                     errs.push(v.e.clone());
                     let (b, own) = boolean(v);
                     errs.push(own);
+                    // A blank logical cell is ignored (the neutral element), not FALSE.
+                    let b = if v.ty == SqlType::Boolean {
+                        let neutral = if name == "AND" { "TRUE" } else { "FALSE" };
+                        sql!["COALESCE((", &v.v, "), ", Frag::lit(neutral), ")"]
+                    } else {
+                        b
+                    };
                     bools.push(paren(&b));
                 }
                 let sep = if name == "AND" { " AND " } else { " OR " };
@@ -1034,6 +1051,13 @@ impl Compiler<'_> {
                         None => Frag::lit("FALSE"),
                     },
                     _ => Frag::lit("FALSE"),
+                };
+                // An error value is none of blank, number or text.
+                let v = match (&x.e, name) {
+                    (Some(e), "ISBLANK" | "ISNUMBER" | "ISTEXT") => {
+                        sql!["((", e.clone(), ") IS NULL AND ", v, ")"]
+                    }
+                    _ => v,
                 };
                 let _ = is_numeric_like(x.ty);
                 Ok(Val {

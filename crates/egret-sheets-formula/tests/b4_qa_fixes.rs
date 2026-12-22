@@ -111,3 +111,30 @@ fn a_whole_tab_over_its_byte_budget_breaks_the_columns_that_do_not_fit_and_still
         assert!(t.sql.contains(&format!("\"{}__e\"", b.id)));
     }
 }
+
+/// `C0 = Revenue`, `Ck = [@C(k-1)] + 1` for `k = 1..layers`: `layers` calc columns in as many layers.
+fn layered(columns: usize) -> CompiledTab {
+    let mut defs = vec![def(0, "=[@Revenue]".into())];
+    for k in 1..columns {
+        defs.push(def(k, format!("=[@C{}]+1", k - 1)));
+    }
+    tab(&defs)
+}
+
+#[test]
+fn exactly_64_layers_compile_and_the_65th_is_broken() {
+    let ok = layered(64);
+    assert!(ok.broken.is_empty(), "{:?}", ok.broken);
+    let over = layered(65);
+    assert_eq!(over.broken.len(), 1, "{:?}", over.broken);
+    assert_eq!(over.broken[0].id, "c64");
+}
+
+#[test]
+fn a_blank_text_criterion_counts_empty_strings_and_nulls_in_the_sql() {
+    let t = tab(&[def(0, "=COUNTIF(Sales[Region],\"\")".into())]);
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    assert!(t.sql.contains("= ''"), "{}", t.sql);
+    let t = tab(&[def(0, "=COUNTIF(Sales[Region],\"<>\")".into())]);
+    assert!(t.sql.contains("<> ''"), "{}", t.sql);
+}

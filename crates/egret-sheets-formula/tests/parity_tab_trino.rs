@@ -316,3 +316,22 @@ fn nan_and_infinity_criteria_are_text_on_the_literal_and_the_runtime_path() {
     // A real number still compares numerically: '5.0' finds the cell '5'.
     assert_eq!(runtime[4], "1|", "{runtime:?}");
 }
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn a_blank_text_criterion_counts_empty_strings_and_nulls() {
+    let src = "SELECT * FROM (VALUES ('', CAST(1 AS BIGINT)), (CAST(NULL AS VARCHAR), 2), ('a', 3)) x(\"Name\", \"__ord\")";
+    let s = ColumnSchema::new(vec![
+        Column::new("Name", SqlType::Varchar),
+        Column::new("__ord", SqlType::Bigint),
+    ]);
+    let limits = egret_sheets_formula::TabLimits::default();
+    assert_eq!(
+        rows_over(src, &s, "=COUNTIF(Sales[Name],\"\")", limits)[0],
+        "2|"
+    );
+    assert_eq!(
+        rows_over(src, &s, "=COUNTIF(Sales[Name],\"<>\")", limits)[0],
+        "1|"
+    );
+}

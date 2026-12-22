@@ -369,3 +369,89 @@ fn text_date_of_a_number_outside_the_date_range_is_a_num_error_not_a_year() {
     );
     assert_eq!((v.as_str(), e.as_str()), ("1900", ""));
 }
+
+const A_ROW: &str = "t.n2 = 0 AND t.n3 = 0 AND t.\"n1__e\" IS NULL";
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn overflow_to_infinity_is_a_num_error_that_iserror_and_iferror_see() {
+    let w = format!("t.n1 = DOUBLE '1e300' AND {A_ROW}");
+    let (_, e) = one("=[@n1]*[@n1]", 'A', &w);
+    assert!(e.starts_with("#NUM!"), "{e:?}");
+    let (v, e) = one("=ISERROR([@n1]*[@n1])", 'A', &w);
+    assert_eq!((v.as_str(), e.as_str()), ("true", ""));
+    let (v, e) = one("=IFERROR([@n1]*[@n1],-1)", 'A', &w);
+    assert_eq!((v.as_str(), e.as_str()), ("-1", ""));
+    let (_, e) = one(
+        "=[@n1]*10",
+        'A',
+        &format!("t.n1 = DOUBLE '2.5' AND {A_ROW}"),
+    );
+    assert_eq!(e, "");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn a_non_finite_number_has_no_text_form() {
+    let (_, e) = one("=[@n1]&\"x\"", 'A', &format!("is_nan(t.n1) AND {A_ROW}"));
+    assert!(e.starts_with("#NUM!"), "{e:?}");
+    let (v, e) = one(
+        "=[@n1]&\"x\"",
+        'A',
+        &format!("t.n1 = DOUBLE '2.5' AND {A_ROW}"),
+    );
+    assert_eq!((v.as_str(), e.as_str()), ("2.5x", ""));
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn isnumber_istext_isblank_are_false_for_an_error() {
+    let w = format!("t.n1 = DOUBLE '2.5' AND {A_ROW}");
+    for f in [
+        "=ISNUMBER([@n1]/0)",
+        "=ISBLANK([@n1]/0)",
+        "=ISTEXT([@n1]/0&\"\")",
+    ] {
+        let (v, e) = one(f, 'A', &w);
+        assert_eq!((v.as_str(), e.as_str()), ("false", ""), "{f}");
+    }
+    let (v, _) = one("=ISNUMBER([@n1])", 'A', &w);
+    assert_eq!(v, "true");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn and_or_ignore_a_blank_logical_cell() {
+    let w = "t.bo IS NULL AND t.s1 = 'abc' AND t.n1 = DOUBLE '0' AND t.\"bi\" = 0";
+    let (v, _) = one("=AND([@bo],TRUE)", 'C', w);
+    assert_eq!(v, "true");
+    let (v, _) = one("=OR([@bo],FALSE)", 'C', w);
+    assert_eq!(v, "false");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn switch_matches_a_blank_text_with_the_empty_string_and_skips_errors_in_other_arms() {
+    let blank = "t.s1 IS NULL AND t.s2 = 'abc' AND t.s3 = 'abc'";
+    let (v, e) = one("=SWITCH([@s1],\"\",\"blank\",\"other\")", 'B', blank);
+    assert_eq!((v.as_str(), e.as_str()), ("blank", ""));
+    let (v, _) = one(
+        "=SWITCH([@s1],\"x\",\"hit\",\"\",\"empty\",\"other\")",
+        'B',
+        "t.s1 = '' AND t.s2 = 'abc' AND t.s3 = 'abc'",
+    );
+    assert_eq!(v, "empty");
+    // An error in an arm that is not taken does not propagate.
+    let (v, e) = one(
+        "=SWITCH([@n1],1,1/0,0,7)",
+        'A',
+        &format!("t.n1 = DOUBLE '0' AND {A_ROW}"),
+    );
+    assert_eq!((v.as_str(), e.as_str()), ("7", ""));
+    let (_, e) = one(
+        "=SWITCH([@n1],1,1/0,0,7)",
+        'A',
+        &format!("t.n1 = DOUBLE '2.5' AND {A_ROW}"),
+    );
+    assert!(e.starts_with("#N/A"), "{e:?}");
+}

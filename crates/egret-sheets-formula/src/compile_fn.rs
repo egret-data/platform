@@ -225,10 +225,16 @@ impl Compiler<'_> {
         })
     }
 
-    /// SWITCH equality: same kind, text without case; a blank equals nothing.
+    /// SWITCH equality: same kind, text without case; a blank text is "" (spec §4.2).
     fn equals(&self, a: &Val, b: &Val) -> Frag {
         match (a.ty == SqlType::Varchar, b.ty == SqlType::Varchar) {
-            (true, true) => sql!["COALESCE(UPPER(", &a.v, ") = UPPER(", &b.v, "), FALSE)"],
+            (true, true) => sql![
+                "UPPER(COALESCE((",
+                &a.v,
+                "), '')) = UPPER(COALESCE((",
+                &b.v,
+                "), ''))"
+            ],
             (false, false) if a.ty == SqlType::Boolean || b.ty == SqlType::Boolean => {
                 if a.ty == b.ty {
                     sql!["COALESCE((", &a.v, ") = (", &b.v, "), FALSE)"]

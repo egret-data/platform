@@ -142,6 +142,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_column_reading_a_deep_and_a_shallow_one_sits_above_the_deep_one() {
+        // c3 reads c2 (layer 2) and c0 (layer 0): the longest path wins whatever order they are released in.
+        let a = analyze(&[vec![], vec![], vec![1], vec![2, 0]]);
+        assert_eq!(a.layer, vec![0, 0, 1, 2]);
+        let a = analyze(&[vec![], vec![], vec![1], vec![0, 2]]);
+        assert_eq!(a.layer, vec![0, 0, 1, 2]);
+    }
+
+    #[test]
     fn chain_gets_increasing_layers() {
         let a = analyze(&[vec![], vec![0], vec![1], vec![0, 2]]);
         assert_eq!(a.layer, vec![0, 1, 2, 3]);

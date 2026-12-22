@@ -23,42 +23,41 @@ use serde_json::Value;
 use support::golden::{self, Cell};
 use support::trino::{self, Trino};
 
-/// Cases where Trino and the golden differ on purpose: (case id, reason).
-const KNOWN_DIFFS: &[(&str, &str)] = &[
-    ("iferror_05", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type"),
-    ("switch_05", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type"),
-    ("iserror_08", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type"),
-    ("isna_08", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type"),
-    ("ifna_01", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases"),
-    ("ifna_07", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases"),
-    ("ifna_08", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases"),
-    ("ifna_09", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases"),
-    ("iserror_02", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases"),
-    ("isna_02", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases"),
-    ("sum_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up"),
-    ("average_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up"),
-    ("min_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up"),
-    ("max_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up"),
-    ("count_04", "COUNT: Excel counts a text literal that parses as a number and skips error arguments; the data-tab compiler does the opposite; follow-up"),
-    ("count_06", "COUNT: Excel counts a text literal that parses as a number and skips error arguments; the data-tab compiler does the opposite; follow-up"),
-    ("if_10", "IF without the else branch: Excel returns FALSE, the data-tab compiler returns blank; follow-up"),
-    ("iferror_09", "IFERROR/IFNA pass a blank value through; Excel turns a blank cell into 0 or empty text; follow-up"),
-    ("ifna_04", "IFERROR/IFNA pass a blank value through; Excel turns a blank cell into 0 or empty text; follow-up"),
-    ("and_04", "AND ignores a blank argument in Excel; the data-tab compiler treats blank as FALSE; follow-up"),
-    ("text_11", "TEXT of a text value returns the text in Excel; the data-tab compiler returns #VALUE!; follow-up"),
-    ("year_04", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("year_05", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("year_10", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("year_11", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("month_04", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("month_05", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("month_10", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("month_11", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("day_04", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("day_05", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("day_10", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("day_11", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up"),
-    ("isnumber_06", "ISNUMBER of an error value is FALSE in Excel; the data-tab compiler returns TRUE for the number slot of an error; follow-up"),
+/// Cases where Trino and the golden differ on purpose: (case id, reason, what Trino gives). The pinned value is
+/// part of the entry: a changed wrong answer fails as stale instead of hiding behind the id.
+const KNOWN_DIFFS: &[(&str, &str, &str)] = &[
+    ("iferror_05", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type", "could not compile"),
+    ("switch_05", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type", "could not compile"),
+    ("iserror_08", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type", "could not compile"),
+    ("isna_08", "IFERROR/IFNA/SWITCH with a number result on one side and text on the other is refused: a data-tab column has one type", "could not compile"),
+    ("ifna_01", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases", "could not compile"),
+    ("ifna_07", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases", "could not compile"),
+    ("ifna_08", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases", "could not compile"),
+    ("ifna_09", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases", "could not compile"),
+    ("iserror_02", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases", "could not compile"),
+    ("isna_02", "inline array literals ({..}) are not supported on data tabs; the same lookups are covered by the t_xlookup/t_index tab cases", "could not compile"),
+    ("sum_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up", "Err(\"#VALUE!\")"),
+    ("average_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up", "Err(\"#VALUE!\")"),
+    ("min_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up", "Err(\"#VALUE!\")"),
+    ("max_04", "Excel aggregates ignore text that comes from a cell reference, the data-tab compiler returns #VALUE!; follow-up", "Err(\"#VALUE!\")"),
+    ("count_04", "COUNT: Excel counts a text literal that parses as a number and skips error arguments; the data-tab compiler does the opposite; follow-up", "Num(1.0)"),
+    ("count_06", "COUNT: Excel counts a text literal that parses as a number and skips error arguments; the data-tab compiler does the opposite; follow-up", "Num(2.0)"),
+    ("if_10", "IF without the else branch: Excel returns FALSE, a data-tab column has one type so the compiler returns blank (known difference)", "Null"),
+    ("iferror_09", "IFERROR/IFNA pass a blank value through; Excel turns a blank cell into 0 or empty text; follow-up", "Null"),
+    ("ifna_04", "IFERROR/IFNA pass a blank value through; Excel turns a blank cell into 0 or empty text; follow-up", "Null"),
+    ("text_11", "TEXT of a text value returns the text in Excel; the data-tab compiler returns #VALUE!; follow-up", "Err(\"#VALUE!\")"),
+    ("year_04", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("year_05", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("year_10", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("year_11", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("month_04", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("month_05", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("month_10", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("month_11", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("day_04", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("day_05", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("day_10", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
+    ("day_11", "YEAR/MONTH/DAY of date+number, a date text or a serial number: the data-tab compiler accepts DATE columns only; follow-up", "Err(\"#VALUE!\")"),
 ];
 
 /// Functions the data-tab compiler does not compile yet (it says "Egret does not support X yet"). Their goldens are
@@ -503,7 +502,7 @@ fn every_data_golden_agrees_with_trino() {
     let (jobs, compile_failures) = build_jobs();
     let (results, run_failures) = run(&trino, &jobs);
 
-    let known = |id: &str| KNOWN_DIFFS.iter().any(|(k, _)| *k == id);
+    let known = |id: &str| KNOWN_DIFFS.iter().any(|(k, _, _)| *k == id);
     let mut unexpected = Vec::new();
     let mut agreed_but_listed = Vec::new();
     let mut listed_seen = std::collections::BTreeSet::new();
@@ -511,8 +510,17 @@ fn every_data_golden_agrees_with_trino() {
     let mut check = |id: &str, formula: &str, problem: Option<String>| {
         match (problem, known(id)) {
             (Some(p), false) => unexpected.push(format!("{id}: {formula}: {p}")),
-            (Some(_), true) => {
+            (Some(p), true) => {
                 listed_seen.insert(id.to_string());
+                let pin = KNOWN_DIFFS
+                    .iter()
+                    .find(|(k, _, _)| *k == id)
+                    .map_or("", |d| d.2);
+                if !p.ends_with(pin) {
+                    unexpected.push(format!(
+                        "{id}: {formula}: the listed wrong answer ({pin}) changed: {p}"
+                    ));
+                }
             }
             (None, true) => agreed_but_listed.push(id.to_string()),
             (None, false) => {}
