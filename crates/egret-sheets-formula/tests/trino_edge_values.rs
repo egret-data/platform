@@ -1,0 +1,345 @@
+//! Every published row function over hostile source values, run on a real Trino (ignored by default).
+//!
+//! `EGRET_TRINO_CONTAINER=egret-demo-trino-demo-1 cargo test -p egret-sheets-formula --test trino_edge_values -- --ignored`
+//!
+//! The compiler promises "never raises a Trino runtime error": a bad value becomes an error cell, never a failed
+//! query (one failed row fails the whole window). The sources are `VALUES` cross joins of edge values: NaN, ±Inf,
+//! ±1e30, 0, NULL, empty and huge text, text that looks like a special float, dates around the 1900 leap-day bug.
+//! Functions the row compiler does not compile yet are skipped; this test picks them up as they land.
+
+use egret_sheets_formula::registry;
+use egret_sheets_formula::{
+    compile_row, parse, Column, ColumnSchema, NowContext, ParseContext, SqlParam, SqlType,
+};
+use std::process::Command;
+
+fn trino(sql: &str) -> Result<Vec<Vec<String>>, String> {
+    let c = std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER");
+    let out = Command::new("docker")
+        .args([
+            "exec",
+            &c,
+            "trino",
+            "--output-format",
+            "CSV_UNQUOTED",
+            "--execute",
+            sql,
+        ])
+        .output()
+        .expect("docker");
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err: Vec<&str> = err
+            .lines()
+            .filter(|l| !l.contains("JAVA_TOOL_OPTIONS"))
+            .collect();
+        return Err(err.join(" "));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.split(',').map(str::to_string).collect())
+        .collect())
+}
+
+fn inline(sql: &str, params: &[SqlParam]) -> String {
+    let mut it = params.iter();
+    let mut out = String::new();
+    let mut quoted = false;
+    for ch in sql.chars() {
+        match ch {
+            '\'' => {
+                quoted = !quoted;
+                out.push(ch)
+            }
+            '?' if !quoted => match it.next().expect("param") {
+                SqlParam::Text(s) => out.push_str(&format!("'{}'", s.replace('\'', "''"))),
+            },
+            _ => out.push(ch),
+        }
+    }
+    assert!(it.next().is_none(), "unused params");
+    out
+}
+
+fn now() -> NowContext {
+    NowContext {
+        local_now: "2026-12-22 10:00:00".to_string(),
+    }
+}
+
+const NUMS: &[&str] = &[
+    "nan()",
+    "infinity()",
+    "-infinity()",
+    "DOUBLE '1e30'",
+    "DOUBLE '-1e30'",
+    "DOUBLE '0'",
+    "CAST(NULL AS DOUBLE)",
+    "DOUBLE '2.5'",
+    "DOUBLE '-3.5'",
+    "DOUBLE '1e10'",
+    "DOUBLE '1e300'",
+];
+
+const TEXTS: &[&str] = &[
+    "CAST(NULL AS VARCHAR)",
+    "''",
+    "'abc'",
+    "'NaN'",
+    "'Infinity'",
+    "'-Infinity'",
+    "'1e30'",
+    "'12345678901234567890'",
+    "' 5 '",
+    "'TRUE'",
+    "LPAD('', 100000, 'ab')",
+];
+
+fn values1(col: &str, vals: &[&str]) -> String {
+    let rows: Vec<String> = vals.iter().map(|v| format!("({v})")).collect();
+    format!("(SELECT * FROM (VALUES {}) x(\"{col}\"))", rows.join(", "))
+}
+
+/// Source A: three numeric columns, the first with an error column. Source B: three text columns.
+/// Source C: text + number + boolean + date/timestamp/bigint.
+fn source(kind: char) -> (String, ColumnSchema) {
+    match kind {
+        'A' => {
+            let sql = format!(
+                "SELECT * FROM {} a CROSS JOIN {} b CROSS JOIN {} c CROSS JOIN (VALUES (CAST(NULL AS VARCHAR)), ('#DIV/0!|div_zero|x')) e(\"n1__e\")",
+                values1("n1", NUMS),
+                values1("n2", NUMS),
+                values1("n3", NUMS)
+            );
+            let mut n1 = Column::new("n1", SqlType::Double);
+            n1.error_column = Some("n1__e".to_string());
+            (
+                sql,
+                ColumnSchema::new(vec![
+                    n1,
+                    Column::new("n2", SqlType::Double),
+                    Column::new("n3", SqlType::Double),
+                ]),
+            )
+        }
+        'B' => {
+            let sql = format!(
+                "SELECT * FROM {} a CROSS JOIN {} b CROSS JOIN {} c",
+                values1("s1", TEXTS),
+                values1("s2", &TEXTS[..9]),
+                values1("s3", &TEXTS[..9])
+            );
+            (
+                sql,
+                ColumnSchema::new(vec![
+                    Column::new("s1", SqlType::Varchar),
+                    Column::new("s2", SqlType::Varchar),
+                    Column::new("s3", SqlType::Varchar),
+                ]),
+            )
+        }
+        _ => {
+            let sql = format!(
+                "SELECT * FROM {} a CROSS JOIN {} b CROSS JOIN (VALUES (CAST(NULL AS BOOLEAN)), (TRUE), (FALSE)) c(\"bo\") CROSS JOIN (VALUES \
+                 (DATE '1899-12-30', TIMESTAMP '1899-12-30 00:00:00', CAST(0 AS BIGINT)), \
+                 (DATE '1900-01-01', TIMESTAMP '1900-01-01 12:00:00', CAST(9223372036854775807 AS BIGINT)), \
+                 (DATE '1900-02-28', TIMESTAMP '1900-02-28 23:59:59', CAST(-9223372036854775807 AS BIGINT)), \
+                 (DATE '1900-03-01', TIMESTAMP '1900-03-01 00:00:00', CAST(1 AS BIGINT)), \
+                 (DATE '9999-12-31', TIMESTAMP '9999-12-31 23:59:59', CAST(100000 AS BIGINT)), \
+                 (CAST(NULL AS DATE), CAST(NULL AS TIMESTAMP), CAST(NULL AS BIGINT))) d(\"d\", \"ts\", \"bi\")",
+                values1("s1", TEXTS),
+                values1("n1", NUMS),
+            );
+            (
+                sql,
+                ColumnSchema::new(vec![
+                    Column::new("s1", SqlType::Varchar),
+                    Column::new("n1", SqlType::Double),
+                    Column::new("bo", SqlType::Boolean),
+                    Column::new("d", SqlType::Date),
+                    Column::new("ts", SqlType::Timestamp),
+                    Column::new("bi", SqlType::Bigint),
+                ]),
+            )
+        }
+    }
+}
+
+/// Formulas for one function over one source kind.
+fn variants(name: &str, kind: char) -> Vec<String> {
+    let doc = registry::lookup(name).expect("published");
+    let (min, max) = registry::arity(doc);
+    let top = max.unwrap_or(min + 2).min(min + 2).max(min);
+    let pool: &[&str] = match kind {
+        'A' => &["[@n1]", "[@n2]", "[@n3]"],
+        'B' => &["[@s1]", "[@s2]", "[@s3]"],
+        _ => &["[@s1]", "[@n1]", "[@bo]", "[@d]", "[@ts]", "[@bi]"],
+    };
+    let mut out = Vec::new();
+    for k in min..=top {
+        let rotations = if kind == 'C' { pool.len() } else { 1 };
+        for r in 0..rotations {
+            let args: Vec<&str> = (0..k).map(|i| pool[(i + r) % pool.len()]).collect();
+            out.push(format!("={name}({})", args.join(",")));
+            if kind == 'A' && k >= 1 {
+                for lit in ["1e30", "-1e30", "0", "\"\"", "\"1e30\"", "\"NaN\""] {
+                    let mut a = args.clone();
+                    a[k - 1] = lit;
+                    out.push(format!("={name}({})", a.join(",")));
+                    let mut a = args.clone();
+                    a[0] = lit;
+                    out.push(format!("={name}({})", a.join(",")));
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn run_chunk(src: &str, parts: &[(String, String, Vec<SqlParam>)]) -> Result<(), String> {
+    let mut cols = Vec::new();
+    let mut params = Vec::new();
+    for (v, e, p) in parts {
+        cols.push(format!("COUNT(CAST({v} AS VARCHAR)), COUNT({e})"));
+        params.extend(p.iter().cloned());
+    }
+    let sql = inline(
+        &format!("SELECT {} FROM ({src}) t", cols.join(", ")),
+        &params,
+    );
+    trino(&sql).map(|_| ())
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn no_published_function_raises_a_trino_error_on_edge_values() {
+    let mut failures: Vec<String> = Vec::new();
+    let mut ran = 0usize;
+    let mut skipped: Vec<&str> = Vec::new();
+    for doc in registry::all() {
+        let mut compiled_any = false;
+        for kind in ['A', 'B', 'C'] {
+            let (src, schema) = source(kind);
+            let ctx = ParseContext {
+                schema: &schema,
+                tables: &[],
+            };
+            let mut parts = Vec::new();
+            let mut formulas = Vec::new();
+            for f in variants(doc.name, kind) {
+                let Ok(ast) = parse(&f, &ctx) else { continue };
+                let Ok(c) = compile_row(&ast, &schema, &now()) else {
+                    continue;
+                };
+                compiled_any = true;
+                formulas.push(f);
+                parts.push((c.v_sql, c.e_sql, c.params));
+            }
+            for (fs, ps) in formulas.chunks(12).zip(parts.chunks(12)) {
+                ran += fs.len();
+                if let Err(err) = run_chunk(&src, ps) {
+                    // Bisect so the report names the formula.
+                    for (f, p) in fs.iter().zip(ps) {
+                        if let Err(e1) = run_chunk(&src, std::slice::from_ref(p)) {
+                            failures.push(format!(
+                                "[{kind}] {f}: {}",
+                                e1.chars().take(160).collect::<String>()
+                            ));
+                        }
+                    }
+                    if failures.is_empty() {
+                        failures.push(format!("[{kind}] chunk {fs:?}: {err}"));
+                    }
+                }
+            }
+        }
+        if !compiled_any {
+            skipped.push(doc.name);
+        }
+    }
+    eprintln!(
+        "ran {ran} formulas; {} functions not compiled by the row compiler yet",
+        skipped.len()
+    );
+    assert!(ran > 100, "the sweep ran too little: {ran}");
+    assert!(
+        failures.is_empty(),
+        "Trino runtime errors:\n{}",
+        failures.join("\n")
+    );
+}
+
+// ----- targeted semantics -----
+
+fn one(formula: &str, kind: char, where_sql: &str) -> (String, String) {
+    let (src, schema) = source(kind);
+    let ctx = ParseContext {
+        schema: &schema,
+        tables: &[],
+    };
+    let ast = parse(formula, &ctx).unwrap_or_else(|e| panic!("{formula}: {e}"));
+    let c = compile_row(&ast, &schema, &now()).unwrap_or_else(|e| panic!("{formula}: {e}"));
+    let sql = inline(
+        &format!(
+            "SELECT CAST({} AS VARCHAR), COALESCE({}, '') FROM ({src}) t WHERE {where_sql} LIMIT 1",
+            c.v_sql, c.e_sql
+        ),
+        &c.params,
+    );
+    let rows = trino(&sql).unwrap_or_else(|e| panic!("{formula}: {e}"));
+    let r = rows
+        .first()
+        .unwrap_or_else(|| panic!("{formula}: no row for {where_sql}"));
+    // Trino prints DOUBLE as `1.0E0`; normalise numbers so assertions read naturally.
+    let v = r[0]
+        .parse::<f64>()
+        .map(|n| format!("{n}"))
+        .unwrap_or_else(|_| r[0].clone());
+    (v, r.get(1).cloned().unwrap_or_default())
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn round_of_nan_and_inf_is_num_error() {
+    for w in ["is_nan(t.n1)", "t.n1 = infinity()", "t.n1 = -infinity()"] {
+        let (_, e) = one(
+            "=ROUND([@n1],2)",
+            'A',
+            &format!("{w} AND t.n2 = 0 AND t.n3 = 0 AND t.\"n1__e\" IS NULL"),
+        );
+        assert!(e.starts_with("#NUM!"), "{w}: {e:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn text_nan_and_infinity_are_value_errors() {
+    for t in ["'NaN'", "'Infinity'", "'-Infinity'"] {
+        let (_, e) = one(
+            "=[@s1]+1",
+            'B',
+            &format!("t.s1 = {t} AND t.s2 = 'abc' AND t.s3 = 'abc'"),
+        );
+        assert!(e.starts_with("#VALUE!"), "{t}: {e:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn min_max_average_ignore_blanks() {
+    let w = "t.n1 IS NULL AND t.n2 = 2.5 AND t.n3 = -3.5 AND t.\"n1__e\" IS NULL";
+    assert_eq!(one("=MIN([@n1],[@n2])", 'A', w).0, "2.5");
+    assert_eq!(one("=MAX([@n1],[@n3])", 'A', w).0, "-3.5");
+    assert_eq!(one("=AVERAGE([@n1],[@n2],[@n3])", 'A', w).0, "-0.5");
+}
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn dates_before_march_1900_use_the_excel_serial() {
+    let w = |d: &str| format!("t.d = DATE '{d}' AND t.s1 = 'abc' AND t.n1 = 0 AND t.bo IS NULL");
+    assert_eq!(one("=[@d]+0", 'C', &w("1900-01-01")).0, "1");
+    assert_eq!(one("=[@d]+0", 'C', &w("1900-02-28")).0, "59");
+    assert_eq!(one("=[@d]+0", 'C', &w("1900-03-01")).0, "61");
+}

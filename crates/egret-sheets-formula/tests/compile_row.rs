@@ -12,6 +12,8 @@ fn schema() -> ColumnSchema {
         Column::new("Region", SqlType::Varchar),
         Column::new("Qty", SqlType::Bigint),
         Column::new("Ok", SqlType::Boolean),
+        Column::new("Day", SqlType::Date),
+        Column::new("Stamp", SqlType::Timestamp),
     ])
 }
 
@@ -83,7 +85,7 @@ fn numeric_text_coerces_in_arithmetic_and_bad_text_is_value_error() {
         c.v_sql
     );
     assert!(c.e_sql.contains("'#VALUE!|bad_number|'"), "{}", c.e_sql);
-    assert_eq!(c.params, vec![text("3"), text("3"), text("3"), text("3")]);
+    assert_eq!(c.params, vec![text("3"); 6]);
     // "a"+1 has the same shape; the text is a bound parameter either way.
     let a = ok("=\"a\"+1");
     assert!(a.e_sql.contains("'#VALUE!|bad_number|'"));
@@ -174,22 +176,27 @@ fn iferror_keeps_the_fallback_error() {
 fn round_is_half_away_from_zero_with_a_double_path_above_1e25() {
     let c = ok("=ROUND(-2.5,0)");
     // DECIMAL(38,12) path rounds half away from zero; at or above 1e25 the DOUBLE path takes over.
-    assert!(c.v_sql.starts_with("CASE WHEN ABS(("), "{}", c.v_sql);
     assert!(
-        c.v_sql.contains(") >= 1e25 THEN CAST(ROUND(("),
+        c.v_sql.starts_with("CASE WHEN ABS(CASE WHEN IS_FINITE(("),
         "{}",
         c.v_sql
     );
-    assert!(c.v_sql.contains("ELSE CAST(ROUND(CAST(("), "{}", c.v_sql);
     assert!(
-        c.v_sql.contains(" AS DECIMAL(38,12)), CAST(CASE WHEN "),
+        c.v_sql.contains(") >= 1e25 THEN CAST(ROUND("),
+        "{}",
+        c.v_sql
+    );
+    assert!(c.v_sql.contains("ELSE CAST(ROUND(CAST("), "{}", c.v_sql);
+    assert!(
+        c.v_sql
+            .contains(" AS DECIMAL(38,12)), CAST(LEAST(GREATEST("),
         "{}",
         c.v_sql
     );
     assert!(c.v_sql.ends_with(" AS DOUBLE) END"), "{}", c.v_sql);
     assert!(!c.v_sql.contains("TRUNCATE"));
-    // Exactly one CASE and no halving trick: a half-even or rescaled variant must not slip in.
-    assert_eq!(c.v_sql.matches("CASE WHEN ABS((").count(), 1, "{}", c.v_sql);
+    // Exactly one rounding CASE and no halving trick: a half-even or rescaled variant must not slip in.
+    assert_eq!(c.v_sql.matches(") >= 1e25 THEN").count(), 1, "{}", c.v_sql);
     assert!(!c.v_sql.contains("/ 2.0"), "{}", c.v_sql);
     assert!(!c.v_sql.contains("POWER("), "{}", c.v_sql);
     assert_eq!(c.v_sql.matches("ROUND(").count(), 2, "{}", c.v_sql);
@@ -304,4 +311,141 @@ fn formula_of_8193_chars_is_too_large() {
 fn deep_nesting_is_too_large() {
     let f = format!("={}1{}", "(".repeat(70), ")".repeat(70));
     assert!(matches!(compile(&f), Err(FormulaError::TooLarge(_))));
+}
+
+// ----- hostile source values: bounds and guards (each pinned; the live Trino sweep proves them on a real engine) -----
+
+/// `e_sql` or `v_sql` with the raising-cast forms removed: nothing may be left that can throw on a bad text.
+fn without_safe_casts(sql: &str) -> String {
+    sql.replace("TRY_CAST(", "")
+        .replace("CAST(NULL AS VARCHAR)", "")
+}
+
+#[test]
+fn round_digits_are_clamped_before_the_integer_cast() {
+    let r = ok("=ROUND([@Revenue],[@Cost])").v_sql;
+    assert!(r.contains("CAST(LEAST(GREATEST("), "{r}");
+    assert!(r.contains("-26.0), 30.0) AS INTEGER)"), "{r}");
+    assert!(r.contains("-308.0), 0.0) AS INTEGER)"), "{r}");
+    for f in ["ROUNDUP", "ROUNDDOWN"] {
+        let v = ok(&format!("={f}([@Revenue],[@Cost])")).v_sql;
+        assert!(v.contains("-308.0), CASE WHEN ABS("), "{f}: {v}");
+        assert!(
+            v.contains("THEN 0.0 ELSE 292.0 END) AS INTEGER)"),
+            "{f}: {v}"
+        );
+    }
+}
+
+#[test]
+fn rounding_a_non_finite_number_is_a_num_error_not_a_decimal_cast() {
+    for f in ["ROUND", "ROUNDUP", "ROUNDDOWN"] {
+        let c = ok(&format!("={f}([@Revenue],[@Cost])"));
+        assert!(
+            c.v_sql.contains("CASE WHEN IS_FINITE(("),
+            "{f}: {}",
+            c.v_sql
+        );
+        assert!(c.e_sql.contains("NOT IS_FINITE(("), "{f}: {}", c.e_sql);
+        assert!(
+            c.e_sql.contains("'#NUM!|out_of_range|'"),
+            "{f}: {}",
+            c.e_sql
+        );
+        // The DECIMAL cast only ever sees the guarded value.
+        assert!(
+            !c.v_sql.contains("DECIMAL(38,12)") || c.v_sql.contains("CAST(CASE WHEN IS_FINITE((")
+        );
+    }
+}
+
+#[test]
+fn text_counts_and_positions_are_clamped_and_guarded() {
+    for f in [
+        "LEFT([@Region],[@Revenue])",
+        "RIGHT([@Region],[@Revenue])",
+        "MID([@Region],[@Revenue],[@Cost])",
+    ] {
+        let c = ok(&format!("={f}"));
+        assert!(c.v_sql.contains("LEAST("), "{f}: {}", c.v_sql);
+        assert!(c.v_sql.contains("2147483647.0"), "{f}: {}", c.v_sql);
+        assert!(c.v_sql.contains("IS_FINITE(("), "{f}: {}", c.v_sql);
+        assert!(
+            c.e_sql.contains("'#NUM!|out_of_range|'"),
+            "{f}: {}",
+            c.e_sql
+        );
+        // Every BIGINT cast sits directly on a clamped FLOOR.
+        assert_eq!(
+            c.v_sql.matches("AS BIGINT)").count(),
+            c.v_sql.matches("CAST(FLOOR(LEAST(").count(),
+            "{f}: {}",
+            c.v_sql
+        );
+    }
+}
+
+#[test]
+fn text_that_parses_to_nan_or_infinity_is_not_a_number() {
+    let c = ok("=[@Region]+1");
+    assert!(c.v_sql.contains("IS_FINITE(TRY_CAST("), "{}", c.v_sql);
+    assert!(c.e_sql.contains("IS_FINITE(TRY_CAST("), "{}", c.e_sql);
+    assert!(c.e_sql.contains("#VALUE!|bad_number|"), "{}", c.e_sql);
+}
+
+#[test]
+fn error_detection_never_uses_a_raising_cast() {
+    // QA M5: swapping TRY_CAST for CAST in the error branch made 'abc' a query failure.
+    for f in [
+        "=[@Region]+1",
+        "=ROUND([@Region],[@Region])",
+        "=LEFT([@Region],[@Region])",
+        "=MIN([@Region],1)",
+    ] {
+        let c = ok(f);
+        let left = without_safe_casts(&c.e_sql);
+        assert!(!left.contains("CAST("), "{f}: {}", c.e_sql);
+    }
+}
+
+#[test]
+fn text_from_a_number_never_casts_nan_or_huge_values_to_decimal() {
+    let c = ok("=[@Revenue]&\"x\"");
+    assert!(c.v_sql.contains("IS_FINITE(("), "{}", c.v_sql);
+    assert!(c.v_sql.contains(")) < 1e25 THEN"), "{}", c.v_sql);
+}
+
+#[test]
+fn min_max_average_skip_blank_arguments() {
+    for f in ["MIN", "MAX", "AVERAGE"] {
+        let c = ok(&format!("={f}([@Revenue],[@Cost])"));
+        assert!(c.v_sql.contains("FILTER(ARRAY["), "{f}: {}", c.v_sql);
+        assert!(
+            c.v_sql.contains("IS NULL THEN CAST(NULL AS DOUBLE)"),
+            "{f}: {}",
+            c.v_sql
+        );
+        assert!(
+            !c.v_sql.contains("LEAST(") && !c.v_sql.contains("GREATEST("),
+            "{f}: {}",
+            c.v_sql
+        );
+    }
+    assert!(ok("=AVERAGE([@Revenue])")
+        .e_sql
+        .contains("#DIV/0!|div_zero|"));
+    assert!(!ok("=MIN([@Revenue])").e_sql.contains("div_zero"));
+}
+
+#[test]
+fn dates_before_march_1900_drop_the_phantom_leap_day() {
+    let d = ok("=[@Day]+0").v_sql;
+    assert!(d.contains("< DATE '1900-03-01' THEN 1 ELSE 0 END"), "{d}");
+    let t = ok("=[@Stamp]+0").v_sql;
+    assert!(
+        t.contains("< TIMESTAMP '1900-03-01 00:00:00' THEN 86400 ELSE 0 END"),
+        "{t}"
+    );
+    let s = ok("=[@Day]&\"\"").v_sql;
+    assert!(s.contains("< DATE '1900-03-01' THEN 1 ELSE 0 END"), "{s}");
 }
