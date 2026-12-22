@@ -11,6 +11,10 @@
  */
 export interface WindowBuilding {
   building: boolean;
-  /** 0..1 progress. */
+  /**
+     * 0..1 progress.
+     * @minimum 0
+     * @maximum 1
+     */
   progress: number;
 }

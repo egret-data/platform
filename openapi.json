@@ -22420,7 +22420,7 @@
             }
           },
           "403": {
-            "description": "Missing sheet:read, or the sheets feature is disabled",
+            "description": "Missing sheet:read",
             "content": {
               "application/json": {
                 "schema": {
@@ -22440,7 +22440,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22548,7 +22548,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22658,7 +22658,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22813,7 +22813,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22916,7 +22916,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23038,7 +23038,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23133,7 +23133,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23274,7 +23274,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23415,7 +23415,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23526,7 +23526,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23637,7 +23637,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23778,7 +23778,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -23937,7 +23937,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24041,7 +24041,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24136,7 +24136,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24238,7 +24238,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24348,7 +24348,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24458,7 +24458,7 @@
             }
           },
           "503": {
-            "description": "Sheets are not enabled for this workspace",
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -82823,7 +82823,10 @@
             }
           }
         ],
-        "description": "One window cell; tagged on `t`. `n` is always a decimal string, never a JSON number."
+        "description": "One window cell; tagged on `t`. `n` is always a decimal string, never a JSON number.",
+        "discriminator": {
+          "propertyName": "t"
+        }
       },
       "ChangeEntry": {
         "type": "object",
@@ -116965,7 +116968,9 @@
           "progress": {
             "type": "number",
             "format": "float",
-            "description": "0..1 progress."
+            "description": "0..1 progress.",
+            "maximum": 1,
+            "minimum": 0
           }
         }
       },
@@ -117007,7 +117012,8 @@
           "limit": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 500,
+            "minimum": 1
           },
           "session": {
             "type": [
