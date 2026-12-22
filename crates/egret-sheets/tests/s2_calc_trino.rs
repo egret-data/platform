@@ -242,3 +242,78 @@ fn calc_columns_sort_filter_count_and_summarize_on_trino() {
     assert_eq!(b.len(), 1, "{b:?}");
     assert_eq!(b[0][1], json!(N), "{b:?}");
 }
+
+/// Row criteria in two layers (B4 materialises them as `__crit*` columns): the window runs, the values are
+/// right, and no hidden criterion column reaches the plan's columns or the rows the window returns.
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn row_criteria_in_two_layers_never_leak_a_crit_column() {
+    let t: SheetTab = serde_json::from_value(json!({
+        "key": "t1", "name": "Orders", "kind": "data",
+        "source": { "type": "sql", "database_id": "00000000-0000-0000-0000-000000000000", "sql": "SELECT 1" },
+        "calculated": [
+            { "id": "c_a", "name": "A", "formula": "=COUNTIF(Orders[name],\"<>\"&[@name])" },
+            { "id": "c_b", "name": "B", "formula": "=COUNTIF(Orders[A],\">\"&[@A])" }
+        ],
+        "columns": [], "order": [], "frozen": { "columns": 0 },
+        "sort": [], "filters": []
+    }))
+    .expect("tab");
+    let (calc, tp) = plans(&t);
+    assert!(
+        calc.columns.iter().all(|c| !c.name.contains("__crit")),
+        "{:?}",
+        calc.columns.iter().map(|c| &c.name).collect::<Vec<_>>()
+    );
+    let sql = seek::window_sql(
+        &tp.resolved.source_sql,
+        &tp.resolved.keys,
+        None,
+        None,
+        0,
+        N as u32,
+        tp.resolved.filter_sql(),
+    )
+    .unwrap();
+    let c = std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER");
+    let out = Command::new("docker")
+        .args([
+            "exec",
+            &c,
+            "trino",
+            "--output-format",
+            "JSON",
+            "--execute",
+            &inline(&sql, &tp.resolved.filters.params),
+        ])
+        .output()
+        .expect("docker");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Map<String, Value>> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str(l).expect("json row"))
+        .collect();
+    assert_eq!(rows.len(), N as usize);
+    for r in &rows {
+        assert!(r.keys().all(|k| !k.contains("__crit")), "{:?}", r.keys());
+        let i = r["i"].as_i64().unwrap();
+        // A: a named row is unequal to every other row (blanks too); a blank `name` counts the non-blank rows.
+        // B: rows whose A is above this row's A.
+        let (a, b) = if i % 5 == 0 { (1600, 1600) } else { (N - 1, 0) };
+        let num = |k: &str| match &r[k] {
+            Value::String(s) => s.parse::<f64>().unwrap(),
+            v => v.as_f64().unwrap_or(f64::NAN),
+        };
+        assert_eq!(
+            (num("c_a__v"), num("c_b__v")),
+            (a as f64, b as f64),
+            "row {i}: {r:?}"
+        );
+        assert!(r["c_b__e"].is_null(), "row {i}: {r:?}");
+    }
+}
