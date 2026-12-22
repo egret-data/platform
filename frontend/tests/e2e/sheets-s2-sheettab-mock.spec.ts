@@ -81,6 +81,31 @@ test.describe("sheet tab cell editor, Format menu and formula bar (mock)", () =>
     await page.keyboard.press("Control+Enter");
     await expect.poll(() => api.posted.length).toBe(2);
     expect(api.posted[1]).toEqual([{ op: "set_all", range: { r0: 12, c0: 1, r1: 14, c1: 2 }, input: "x" }]);
-    await expect(page.getByRole("textbox", { name: "Formula" })).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Formula", exact: true })).toHaveCount(0);
+  });
+
+  test("the formula bar edits the active cell; Format and Clear formats send their ops", async ({ page }) => {
+    const api = await mockApi(page);
+    await open(page);
+    await clickCell(page, 3, 2);
+    await expect(page.locator('[data-name="sheet-cell-address"]')).toHaveText("C4");
+    const bar = page.getByRole("textbox", { name: "Formula bar" });
+    await bar.click();
+    await page.keyboard.type("=SUM(1,2)");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => api.posted.length).toBe(1);
+    expect(api.posted[0]).toEqual([{ op: "set", r: 3, c: 2, input: "=SUM(1,2)" }]);
+    await expect(page.locator('[data-name="sheet-cell-address"]')).toHaveText("C5"); // Enter moves down, as in the cell
+
+    await clickCell(page, 3, 2);
+    await page.getByRole("button", { name: "Format" }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Bold/ }).click();
+    await expect.poll(() => api.posted.length).toBe(2);
+    expect(api.posted[1]).toEqual([{ op: "format", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, style: { b: true } }]);
+    await page.getByRole("button", { name: "Format" }).click();
+    await page.getByRole("menuitem", { name: "Clear formats" }).click();
+    await expect.poll(() => api.posted.length).toBe(3);
+    expect(api.posted[2]).toEqual([{ op: "clear", range: { r0: 3, c0: 2, r1: 3, c1: 2 }, what: "formats" }]);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/sheet-tab-formula-bar-format.png` });
   });
 });

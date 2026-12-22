@@ -40,6 +40,8 @@ export interface FormulaEditorProps {
   onFill?: (value: string) => void;
   /** A cell editor: Alt+Enter puts a newline at the caret. */
   multiline?: boolean;
+  /** The box's accessible name when two editors can be on screen (the cell and the bar over the grid). */
+  label?: string;
   onCancel: () => void;
   /** Called whenever the references in the text change; the grid draws one coloured border per entry. */
   onRefsChange?: (refs: EditorRef[]) => void;
@@ -104,7 +106,7 @@ function tokenClass(t: Token): string {
   }
 }
 
-export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onFill, multiline = false, onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true }: FormulaEditorProps) {
+export function FormulaEditor({ initialValue, startMode, tab, at, grid, functions, check, onCommit, onFill, multiline = false, label = "Formula", onCancel, onRefsChange, handleRef, className, onChange, autoFocus = true }: FormulaEditorProps) {
   const uid = useId();
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const [ps, setPs] = useState<PointState>(() =>
@@ -130,7 +132,9 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
   }, [ps.buffer, ps.caret]);
 
   const focus = useCallback(() => boxRef.current?.focus(), []);
-  useEffect(() => {
+  // A layout effect: the keydown that opens the editor commits synchronously, so focus is here before the next key event is
+  // dispatched (an effect runs after paint, and a key typed in between still goes to the canvas).
+  useLayoutEffect(() => {
     if (!autoFocus) return;
     focus();
     // A textarea mounted with a value keeps its caret at 0 in Chromium; put it where the reducer has it (the end), or the
@@ -361,7 +365,7 @@ export function FormulaEditor({ initialValue, startMode, tab, at, grid, function
         </div>
         <textarea
           ref={boxRef}
-          aria-label="Formula"
+          aria-label={label}
           aria-multiline="true"
           aria-autocomplete="list"
           aria-controls={listOpen ? `${uid}-list` : undefined}

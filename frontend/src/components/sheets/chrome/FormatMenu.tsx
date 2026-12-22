@@ -29,10 +29,12 @@ interface FormatMenuProps {
   style: CellStyle;
   canWrite: boolean;
   onFormat: (patch: CellStylePatch) => void;
+  /** Clear formats / Clear all of the selection; the items are left out when not given. */
+  onClear?: (what: "formats" | "all") => void;
 }
 
 /** The toolbar's Format menu: number formats, a custom code, bold/italic/underline and alignment. */
-export function FormatMenu({ style, canWrite, onFormat }: FormatMenuProps) {
+export function FormatMenu({ style, canWrite, onFormat, onClear }: FormatMenuProps) {
   const [custom, setCustom] = useState(false);
   const [code, setCode] = useState("");
   const tooLong = code.length > MAX_FORMAT_CODE;
@@ -79,6 +81,13 @@ export function FormatMenu({ style, canWrite, onFormat }: FormatMenuProps) {
           <DropdownMenuItem onSelect={() => onFormat({ h: "right" })}>
             <AlignRight aria-hidden className="mr-2 h-4 w-4" /> Align right
           </DropdownMenuItem>
+          {onClear !== undefined && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => onClear("formats")}>Clear formats</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onClear("all")}>Clear all</DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog open={custom} onOpenChange={setCustom}>

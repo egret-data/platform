@@ -213,7 +213,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     (direction, step) => {
       applyingDocStep.current = true;
       try {
-        const target = (direction === "undo" ? step.before : step.after) as typeof editor.value;
+        const target = (direction === "undo" ? step.before : step.after) as ReturnType<Parameters<typeof editRaw>[0]>;
         editRaw(() => target, { now: true });
       } finally {
         applyingDocStep.current = false;

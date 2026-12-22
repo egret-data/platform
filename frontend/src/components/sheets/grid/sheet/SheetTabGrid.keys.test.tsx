@@ -57,7 +57,9 @@ beforeEach(() => {
     HTMLElement.prototype.getBoundingClientRect = original;
   };
 });
-afterEach(() => {
+afterEach(async () => {
+  // glide debounces its focus state by 5 ms; let that timer fire while the environment still exists.
+  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
   restore?.();
   vi.unstubAllGlobals();
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
@@ -140,5 +142,39 @@ describe("SheetTabGrid: states the user must see", () => {
   it("shows the message of the active error cell", async () => {
     await mount({ ...snapshot, cells: [{ r: 4, c: 2, i: "=1/0", v: { t: "e", v: "#DIV/0!", m: "Division by zero" }, f: null, s: 0 }] });
     expect(screen.getByRole("status")).toHaveTextContent("#DIV/0! Division by zero");
+  });
+});
+
+describe("SheetTabGrid: formula bar and Format menu", () => {
+  const withCell: SheetSnapshot = { ...snapshot, cells: [{ r: 4, c: 2, i: "=1+2", v: 3, f: "=1+2", s: 0, t: "n" } as unknown as SheetSnapshot["cells"][number]] };
+
+  it("shows the active cell's address and input, and Enter on a changed input sets that cell", async () => {
+    const { ops } = await mount(withCell);
+    expect(screen.getByLabelText("Active cell")).toHaveTextContent("C5");
+    const bar = screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement;
+    expect(bar.value).toBe("=1+2");
+    fireEvent.change(bar, { target: { value: "=1+3" } });
+    fireEvent.keyDown(bar, { key: "Enter" });
+    expect(ops.submit).toHaveBeenCalledWith([{ op: "set", r: 4, c: 2, input: "=1+3" }]);
+  });
+
+  it("Enter on an unchanged input sends nothing", async () => {
+    const { ops } = await mount(withCell);
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Formula bar" }), { key: "Enter" });
+    expect(ops.submit).not.toHaveBeenCalled();
+  });
+
+  it("the Format menu formats the selection and Clear formats / Clear all send clear ops", async () => {
+    const { ops } = await mount();
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("button", { name: "Format" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: /Bold/ }));
+    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "format", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, style: { b: true } }]);
+    await u.click(screen.getByRole("button", { name: "Format" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Clear formats" }));
+    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, what: "formats" }]);
+    await u.click(screen.getByRole("button", { name: "Format" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Clear all" }));
+    expect(ops.submit).toHaveBeenLastCalledWith([{ op: "clear", range: { r0: 4, c0: 2, r1: 4, c1: 2 }, what: "all" }]);
   });
 });

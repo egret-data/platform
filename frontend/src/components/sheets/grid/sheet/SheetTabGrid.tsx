@@ -11,6 +11,8 @@ import { createEditState, reduceEditKey, setSelection, syncCell, type EditState 
 import { cellFontStyle, contextTarget, drawUnderline } from "./cellPaint";
 import { formatShortcut } from "./formats";
 import { HeaderMenu } from "./HeaderMenus";
+import { FormatMenu } from "../../chrome/FormatMenu";
+import { SheetFormulaBar } from "./SheetFormulaBar";
 import { autofitWidths, clampSize, resizeOp } from "./headerOps";
 import { useFillHandle } from "./fillWiring";
 import { refRegions } from "./refBorders";
@@ -112,6 +114,22 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
     id = requestAnimationFrame(place);
     return () => cancelAnimationFrame(id);
   }, [editing, size]);
+
+  // The grid hands focus back to its canvas a moment after a click (and after a commit). If that lands after a key has opened the
+  // editor, typing would go to the canvas: for a short while after the editor opens, take focus back from the grid (and only from it).
+  const editorOpen = editing !== null;
+  useEffect(() => {
+    if (!editorOpen) return;
+    const reclaim = () => {
+      const frame = frameRef.current;
+      const box = frame?.querySelector<HTMLTextAreaElement>("[data-name='cell-editor'] textarea");
+      const at = document.activeElement;
+      if (box === null || box === undefined || frame === null || frame === undefined || at === box) return;
+      if (at === document.body || (at !== null && frame.contains(at) && !box.parentElement?.parentElement?.contains(at))) box.focus();
+    };
+    const timers = [0, 30, 80, 160, 300].map(ms => window.setTimeout(reclaim, ms));
+    return () => timers.forEach(window.clearTimeout);
+  }, [editorOpen]);
 
   const columns = useMemo<GridColumn[]>(
     () => source.columns.map((c, i) => ({ id: c.id, title: columnLetter(i), width: resizing[String(i)] ?? c.width, hasMenu: true })),
@@ -281,7 +299,43 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   };
 
   return (
-    <div ref={frameRef} data-name="sheet-tab-grid" className="relative h-full min-h-[240px] w-full overflow-hidden bg-background" style={{ letterSpacing: 0 }}>
+    <div className="flex h-full min-h-[240px] w-full flex-col">
+    <div className="flex items-start border-b bg-background">
+      <FormatMenu
+        style={source.style(activeRow, activeCol)}
+        canWrite={canWrite}
+        onFormat={patch => {
+          send([{ op: "format", range: rangeNow.current, style: patch }]);
+          gridRef.current?.focus();
+        }}
+        onClear={what => {
+          send([{ op: "clear", range: rangeNow.current, what }]);
+          gridRef.current?.focus();
+        }}
+      />
+      <div className="min-w-0 flex-1">
+        <SheetFormulaBar
+          address={`${columnLetter(activeCol)}${activeRow + 1}`}
+          row={activeRow}
+          col={activeCol}
+          rows={source.rowCount()}
+          cols={source.colCount()}
+          input={source.input(activeRow, activeCol)}
+          tab={tab}
+          functions={functions}
+          check={check}
+          canWrite={canWrite}
+          onCommit={(value, move) => {
+            clip.edited();
+            send([{ op: "set", r: activeRow, c: activeCol, input: value }]);
+            moveTo(Math.max(0, Math.min(source.rowCount() - 1, activeRow + move.dRow)), Math.max(0, Math.min(source.colCount() - 1, activeCol + move.dCol)));
+            gridRef.current?.focus();
+          }}
+          onDone={() => gridRef.current?.focus()}
+        />
+      </div>
+    </div>
+    <div ref={frameRef} data-name="sheet-tab-grid" className="relative min-h-0 w-full flex-1 overflow-hidden bg-background" style={{ letterSpacing: 0 }}>
       {size.width > 0 && size.height > 0 && (
         <DataEditor
           ref={gridRef}
@@ -438,6 +492,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onClose={() => setMenu(null)}
         />
       )}
+    </div>
     </div>
   );
 }
