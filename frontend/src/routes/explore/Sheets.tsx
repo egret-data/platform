@@ -46,11 +46,14 @@ export default function Sheets() {
   const nav = useNavigate();
   const can = useWorkspacePermission();
   const canWrite = can("sheet:write");
-  // The Trash lists what others trashed too, so it is a manage view (as Dashboards' is).
-  const canSeeTrash = can("sheet:manage");
+  const canManage = can("sheet:manage");
+  // Anyone who can make a workbook can own a trashed one, so the Trash opens for them too; its
+  // row actions still follow canManageItem.
+  const canSeeTrash = canManage || canWrite;
   const { me } = useAuth();
-  // Trash follows the spec's API table: the owner, or a sheet:manage holder; not every editor.
-  const canTrash = (w: WorkbookSummary) => canSeeTrash || (!!me && w.created_by === me.user_id);
+  // Trash, Restore and Delete permanently follow the spec's API table: the owner, or a
+  // sheet:manage holder; not every editor.
+  const canManageItem = (w: WorkbookSummary) => canManage || (!!me && w.created_by === me.user_id);
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
@@ -92,7 +95,7 @@ export default function Sheets() {
       </td>
       <td className="text-muted-foreground"><RelativeTime iso={w.updated_at} /></td>
       <td>
-        {(showTrash ? canWrite : true) && (
+        {(showTrash ? canManageItem(w) : true) && (
           <RowActionsMenu label={`Actions for ${w.name}`}>
             {showTrash ? (
               <>
@@ -112,7 +115,7 @@ export default function Sheets() {
                     Duplicate
                   </DropdownMenuItem>
                 )}
-                {canTrash(w) && (
+                {canManageItem(w) && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>

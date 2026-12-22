@@ -122,7 +122,7 @@ describe("Sheets list", () => {
     expect(screen.queryByRole("button", { name: /New workbook/ })).not.toBeInTheDocument();
   });
 
-  it("hides every write control without sheet:write, and the Trash switch without sheet:manage", async () => {
+  it("hides every write control and the Trash switch from a reader (no sheet:write, no sheet:manage)", async () => {
     h.perms = new Set(["sheet:read"]);
     renderPage();
     await screen.findByText("Revenue 2026");
@@ -173,6 +173,62 @@ describe("Move to Trash permission (owner or sheet:manage, spec §5 API table)",
     h.perms = new Set(["sheet:read"]);
     renderPage();
     expect(await trashItemFor("Churn cohort")).toBeNull();
+  });
+});
+
+describe("Trash view actions (Restore, Delete permanently: owner or sheet:manage, spec §5 API table)", () => {
+  // Mine is u-me's own trashed workbook; Theirs belongs to someone else.
+  beforeEach(() => {
+    h.reply = (path, init) =>
+      (init?.method ?? "GET") === "GET" && path.includes("trash=true")
+        ? { items: [
+            workbook({ id: "w8", name: "Mine", created_by: "u-me", deleted_at: "2026-12-21T10:00:00Z" }),
+            workbook({ id: "w9", name: "Theirs", created_by: "u-other", deleted_at: "2026-12-21T10:00:00Z" }),
+          ] }
+        : defaultReply(path, init);
+  });
+  async function openTrash() {
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.click(screen.getByRole("button", { name: "Trash" }));
+    await screen.findByText("Theirs");
+  }
+  /** The Restore / Delete permanently items on a row's menu; [] when the row has no menu at all. */
+  async function trashActionsFor(name: string) {
+    const btn = screen.queryByRole("button", { name: `Actions for ${name}` });
+    if (!btn) return [];
+    await userEvent.click(btn);
+    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+    await userEvent.keyboard("{Escape}");
+    return items;
+  }
+
+  it("an editor without sheet:manage gets Restore and Delete permanently on their own trashed workbook only", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    await openTrash();
+    expect(await trashActionsFor("Mine")).toEqual(["Restore", "Delete permanently"]);
+    expect(await trashActionsFor("Theirs")).toEqual([]);
+  });
+
+  it("a sheet:manage holder gets both on someone else's trashed workbook, and Restore goes out", async () => {
+    h.perms = new Set(["sheet:read", "sheet:manage"]);
+    await openTrash();
+    expect(await trashActionsFor("Theirs")).toEqual(["Restore", "Delete permanently"]);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Theirs" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Restore" }));
+    await waitFor(() => expect(posts().some((c) => c.path.endsWith("/sheets/w9/restore"))).toBe(true));
+  });
+
+  it("Delete permanently asks first, and only then sends DELETE", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    await openTrash();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Mine" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete permanently" }));
+    const dlg = within(await screen.findByRole("alertdialog"));
+    expect(h.calls.some((c) => c.method === "DELETE")).toBe(false);
+    await userEvent.type(dlg.getByRole("textbox"), "delete");
+    await userEvent.click(dlg.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(h.calls.some((c) => c.method === "DELETE" && c.path.endsWith("/sheets/w8"))).toBe(true));
   });
 });
 
