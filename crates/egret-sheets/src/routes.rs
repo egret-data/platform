@@ -1289,7 +1289,7 @@ fn deep_error(e: crate::deep::DeepError, src: &ResolvedSource) -> ApiError<Sheet
         DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
             object: src.object.clone(),
         }),
-        DeepError::Engine(e) => engine_error(e, src),
+        DeepError::Engine(e) => scrubbed_engine_error(e, src),
         DeepError::TooLarge => domain(SheetsHttpError::WindowBuildTooLarge),
         DeepError::Build(msg) => {
             tracing::warn!(%msg, "sheets window: boundary index unavailable");
