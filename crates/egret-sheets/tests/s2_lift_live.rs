@@ -247,7 +247,7 @@ async fn two_viewers_with_different_row_filters_get_their_own_sums() {
     ];
     let ma = model(cells.clone(), env(exec.clone(), a, 2000)).await;
     let mb = model(cells, env(exec.clone(), b, 2000)).await;
-    let rel = format!("{}", RELATION);
+    let rel = RELATION.to_string();
     for (viewer, m) in [(a, &ma), (b, &mb)] {
         let q = |agg: &str| format!("SELECT {agg} FROM {rel}");
         let north = direct(

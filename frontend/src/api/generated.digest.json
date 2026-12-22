@@ -1,6 +1,6 @@
 {
   "_comment": "Written by `npm run gen:api`; checked by egret-server's generated_client_was_emitted_from_the_committed_spec. Do not hand-edit — regenerate instead. See frontend/scripts/write-api-digest.mjs.",
-  "spec": "a6b99ac2e18db12dfade2ef3eb4f70f3c718f284b57058342c81e6f271a3e21e",
-  "client": "32eaa69bb26ecba73a0cdfdbbd7378418e1c739a57da16087aac70e10311d9c0",
+  "spec": "788a2addcec1487760c65e9f2980c47c51b474ce47180835e94cd302b749cedc",
+  "client": "367149f108d569773ec45d8e02f6a8df936f34e55e4759bbb5cf2b9a14370412",
   "files": 1543
 }
