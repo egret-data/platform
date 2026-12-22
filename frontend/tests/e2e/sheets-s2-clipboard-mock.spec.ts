@@ -12,7 +12,7 @@ const HARNESS = "/tests/e2e/harness/sheet-tab.html";
 const GUTTER = 46;
 const HEADER = 24;
 const ROW = 21;
-const WIDTHS = [140, 100, 100, 100, 100, 100, 100, 100];
+const WIDTHS = [140, 120, 120, 120, 120, 120, 120, 120];
 
 type Op = Record<string, unknown> & { op: string };
 
