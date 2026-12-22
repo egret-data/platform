@@ -193,12 +193,69 @@ pub fn check(input: &str) -> Verdict {
 /// Check one cell input by walking the IronCalc parse tree, the same parser and retry
 /// (append `)`) the model uses, so what is checked is what would run.
 pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
-    use ironcalc_base::expressions::parser::{new_parser_english, Node};
-    use ironcalc_base::expressions::types::CellReferenceRC;
-
     let Some((formula, explicit)) = formula_of(input) else {
         return Verdict::Allowed;
     };
+    if qualified_call_or_long_column(formula) {
+        // IronCalc 0.9.1 panics on these (an i32 overflow in `column_to_number`) in debug
+        // builds and wraps in release; refuse them before its parser sees them.
+        return Verdict::Unreadable;
+    }
+    check_parsed(formula, explicit, ctx)
+}
+
+/// Letters a column may have (`XFD`).
+const MAX_COLUMN_LETTERS: usize = 3;
+
+/// Whether, outside string literals and quoted sheet names, a `!` is followed (after an optional
+/// `$`) by more letters than a column has, or by a name and `(`: a sheet-qualified function call.
+fn qualified_call_or_long_column(formula: &str) -> bool {
+    let chars: Vec<char> = formula.chars().collect();
+    let (mut in_text, mut in_sheet) = (false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        i += 1;
+        match ch {
+            '"' if !in_sheet => in_text = !in_text,
+            '\'' if !in_text => in_sheet = !in_sheet,
+            '!' if !in_text && !in_sheet => {
+                let mut j = i;
+                if chars.get(j) == Some(&'$') {
+                    j += 1;
+                }
+                let letters = chars[j..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphabetic())
+                    .count();
+                if letters > MAX_COLUMN_LETTERS {
+                    return true;
+                }
+                let name = chars[j..]
+                    .iter()
+                    .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+                    .count();
+                let after = chars[j + name..].iter().find(|c| !c.is_whitespace());
+                if name > 0 && after == Some(&'(') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Run one IronCalc call; a panic inside IronCalc comes back as `Err(())`.
+pub(crate) fn parse_guarded<T>(f: impl FnOnce() -> T) -> Result<T, ()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| ())
+}
+
+/// Parse `formula` (without its `=`) and walk the tree.
+fn check_parsed(formula: &str, explicit: bool, ctx: &Context<'_>) -> Verdict {
+    use ironcalc_base::expressions::parser::{new_parser_english, Node};
+    use ironcalc_base::expressions::types::CellReferenceRC;
+
     let mut parser = new_parser_english(ctx.sheets.to_vec(), vec![], Default::default());
     let at = CellReferenceRC {
         sheet: ctx
@@ -209,9 +266,13 @@ pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
         row: ctx.row as i32 + 1,
         column: ctx.col as i32 + 1,
     };
-    let mut node = parser.parse(formula, &at);
+    let Ok(mut node) = parse_guarded(|| parser.parse(formula, &at)) else {
+        return Verdict::Unreadable;
+    };
     if matches!(node, Node::ParseErrorKind { .. }) {
-        let retry = parser.parse(&format!("{formula})"), &at);
+        let Ok(retry) = parse_guarded(|| parser.parse(&format!("{formula})"), &at)) else {
+            return Verdict::Unreadable;
+        };
         if !matches!(retry, Node::ParseErrorKind { .. }) {
             node = retry;
         }
@@ -590,5 +651,63 @@ mod tests {
         assert_eq!(check("=HiddenRef!A1"), Verdict::Allowed);
         assert_eq!(check("=HIDDEN_SHEET"), Verdict::Allowed);
         assert_eq!(Verdict::HiddenRef.substitute().unwrap().0, "=#REF!");
+    }
+
+    /// IronCalc 0.9.1 overflows `column_to_number` on a long letter run after `!` (a panic in
+    /// debug builds). Such input is refused before parsing.
+    const PANICS_IN_IRONCALC: &[&str] = &[
+        "=Sheet1!INDIRECT(\"A1\")",
+        "='Sheet1'!INDIRECT(\"A1\")",
+        "=Sheet1!$INDIRECT(1)",
+        "=Sheet1!ABCDEFGHIJ1",
+        "=Sheet1!ABCDEFGHIJ",
+        "=Sheet1!AAAAAAAAAAAAAAAAA",
+        "=Sheet1!A1:INDIRECT(1)",
+        "=A1:Sheet1!INDIRECT(1)",
+        "=Sheet1!ZZZZZZZZ:ZZZZZZZZ",
+        "=SUM(1, Sheet1!WEBSERVICE(\"x\"))",
+        "+Sheet1!INDIRECT(\"A1\")",
+        "-Sheet1!INDIRECT(\"A1\")",
+    ];
+
+    #[test]
+    fn sheet_qualified_calls_and_long_column_letters_are_unreadable_not_a_panic() {
+        for input in PANICS_IN_IRONCALC {
+            assert_eq!(check(input), Verdict::Unreadable, "{input}");
+        }
+        for input in ["=Sheet1!SUM (1)", "=Sheet1!abs(1)", "=Sheet1!XFDA1"] {
+            assert_eq!(check(input), Verdict::Unreadable, "{input}");
+        }
+        // Qualified references and text that only looks like one stay allowed.
+        for input in [
+            "=Sheet1!XFD1",
+            "=Sheet1!$A$1+Sheet1!B2",
+            "=SUM(Sheet1!A1:B2)",
+            "=\"Sheet1!INDIRECT(1)\"",
+            "='it''s'!A1",
+        ] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
+    }
+
+    fn one_sheet(sheets: &[String]) -> Context<'_> {
+        Context {
+            sheets,
+            sheet: 0,
+            row: 0,
+            col: 0,
+        }
+    }
+
+    #[test]
+    fn a_panic_inside_the_parser_is_a_refused_formula() {
+        let sheets = ["Sheet1".to_string(), HIDDEN_SHEET.to_string()];
+        assert_eq!(parse_guarded(|| -> Verdict { panic!("boom") }), Err(()));
+        assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
+        // Past the pre-check, the backstop still turns a parser panic into Unreadable.
+        assert_eq!(
+            check_parsed("Sheet1!INDIRECT(\"A1\")", true, &one_sheet(&sheets)),
+            Verdict::Unreadable
+        );
     }
 }

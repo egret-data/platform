@@ -279,9 +279,20 @@ impl SheetModel {
             }
             (None, None) => input.to_string(),
         };
-        self.model
-            .set_user_input(sheet, row, col, fed)
-            .map_err(ic)?;
+        let model = &mut self.model;
+        match whitelist::parse_guarded(|| model.set_user_input(sheet, row, col, fed)) {
+            Ok(set) => set.map_err(ic)?,
+            Err(()) => {
+                // IronCalc panicked on this input: refuse it like an unreadable formula.
+                let (sub, note) = whitelist::Verdict::Unreadable
+                    .substitute()
+                    .expect("Unreadable has a substitute");
+                self.notes.insert((sheet, r, c), note);
+                self.model
+                    .set_user_input(sheet, row, col, sub.to_string())
+                    .map_err(ic)?;
+            }
+        }
         if let Some(fmt) = cell.and_then(|x| x.style.num_fmt.as_ref()) {
             let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
             style.num_fmt = fmt.clone();
@@ -290,6 +301,12 @@ impl SheetModel {
                 .map_err(ic)?;
         }
         Ok(())
+    }
+
+    /// Evaluate every formula; a panic inside IronCalc fails the request, never the thread.
+    pub(super) fn evaluate(&mut self) -> Result<(), String> {
+        let model = &mut self.model;
+        whitelist::parse_guarded(|| model.evaluate()).map_err(|()| ic("evaluation failed".into()))
     }
 
     fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
@@ -699,5 +716,35 @@ mod tests {
             changed.iter().map(|(k, c)| (k.clone(), c.r, c.c)).collect();
         assert_eq!(keys, vec![("t1".into(), 1, 1), ("t2".into(), 2, 2)]);
         assert_eq!(changed[1].1.v, Cell::N { v: "10".into() });
+    }
+
+    #[test]
+    fn a_formula_that_panics_ironcalc_builds_as_a_refused_cell() {
+        let mut m = SheetModel::build(vec![(
+            "t1".into(),
+            "Sheet1".into(),
+            grid(&[
+                (0, 0, "=Sheet1!INDIRECT(\"A1\")"),
+                (0, 1, "=A1"),
+                (0, 2, "7"),
+            ]),
+        )])
+        .expect("the open does not fail");
+        let refused = Cell::E {
+            v: "#ERROR!".into(),
+            m: Some("This formula could not be read".into()),
+        };
+        assert_eq!(value(&m, "t1", 0, 0), refused);
+        assert!(matches!(value(&m, "t1", 0, 1), Cell::E { .. }));
+        // An edit with the same input later on is refused the same way, and the model still works.
+        let g = m.grids_mut().remove("t1").unwrap();
+        g.cells.get_mut(&(0, 2)).unwrap().input = "='Sheet1'!$INDIRECT(1)".into();
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(0, 2)]))]);
+        m.sync(&touched).expect("sync does not fail");
+        assert_eq!(value(&m, "t1", 0, 2), refused);
+        let g = m.grids_mut().remove("t1").unwrap();
+        g.cells.get_mut(&(0, 2)).unwrap().input = "8".into();
+        m.sync(&touched).unwrap();
+        assert_eq!(value(&m, "t1", 0, 2), Cell::N { v: "8".into() });
     }
 }

@@ -1281,3 +1281,35 @@ async fn a_formula_over_a_huge_range_answers_fast_with_value_error() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_formula_that_panics_ironcalc_is_a_refused_cell_not_a_500() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let (s, h, b) = ops(
+        &f,
+        id,
+        "in",
+        &etag,
+        json!([
+            set(0, 0, "=Inputs!INDIRECT(\"A1\")"),
+            set(1, 0, "='Summary'!$OFFSET(A1,1,1)"),
+            set(2, 0, "=A1")
+        ]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for r in [0, 1] {
+        assert_eq!(
+            find_cell(&b["changed"], None, r, 0).unwrap()["v"],
+            json!({"t": "e", "v": "#ERROR!", "m": "This formula could not be read"}),
+            "row {r}"
+        );
+    }
+    // The server keeps answering: the next edit and a fresh open both work.
+    let (s, _, b) = ops(&f, id, "in", &etag_of(&h), json!([set(3, 0, "=2+3")])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(find_cell(&b["changed"], None, 3, 0).unwrap()["v"]["v"], "5");
+    let (s, b) = open(&f, &f.owner_tok, id, "in").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}

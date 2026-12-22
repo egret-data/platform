@@ -1004,7 +1004,7 @@ impl SheetModel {
 
     /// Evaluate the model, running the lift rounds the formulas need.
     pub(super) fn evaluate_lifted(&mut self) -> Result<(), String> {
-        self.model.evaluate();
+        self.evaluate()?;
         if self.lift.calls.is_empty() || self.lift.env.is_none() {
             return Ok(());
         }
@@ -1055,7 +1055,7 @@ impl SheetModel {
                 }
             }
             if wrote {
-                self.model.evaluate();
+                self.evaluate()?;
             }
             if queries.is_empty() {
                 if wrote {
