@@ -91,8 +91,10 @@ async fn load_grids(
 /// toward the cache's byte cap, until it really ends, even after the request answered 503.
 async fn with_model<T, F>(
     st: &SheetsApiState,
+    ctx: &WorkspaceContext,
     wb: &Workbook,
     key: &CacheKey,
+    pins: &BTreeMap<String, i64>,
     job: F,
 ) -> SheetsResult<T>
 where
@@ -109,13 +111,16 @@ where
     let cached = st.sheets.cache.take(key);
     let grids = match cached {
         Some(_) => None,
-        None => Some(load_grids(st, wb).await?),
+        None => Some((
+            load_grids(st, wb).await?,
+            crate::lift_engine::prepare(st, ctx, wb, pins).await?,
+        )),
     };
     let cache = st.sheets.cache.clone();
     let ran = EvalGate::run_blocking(permits, deadline, move || {
         let model = match (cached, grids) {
             (Some(m), _) => m,
-            (None, Some(g)) => SheetModel::build(g)?,
+            (None, Some((g, env))) => SheetModel::build_with(g, env)?,
             (None, None) => unreachable!("grids are loaded on a cache miss"),
         };
         let _held = cache.hold(model.approx_bytes());
@@ -140,9 +145,10 @@ fn check_session(
     wb: &Workbook,
     tab: &str,
     session: Option<&str>,
-) -> SheetsResult<()> {
+) -> SheetsResult<BTreeMap<String, i64>> {
     if let Some(token) = session {
-        st.signer
+        let claims = st
+            .signer
             .validate(
                 token,
                 wb.id,
@@ -151,8 +157,9 @@ fn check_session(
                 chrono::Utc::now(),
             )
             .map_err(session_error)?;
+        return Ok(claims.snaps);
     }
-    Ok(())
+    Ok(BTreeMap::new())
 }
 
 /// `open` of a sheet tab: a session (no pins: sheet tabs have no source) and the first
@@ -166,20 +173,21 @@ pub(crate) async fn open_sheet(
 ) -> SheetsResult<OpenTabResponse> {
     let now = chrono::Utc::now();
     let viewer = ctx.principal.user_id.0;
+    let pins = crate::lift_engine::lift_pins(st, ctx, wb).await?;
     let session = st.signer.encode(
         &SessionClaims::new(
             wb.id,
             tab.key.clone(),
             viewer,
             wb.version,
-            BTreeMap::new(),
+            pins.clone(),
             now,
         )
         .for_tab(tab),
     );
     let key = CacheKey::new(wb.id, wb.rev, viewer, Some(&session));
     let tab_key = tab.key.clone();
-    let (model, snapshot) = with_model(st, wb, &key, move |m| {
+    let (model, snapshot) = with_model(st, ctx, wb, &key, &pins, move |m| {
         let snap = m.snapshot(&tab_key, SNAPSHOT_MAX_CELLS);
         Ok((m, snap))
     })
@@ -262,7 +270,7 @@ pub(crate) async fn apply_ops(
     let expected = if_match(&headers)?;
     let req = ApplyOpsRequest::parse(read_json(body)?)?;
     let path_tab = find_tab(&wb.doc, &tab)?;
-    check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    let pins = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
     if path_tab.kind == TabKind::Data {
         return Err(domain(SheetsHttpError::InvalidOp {
             index: 0,
@@ -307,7 +315,7 @@ pub(crate) async fn apply_ops(
         .collect();
     let op_list = req.ops.clone();
     let path_key = tab.clone();
-    let outcome = with_model(&st, &wb, &key, move |mut model| {
+    let outcome = with_model(&st, &ctx, &wb, &key, &pins, move |mut model| {
         let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
         for (src_tab, range) in ops::value_sources(&op_list) {
             values
@@ -491,7 +499,7 @@ pub(crate) async fn read_cells(
         ValidationError::new(field, e.inner().to_string())
     })?;
     let t = find_tab(&wb.doc, &tab)?;
-    check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    let pins = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
     if t.kind == TabKind::Data {
         return Err(ValidationError::new("tab", DATA_TAB).into());
     }
@@ -504,7 +512,7 @@ pub(crate) async fn read_cells(
     );
     let range = req.range;
     let tab_key = tab.clone();
-    let (model, cells) = with_model(&st, &wb, &key, move |m| {
+    let (model, cells) = with_model(&st, &ctx, &wb, &key, &pins, move |m| {
         let cells = m.read(&tab_key, range);
         Ok((m, cells))
     })

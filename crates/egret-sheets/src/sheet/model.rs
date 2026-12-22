@@ -13,6 +13,7 @@ use ironcalc_base::Model;
 
 use crate::dto::{Cell, CellRange, CellStyle, SheetCell, SheetFrozen, SheetSnapshot};
 use crate::sheet::content::{Grid, GridCell, StyleAttrs};
+use crate::sheet::lift::{self, LiftEnv, LiftState};
 use crate::sheet::whitelist::{self, HIDDEN_SHEET};
 
 /// Cells a snapshot carries before it is `truncated` (spec §7.1).
@@ -31,8 +32,8 @@ pub struct ModelTab {
 type Computed = (Cell, Option<String>);
 
 pub struct SheetModel {
-    model: Model<'static>,
-    tabs: Vec<ModelTab>,
+    pub(super) model: Model<'static>,
+    pub(super) tabs: Vec<ModelTab>,
     /// IronCalc sheet names in model order, the hidden sheet last. A tab's stored name when
     /// IronCalc and the tab-name rules accept it, else an internal name (see [`internal_name`]).
     names: Vec<String>,
@@ -40,6 +41,8 @@ pub struct SheetModel {
     notes: HashMap<(u32, u32, u32), String>,
     /// Last computed value of every grid cell, to report what an edit changed.
     values: HashMap<(u32, u32, u32), Computed>,
+    /// Data-tab lift state (spec §6.4); empty when the workbook has no data tab.
+    pub(super) lift: LiftState,
 }
 
 impl std::fmt::Debug for SheetModel {
@@ -117,6 +120,14 @@ fn place_sheet(model: &mut Model<'static>, i: usize, name: &str) -> Result<(), S
 impl SheetModel {
     /// Build from the sheet tabs (key, name, grid) in doc order, then evaluate.
     pub fn build(tabs: Vec<(String, String, Grid)>) -> Result<Self, String> {
+        Self::build_with(tabs, None)
+    }
+
+    /// [`Self::build`] with the data tabs a formula may read (answered as the viewer).
+    pub fn build_with(
+        tabs: Vec<(String, String, Grid)>,
+        env: Option<LiftEnv>,
+    ) -> Result<Self, String> {
         let mut model = Model::new_empty("egret", "en", "UTC", "en").map_err(ic)?;
         let mut out = Vec::with_capacity(tabs.len());
         let mut names: Vec<String> = Vec::with_capacity(tabs.len() + 1);
@@ -155,6 +166,7 @@ impl SheetModel {
             names,
             notes: HashMap::new(),
             values: HashMap::new(),
+            lift: LiftState::new(env),
         };
         for t in 0..me.tabs.len() {
             let sheet = me.tabs[t].sheet;
@@ -168,7 +180,7 @@ impl SheetModel {
                 me.write_cell(sheet, r, c, Some(&cell))?;
             }
         }
-        me.model.evaluate();
+        me.evaluate_lifted()?;
         let keys = me.all_cell_keys();
         for k in keys {
             let v = me.compute(k.0, k.1, k.2);
@@ -234,22 +246,38 @@ impl SheetModel {
         self.model
             .set_cell_style(sheet, row, col, &Style::default())
             .map_err(ic)?;
+        self.unlift_cell((sheet, r, c));
         let input = cell.map(|x| x.input.as_str()).unwrap_or("");
-        let verdict = whitelist::check_in(
-            input,
-            &whitelist::Context {
-                sheets: &self.names,
-                sheet,
-                row: r,
-                col: c,
-            },
-        );
-        let fed = match verdict.substitute() {
-            Some((sub, note)) => {
+        let draft = match (&self.lift.env, input.starts_with('=')) {
+            (Some(env), true) => lift::draft(env, &self.names[sheet as usize], input),
+            _ => None,
+        };
+        let ctx = whitelist::Context {
+            sheets: &self.names,
+            sheet,
+            row: r,
+            col: c,
+        };
+        let refused = match &draft {
+            Some(d) => d
+                .checks
+                .iter()
+                .map(|t| whitelist::check_in(t, &ctx))
+                .find_map(|v| v.substitute()),
+            None => whitelist::check_in(input, &ctx).substitute(),
+        };
+        let fed = match (refused, draft) {
+            (Some((sub, note)), _) => {
                 self.notes.insert((sheet, r, c), note);
                 sub.to_string()
             }
-            None => input.to_string(),
+            (None, Some(d)) => {
+                if let Some(n) = &d.note {
+                    self.notes.insert((sheet, r, c), n.clone());
+                }
+                self.lift_register((sheet, r, c), &d)?
+            }
+            (None, None) => input.to_string(),
         };
         self.model
             .set_user_input(sheet, row, col, fed)
@@ -274,7 +302,11 @@ impl SheetModel {
         let v = match (value, kind) {
             (CellValue::String(s), Some(CellType::ErrorValue)) => Cell::E {
                 v: s,
-                m: self.notes.get(&(sheet, r, c)).cloned(),
+                m: self
+                    .notes
+                    .get(&(sheet, r, c))
+                    .cloned()
+                    .or_else(|| self.lift_note((sheet, r, c))),
             },
             (CellValue::None, _) => Cell::Null,
             (CellValue::String(s), _) => Cell::S { v: s },
@@ -415,7 +447,7 @@ impl SheetModel {
                 self.write_cell(sheet, *r, *c, cell.as_ref())?;
             }
         }
-        self.model.evaluate();
+        self.evaluate_lifted()?;
         let mut changed_keys: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
         for (key, cells) in touched {
             if let Some(t) = self.tab(key) {

@@ -2086,7 +2086,7 @@ fn snapshot_id(v: &Value) -> Option<i64> {
 /// ([`viewer_snapshot`]), which opens unpinned when the viewer is refused or
 /// there is no `$history`: access to the data is decided by the viewer's own
 /// `describe` right after.
-async fn current_snapshot(
+pub(crate) async fn current_snapshot(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,

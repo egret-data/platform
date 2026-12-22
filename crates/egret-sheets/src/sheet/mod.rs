@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod content;
 pub mod gate;
+pub mod lift;
 pub mod model;
 pub mod ops;
 pub mod series;
