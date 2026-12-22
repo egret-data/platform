@@ -4,10 +4,11 @@ pub mod audit;
 pub mod doc;
 pub mod dto;
 pub mod routes;
+pub mod settings;
 pub mod store;
 
 pub use dto::*;
-pub use routes::{sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};
+pub use routes::{sheets_app, sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};
 
 /// OpenAPI fragment for `/api/v1/ws/{ws}/sheets…`.
 pub fn openapi() -> utoipa::openapi::OpenApi {

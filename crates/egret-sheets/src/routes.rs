@@ -4,7 +4,7 @@
 //! summary, edge and refresh stay `501 not_implemented` until B4/B6.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::header::ETAG;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::dto::*;
-use crate::{audit, doc, store};
+use crate::{audit, doc, settings, store};
 
 const PERM_READ: &str = "sheet:read";
 const PERM_WRITE: &str = "sheet:write";
@@ -103,6 +103,8 @@ pub enum SheetsHttpError {
     VersionConflict { current_version: i64 },
     /// 409: permanent delete of a workbook that is not in the trash.
     NotTrashed,
+    /// 503 `sheets_not_enabled`: the workspace has the `sheets` feature off.
+    NotEnabled,
 }
 
 impl From<ValidationError> for SheetsHttpError {
@@ -165,6 +167,15 @@ impl IntoResponse for SheetsHttpError {
                 Json(ErrorBody {
                     error: "workbook is not in the trash; move it to trash first".into(),
                     code: Some("not_trashed".into()),
+                    details: None,
+                }),
+            )
+                .into_response(),
+            Self::NotEnabled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "sheets are not enabled for this workspace".into(),
+                    code: Some(settings::NOT_ENABLED.into()),
                     details: None,
                 }),
             )
@@ -240,6 +251,30 @@ pub fn sheets_router() -> Router<SheetsApiState> {
             "/v1/ws/{workspace}/sheets/{id}/tabs/{tab}/refresh",
             post(refresh_tab),
         )
+}
+
+/// The sheets surface as it is mounted: [`sheets_router`] behind the B7
+/// workspace layer.
+///
+/// One layer, not a check per handler: it authenticates, refuses a workspace
+/// with the `sheets` feature off (`503 sheets_not_enabled`, before any handler
+/// runs) and publishes the workspace's settings to the handlers. A route added
+/// to [`sheets_router`] is covered without touching it — the shape whose
+/// absence the B7 mutations target.
+///
+/// State has to be applied here rather than by the caller: `middleware::from_fn`
+/// runs with unit state, so a middleware that reads `State<SheetsApiState>` must
+/// be built with `from_fn_with_state`, exactly as `ranger_router` does.
+pub fn sheets_app<S>(state: SheetsApiState) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    sheets_router()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            settings::feature_gate,
+        ))
+        .with_state(state)
 }
 
 #[derive(Deserialize)]
@@ -326,12 +361,12 @@ fn parse_folder_id(body: &Value) -> Result<Option<Uuid>, ValidationError> {
     }
 }
 
-fn parse_doc(body: &Value) -> Result<WorkbookDoc, ValidationError> {
+fn parse_doc(body: &Value, limits: &doc::Limits) -> Result<WorkbookDoc, ValidationError> {
     let value = body
         .get("doc")
         .cloned()
         .ok_or_else(|| ValidationError::new("doc", "doc is required"))?;
-    doc::parse(value)
+    doc::parse_with(value, limits)
 }
 
 fn object_ref_for(ctx: &WorkspaceContext, wb: &Workbook) -> ObjectRef {
@@ -488,13 +523,14 @@ async fn list_workbooks(
 async fn create_workbook(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
+    Extension(limits): Extension<settings::SheetsSettings>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<(StatusCode, Json<Workbook>)> {
     require(&*st.pdp, &ctx, PERM_WRITE).await?;
     let raw = read_json(body)?;
     let name = required_name(&raw)?;
     let folder_id = parse_folder_id(&raw)?;
-    let doc = parse_doc(&raw)?;
+    let doc = parse_doc(&raw, &limits.doc_limits())?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
@@ -575,6 +611,7 @@ async fn update_workbook(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
     Path((_workspace, id)): Path<(String, Uuid)>,
+    Extension(limits): Extension<settings::SheetsSettings>,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
@@ -583,7 +620,7 @@ async fn update_workbook(
     let expected = if_match(&headers)?;
     let raw = read_json(body)?;
     let name = optional_name(&raw)?;
-    let doc = parse_doc(&raw)?;
+    let doc = parse_doc(&raw, &limits.doc_limits())?;
     let outcome = store::update(
         &st.db,
         ctx.workspace_id,

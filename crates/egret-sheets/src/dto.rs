@@ -330,13 +330,20 @@ pub struct WindowRequest {
 
 impl WindowRequest {
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_with(WINDOW_MAX_ROWS)
+    }
+
+    /// [`Self::validate`] with the workspace's `sheets.window_max_rows`
+    /// (at most the API maximum), so a tighter limit is refused before the
+    /// engine is asked for a window.
+    pub fn validate_with(&self, max_rows: u32) -> Result<(), ValidationError> {
         if self.limit == 0 {
             return Err(ValidationError::new("limit", "limit must be at least 1"));
         }
-        if self.limit > WINDOW_MAX_ROWS {
+        if self.limit > max_rows.min(WINDOW_MAX_ROWS) {
             return Err(ValidationError::new(
                 "limit",
-                format!("limit must be at most {WINDOW_MAX_ROWS}"),
+                format!("limit must be at most {}", max_rows.min(WINDOW_MAX_ROWS)),
             ));
         }
         Ok(())
