@@ -144,6 +144,12 @@ describe("defaultTabName", () => {
     expect(defaultTabName("__x", tabs)).toBe("x");
     expect(defaultTabName("'q's'", tabs)).toBe("q's");
     expect(defaultTabName("''", tabs)).toBe("Data");
+    expect(defaultTabName("'__x", tabs)).toBe("x");
+    expect(defaultTabName("_'x", tabs)).toBe("x");
+    expect(defaultTabName("__'_'", tabs)).toBe("Data");
+    expect(defaultTabName("x_'", tabs)).toBe("x_");
+    expect(defaultTabName("' __x", tabs)).toBe("x");
+    expect(defaultTabName("x' '", tabs)).toBe("x");
     expect(defaultTabName("___", tabs)).toBe("Data");
     expect(defaultTabName("orders", tabs)).toBe("orders (2)");
     expect(defaultTabName("Plan", tabs)).toBe("Plan");

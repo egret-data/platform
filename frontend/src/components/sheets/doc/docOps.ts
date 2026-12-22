@@ -222,7 +222,7 @@ export function uniqueTabName(base: string, tabs: readonly { name: string }[]): 
  * spaces, leading underscores go, an empty result is "Data", and `uniqueTabName` makes it free and short enough.
  */
 export function defaultTabName(base: string, tabs: readonly { name: string }[]): string {
-  const cleaned = base.replace(new RegExp(FORBIDDEN_TAB_CHARS.source, "g"), " ").replace(/\s+/g, " ").trim().replace(/^_+/, "").replace(/^'+|'+$/g, "").trim();
+  const cleaned = base.replace(new RegExp(FORBIDDEN_TAB_CHARS.source, "g"), " ").replace(/\s+/g, " ").trim().replace(/^[_'\s]+/, "").replace(/[\s']+$/, "").trim();
   return uniqueTabName(cleaned === "" ? "Data" : cleaned, tabs);
 }
 
