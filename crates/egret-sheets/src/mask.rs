@@ -5,10 +5,19 @@
 //! evaluation `POST /perm/explain` gives, over the artifact each engine profile
 //! downloads. Metastore reads only, once per `open` / `refresh`; never per window.
 //!
+//! The evaluation is asked about the viewer's engine username, so a flag is
+//! computed only when the engine session runs as exactly that principal: a
+//! delegated connection. A non-delegated one runs as the viewer's email or a
+//! service credential, and its flags are `None`.
+//!
+//! A dataset over a physical table resolves to that table (`source::resolve`),
+//! so it gets a real flag like a table tab; a virtual (SQL) dataset does not.
+//!
 //! `None` is an answer: egret cannot tell honestly. It is every column's flag
-//! when the source is not one physical table (SQL, dataset, saved query), the
-//! table names no catalog, the viewer has no engine username or the catalog is
-//! not registered, or the lookup fails; and a column's when the profiles'
+//! when the source is not one physical table (SQL, virtual dataset, saved
+//! query), the table names no catalog, the connection is not delegated or not
+//! in the viewer's workspace, the viewer has no engine username or the catalog
+//! is not registered, or the lookup fails; and a column's when the profiles'
 //! answer is undecidable, missing or split (see that function's doc).
 
 use egret_core::WorkspaceContext;
@@ -45,6 +54,21 @@ async fn lookup(
     let Some(catalog) = &target.catalog else {
         return Ok(None);
     };
+    // The flag is about the principal the engine session runs as. Only a
+    // delegated connection runs as the viewer's username (impersonation or
+    // the viewer's own engine token, `egret_query::execution::delegation_for`);
+    // a non-delegated one runs as the viewer's email or a service credential,
+    // whose masks the evaluation below would not be asked about.
+    let delegated: Option<bool> = sqlx::query_scalar(
+        "SELECT delegated FROM query.databases WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(src.database_id)
+    .bind(ctx.workspace_id.0)
+    .fetch_optional(pool)
+    .await?;
+    if delegated != Some(true) {
+        return Ok(None);
+    }
     let username: Option<String> =
         sqlx::query_scalar("SELECT username::text FROM users WHERE id = $1")
             .bind(ctx.principal.user_id.0)

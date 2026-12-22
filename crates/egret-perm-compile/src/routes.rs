@@ -2961,6 +2961,49 @@ pub(crate) async fn explain_users(
     target: &Scope,
     opa_cache: Option<&crate::opa::cache::SnapshotCache>,
 ) -> Result<Vec<ExplainResponse>, PermHttpError> {
+    explain_users_memo(
+        conn,
+        users,
+        action,
+        target,
+        opa_cache,
+        &mut ExplainMemo::default(),
+    )
+    .await
+}
+
+/// The per-profile inputs [`explain_users`] reads from the metastore, kept
+/// across calls that explain several targets of ONE catalog in a row (one
+/// column after another of a table): the profile list, each profile's row,
+/// catalog map, plugin version, OPA snapshot and served artifact are a
+/// property of the profile, not of the column. Filled lazily, at the exact
+/// point the uncached path reads each, so a refusal surfaces in the same
+/// order. Never kept beyond one caller's request.
+#[derive(Default)]
+pub(crate) struct ExplainMemo {
+    services: HashMap<Uuid, Vec<i64>>,
+    profiles: HashMap<i64, ProfileInputs>,
+}
+
+struct ProfileInputs {
+    svc: ServiceRow,
+    not_reapplied: Vec<String>,
+    no_tag_warning: Option<String>,
+    catalogs: Option<Vec<egret_policy::CatalogRow>>,
+    plugin_version: Option<egret_ranger_eval::eval::PluginVersion>,
+    snapshot: Option<explain_opa::ExplainSnapshot>,
+    artifact: Option<ServicePolicySet>,
+}
+
+/// [`explain_users`] reading its per-profile inputs through `memo`.
+pub(crate) async fn explain_users_memo(
+    conn: &mut sqlx::PgConnection,
+    users: &[String],
+    action: Action,
+    target: &Scope,
+    opa_cache: Option<&crate::opa::cache::SnapshotCache>,
+    memo: &mut ExplainMemo,
+) -> Result<Vec<ExplainResponse>, PermHttpError> {
     // ONE resolution for the whole response, not one per profile: the levels it
     // synthesises are the literal `catalog`/`schema`/`table`/`column` keys
     // `ServiceTags::from_assignments` writes, which do not vary by engine (that
@@ -3014,14 +3057,40 @@ pub(crate) async fn explain_users(
     let mut gap_reason: Option<ClearanceMaskGapReason> = None;
     let mut cache = ExplainCache::default();
     let mut per_user: Vec<Vec<ExplainProfile>> = users.iter().map(|_| Vec::new()).collect();
-    for service_id in services_for_catalog_via(&mut *conn, target.catalog_id).await? {
-        let svc = get_service_by_id_via(&mut *conn, service_id).await?;
+    let service_ids = match memo.services.entry(target.catalog_id) {
+        std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
+        std::collections::hash_map::Entry::Vacant(e) => e
+            .insert(services_for_catalog_via(&mut *conn, target.catalog_id).await?)
+            .clone(),
+    };
+    for service_id in service_ids {
+        if let std::collections::hash_map::Entry::Vacant(slot) = memo.profiles.entry(service_id) {
+            let svc = get_service_by_id_via(&mut *conn, service_id).await?;
+            let (not_reapplied, no_tag_warning) = if engine_type_for(&svc.r#type).is_some() {
+                (
+                    engines_not_reapplied_via(&mut *conn, service_id, &svc.mechanism).await?,
+                    egret_policy::no_tag_service_warning_via(&mut *conn, &svc).await?,
+                )
+            } else {
+                (Vec::new(), None)
+            };
+            slot.insert(ProfileInputs {
+                svc,
+                not_reapplied,
+                no_tag_warning,
+                catalogs: None,
+                plugin_version: None,
+                snapshot: None,
+                artifact: None,
+            });
+        }
+        let inputs = memo.profiles.get_mut(&service_id).expect("filled above");
         // A profile this compiler does not target (a tag service, anything
         // else) has no engine whose plugin downloads it as a RESOURCE policy
         // set, so there is no per-engine answer to give for it. Same
         // classification the compiler itself uses, so the two cannot disagree
         // about which profiles are in scope.
-        let Some(engine) = engine_type_for(&svc.r#type) else {
+        let Some(engine) = engine_type_for(&inputs.svc.r#type) else {
             continue;
         };
         // Governance SP2b Task 16: an OPA profile's engines are asked by egret
@@ -3030,28 +3099,38 @@ pub(crate) async fn explain_users(
         // plugin, and its engines' images say nothing about one. The catalog
         // lookup is the Ranger path's own, below, repeated here so that path's
         // order (and so its refusals) stays exactly as it was.
-        let not_reapplied =
-            engines_not_reapplied_via(&mut *conn, service_id, &svc.mechanism).await?;
-        let no_tag_warning = egret_policy::no_tag_service_warning_via(&mut *conn, &svc).await?;
-        if svc.mechanism == "opa" {
-            let Some(catalog_name) = catalogs_for_service_via(&mut *conn, service_id)
-                .await?
-                .into_iter()
+        // (read when the memo entry was filled, above, in this same order)
+        if inputs.svc.mechanism == "opa" {
+            if inputs.catalogs.is_none() {
+                inputs.catalogs = Some(catalogs_for_service_via(&mut *conn, service_id).await?);
+            }
+            let Some(catalog_name) = inputs
+                .catalogs
+                .iter()
+                .flatten()
                 .find(|c| c.id == target.catalog_id)
-                .map(|c| c.name)
+                .map(|c| c.name.clone())
             else {
                 continue;
             };
-            let snapshot = opa_snapshot_for_explain(
-                &mut *conn,
-                opa_cache,
-                service_id,
-                (svc.policy_version, svc.tag_version),
-            )
-            .await?;
+            if inputs.snapshot.is_none() {
+                inputs.snapshot = Some(
+                    opa_snapshot_for_explain(
+                        &mut *conn,
+                        opa_cache,
+                        service_id,
+                        (inputs.svc.policy_version, inputs.svc.tag_version),
+                    )
+                    .await?,
+                );
+            }
+            let inputs = &*inputs;
+            let (svc, not_reapplied, no_tag_warning) =
+                (&inputs.svc, &inputs.not_reapplied, &inputs.no_tag_warning);
+            let snapshot = inputs.snapshot.as_ref().expect("filled above");
             for (i, user) in users.iter().enumerate() {
                 let mut profile = opa_profile(&OpaProfileInput {
-                    snapshot: &snapshot,
+                    snapshot,
                     service_id,
                     service_name: &svc.name,
                     engine,
@@ -3071,20 +3150,34 @@ pub(crate) async fn explain_users(
         // version of egret's default image for the type when none is. Several bound engines of one profile are
         // refused to disagree — a profile is evaluated at ONE version here, and
         // a guess between two would be an evaluation nobody measured.
-        let plugin_version = profile_plugin_version(&mut *conn, service_id, engine).await?;
+        if inputs.plugin_version.is_none() {
+            inputs.plugin_version =
+                Some(profile_plugin_version(&mut *conn, service_id, engine).await?);
+        }
         // The compiler's own reachability test: a catalog absent from this map
         // is out of scope for this profile, and a request naming it would be
         // built from a catalog name this profile's policies never mention.
-        let Some(catalog_name) = catalogs_for_service_via(&mut *conn, service_id)
-            .await?
-            .into_iter()
+        if inputs.catalogs.is_none() {
+            inputs.catalogs = Some(catalogs_for_service_via(&mut *conn, service_id).await?);
+        }
+        let Some(catalog_name) = inputs
+            .catalogs
+            .iter()
+            .flatten()
             .find(|c| c.id == target.catalog_id)
-            .map(|c| c.name)
+            .map(|c| c.name.clone())
         else {
             continue;
         };
 
-        let artifact = served_artifact_via(&mut *conn, &svc).await?;
+        if inputs.artifact.is_none() {
+            inputs.artifact = Some(served_artifact_via(&mut *conn, &inputs.svc).await?);
+        }
+        let inputs = &*inputs;
+        let (svc, not_reapplied, no_tag_warning) =
+            (&inputs.svc, &inputs.not_reapplied, &inputs.no_tag_warning);
+        let plugin_version = inputs.plugin_version.expect("filled above");
+        let artifact = inputs.artifact.as_ref().expect("filled above");
         // `ServiceDef::parse` of the envelope's OWN `serviceDef`, not of a def
         // looked up separately: the plugin evaluates against the def it was
         // handed, and the tag block's def (which the tag-policy tier check also
@@ -3154,7 +3247,7 @@ pub(crate) async fn explain_users(
         // D2: the gated classifications on the column with no NULL mask served.
         let clearance_masks_missing = if engine == EngineType::StarRocks
             && !column_clearances.is_empty()
-            && !serves_clearance_mask(&artifact, &service_def, &resource)
+            && !serves_clearance_mask(artifact, &service_def, &resource)
         {
             let reason = match gap_reason {
                 Some(r) => r,
@@ -3189,7 +3282,7 @@ pub(crate) async fn explain_users(
                     resolved_tags: resolved_tags.clone(),
                 };
                 let decision = egret_ranger_eval::eval::evaluate_data_mask(
-                    &artifact,
+                    artifact,
                     &request,
                     &service_def,
                     &config,
@@ -3203,10 +3296,10 @@ pub(crate) async fn explain_users(
                 let cleared_by_clearance =
                     matches!(&attribution, Some(ExplainAttribution::Clearance { .. }))
                         && matches!(&decision, MaskDecision::Masked(m)
-                        if named_in_mask_items(&artifact, &m.policy_name, user));
+                        if named_in_mask_items(artifact, &m.policy_name, user));
                 let replayed = if cleared_by_clearance {
-                    let without = replay_artifact
-                        .get_or_insert_with(|| without_clearance_policies(&artifact));
+                    let without =
+                        replay_artifact.get_or_insert_with(|| without_clearance_policies(artifact));
                     let decision = egret_ranger_eval::eval::evaluate_data_mask(
                         without,
                         &request,
@@ -3287,7 +3380,7 @@ pub(crate) async fn explain_users(
                     resolved_tags: resolved_tags.clone(),
                 };
                 let decision =
-                    egret_ranger_eval::eval::evaluate(&artifact, &request, &service_def, &config);
+                    egret_ranger_eval::eval::evaluate(artifact, &request, &service_def, &config);
                 if masked_read_skips_access && access_type == "select" {
                     continue;
                 }
@@ -3317,7 +3410,7 @@ pub(crate) async fn explain_users(
                         resolved_tags: table_tags.clone(),
                     };
                     let decision = egret_ranger_eval::eval::evaluate(
-                        &artifact,
+                        artifact,
                         &request,
                         &service_def,
                         &config,
@@ -3345,7 +3438,7 @@ pub(crate) async fn explain_users(
                         resolved_tags: table_tags.clone(),
                     };
                     let decision = egret_ranger_eval::eval::evaluate_row_filter(
-                        &artifact,
+                        artifact,
                         &request,
                         &service_def,
                         &config,
