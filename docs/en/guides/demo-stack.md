@@ -104,6 +104,10 @@ The demo sets these in `deploy/docker-compose.demo.yml`. They live in the `[engi
 | `EGRET_ENGINES__DOCKER__CALLBACK_URL` | unset | URL the engines use to reach Egret, when it differs from the default (derived from `catalog.public_url`, here `http://egret:8080`). An empty value is refused. The JWT signing keys are always fetched from `catalog.public_url`. |
 | `EGRET_ENGINES__DOCKER__ALLOWED_IMAGES` | unset (`["trinodb/trino"]`) | Image repositories an engine may use, exact match without the tag, as a JSON array. |
 
+### Sheets rights fixture (E2E only)
+
+`just demo-sheets-e2e-seed` adds engine `sheets-e2e`, a 1M-row table `demo_warehouse.sheets_e2e.orders`, three test users, one row filter and one mask, for the Egret Sheets rights e2e. `just demo-sheets-e2e-teardown` removes them. Both are idempotent. The expected row counts per user are in `deploy/demo/sheets-e2e/README.md`.
+
 ## Images: build or pull
 
 `just demo-up-build` builds the three egret images of the stack from this checkout (`egret-demo-egret-dbt:dev` from the `demo-dbt` stage of `deploy/docker/backend.Dockerfile`, `egret-demo-frontend:dev`, `egret-demo-renderer:dev`). That is the path for changing egret, and `docker compose ... up -d --build --no-deps egret` (or `frontend`) rebuilds one service.
