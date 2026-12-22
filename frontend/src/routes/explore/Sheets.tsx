@@ -42,10 +42,6 @@ function initialFromParams(p: URLSearchParams): OpenSourceInitial | null {
   };
 }
 
-// TEMP(created_by_name): the backend adds `created_by_name: string | null` to WorkbookSummary. Until `npm run gen:api`
-// brings it into the generated type, widen it here; delete this alias and use WorkbookSummary directly afterwards.
-type OwnedSummary = WorkbookSummary & { created_by_name?: string | null };
-
 export default function Sheets() {
   const ws = useParams().workspace!;
   const nav = useNavigate();
@@ -67,7 +63,7 @@ export default function Sheets() {
   const canSeeTrash = canManage || showTrash || (trashed.data ?? []).some(canManageItem);
   // The list carries the creator's display name, so no /members call (403 without workspace:manage_members).
   const ownerName = useCallback(
-    (w: OwnedSummary): string => (me?.user_id === w.created_by ? "You" : (w.created_by_name ?? "—")),
+    (w: WorkbookSummary): string => (me?.user_id === w.created_by ? "You" : (w.created_by_name ?? "—")),
     [me],
   );
   const { duplicate, trash, restore, remove } = useWorkbookMutations(ws);

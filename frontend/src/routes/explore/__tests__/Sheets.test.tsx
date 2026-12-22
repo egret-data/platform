@@ -219,8 +219,8 @@ describe("Owner column", () => {
   it("shows You for mine, created_by_name for others, and a dash when the name is null", async () => {
     h.userId = "u-me";
     h.reply = listReply([
-      workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me Myself" } as never),
-      workbook({ id: "b", name: "Anns", created_by: "u-ann", created_by_name: "Ann Lee" } as never),
+      workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me Myself" }),
+      workbook({ id: "b", name: "Anns", created_by: "u-ann", created_by_name: "Ann Lee" }),
     ]);
     renderPage();
     await screen.findByText("Mine");
@@ -231,7 +231,7 @@ describe("Owner column", () => {
 
   it("shows an em dash, never the raw id, when created_by_name is null", async () => {
     h.userId = "u-me";
-    h.reply = listReply([workbook({ id: "c", name: "Ghost", created_by: "u-gone", created_by_name: null } as never)]);
+    h.reply = listReply([workbook({ id: "c", name: "Ghost", created_by: "u-gone", created_by_name: null })]);
     renderPage();
     await screen.findByText("Ghost");
     const row = screen.getByText("Ghost").closest("tr")!;
@@ -242,8 +242,8 @@ describe("Owner column", () => {
   it("never requests /members, even a delayed one; with /members at 403 the Owner column shows no UUID and logs no error", async () => {
     h.userId = "u-me";
     h.reply = listReply([
-      workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me" } as never),
-      workbook({ id: "b", name: "Anns", created_by: "11111111-2222-3333-4444-555555555555", created_by_name: null } as never),
+      workbook({ id: "a", name: "Mine", created_by: "u-me", created_by_name: "Me" }),
+      workbook({ id: "b", name: "Anns", created_by: "11111111-2222-3333-4444-555555555555", created_by_name: null }),
     ]);
     // apiJson calls the module-internal apiFetch, so the apiFetch mock cannot see it: watch the wire instead.
     const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]", { status: 403 }));
