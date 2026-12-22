@@ -1079,6 +1079,11 @@ export const useSheetsCountRows = <TError = ErrorBody,
   status: 200
 }
 
+export type sheetsFindEdgeResponse202 = {
+  data: WindowBuilding
+  status: 202
+}
+
 export type sheetsFindEdgeResponse400 = {
   data: ErrorBody
   status: 400
@@ -1114,7 +1119,7 @@ export type sheetsFindEdgeResponse503 = {
   status: 503
 }
 
-export type sheetsFindEdgeResponseSuccess = (sheetsFindEdgeResponse200) & {
+export type sheetsFindEdgeResponseSuccess = (sheetsFindEdgeResponse200 | sheetsFindEdgeResponse202) & {
   headers: Headers;
 };
 export type sheetsFindEdgeResponseError = (sheetsFindEdgeResponse400 | sheetsFindEdgeResponse401 | sheetsFindEdgeResponse403 | sheetsFindEdgeResponse404 | sheetsFindEdgeResponse410 | sheetsFindEdgeResponse500 | sheetsFindEdgeResponse503) & {
@@ -1429,6 +1434,11 @@ export const useSheetsRefreshTab = <TError = ErrorBody,
   status: 200
 }
 
+export type sheetsSummarizeColumnResponse202 = {
+  data: WindowBuilding
+  status: 202
+}
+
 export type sheetsSummarizeColumnResponse400 = {
   data: ErrorBody
   status: 400
@@ -1464,7 +1474,7 @@ export type sheetsSummarizeColumnResponse503 = {
   status: 503
 }
 
-export type sheetsSummarizeColumnResponseSuccess = (sheetsSummarizeColumnResponse200) & {
+export type sheetsSummarizeColumnResponseSuccess = (sheetsSummarizeColumnResponse200 | sheetsSummarizeColumnResponse202) & {
   headers: Headers;
 };
 export type sheetsSummarizeColumnResponseError = (sheetsSummarizeColumnResponse400 | sheetsSummarizeColumnResponse401 | sheetsSummarizeColumnResponse403 | sheetsSummarizeColumnResponse404 | sheetsSummarizeColumnResponse410 | sheetsSummarizeColumnResponse500 | sheetsSummarizeColumnResponse503) & {
