@@ -729,6 +729,10 @@ describe("workbook screen: copy progress and build progress", () => {
 
     const bar = await screen.findByRole("progressbar", { name: "Preparing rows" });
     expect(bar).not.toHaveAttribute("aria-valuenow");
+    // Indeterminate is a sliding segment, not a 0 % (empty) fill.
+    const indicator = within(bar).getByTestId("progress-indicator");
+    expect(indicator).toHaveClass("progress-indeterminate");
+    expect(indicator.style.transform).not.toBe("translateX(-100%)");
     expect(screen.getByText("Preparing rows…")).toBeInTheDocument();
     progress = 0.4;
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });

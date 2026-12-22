@@ -96,7 +96,7 @@ function BuildingBar({ progress }: { progress: number }) {
       <Progress
         aria-label="Preparing rows"
         value={known ? percent : null}
-        className={cn("h-1.5 max-w-48", !known && "animate-pulse")}
+        className="h-1.5 max-w-48"
       />
       <span>{known ? `Preparing rows… ${percent}%` : "Preparing rows…"}</span>
     </div>

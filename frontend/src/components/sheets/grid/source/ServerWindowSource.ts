@@ -398,9 +398,9 @@ export class ServerWindowSource implements CellSource {
             const reply = response.data as WindowBuilding;
             this.onProgress?.(reply);
             if (!joined) {
-            joined = true;
-            this.buildingCalls += 1;
-          }
+              joined = true;
+              this.buildingCalls += 1;
+            }
             building += 1;
             const progress = typeof reply.progress === "number" && Number.isFinite(reply.progress) ? reply.progress : 0;
             this.setBuilding(Math.min(1, Math.max(0, progress)));
