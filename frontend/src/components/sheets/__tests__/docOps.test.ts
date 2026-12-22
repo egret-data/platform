@@ -12,10 +12,10 @@ import {
 } from "../doc/docOps";
 
 const META: SheetColumnMeta[] = [
-  { id: "a", title: "a", type: "n", key: true, masked: false },
-  { id: "b", title: "b", type: "s", key: false, masked: false },
-  { id: "c", title: "c", type: "d", key: false, masked: false },
-  { id: "d", title: "d", type: "ts", key: false, masked: false },
+  { id: "a", title: "a", type: "n", key: true, masked: false, calc: false, formula: null, error: null },
+  { id: "b", title: "b", type: "s", key: false, masked: false, calc: false, formula: null, error: null },
+  { id: "c", title: "c", type: "d", key: false, masked: false, calc: false, formula: null, error: null },
+  { id: "d", title: "d", type: "ts", key: false, masked: false, calc: false, formula: null, error: null },
 ];
 
 function tab(over: Partial<SheetTab> = {}): SheetTab {

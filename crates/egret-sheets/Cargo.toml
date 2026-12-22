@@ -32,6 +32,7 @@ async-trait.workspace = true
 tracing.workspace = true
 # Sheet-tab evaluation (S2 spec §4.4); same pin as egret-sheets-formula.
 ironcalc_base = "0.9.1"
+egret-sheets-formula = { path = "../egret-sheets-formula" }
 # Tab names are counted and compared in NFC, as the F4 tab strip does.
 unicode-normalization = "0.1"
 

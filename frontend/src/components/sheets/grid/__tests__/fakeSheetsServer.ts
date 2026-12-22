@@ -54,11 +54,11 @@ export interface Reply {
 }
 
 export const COLUMNS: readonly SheetColumnMeta[] = [
-  { id: "order_id", title: "order_id", type: "n", key: true, masked: false },
-  { id: "status", title: "status", type: "s", key: false, masked: false },
-  { id: "paid", title: "paid", type: "b", key: false, masked: false },
-  { id: "day", title: "day", type: "d", key: false, masked: false },
-  { id: "created", title: "created", type: "ts", key: false, masked: false },
+  { id: "order_id", title: "order_id", type: "n", key: true, masked: false, calc: false, formula: null, error: null },
+  { id: "status", title: "status", type: "s", key: false, masked: false, calc: false, formula: null, error: null },
+  { id: "paid", title: "paid", type: "b", key: false, masked: false, calc: false, formula: null, error: null },
+  { id: "day", title: "day", type: "d", key: false, masked: false, calc: false, formula: null, error: null },
+  { id: "created", title: "created", type: "ts", key: false, masked: false, calc: false, formula: null, error: null },
 ];
 
 export interface IssuedRequest {

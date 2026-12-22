@@ -9,7 +9,8 @@
 pub const HIDDEN_SHEET: &str = "__x";
 
 /// Functions sheet tabs evaluate (spec §8), upper case.
-pub const SHEET_FUNCTIONS: &[&str] = &[
+#[cfg(test)]
+const SHEET_FUNCTIONS: &[&str] = &[
     // Math (12)
     "SUM",
     "AVERAGE",
@@ -91,7 +92,10 @@ pub fn is_supported(name: &str) -> bool {
         .or_else(|| upper.strip_prefix("_XLFN."))
         .or_else(|| upper.strip_prefix("_XLWS."))
         .unwrap_or(&upper);
-    SHEET_FUNCTIONS.contains(&bare)
+    egret_sheets_formula::registry::lookup(bare).is_some_and(|d| {
+        d.paths
+            .contains(&egret_sheets_formula::registry::Path::Sheet)
+    })
 }
 
 /// The most cells the ranges of one formula may cover, counted as written (spec §4.4 eval cap).
@@ -372,6 +376,22 @@ impl Walk<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_sheet_path_matches_the_spec_list() {
+        let mut want = SHEET_FUNCTIONS.to_vec();
+        want.sort_unstable();
+        let mut got: Vec<&str> = egret_sheets_formula::registry::all()
+            .iter()
+            .filter(|d| {
+                d.paths
+                    .contains(&egret_sheets_formula::registry::Path::Sheet)
+            })
+            .map(|d| d.name)
+            .collect();
+        got.sort_unstable();
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn published_list_matches_spec_section_8() {
