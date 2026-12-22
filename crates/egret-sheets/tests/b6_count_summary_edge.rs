@@ -16,7 +16,7 @@ use egret_metastore::Db;
 use egret_query_api::{Limits, Param, QueryExecPort};
 use egret_sheets::index::BoundaryIndexCache;
 use egret_sheets::session::{SessionClaims, SessionSigner, SESSION_TTL_SECS};
-use egret_sheets::{sheets_router, SheetsApiState};
+use egret_sheets::{sheets_app, SheetsApiState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -325,7 +325,7 @@ async fn fixture() -> Fixture {
         owner_tok: token_for(&sessions, owner).await,
         editor_tok: token_for(&sessions, editor).await,
         viewer_tok: token_for(&sessions, viewer).await,
-        app: sheets_router().with_state(st),
+        app: sheets_app(st),
         slug,
         owner,
         database,

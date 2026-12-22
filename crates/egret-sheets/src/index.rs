@@ -140,6 +140,16 @@ pub struct IndexScope {
 /// One built boundary index: the sort-key values every [`BOUNDARY_STEP`] rows
 /// of the filtered window, how many rows tying each of them come before it, and
 /// the filtered total.
+///
+/// Cache-capacity caveat: when the cache is at its cap and every other slot is
+/// `Building` (which is never evicted), a freshly completed index is itself the
+/// only evictable slot and is dropped on insert (see
+/// `BoundaryIndexCache::enforce_capacity`). Callers then keep seeing `Building`
+/// for that key and must treat it as "not ready yet", not as a stuck build.
+///
+/// An empty filtered set yields no rows from the engine, so a
+/// [`BoundaryFetcher`] must read "no rows" as `total = 0` with no keys (not as
+/// an error and not as "still building").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundaryIndex {
     pub keys: Vec<Vec<Literal>>,
@@ -278,10 +288,14 @@ impl BoundaryIndexCache {
         }
     }
 
-    /// Drop a cached entry. A build still running for it is discarded when it
-    /// completes, so it cannot bring the evicted index back.
+    /// Drop a cached Ready/Failed entry (e.g. on refresh) and its scope tag. A
+    /// `Building` slot is kept: its task would otherwise write into a missing
+    /// slot and a second request would start a duplicate build.
     pub fn evict(&self, cache_key: &str) {
         let mut map = self.inner.lock().expect("boundary index cache poisoned");
+        if matches!(map.get(cache_key), Some(Slot::Building(_))) {
+            return;
+        }
         map.remove(cache_key);
         self.scopes
             .lock()
@@ -373,6 +387,10 @@ impl BoundaryIndexCache {
 
     /// Evict the oldest completed entries when the cache is over its cap. A
     /// building entry is never evicted (its task would have nowhere to write).
+    ///
+    /// If the cap is full of `Building` slots, the just-completed `Ready` entry
+    /// is the only candidate and is evicted immediately: the result is lost and
+    /// callers keep observing `Building` for that key.
     fn enforce_capacity(&self, map: &mut HashMap<String, Slot>) {
         while map.len() > self.limits.max_entries {
             let victim = map
@@ -1149,5 +1167,133 @@ mod tests {
             assert!(matches!(outcome, BuildOutcome::Ready(_)));
         }
         assert_eq!(cache.entry_count(), 2, "oldest entry is evicted");
+    }
+
+    struct EmptyFetcher;
+
+    #[async_trait::async_trait]
+    impl BoundaryFetcher for EmptyFetcher {
+        async fn fetch_boundaries(
+            &self,
+            _sql: &str,
+            _params: &[Param],
+            _progress: &AtomicU8,
+        ) -> Result<BoundaryIndex, String> {
+            // The engine returned no rows: an empty filtered set.
+            Ok(BoundaryIndex::new(Vec::new(), Vec::new(), 0, BOUNDARY_STEP))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_filtered_set_is_a_ready_index_with_total_zero() {
+        let cache = Arc::new(BoundaryIndexCache::new());
+        let outcome = ensure_boundary_index(
+            cache.clone(),
+            Arc::new(EmptyFetcher),
+            "empty".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+        let BuildOutcome::Ready(index) = outcome else {
+            panic!("an empty set is a finished build, not a pending one");
+        };
+        assert_eq!(index.total, 0);
+        assert!(index.keys.is_empty());
+        assert!(cache.status("empty").is_ready(), "and it is cached");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_never_evicts_a_building_slot_and_no_duplicate_build_starts() {
+        let cache = Arc::new(BoundaryIndexCache::with_limits(CacheLimits {
+            max_entries: 1,
+            ..CacheLimits::default()
+        }));
+        let slow = Arc::new(SlowFetcher::new());
+        let first = ensure_boundary_index(
+            cache.clone(),
+            slow.clone(),
+            "slow".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(first, BuildOutcome::Building { .. }));
+
+        // Another key completes: the cache is now over its cap of 1.
+        let done = ensure_boundary_index(
+            cache.clone(),
+            Arc::new(FastFetcher),
+            "fast".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+        // Cap 1 with a Building slot: the only evictable entry is the one that
+        // just completed, so it goes and the Building slot stays.
+        assert!(matches!(done, BuildOutcome::Building { .. }));
+        assert_eq!(cache.entry_count(), 1);
+
+        assert!(
+            matches!(cache.status("slow"), CacheStatus::Building { .. }),
+            "the Building slot survives capacity enforcement"
+        );
+        let again = ensure_boundary_index(
+            cache.clone(),
+            slow.clone(),
+            "slow".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(again, BuildOutcome::Building { .. }));
+        assert_eq!(
+            slow.fetches.load(Ordering::SeqCst),
+            1,
+            "no duplicate build for a key that is still building"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evict_drops_ready_and_failed_but_keeps_a_building_slot() {
+        let cache = Arc::new(BoundaryIndexCache::new());
+        let slow = Arc::new(SlowFetcher::new());
+        ensure_boundary_index(
+            cache.clone(),
+            slow.clone(),
+            "slow".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        ensure_boundary_index(
+            cache.clone(),
+            Arc::new(FastFetcher),
+            "fast".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+
+        cache.evict("fast");
+        assert!(matches!(cache.status("fast"), CacheStatus::Missing));
+        cache.evict("slow");
+        assert!(
+            matches!(cache.status("slow"), CacheStatus::Building { .. }),
+            "evict must not orphan a running build's slot"
+        );
+        assert_eq!(cache.entry_count(), 1);
     }
 }

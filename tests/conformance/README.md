@@ -10,11 +10,11 @@ writes the report. It tears the stack down on every path, including after a fail
 
 ## Requirements
 
-Docker (Compose v2) and the demo images built by `just demo-dbt-up` on this machine:
+Docker (Compose v2) and the demo images built by `just demo-up-build` on this machine:
 `egret-demo-egret-dbt:dev`, `egret-demo-githost-stub:dev`, `egret-demo-trino-tls:dev` (plus
 `postgres:16` and the pinned `trinodb/trino` image). The CI build step gets them without starting
 the stack with `tests/conformance/ci-build-images.sh <project>`, which pulls the base image pins
-from `lib/stack base-images` and runs the same Compose build as `just demo-dbt-up` for only
+from `lib/stack base-images` and runs the same Compose build as `just demo-up-build` for only
 `egret`, `trino-tls` and `githost-stub` (the egret image comes from the checked-out commit; layer
 and cargo-target caches stay in the daemon). The images are overridable with
 `CONFORMANCE_EGRET_IMAGE`, `CONFORMANCE_GITHOST_IMAGE`, `CONFORMANCE_TRINO_TLS_IMAGE`,

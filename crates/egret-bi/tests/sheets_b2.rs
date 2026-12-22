@@ -167,6 +167,7 @@ async fn migration_0303_creates_the_sheets_schema_tables_and_defaults() {
             "created_at",
             "updated_at",
             "version",
+            "rev",
             "deleted_at",
         ],
         "sheets.workbooks columns must match spec §4"
@@ -497,4 +498,303 @@ async fn share_routes_accept_kind_sheet_and_reject_cross_workspace_and_trashed()
         StatusCode::FORBIDDEN,
         "ws_editor lacks sheet:manage on a sheets folder"
     );
+}
+
+/// Trash guard on the share/tag routes, for every kind that can be trashed.
+/// Policy: a trashed object cannot gain access (grant PUT, tag assign -> 404), but a
+/// manager can still see and REMOVE access (grant list/delete, tag unassign work),
+/// so a share leaked onto an object that was then trashed is revocable without a
+/// restore. A non-manager still gets 403 on those routes.
+#[tokio::test]
+async fn trash_guard_blocks_adding_access_but_not_revoking_it_for_every_kind() {
+    use egret_bi::{NewColumn, SourceSpec};
+    use serde_json::json;
+
+    let db = connect().await;
+    let owner = seed_user(&db).await;
+    let (ws, slug) = seed_workspace(&db, owner).await;
+    let admin = seed_user(&db).await;
+    add_member(&db, ws, admin, "ws_admin").await;
+    let viewer = seed_user(&db).await;
+    add_member(&db, ws, viewer, "ws_viewer").await;
+    let guest = seed_user(&db).await;
+
+    let db_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+         VALUES ($1, 'trino', '127.0.0.1', 1, $2) RETURNING id",
+    )
+    .bind(format!("db-{}", Uuid::new_v4().simple()))
+    .bind(ws)
+    .fetch_one(&db.pool)
+    .await
+    .expect("database");
+
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let st = build_state(db.clone(), pdp);
+    let admin_tok = session_for(&st.sessions, admin).await;
+    let viewer_tok = session_for(&st.sessions, viewer).await;
+
+    let mk_ds = |name: &'static str| {
+        let st = st.clone();
+        async move {
+            st.datasets
+                .create(
+                    ws,
+                    db_id,
+                    name,
+                    "",
+                    &SourceSpec::Virtual {
+                        sql: "SELECT 1 AS a".into(),
+                    },
+                    &[NewColumn {
+                        column_name: "a".into(),
+                        data_type: "bigint".into(),
+                        type_generic: "numeric".into(),
+                        is_temporal: false,
+                    }],
+                    Some(egret_core::UserId(owner)),
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let ds_live = mk_ds("live_ds").await;
+    let ds_trashed = mk_ds("trashed_ds").await;
+    let mk_chart = |name: &'static str| {
+        let st = st.clone();
+        async move {
+            st.charts
+                .create(
+                    ws,
+                    ds_live,
+                    name,
+                    "",
+                    "table",
+                    &json!({"spec": {"columns": ["a"], "row_limit": 5}}),
+                    Some(owner),
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let ch_live = mk_chart("live_chart").await;
+    let ch_trashed = mk_chart("trashed_chart").await;
+    let mk_dash = |name: &'static str| {
+        let st = st.clone();
+        async move {
+            st.dashboards
+                .create(ws, name, "", Some(owner))
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let dash_live = mk_dash("live_dash").await;
+    let dash_trashed = mk_dash("trashed_dash").await;
+    let sh_live = seed_workbook(&db, ws, owner, "live wb", false).await;
+    let sh_trashed = seed_workbook(&db, ws, owner, "trashed wb", true).await;
+    st.datasets.set_trashed(ds_trashed, true).await.unwrap();
+    st.charts.set_trashed(ch_trashed, true).await.unwrap();
+    st.dashboards.set_trashed(dash_trashed, true).await.unwrap();
+
+    let tag: Uuid =
+        sqlx::query_scalar("INSERT INTO tags (key, name) VALUES ($1, 't') RETURNING id")
+            .bind(format!("k-{}", Uuid::new_v4().simple()))
+            .fetch_one(&db.pool)
+            .await
+            .expect("tag");
+    let role_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM roles WHERE scope = 'workspace' AND name = 'ws_viewer'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+
+    let app = shares_router().with_state(st);
+    let call = |token: &str, method: &str, path: String, body: Option<String>| {
+        let app = app.clone();
+        let token = token.to_string();
+        let method = method.to_string();
+        let uri = format!("/ws/{slug}{path}");
+        async move {
+            let mut b = Request::builder()
+                .method(method.as_str())
+                .uri(uri)
+                .header("Cookie", format!("egret_session={token}"));
+            let body = match body {
+                Some(s) => {
+                    b = b.header("Content-Type", "application/json");
+                    Body::from(s)
+                }
+                None => Body::empty(),
+            };
+            let resp = app.oneshot(b.body(body).unwrap()).await.unwrap();
+            let status = resp.status();
+            (status, body_string(resp).await)
+        }
+    };
+    let put_body =
+        format!(r#"{{"principal_type":"user","principal_id":"{guest}","role":"ws_viewer"}}"#);
+
+    for (kind, live, trashed) in [
+        ("dataset", ds_live, ds_trashed),
+        ("chart", ch_live, ch_trashed),
+        ("dashboard", dash_live, dash_trashed),
+        ("sheet", sh_live, sh_trashed),
+    ] {
+        let base = |id: Uuid| format!("/objects/{kind}/{id}");
+
+        // Control: the same routes work on the live object (so a 404 below is the trash guard).
+        let (s, b) = call(
+            &admin_tok,
+            "PUT",
+            format!("{}/grants", base(live)),
+            Some(put_body.clone()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{kind}: grant PUT on live; {b}");
+        let (s, b) = call(
+            &admin_tok,
+            "PUT",
+            format!("{}/tags/{tag}", base(live)),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{kind}: tag assign on live; {b}");
+
+        // Adding access to a trashed object is refused and writes nothing.
+        let (s, _) = call(
+            &admin_tok,
+            "PUT",
+            format!("{}/grants", base(trashed)),
+            Some(put_body.clone()),
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::NOT_FOUND,
+            "{kind}: grant PUT on trashed must 404"
+        );
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM access_grants WHERE scope_type = 'object' AND scope_id = $1",
+        )
+        .bind(trashed)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "{kind}: refused grant PUT must not insert");
+        let (s, _) = call(
+            &admin_tok,
+            "PUT",
+            format!("{}/tags/{tag}", base(trashed)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::NOT_FOUND,
+            "{kind}: tag assign on trashed must 404"
+        );
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM tag_assignments WHERE object_type = $1 AND object_id = $2",
+        )
+        .bind(kind)
+        .bind(trashed)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "{kind}: refused tag assign must not insert");
+
+        // A share/tag that existed before the object was trashed (seeded directly).
+        let grant_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, object_type, scope_id) \
+             VALUES ('user', $1, $2, 'object', $3, $4) RETURNING id",
+        )
+        .bind(guest)
+        .bind(role_id)
+        .bind(kind)
+        .bind(trashed)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tag_assignments (tag_id, object_type, object_id) VALUES ($1, $2, $3)",
+        )
+        .bind(tag)
+        .bind(kind)
+        .bind(trashed)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        // Non-manager: still 403 (not a 404 oracle, not allowed).
+        let (s, _) = call(
+            &viewer_tok,
+            "GET",
+            format!("{}/grants", base(trashed)),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{kind}: viewer list on trashed");
+        let (s, _) = call(
+            &viewer_tok,
+            "DELETE",
+            format!("{}/grants/{grant_id}", base(trashed)),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{kind}: viewer revoke on trashed");
+        let (s, _) = call(
+            &viewer_tok,
+            "DELETE",
+            format!("{}/tags/{tag}", base(trashed)),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{kind}: viewer untag on trashed");
+
+        // Manager: list sees the leaked share, delete revokes it, untag removes the tag.
+        let (s, b) = call(&admin_tok, "GET", format!("{}/grants", base(trashed)), None).await;
+        assert_eq!(s, StatusCode::OK, "{kind}: manager list on trashed; {b}");
+        assert!(
+            b.contains(&grant_id.to_string()),
+            "{kind}: list shows the share; {b}"
+        );
+        let (s, b) = call(
+            &admin_tok,
+            "DELETE",
+            format!("{}/grants/{grant_id}", base(trashed)),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{kind}: manager revoke on trashed; {b}");
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM access_grants WHERE id = $1")
+            .bind(grant_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{kind}: grant must be gone after revoke");
+        let (s, b) = call(
+            &admin_tok,
+            "DELETE",
+            format!("{}/tags/{tag}", base(trashed)),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{kind}: manager untag on trashed; {b}");
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM tag_assignments WHERE object_type = $1 AND object_id = $2",
+        )
+        .bind(kind)
+        .bind(trashed)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "{kind}: tag must be gone after untag");
+    }
 }

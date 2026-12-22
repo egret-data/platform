@@ -1,17 +1,7 @@
 # DEMO / TEST ONLY. Adds dbt Studio and a GitHub-compatible git host stub to the demo stack.
-# Use: just demo-dbt-up   (see deploy/demo/dbt/README.md)
+# Use: just demo-up (published images) or just demo-up-build (built here); see deploy/demo/dbt/README.md
 services:
   egret:
-    image: ${COMPOSE_PROJECT_NAME:-egret-demo}-egret-dbt:dev
-    build:
-      context: ..
-      dockerfile: deploy/docker/backend.Dockerfile
-      target: demo-dbt
-      args:
-        CARGO_TARGET_CACHE: ${COMPOSE_PROJECT_NAME:-egret-demo}
-        # `demo` builds Rust here; a published demo image (just demo-dbt-up-ghcr) skips the Rust build.
-        DEMO_BASE: ${DEMO_DBT_BASE:-demo}
-    pull_policy: build
     depends_on:
       githost-stub: { condition: service_started }
     volumes:

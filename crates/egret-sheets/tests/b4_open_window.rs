@@ -15,7 +15,7 @@ use egret_core::{ColumnMeta, Error, TabularResult, UserId};
 use egret_metastore::Db;
 use egret_query_api::{Limits, QueryExecPort};
 use egret_sheets::session::{SessionClaims, SessionSigner, SESSION_TTL_SECS};
-use egret_sheets::{sheets_router, SheetsApiState};
+use egret_sheets::{sheets_app, SheetsApiState};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
@@ -335,7 +335,7 @@ async fn fixture() -> Fixture {
         limited_tok: token_for(&sessions, limited).await,
         writer_tok: token_for(&sessions, writer).await,
         db,
-        app: sheets_router().with_state(st),
+        app: sheets_app(st),
         ws,
         slug,
         owner,

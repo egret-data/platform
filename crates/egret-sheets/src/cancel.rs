@@ -7,7 +7,8 @@
 //! and treating the later `RUNNING` poll as success is the race this avoids.
 //!
 //! Each engine call is bounded by `CancelPolicy::call_timeout`; a timed-out or
-//! errored call is retried until the `CancelPolicy::max` deadline.
+//! errored call is retried until the `CancelPolicy::max` deadline, except a 404
+//! ([`CancelError::NotFound`], the engine purged the query), which is terminal.
 
 use std::fmt;
 use std::time::Duration;
@@ -34,7 +35,12 @@ impl QueryState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelError {
     Engine(String),
-    Timeout { attempts: u32 },
+    Timeout {
+        attempts: u32,
+    },
+    /// The engine no longer knows the query (HTTP 404, e.g. purged): terminal,
+    /// there is nothing left to cancel and retrying cannot change that.
+    NotFound,
 }
 
 impl fmt::Display for CancelError {
@@ -44,6 +50,7 @@ impl fmt::Display for CancelError {
             CancelError::Timeout { attempts } => {
                 write!(f, "query not cancelled after {attempts} DELETE attempts")
             }
+            CancelError::NotFound => write!(f, "query not found on the engine"),
         }
     }
 }
@@ -91,44 +98,53 @@ fn pause(policy: CancelPolicy, deadline: Instant) -> Duration {
         .min(deadline.saturating_duration_since(Instant::now()))
 }
 
-/// One state read, bounded by the per-call timeout. `None` means "retry".
+/// One state read, bounded by the per-call timeout. `Ok(None)` means "retry";
+/// `Err(NotFound)` is terminal (the engine purged the query).
 async fn state_once(
     control: &dyn QueryControl,
     query_id: &str,
     policy: CancelPolicy,
     deadline: Instant,
-) -> Option<QueryState> {
+) -> Result<Option<QueryState>, CancelError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return None;
+        return Ok(None);
     }
     let budget = policy.call_timeout.min(remaining);
     match tokio::time::timeout(budget, control.query_state(query_id)).await {
-        Ok(Ok(state)) => Some(state),
-        _ => None,
+        Ok(Ok(state)) => Ok(Some(state)),
+        Ok(Err(CancelError::NotFound)) => Err(CancelError::NotFound),
+        _ => Ok(None),
     }
 }
 
-/// One DELETE, bounded by the per-call timeout. `false` means "retry".
+/// One DELETE, bounded by the per-call timeout. `Ok(false)` means "retry";
+/// `Err(NotFound)` is terminal.
 async fn cancel_once(
     control: &dyn QueryControl,
     query_id: &str,
     policy: CancelPolicy,
     deadline: Instant,
-) -> bool {
+) -> Result<bool, CancelError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return false;
+        return Ok(false);
     }
     let budget = policy.call_timeout.min(remaining);
-    matches!(
-        tokio::time::timeout(budget, control.cancel_query(query_id)).await,
-        Ok(Ok(()))
-    )
+    match tokio::time::timeout(budget, control.cancel_query(query_id)).await {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(CancelError::NotFound)) => Err(CancelError::NotFound),
+        _ => Ok(false),
+    }
 }
 
 /// Cancel a window build: wait out `QUEUED`, DELETE once `RUNNING`, confirm a
 /// terminal state, all within `policy.max`.
+///
+/// Callers must map `Err(CancelError::NotFound)` to success ("purged by
+/// engine"): the engine no longer knows the query, so there is nothing left to
+/// cancel. It is kept as an error here so the caller can tell it apart from a
+/// confirmed terminal state.
 pub async fn cancel_until_terminal(
     control: &dyn QueryControl,
     query_id: &str,
@@ -140,7 +156,7 @@ pub async fn cancel_until_terminal(
     // Phase 1: a DELETE while QUEUED is dropped, so wait for the query to leave
     // QUEUED before sending one.
     let state = loop {
-        match state_once(control, query_id, policy, deadline).await {
+        match state_once(control, query_id, policy, deadline).await? {
             Some(QueryState::Queued) | None => {}
             Some(state) => break state,
         }
@@ -154,7 +170,7 @@ pub async fn cancel_until_terminal(
     }
 
     // Phase 2: the query is RUNNING, so the DELETE takes effect now.
-    while !cancel_once(control, query_id, policy, deadline).await {
+    while !cancel_once(control, query_id, policy, deadline).await? {
         if Instant::now() >= deadline {
             return Err(CancelError::Timeout { attempts });
         }
@@ -164,7 +180,7 @@ pub async fn cancel_until_terminal(
 
     // Phase 3: confirm the query actually stopped.
     loop {
-        if let Some(state) = state_once(control, query_id, policy, deadline).await {
+        if let Some(state) = state_once(control, query_id, policy, deadline).await? {
             if state.terminal_for_cancel() {
                 return Ok(CancelOutcome { attempts, state });
             }
@@ -192,6 +208,10 @@ mod tests {
         state_errors: AtomicU32,
         cancel_errors: AtomicU32,
         hang_state: bool,
+        state_not_found: std::sync::atomic::AtomicBool,
+        cancel_not_found: std::sync::atomic::AtomicBool,
+        state_reads: AtomicU32,
+        cancel_attempts: AtomicU32,
     }
 
     impl FakeEngine {
@@ -204,6 +224,10 @@ mod tests {
                 state_errors: AtomicU32::new(0),
                 cancel_errors: AtomicU32::new(0),
                 hang_state: false,
+                state_not_found: std::sync::atomic::AtomicBool::new(false),
+                cancel_not_found: std::sync::atomic::AtomicBool::new(false),
+                state_reads: AtomicU32::new(0),
+                cancel_attempts: AtomicU32::new(0),
             }
         }
 
@@ -232,8 +256,12 @@ mod tests {
     #[async_trait::async_trait]
     impl QueryControl for FakeEngine {
         async fn query_state(&self, _query_id: &str) -> Result<QueryState, CancelError> {
+            self.state_reads.fetch_add(1, Ordering::SeqCst);
             if self.hang_state {
                 std::future::pending::<()>().await;
+            }
+            if self.state_not_found.load(Ordering::SeqCst) {
+                return Err(CancelError::NotFound);
             }
             if self.state_errors.load(Ordering::SeqCst) > 0 {
                 self.state_errors.fetch_sub(1, Ordering::SeqCst);
@@ -249,6 +277,10 @@ mod tests {
         }
 
         async fn cancel_query(&self, _query_id: &str) -> Result<(), CancelError> {
+            self.cancel_attempts.fetch_add(1, Ordering::SeqCst);
+            if self.cancel_not_found.load(Ordering::SeqCst) {
+                return Err(CancelError::NotFound);
+            }
             if self.cancel_errors.load(Ordering::SeqCst) > 0 {
                 self.cancel_errors.fetch_sub(1, Ordering::SeqCst);
                 return Err(CancelError::Engine("transient cancel error".to_string()));
@@ -387,5 +419,41 @@ mod tests {
             matches!(result, Err(CancelError::Timeout { attempts: 0 })),
             "expected Timeout, got {result:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_404_on_the_state_read_is_terminal_not_retried() {
+        let engine = FakeEngine::new(&[QueryState::Running]);
+        engine.state_not_found.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let result = cancel_until_terminal(&engine, "q1", CancelPolicy::default()).await;
+        assert_eq!(result, Err(CancelError::NotFound));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "must not retry until the 10 s timeout"
+        );
+        assert_eq!(engine.state_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.cancels.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_404_on_the_delete_is_terminal_not_retried() {
+        let engine = FakeEngine::new(&[QueryState::Running]);
+        engine.cancel_not_found.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let result = cancel_until_terminal(&engine, "q1", CancelPolicy::default()).await;
+        assert_eq!(result, Err(CancelError::NotFound));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(engine.cancel_attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_generic_engine_error_is_still_retried() {
+        let engine = FakeEngine::with_state_errors(&[QueryState::Failed], 3);
+        let outcome = cancel_until_terminal(&engine, "q1", CancelPolicy::default())
+            .await
+            .unwrap();
+        assert_eq!(outcome.state, QueryState::Failed);
+        assert_eq!(engine.state_reads.load(Ordering::SeqCst), 4);
     }
 }

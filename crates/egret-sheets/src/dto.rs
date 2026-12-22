@@ -57,10 +57,38 @@ pub struct WorkbookSummary {
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// Current version number; also the `ETag` / `If-Match` value.
+    /// Current history version number (the `ETag` is the workbook `rev`, not this).
     pub version: i64,
     /// Set while the workbook is in the trash.
     pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Effective Egret Sheets limits for one workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetsSettingsResponse {
+    /// Tabs one workbook may hold (1–20, default 20).
+    pub max_tabs: u32,
+    /// Largest `limit` of one window request (1–500, default 500).
+    pub window_max_rows: u32,
+    /// Cells one clipboard copy may carry (1–1,000,000, default 100,000).
+    pub copy_max_cells: u32,
+}
+
+/// Partial update of the workspace limits; absent fields are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SheetsSettingsUpdate {
+    /// Tabs one workbook may hold (1–20). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub max_tabs: Option<u32>,
+    /// Largest `limit` of one window request (1–500). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub window_max_rows: Option<u32>,
+    /// Cells one clipboard copy may carry (1–1,000,000). Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub copy_max_cells: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -335,13 +363,23 @@ pub struct WindowRequest {
 
 impl WindowRequest {
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_with(WINDOW_MAX_ROWS)
+    }
+
+    /// [`Self::validate`] with the workspace's `window_max_rows` setting
+    /// (`settings::SheetsSettings::window_max_rows`, at most the API maximum),
+    /// so a tighter limit is refused before the engine is asked for a window.
+    ///
+    /// The window handler (`read_window`) calls this with the workspace's
+    /// setting, so the limit is enforced over HTTP.
+    pub fn validate_with(&self, max_rows: u32) -> Result<(), ValidationError> {
         if self.limit == 0 {
             return Err(ValidationError::new("limit", "limit must be at least 1"));
         }
-        if self.limit > WINDOW_MAX_ROWS {
+        if self.limit > max_rows.min(WINDOW_MAX_ROWS) {
             return Err(ValidationError::new(
                 "limit",
-                format!("limit must be at most {WINDOW_MAX_ROWS}"),
+                format!("limit must be at most {}", max_rows.min(WINDOW_MAX_ROWS)),
             ));
         }
         Ok(())

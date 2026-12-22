@@ -1,4 +1,4 @@
--- DEMO / TEST ONLY. SQL half of `just demo-dbt-up` (deploy/demo/seed-dbt.sh, see deploy/demo/dbt/README.md).
+-- DEMO / TEST ONLY. SQL half of the dbt seed run by `just demo-up` and `just demo-up-build` (deploy/demo/seed-dbt.sh, see deploy/demo/dbt/README.md).
 -- Idempotent. psql variable :ws is the workspace slug (default `default`).
 -- member-sso gets nothing beyond ws_editor, which is what data-team already is in the other workspaces.
 

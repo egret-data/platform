@@ -492,3 +492,68 @@ fn index_backed_routes_document_202_window_building() {
         .get("202")
         .is_none());
 }
+
+fn op(doc: &Value, method: &str, path: &str) -> Value {
+    doc["paths"][path][method].clone()
+}
+
+#[test]
+fn sheets_settings_update_fields_are_non_nullable_and_at_least_one() {
+    let doc = doc();
+    let schema = &doc["components"]["schemas"]["SheetsSettingsUpdate"];
+    assert!(schema.is_object(), "SheetsSettingsUpdate missing");
+    for field in ["max_tabs", "window_max_rows", "copy_max_cells"] {
+        let prop = &schema["properties"][field];
+        assert_eq!(
+            prop["type"],
+            json!("integer"),
+            "{field} not nullable: {prop}"
+        );
+        assert_eq!(prop["minimum"], json!(1), "{field} minimum 1: {prop}");
+        assert!(prop.get("nullable").is_none(), "{field}: {prop}");
+    }
+    assert!(
+        schema.get("required").is_none(),
+        "a partial update: every field stays optional: {schema}"
+    );
+}
+
+#[test]
+fn etag_header_is_declared_on_get_put_and_restore_version() {
+    let doc = doc();
+    for (method, path) in [
+        ("get", format!("{BASE}/{{id}}")),
+        ("put", format!("{BASE}/{{id}}")),
+        ("post", format!("{BASE}/{{id}}/versions/{{v}}/restore")),
+    ] {
+        let headers = &op(&doc, method, &path)["responses"]["200"]["headers"];
+        let etag = &headers["ETag"];
+        assert!(
+            etag.is_object(),
+            "{method} {path}: no ETag header: {headers}"
+        );
+        let text = etag["description"].as_str().unwrap_or("");
+        assert!(
+            text.contains("rev"),
+            "{method} {path}: ETag is the workbook rev, not the history version: {text}"
+        );
+    }
+}
+
+#[test]
+fn put_workbook_documents_413_and_428() {
+    let doc = doc();
+    let responses = &op(&doc, "put", &format!("{BASE}/{{id}}"))["responses"];
+    let too_large = responses["413"]["description"].as_str().unwrap_or("");
+    assert!(
+        too_large.contains("payload_too_large"),
+        "413 payload_too_large missing: {responses}"
+    );
+    assert!(responses["428"].is_object(), "428 missing: {responses}");
+    // GET is not a write: no precondition or body-size responses.
+    let get = &op(&doc, "get", &format!("{BASE}/{{id}}"))["responses"];
+    assert!(
+        get.get("413").is_none() && get.get("428").is_none(),
+        "{get}"
+    );
+}

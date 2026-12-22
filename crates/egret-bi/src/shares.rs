@@ -78,6 +78,11 @@ fn read_action(kind: &str) -> Option<&'static str> {
 /// The action a caller must hold to export an object's data. Only sheets carry a
 /// dedicated export permission today (`sheet:export`, reserved for S4, where the
 /// export route gates on it).
+///
+/// TODO(R5 S4): called by the sheet export route. Until then its only callers are its
+/// unit test and the catalog drift test's `PERM_TABLE_FNS` list
+/// (`crates/egret-controlplane/tests/catalog_drift.rs`), which checks the literal
+/// permission keys it returns against the catalog.
 pub fn export_action(kind: &str) -> Option<&'static str> {
     match kind {
         "sheet" => Some("sheet:export"),
@@ -329,8 +334,11 @@ async fn resolve_principal_id(db: &Db, ptype: &str, ident: &str) -> Result<Uuid,
         .ok_or_else(|| Error::NotFound(format!("{ptype}: {ident}")))
 }
 
-/// A trashed object cannot be shared or tagged: the share routes answer 404, as if
-/// the object were gone (restore it first).
+/// A trashed object cannot GAIN access: `grant_put` and `object_tag_assign` answer 404, as
+/// if the object were gone (restore it first). Revoking access is deliberately NOT
+/// guarded -- `grant_list`, `grant_delete` and `object_tag_unassign` keep working on a
+/// trashed object (for managers; a non-manager still gets 403), so a share that leaked
+/// onto an object before it was trashed can be revoked without restoring it.
 async fn require_not_trashed(
     st: &BiState,
     ctx: &WorkspaceContext,
@@ -504,7 +512,6 @@ async fn grant_delete(
     Path((_w, kind, id, grant_id)): Path<(String, String, Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
-    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,
@@ -559,7 +566,6 @@ async fn grant_list(
     Path((_w, kind, id)): Path<(String, String, Uuid)>,
 ) -> Result<Json<Vec<ObjectGrantDto>>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
-    require_not_trashed(&st, &ctx, &kind, id).await?;
     // Listing the ACL exposes every grantee, so it is manage-only (matching
     // grant_put/grant_delete) — a merely read-shared recipient must not be able
     // to enumerate who else the object is shared with.
@@ -748,7 +754,6 @@ async fn object_tag_unassign(
     Path((_w, kind, id, tag_id)): Path<(String, String, Uuid, Uuid)>,
 ) -> Result<Json<serde_json::Value>, BiApiError> {
     let obj = resolve(&st, &ctx, &kind, id).await?;
-    require_not_trashed(&st, &ctx, &kind, id).await?;
     require_object(
         &*st.pdp,
         &ctx,

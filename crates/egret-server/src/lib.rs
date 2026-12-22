@@ -520,11 +520,11 @@ pub fn build_router(state: AppState) -> Router {
 
     if let Some(sheets_api) = state.sheets_api.clone() {
         // Egret Sheets: browser-session routes, CSRF-protected like every other
-        // cookie-session group here.
+        // cookie-session group here. `sheets_app` carries the B7 workspace layer
+        // (`sheets` feature off → 503 `sheets_not_enabled`, limits to the handlers).
         let group = Router::new()
-            .nest("/api", egret_sheets::sheets_router())
-            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-            .with_state(sheets_api);
+            .nest("/api", egret_sheets::sheets_app(sheets_api))
+            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer));
         router = router.merge(group);
     }
 

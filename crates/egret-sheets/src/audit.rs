@@ -17,6 +17,8 @@ pub const DELETE: &str = "sheet.delete";
 pub const VERSION_RESTORE: &str = "sheet.version_restore";
 pub const OPEN: &str = "sheet.open";
 pub const REFRESH: &str = "sheet.refresh";
+/// A workspace admin changed the sheets limits (`resource_type` `workspace`).
+pub const SETTINGS_UPDATE: &str = "sheet.settings_update";
 
 /// Emit one sheets mutation event. `extra` may add keys (never overriding `version`).
 pub fn emit(
@@ -42,6 +44,19 @@ pub fn emit(
         RESOURCE_TYPE,
         Some(workbook_id.to_string()),
         detail,
+    ));
+}
+
+/// Emit the audit event of a settings change: `detail.before` and `detail.after`
+/// hold the effective limits, so the change is reviewable without a diff of rows.
+pub fn emit_settings(sink: &AuditSink, ctx: &WorkspaceContext, before: Value, after: Value) {
+    sink.emit(mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        SETTINGS_UPDATE,
+        "workspace",
+        Some(ctx.workspace_id.0.to_string()),
+        json!({ "before": before, "after": after }),
     ));
 }
 

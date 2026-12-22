@@ -9,6 +9,25 @@ pub const MAX_TABS: usize = 20;
 pub const MAX_COLUMNS_PER_TAB: usize = 500;
 pub const MAX_DOC_BYTES: usize = 1_048_576;
 
+/// The limits one save enforces. The tab count is a per-workspace setting
+/// (`sheets.max_tabs`); the rest are fixed by spec §5.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub max_tabs: usize,
+    pub max_columns_per_tab: usize,
+    pub max_doc_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_tabs: MAX_TABS,
+            max_columns_per_tab: MAX_COLUMNS_PER_TAB,
+            max_doc_bytes: MAX_DOC_BYTES,
+        }
+    }
+}
+
 /// Filter operators admitted by spec §5.
 const FILTER_OPS: &[&str] = &[
     "eq",
@@ -64,30 +83,40 @@ fn check_filter_ops(value: &Value) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Parse and validate a saved workbook document. Every save runs this function.
+/// Parse and validate a saved workbook document against the spec §5 limits.
 pub fn parse(value: Value) -> Result<WorkbookDoc, ValidationError> {
+    parse_with(value, &Limits::default())
+}
+
+/// [`parse`] with the calling workspace's limits (its `sheets.max_tabs`).
+pub fn parse_with(value: Value, limits: &Limits) -> Result<WorkbookDoc, ValidationError> {
     check_filter_ops(&value)?;
     let doc: WorkbookDoc = serde_path_to_error::deserialize(value).map_err(|e| {
         let path = e.path().to_string();
         let field = if path == "." { "doc".to_string() } else { path };
         ValidationError::new(field, e.inner().to_string())
     })?;
-    validate(&doc)?;
+    validate_with(&doc, limits)?;
     Ok(doc)
 }
 
 /// Validate a typed document against the spec §5 limits.
 pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
+    validate_with(doc, &Limits::default())
+}
+
+/// [`validate`] with the calling workspace's limits.
+pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), ValidationError> {
     if doc.schema != 1 {
         return Err(ValidationError::new(
             "schema",
             format!("unsupported document schema {}", doc.schema),
         ));
     }
-    if doc.tabs.len() > MAX_TABS {
+    if doc.tabs.len() > limits.max_tabs {
         return Err(ValidationError::new(
             "tabs",
-            format!("at most {MAX_TABS} tabs (got {})", doc.tabs.len()),
+            format!("at most {} tabs (got {})", limits.max_tabs, doc.tabs.len()),
         ));
     }
     for (i, tab) in doc.tabs.iter().enumerate() {
@@ -97,11 +126,12 @@ pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
                 "tab key must match [a-z0-9]{1,16}",
             ));
         }
-        if tab.columns.len() > MAX_COLUMNS_PER_TAB {
+        if tab.columns.len() > limits.max_columns_per_tab {
             return Err(ValidationError::new(
                 format!("tabs[{i}].columns"),
                 format!(
-                    "at most {MAX_COLUMNS_PER_TAB} columns per tab (got {})",
+                    "at most {} columns per tab (got {})",
+                    limits.max_columns_per_tab,
                     tab.columns.len()
                 ),
             ));
@@ -124,7 +154,7 @@ pub fn validate(doc: &WorkbookDoc) -> Result<(), ValidationError> {
     }
     let bytes = serde_json::to_vec(doc)
         .map_err(|e| ValidationError::new("doc", format!("cannot serialise document: {e}")))?;
-    if bytes.len() > MAX_DOC_BYTES {
+    if bytes.len() > limits.max_doc_bytes {
         return Err(ValidationError::new(
             "doc",
             format!("document exceeds 1 MiB ({} bytes)", bytes.len()),

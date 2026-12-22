@@ -27,6 +27,7 @@ pub mod resolved;
 pub mod routes;
 pub mod seek;
 pub mod session;
+pub mod settings;
 pub mod source;
 pub mod store;
 pub mod summary;
@@ -34,7 +35,7 @@ pub mod tab;
 pub mod window;
 
 pub use dto::*;
-pub use routes::{sheets_router, SheetsApi, SheetsApiState, SheetsHttpError};
+pub use routes::{sheets_app, SheetsApi, SheetsApiState, SheetsHttpError};
 
 /// OpenAPI fragment for `/api/v1/ws/{ws}/sheets…`.
 pub fn openapi() -> utoipa::openapi::OpenApi {

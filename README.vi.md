@@ -45,7 +45,7 @@ phòng ban**: silo, dữ liệu bị sao chép và những quy tắc truy cập 
 - **Workspace được cô lập.** Dashboard, dataset, chart, saved query, connection và API nằm trong workspace và không rò sang workspace khác.
 - **Governance nằm trong engine, không đứng bên ngoài.** Một bộ phân quyền duy nhất (Cedar), query chạy theo từng người dùng (delegation), masking và row filter của Ranger, và audit log cho mọi quyết định.
 
-Egret là một modular monolith viết bằng Rust (một binary, 37 crate) cùng giao diện React, gộp những thứ mà bình thường bạn
+Egret là một modular monolith viết bằng Rust (một binary) cùng giao diện React, gộp những thứ mà bình thường bạn
 phải ghép từ Metabase hoặc Superset (BI), Lakekeeper (Iceberg catalog), Apache Ranger (access policy), một data-API builder
 và một workflow engine.
 
@@ -58,6 +58,7 @@ và một workflow engine.
 | **Data Apps** | App [marimo](https://marimo.io) chạy với danh tính của người đang xem, nên chính sách dữ liệu đi theo người xem. | [Tài liệu](https://egret-data.github.io/docs/platform/explore/apps) |
 | **Workflows** | Workflow engine tương thích cú pháp flow của Kestra: flow viết bằng YAML với schedule, webhook và trigger, execution có log, namespace và file. | [Tài liệu](https://egret-data.github.io/docs/platform/workflows/concepts) |
 | **Governance** | Phân quyền Cedar, policy tương thích Ranger cho Trino và StarRocks, masking theo tag, classification, audit log, SSO (OIDC). | [Tài liệu](https://egret-data.github.io/docs/platform/data-governance/overview) |
+| **dbt Studio** | Phát triển, build, review và deploy dự án dbt ngay trên trình duyệt: run, job, backfill, data diff, freshness và alert. Bản demo có sẵn một dự án mẫu. | [Tài liệu](https://egret-data.github.io/docs/platform/get-started/first-dbt-run) |
 | **Engine và catalog** | Dựng Trino (trên Docker hoặc Kubernetes) và StarRocks (trên Kubernetes) từ giao diện; Iceberg REST catalog nhúng sẵn; federation qua hơn 30 connector. | [Tài liệu](https://egret-data.github.io/docs/platform/control-plane/query-engines) |
 
 ## Ảnh chụp màn hình
@@ -80,12 +81,15 @@ cd platform
 just demo-up
 ```
 
-Sau đó mở <http://egret.localtest.me:8080> và đăng nhập bằng **Admin sign-in (break-glass)**:
-`admin@egret.local` / `Admin12345!`. Hai người dùng SSO `admin-sso` và `member-sso` cũng có sẵn, và mọi
-email demo gửi ra đều nằm trong Mailpit tại <http://localhost:8025>.
+`just demo-up` chạy kiểm tra trước (preflight), tải các image đã publish (tag trong `deploy/demo/DEMO_TAG`; `just demo-up edge` chọn tag khác), khởi động mọi thứ cùng dbt Studio và seed một workspace mẫu cùng một dự án dbt mẫu. Muốn build image từ bản checkout của bạn, chạy `just demo-up-build`.
 
-- **Cần** Docker có Compose v2, [`just`](https://github.com/casey/just), `curl` và `python3`, cùng 6 đến 8 GB RAM trống.
-- **Lần chạy đầu phải build backend** (20 đến 40 phút); các lần sau dùng lại image.
+Sau đó mở <http://egret.localtest.me:8080> và đăng nhập bằng **Admin sign-in (break-glass)**:
+`admin@egret.local` / `Admin12345!`. Mọi email demo gửi ra đều nằm trong Mailpit tại <http://localhost:8025>.
+
+- **Tiếp theo:** [dựng dashboard đầu tiên](https://egret-data.github.io/docs/platform/get-started/first-dashboard), rồi [chạy lần dbt build đầu tiên](https://egret-data.github.io/docs/platform/get-started/first-dbt-run).
+- **Cần** Docker có Compose v2, [`just`](https://github.com/casey/just), `curl` và `python3`; Docker phải dùng được ít nhất 5,5 GiB bộ nhớ, còn trống 15 GiB dung lượng ổ đĩa, và cổng 8080 chưa bị chiếm. Bước preflight báo mọi thứ còn thiếu.
+- **Lần chạy đầu phải tải image** (vài GB), nên phụ thuộc vào đường truyền. `just demo-up-build` thì biên dịch backend, lần đầu mất 20 đến 40 phút.
+- **Người dùng SSO** `admin-sso` và `member-sso` (đăng nhập SSO bằng tên người dùng) cũng có sẵn, nhưng chưa thuộc workspace nào cho đến khi admin cục bộ cấp quyền; các tài khoản dbt có trong hướng dẫn.
 - **Chỉ dành cho demo.** Stack dùng secret công khai cố định. Không bao giờ để lộ ra mạng.
 
 Hướng dẫn đầy đủ (cổng, engine, Data Apps, cách reset) ở [`docs/en/guides/demo-stack.md`](docs/en/guides/demo-stack.md).
@@ -120,7 +124,7 @@ Tài liệu nằm ở [`egret-data/docs`](https://github.com/egret-data/docs) (b
 ## Bố cục repository
 
 ```text
-crates/       37 crate Rust (server, auth, policy, catalog, engine, query, bi, workflow, apps, ...)
+crates/       các crate Rust (server, auth, policy, catalog, engine, query, bi, workflow, apps, ...)
 frontend/     ứng dụng React + Vite một trang
 migrations/   migration của sqlx
 deploy/       Dockerfile, Docker demo stack, Helm chart, cấu hình Keycloak và engine
