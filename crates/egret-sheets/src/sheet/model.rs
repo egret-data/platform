@@ -43,6 +43,11 @@ pub struct SheetModel {
     values: HashMap<(u32, u32, u32), Computed>,
     /// Data-tab lift state (spec §6.4); empty when the workbook has no data tab.
     pub(super) lift: LiftState,
+    /// Real formulas of cells that panicked IronCalc and are set aside as `#NUM!` in the
+    /// IronCalc model only (the grid keeps the user's input). Retried on every evaluation.
+    quarantined: BTreeMap<(u32, u32, u32), String>,
+    /// Full IronCalc evaluations run so far (tests pin the quarantine's cost with it).
+    evaluations: usize,
 }
 
 impl std::fmt::Debug for SheetModel {
@@ -52,6 +57,12 @@ impl std::fmt::Debug for SheetModel {
             .finish_non_exhaustive()
     }
 }
+
+/// Note on a cell whose date arguments panic IronCalc.
+pub(super) const DATE_OUT_OF_RANGE: &str = "A date in this formula is out of range";
+
+/// What a set-aside formula evaluates to in the IronCalc model: `#NUM!`.
+const QUARANTINE_SUBSTITUTE: &str = "=SQRT(-1)";
 
 fn ic(e: String) -> String {
     format!("sheet model: {e}")
@@ -197,6 +208,8 @@ impl SheetModel {
             notes: HashMap::new(),
             values: HashMap::new(),
             lift: LiftState::new(env),
+            quarantined: BTreeMap::new(),
+            evaluations: 0,
         };
         for t in 0..me.tabs.len() {
             let sheet = me.tabs[t].sheet;
@@ -273,6 +286,7 @@ impl SheetModel {
     ) -> Result<(), String> {
         let (row, col) = (r as i32 + 1, c as i32 + 1);
         self.notes.remove(&(sheet, r, c));
+        self.quarantined.remove(&(sheet, r, c));
         self.model
             .set_cell_style(sheet, row, col, &Style::default())
             .map_err(ic)?;
@@ -335,8 +349,13 @@ impl SheetModel {
 
     /// Evaluate every formula; a panic inside IronCalc fails the request, never the thread.
     pub(super) fn evaluate(&mut self) -> Result<(), String> {
-        let model = &mut self.model;
-        if whitelist::parse_guarded(|| model.evaluate()).is_ok() {
+        // Cells set aside by an earlier evaluation get their real formula back first: their
+        // inputs may be valid now.
+        for (k, f) in std::mem::take(&mut self.quarantined) {
+            self.notes.remove(&k);
+            self.set_model_input(k, &f);
+        }
+        if self.guarded_evaluate() {
             return Ok(());
         }
         self.quarantine_panicking_cells()
@@ -345,8 +364,10 @@ impl SheetModel {
     /// IronCalc 0.9.1 panics (in debug builds) on some date arguments that are valid input, such
     /// as `=DATE(2020,99999999,1)`. Arguments can come from other cells, so they cannot all be
     /// pre-checked. After a panic, set aside every formula that calls a date function, evaluate
-    /// the rest, then bring them back one at a time: one that panics again becomes `#NUM!`
-    /// with a sentence, and the others keep their values.
+    /// the rest, then bring them back by bisection (about k·log n evaluations for k bad ones of
+    /// n): one that panics on its own becomes `#NUM!` with a sentence, the others keep their
+    /// values. Only the IronCalc model holds the substitute; the grid keeps the user's input and
+    /// the next evaluation retries the real formula.
     fn quarantine_panicking_cells(&mut self) -> Result<(), String> {
         const SUSPECT: [&str; 4] = ["DATE(", "EDATE(", "EOMONTH(", "DATEVALUE("];
         let mut suspects = Vec::new();
@@ -359,38 +380,69 @@ impl SheetModel {
             if let Some(f) = formula {
                 let up = f.to_ascii_uppercase();
                 if SUSPECT.iter().any(|s| up.contains(s)) {
-                    suspects.push((sheet, r, c, f));
+                    suspects.push(((sheet, r, c), f));
                 }
             }
         }
         if suspects.is_empty() {
             return Err(ic("evaluation failed".into()));
         }
-        let substitute = "=SQRT(-1)";
-        let set = |m: &mut Model<'static>, (s, r, c): (u32, u32, u32), input: &str| {
-            let _ = m.set_user_input(s, r as i32 + 1, c as i32 + 1, input.to_string());
-        };
-        for (s, r, c, _) in &suspects {
-            set(&mut self.model, (*s, *r, *c), substitute);
+        for (k, _) in &suspects {
+            self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
         }
-        let model = &mut self.model;
-        whitelist::parse_guarded(|| model.evaluate())
-            .map_err(|()| ic("evaluation failed".into()))?;
-        for (s, r, c, f) in suspects {
-            set(&mut self.model, (s, r, c), &f);
-            let model = &mut self.model;
-            if whitelist::parse_guarded(|| model.evaluate()).is_err() {
-                set(&mut self.model, (s, r, c), substitute);
-                self.notes.insert(
-                    (s, r, c),
-                    "A date in this formula is out of range".to_string(),
-                );
-                let model = &mut self.model;
-                whitelist::parse_guarded(|| model.evaluate())
-                    .map_err(|()| ic("evaluation failed".into()))?;
-            }
+        if !self.guarded_evaluate() {
+            return Err(ic("evaluation failed".into()));
+        }
+        let clean = self.restore(&suspects, false);
+        if !clean && !self.guarded_evaluate() {
+            return Err(ic("evaluation failed".into()));
         }
         Ok(())
+    }
+
+    /// Bring back a group of set-aside formulas, splitting it while it panics. `known_bad` says
+    /// the group is already known to panic (its sibling restored cleanly), which saves an
+    /// evaluation. Returns whether the last evaluation ran on the model as it now stands.
+    fn restore(&mut self, group: &[((u32, u32, u32), String)], known_bad: bool) -> bool {
+        if group.is_empty() {
+            return false;
+        }
+        if !known_bad {
+            for (k, f) in group {
+                self.set_model_input(*k, f);
+            }
+            if self.guarded_evaluate() {
+                return true;
+            }
+            for (k, _) in group {
+                self.set_model_input(*k, QUARANTINE_SUBSTITUTE);
+            }
+        }
+        if let [(k, f)] = group {
+            self.quarantined.insert(*k, f.clone());
+            self.notes.insert(*k, DATE_OUT_OF_RANGE.to_string());
+            return false;
+        }
+        let (left, right) = group.split_at(group.len() / 2);
+        let before = self.quarantined.len();
+        self.restore(left, false);
+        let left_all_good = self.quarantined.len() == before;
+        // The whole group panicked; if the left half came back whole, the right half panics.
+        self.restore(right, left_all_good)
+    }
+
+    /// Set one cell's input in the IronCalc model only (never the grid).
+    fn set_model_input(&mut self, (s, r, c): (u32, u32, u32), input: &str) {
+        let _ = self
+            .model
+            .set_user_input(s, r as i32 + 1, c as i32 + 1, input.to_string());
+    }
+
+    /// One full IronCalc evaluation; `false` when it panicked.
+    fn guarded_evaluate(&mut self) -> bool {
+        self.evaluations += 1;
+        let model = &mut self.model;
+        whitelist::parse_guarded(|| model.evaluate()).is_ok()
     }
 
     fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
@@ -849,12 +901,17 @@ mod tests {
         )])
         .expect("the open does not fail");
         let num = |m: &SheetModel, r, c| match value(m, "t1", r, c) {
-            Cell::E { v, m } => (v, m.is_some()),
+            Cell::E { v, m } => (v, m),
             other => panic!("{other:?}"),
         };
-        assert_eq!(num(&m, 0, 0), ("#NUM!".to_string(), true));
-        assert_eq!(num(&m, 0, 1), ("#NUM!".to_string(), true));
-        assert_eq!(num(&m, 1, 0), ("#NUM!".to_string(), true));
+        for (r, c) in [(0, 0), (0, 1), (1, 0)] {
+            assert_eq!(
+                num(&m, r, c),
+                ("#NUM!".to_string(), Some(DATE_OUT_OF_RANGE.to_string())),
+                "{r},{c}"
+            );
+        }
+        assert_eq!(DATE_OUT_OF_RANGE, "A date in this formula is out of range");
         assert_eq!(value(&m, "t1", 0, 2), Cell::N { v: "5".into() });
         assert_eq!(value(&m, "t1", 0, 3), Cell::N { v: "10".into() });
         // An edit that fixes the cell brings it back.
@@ -917,5 +974,126 @@ mod tests {
             assert_eq!(tab_name_problem(name), None, "{name:?}");
             assert!(model_name_ok(name, &[]), "{name:?}");
         }
+    }
+
+    fn date_grid(valid: usize, bad_rows: &[u32]) -> Grid {
+        let mut cells: Vec<(u32, u32, String)> = (0..valid as u32)
+            .map(|r| (r, 0, format!("=DATE(2020,{},1)", r % 12 + 1)))
+            .collect();
+        for r in bad_rows {
+            cells.push((*r, 1, "=DATE(2020,99999999,1)".to_string()));
+        }
+        let refs: Vec<(u32, u32, &str)> =
+            cells.iter().map(|(r, c, i)| (*r, *c, i.as_str())).collect();
+        grid(&refs)
+    }
+
+    /// Bisection, not one evaluation per suspect: n valid date formulas plus k bad ones cost
+    /// about k·log n evaluations.
+    #[test]
+    fn a_bad_date_among_many_good_ones_costs_a_logarithmic_number_of_evaluations() {
+        let n = 5000usize;
+        let start = std::time::Instant::now();
+        let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), date_grid(n, &[2500]))])
+            .expect("the open does not fail");
+        let took = start.elapsed();
+        let log_n = (usize::BITS - n.leading_zeros()) as usize;
+        eprintln!("n={n}+1 bad: {} evaluations, {took:?}", m.evaluations);
+        assert!(
+            m.evaluations <= 2 * log_n + 8,
+            "{} evaluations for n={n} (log n = {log_n})",
+            m.evaluations
+        );
+        assert!(matches!(value(&m, "t1", 2500, 1), Cell::E { .. }));
+        assert!(matches!(value(&m, "t1", 4999, 0), Cell::N { .. }));
+        // Several bad ones, scattered: each is found and only those are set aside.
+        let bad = [0u32, 1, 777, 4999];
+        let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), date_grid(n, &bad))])
+            .expect("the open does not fail");
+        eprintln!("n={n}+{} bad: {} evaluations", bad.len(), m.evaluations);
+        assert!(
+            m.evaluations <= 2 * bad.len() * log_n + 8,
+            "{}",
+            m.evaluations
+        );
+        for r in 0..n as u32 {
+            assert!(matches!(value(&m, "t1", r, 0), Cell::N { .. }), "row {r}");
+            if bad.contains(&r) {
+                assert!(matches!(value(&m, "t1", r, 1), Cell::E { .. }), "row {r}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quarantined_cell_recovers_when_its_inputs_change_and_keeps_the_users_input() {
+        let mut m = SheetModel::build(vec![(
+            "t1".into(),
+            "Sheet1".into(),
+            grid(&[
+                (0, 0, "=DATE(2020,A3,1)"),
+                (0, 1, "=A1+1"),
+                (2, 0, "99999999"),
+            ]),
+        )])
+        .expect("the open does not fail");
+        let note = Some(DATE_OUT_OF_RANGE.to_string());
+        assert_eq!(
+            value(&m, "t1", 0, 0),
+            Cell::E {
+                v: "#NUM!".into(),
+                m: note.clone()
+            }
+        );
+        let a1 = |m: &SheetModel| {
+            m.read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: 0,
+                    c1: 0,
+                },
+            )
+            .unwrap()
+            .pop()
+            .unwrap()
+            .i
+        };
+        assert_eq!(a1(&m).as_deref(), Some("=DATE(2020,A3,1)"));
+        // Fix only the input cell: A1 and its dependent B1 compute again.
+        let touched = BTreeMap::from([("t1".to_string(), BTreeSet::from([(2, 0)]))]);
+        m.grids_mut()
+            .remove("t1")
+            .unwrap()
+            .cells
+            .get_mut(&(2, 0))
+            .unwrap()
+            .input = "5".into();
+        let (changed, _) = m.sync(&touched).expect("sync does not fail");
+        // 2020-05-01 is serial 43952.
+        assert_eq!(value(&m, "t1", 0, 0), Cell::N { v: "43952".into() });
+        assert_eq!(value(&m, "t1", 0, 1), Cell::N { v: "43953".into() });
+        assert!(
+            changed.iter().any(|(_, c)| (c.r, c.c) == (0, 1)),
+            "B1 reported as changed"
+        );
+        assert_eq!(a1(&m).as_deref(), Some("=DATE(2020,A3,1)"));
+        // Break it again: back to the sentence.
+        m.grids_mut()
+            .remove("t1")
+            .unwrap()
+            .cells
+            .get_mut(&(2, 0))
+            .unwrap()
+            .input = "99999999".into();
+        m.sync(&touched).expect("sync does not fail");
+        assert_eq!(
+            value(&m, "t1", 0, 0),
+            Cell::E {
+                v: "#NUM!".into(),
+                m: note
+            }
+        );
+        assert_eq!(a1(&m).as_deref(), Some("=DATE(2020,A3,1)"));
     }
 }
