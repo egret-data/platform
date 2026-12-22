@@ -75,6 +75,9 @@ struct FakeEngine {
     probes: AtomicUsize,
     /// The boundary build fails as the engine running out of memory.
     build_oom: AtomicBool,
+    /// The window statement itself (not describe, not the build) fails with
+    /// this engine text.
+    window_fail: StdMutex<Option<String>>,
     /// Query ids `cancel_query` was called with.
     cancelled_ids: StdMutex<Vec<String>>,
     /// Boundary rows come back in no particular order, as from a real engine
@@ -359,6 +362,9 @@ impl FakeEngine {
             return Ok(self.boundary_result(sql));
         }
         if sql.starts_with("SELECT * FROM") {
+            if let Some(text) = self.window_fail.lock().unwrap().clone() {
+                return Err(Error::InvalidInput(text));
+            }
             return Ok(self.window_result(sql));
         }
         Ok(TabularResult {
@@ -934,6 +940,26 @@ async fn an_engine_out_of_memory_build_is_a_clear_503() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert_eq!(v["code"], json!("window_build_too_large"));
     assert!(!v["error"].as_str().unwrap().contains("307MB"), "{v}");
+}
+
+#[tokio::test]
+async fn an_engine_failure_on_the_window_statement_leaks_no_engine_text() {
+    const SECRET: &str = "line 1:15: Table 'finance.salaries.q4' does not exist";
+    let f = fixture().await;
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    // Index first, so a deep window's own statement is what fails.
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    *f.engine.window_fail.lock().unwrap() = Some(SECRET.into());
+    for offset in [0u64, 600_000] {
+        let (s, _, v) = f.window(wb, &f.owner_tok, &session, offset, 5).await;
+        assert!(s.is_server_error(), "offset {offset}: {s} {v}");
+        let body = v.to_string();
+        assert!(!body.contains("finance"), "offset {offset}: {body}");
+        assert!(!body.contains("salaries"), "offset {offset}: {body}");
+        assert!(!body.contains("line 1:15"), "offset {offset}: {body}");
+    }
 }
 
 #[tokio::test]

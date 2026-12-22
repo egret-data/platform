@@ -75,11 +75,16 @@ pub trait BuildEngine: QueryControl {
 }
 
 /// Tie-breaker key found per (database, viewer, pinned source): `None` = keyless.
+/// Probe answer and the instant it stops being reused.
 type KeyCache = Arc<Mutex<HashMap<String, (Option<String>, Instant)>>>;
+/// One lock per cache key, so concurrent cold probes share one statement.
+type ProbeLocks = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
 
 /// How long a key probe's answer is trusted: a widened row filter or a moved
 /// unpinned source can make a proven key non-unique.
 const KEY_TTL: Duration = Duration::from_secs(300);
+/// How long a failed or timed-out probe is remembered as keyless.
+const FAILED_PROBE_TTL: Duration = Duration::from_secs(30);
 
 /// The production [`BuildEngine`]: boundary builds run through a
 /// [`TrackedQueryPort`], which names each engine query, so `DELETE
@@ -167,6 +172,7 @@ pub struct WindowService {
     pub key_ttl: Duration,
     runs: RunMap,
     keys: KeyCache,
+    probing: ProbeLocks,
 }
 
 impl Default for WindowService {
@@ -180,6 +186,7 @@ impl Default for WindowService {
             key_ttl: KEY_TTL,
             runs: Arc::new(Mutex::new(HashMap::new())),
             keys: Arc::new(Mutex::new(HashMap::new())),
+            probing: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -285,6 +292,12 @@ pub fn literal_for(engine_type: &str, value: &Value) -> Result<Literal, String> 
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
+    if let Some(ty) = window::cast_type(&t) {
+        return Ok(Literal::Typed { ty, value: text });
+    }
+    if window::base_type(&t) == "varbinary" {
+        return Ok(Literal::Binary(text));
+    }
     match window::column_type(&t) {
         ColumnType::N => {
             if t.starts_with("decimal") || t.starts_with("numeric") {
@@ -316,14 +329,13 @@ pub fn key_candidates(columns: &[EngineColumn]) -> Vec<String> {
         .iter()
         .filter(|c| {
             let name = c.name.to_ascii_lowercase();
-            let ty = c.ty.trim().to_ascii_lowercase();
             let named = name.ends_with("id") || name.ends_with("key");
+            // The exact base type: `interval …` must not pass as `int`.
             let exact = [
                 "bigint", "integer", "int", "smallint", "tinyint", "varchar", "char", "uuid",
                 "date", "decimal",
             ]
-            .iter()
-            .any(|t| ty.starts_with(t));
+            .contains(&window::base_type(&c.ty).as_str());
             named && exact
         })
         .take(MAX_KEY_CANDIDATES)
@@ -539,9 +551,10 @@ impl WindowService {
     /// The source's unique non-null key column, probed per (database, viewer,
     /// pinned source, policy bucket) and cached for `key_ttl`. No catalog in S1
     /// declares keys, so a candidate is accepted only when the engine proves it
-    /// unique over the rows this viewer sees. A failed probe means keyless for
-    /// this request only (never cached), so a transient engine error cannot pin
-    /// the all-column tie-break until restart.
+    /// unique over the rows this viewer sees. Concurrent cold callers for one
+    /// key share a single probe (singleflight). A failed or timed-out probe is
+    /// remembered as keyless for `FAILED_PROBE_TTL` only, so a broken source
+    /// is not re-probed by every request yet a transient error heals quickly.
     pub async fn tie_key(
         &self,
         exec: &Arc<dyn QueryExecPort>,
@@ -552,17 +565,23 @@ impl WindowService {
         columns: &[EngineColumn],
     ) -> Option<String> {
         let cache_key = key_cache_key(database_id, viewer.0, source_sql);
-        if let Some((hit, at)) = self
-            .keys
+        if let Some(hit) = self.cached_key(&cache_key) {
+            return hit;
+        }
+        let lock = self
+            .probing
             .lock()
-            .expect("key cache poisoned")
-            .get(&cache_key)
-        {
-            if at.elapsed() < self.key_ttl {
-                return hit.clone();
-            }
+            .expect("probe locks poisoned")
+            .entry(cache_key.clone())
+            .or_default()
+            .clone();
+        let _flight = lock.lock().await;
+        // The probe we waited on has stored its answer.
+        if let Some(hit) = self.cached_key(&cache_key) {
+            return hit;
         }
         let mut found = None;
+        let mut ttl = self.key_ttl;
         for column in key_candidates(columns) {
             let probe = exec
                 .execute_as(
@@ -583,17 +602,34 @@ impl WindowService {
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    tracing::warn!(error = %e, "sheets window: key probe failed; treating source as keyless for this request");
-                    return None;
+                    tracing::warn!(error = %e, "sheets window: key probe failed; treating source as keyless briefly");
+                    found = None;
+                    ttl = FAILED_PROBE_TTL.min(self.key_ttl);
+                    break;
                 }
             }
         }
-        let mut cache = self.keys.lock().expect("key cache poisoned");
-        if cache.len() >= MAX_KEY_CACHE {
-            cache.clear();
+        {
+            let mut cache = self.keys.lock().expect("key cache poisoned");
+            if cache.len() >= MAX_KEY_CACHE {
+                cache.clear();
+            }
+            cache.insert(cache_key.clone(), (found.clone(), Instant::now() + ttl));
         }
-        cache.insert(cache_key, (found.clone(), Instant::now()));
+        self.probing
+            .lock()
+            .expect("probe locks poisoned")
+            .remove(&cache_key);
         found
+    }
+
+    /// `Some(answer)` while a stored probe answer is still fresh.
+    fn cached_key(&self, cache_key: &str) -> Option<Option<String>> {
+        let cache = self.keys.lock().expect("key cache poisoned");
+        match cache.get(cache_key) {
+            Some((hit, expires)) if Instant::now() < *expires => Some(hit.clone()),
+            _ => None,
+        }
     }
 
     /// Cancel the caller's builds for one tab. Idempotent: nothing running is
@@ -832,6 +868,139 @@ mod tests {
             vec!["orderkey", "custkey", "uuid_id"]
         );
         assert!(key_candidates(&[ec("name", "varchar"), ec("amount", "bigint")]).is_empty());
+    }
+
+    #[test]
+    fn interval_columns_are_not_key_candidates() {
+        let cols = [
+            ec("span_id", "interval day to second"),
+            ec("gap_key", "interval year to month"),
+            ec("pt_id", "point"),
+        ];
+        assert!(key_candidates(&cols).is_empty());
+    }
+
+    #[test]
+    fn engine_types_without_literal_syntax_get_typed_literals() {
+        let u = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(
+            literal_for("uuid", &json!(u)),
+            Ok(Literal::Typed {
+                ty: "uuid".into(),
+                value: u.into()
+            })
+        );
+        assert_eq!(
+            literal_for("time(3)", &json!("12:34:56.789")),
+            Ok(Literal::Typed {
+                ty: "time(3)".into(),
+                value: "12:34:56.789".into()
+            })
+        );
+        assert_eq!(
+            literal_for("varbinary", &json!("AQID")),
+            Ok(Literal::Binary("AQID".into()))
+        );
+        assert_eq!(
+            literal_for("varchar(5)", &json!("ab")),
+            Ok(Literal::Text("ab".into()))
+        );
+    }
+
+    /// Counts probe statements; optionally fails them, optionally slowly.
+    struct ProbeExec {
+        calls: std::sync::atomic::AtomicUsize,
+        fail: std::sync::atomic::AtomicBool,
+        delay: Duration,
+    }
+
+    impl ProbeExec {
+        fn new(fail: bool, delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                calls: Default::default(),
+                fail: std::sync::atomic::AtomicBool::new(fail),
+                delay,
+            })
+        }
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for ProbeExec {
+        async fn describe_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+        ) -> Result<Vec<EngineColumn>, Error> {
+            Ok(vec![])
+        }
+        async fn execute_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+            _: Limits,
+        ) -> Result<TabularResult, Error> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            sleep(self.delay).await;
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::InvalidInput("boom".into()));
+            }
+            Ok(TabularResult {
+                rows: vec![vec![json!(5), json!(5), json!(5)]],
+                ..Default::default()
+            })
+        }
+    }
+
+    async fn probe(svc: &WindowService, exec: &Arc<ProbeExec>) -> Option<String> {
+        let port: Arc<dyn QueryExecPort> = exec.clone();
+        svc.tie_key(
+            &port,
+            Uuid::nil(),
+            Uuid::nil(),
+            UserId(Uuid::nil()),
+            "SELECT 1",
+            &[ec("orderkey", "bigint")],
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_cold_probes_for_one_key_run_one_statement() {
+        let svc = Arc::new(WindowService::default());
+        let exec = ProbeExec::new(false, Duration::from_millis(200));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let (svc, exec) = (svc.clone(), exec.clone());
+            tasks.push(tokio::spawn(async move { probe(&svc, &exec).await }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap().as_deref(), Some("orderkey"));
+        }
+        assert_eq!(exec.calls(), 1, "one probe, seven waiters");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_probe_is_cached_as_keyless_for_a_short_while() {
+        let svc = WindowService::default();
+        let exec = ProbeExec::new(true, Duration::ZERO);
+        assert_eq!(probe(&svc, &exec).await, None);
+        assert_eq!(probe(&svc, &exec).await, None);
+        assert_eq!(exec.calls(), 1, "the failure is remembered");
+        tokio::time::advance(FAILED_PROBE_TTL + Duration::from_secs(1)).await;
+        exec.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            probe(&svc, &exec).await.as_deref(),
+            Some("orderkey"),
+            "after the short TTL the probe runs again and can succeed"
+        );
+        assert_eq!(exec.calls(), 2);
     }
 
     #[test]
