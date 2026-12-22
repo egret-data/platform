@@ -608,7 +608,7 @@ impl ExecFetcher {
 
     fn parse(&self, result: TabularResult) -> Result<BoundaryIndex, String> {
         let n = self.key_types.len();
-        let mut keys = Vec::with_capacity(result.rows.len());
+        let mut entries = Vec::with_capacity(result.rows.len());
         let mut total = 0u64;
         for row in &result.rows {
             if row.len() < n + 2 {
@@ -620,9 +620,25 @@ impl ExecFetcher {
                 .zip(row.iter())
                 .map(|(ty, v)| literal_for(ty, v))
                 .collect::<Result<Vec<_>, _>>()?;
+            let rn = count_of(&row[n]).ok_or("boundary index rn is not a count")?;
             total = count_of(&row[n + 1]).ok_or("boundary index total is not a count")?;
-            keys.push(entry);
+            entries.push((rn, entry));
         }
+        // The statement has no ORDER BY: the engine returns the boundary rows
+        // in any order. Entry i must be row i*step+1, with none missing, or a
+        // seek would land on the wrong rows.
+        entries.sort_unstable_by_key(|(rn, _)| *rn);
+        let step = BOUNDARY_STEP;
+        let expected = total.div_ceil(step);
+        if entries.len() as u64 != expected
+            || entries
+                .iter()
+                .enumerate()
+                .any(|(i, (rn, _))| *rn != i as u64 * step + 1)
+        {
+            return Err("boundary index is incomplete".into());
+        }
+        let keys = entries.into_iter().map(|(_, k)| k).collect();
         Ok(BoundaryIndex::new(keys, total, BOUNDARY_STEP))
     }
 }

@@ -77,6 +77,11 @@ struct FakeEngine {
     build_oom: AtomicBool,
     /// Query ids `cancel_query` was called with.
     cancelled_ids: StdMutex<Vec<String>>,
+    /// Boundary rows come back in no particular order, as from a real engine
+    /// (the statement has no ORDER BY).
+    boundaries_unordered: AtomicBool,
+    /// One boundary row is missing (a truncated result).
+    boundary_gap: AtomicBool,
 }
 
 fn col(name: &str, ty: &str) -> ColumnMeta {
@@ -134,7 +139,7 @@ impl FakeEngine {
     /// Boundary entries for the build's key list: `(id[, name], rn, total)`.
     fn boundary_result(&self, sql: &str) -> TabularResult {
         let with_name = sql.contains("\"name\" ASC");
-        let rows: Vec<Vec<Value>> = (0..N / STEP)
+        let mut rows: Vec<Vec<Value>> = (0..N / STEP)
             .map(|i| {
                 let k = i * STEP;
                 let id = N - 1 - k;
@@ -146,6 +151,13 @@ impl FakeEngine {
                 r
             })
             .collect();
+        if self.boundaries_unordered.load(Ordering::SeqCst) {
+            rows.rotate_left(37);
+            rows.swap(3, 60);
+        }
+        if self.boundary_gap.load(Ordering::SeqCst) {
+            rows.remove(40);
+        }
         let mut cols = vec![col("id", "bigint")];
         if with_name {
             cols.push(col("name", "varchar"));
@@ -778,6 +790,34 @@ async fn an_engine_out_of_memory_build_is_a_clear_503() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert_eq!(v["code"], json!("window_build_too_large"));
     assert!(!v["error"].as_str().unwrap().contains("307MB"), "{v}");
+}
+
+#[tokio::test]
+async fn boundary_rows_in_any_order_still_seek_exactly() {
+    let f = fixture().await;
+    f.engine.boundaries_unordered.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(ids(&v), vec![499_999, 499_998, 499_997, 499_996, 499_995]);
+    for offset in [10_000, 123_457, 999_998] {
+        let (s, _, v) = f.window(wb, &f.owner_tok, &session, offset, 1).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(ids(&v), vec![N - 1 - offset as i64], "offset {offset}");
+    }
+}
+
+#[tokio::test]
+async fn a_boundary_index_with_a_gap_is_refused_not_seeked() {
+    let f = fixture().await;
+    f.engine.boundary_gap.store(true, Ordering::SeqCst);
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 500_000, 5).await;
+    // The existing "index could not be built" answer, never wrong rows.
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(v.get("rows").is_none(), "{v}");
 }
 
 #[tokio::test]
