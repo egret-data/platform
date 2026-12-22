@@ -188,6 +188,11 @@ fn round_is_half_away_from_zero_with_a_double_path_above_1e25() {
     );
     assert!(c.v_sql.ends_with(" AS DOUBLE) END"), "{}", c.v_sql);
     assert!(!c.v_sql.contains("TRUNCATE"));
+    // Exactly one CASE and no halving trick: a half-even or rescaled variant must not slip in.
+    assert_eq!(c.v_sql.matches("CASE WHEN ABS((").count(), 1, "{}", c.v_sql);
+    assert!(!c.v_sql.contains("/ 2.0"), "{}", c.v_sql);
+    assert!(!c.v_sql.contains("POWER("), "{}", c.v_sql);
+    assert_eq!(c.v_sql.matches("ROUND(").count(), 2, "{}", c.v_sql);
     assert_eq!(c.ty, SqlType::Double);
 }
 
