@@ -5,8 +5,8 @@ Source: published npm tarball (`npm pack @glideapps/glide-data-grid@6.0.4-alpha2
 Tarball shasum: `8b91bd9535f9fb45f8327761937c5306e250c50b`
 Licence: MIT (`LICENSE` in this directory)
 
-Only the seven files below differ from the extracted package source. Every change is listed here; no
-generated `dist/` files or other package files are edited.
+Only the eight files below differ from the extracted package source (seven edits, one deletion). Every change
+is listed here; no generated `dist/` files or other package files are edited.
 
 | File | Change | Reason |
 |---|---|---|
@@ -18,3 +18,4 @@ generated `dist/` files or other package files are edited.
 | `src/index.ts` | Export the `VirtualScrollHandle` type | Public typing for the Task 5 go-to-row handle |
 | `src/common/utils.tsx` | `useDebouncedMemo` re-arms `mountedRef.current = true` inside the mount effect before its cleanup sets it to `false` | Fixes upstream #1198: StrictMode mount/unmount/mount left `mountedRef` false, so the accessibility tree never rendered |
 | `src/cells/number-cell.tsx` | Replace the `React.lazy(() => import(NumberOverlayEditor))` const with a static import of `NumberOverlayEditor` | Same upstream #1202 lazy-overlay pattern for number cells |
+| `build.sh` | Deleted | Upstream's rollup build sources `../../config/build-util.sh`, which only exists in the upstream repo root; the app builds `src/` through Vite, so the script was dead (and failed if run) here |
