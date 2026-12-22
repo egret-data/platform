@@ -2217,7 +2217,7 @@ pub(crate) async fn calc_lookups(
 /// `tab`'s calculated columns compiled over its pinned source for this viewer; the bare source
 /// when it has none.
 #[allow(clippy::too_many_arguments)]
-fn calc_plan(
+pub(crate) fn calc_plan(
     tab: &SheetTab,
     src: &ResolvedSource,
     pins: &BTreeMap<String, i64>,

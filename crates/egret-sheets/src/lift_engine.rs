@@ -255,6 +255,81 @@ pub(crate) async fn lift_pins(
     Ok(pins)
 }
 
+/// The relation a lift reads for one data tab: the source with a row order, plus each
+/// calculated column that compiled (B5) under its name. A calculated column that reads another
+/// data tab is not offered; it stays unknown to the lift.
+fn lift_source(
+    t: &crate::dto::SheetTab,
+    resolved: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+    columns: &[egret_core::ColumnMeta],
+) -> (String, ColumnSchema) {
+    let ord = egret_sheets_formula::ORD_COLUMN;
+    let mut schema: Vec<Column> = columns
+        .iter()
+        .filter_map(|c| sql_type(&c.ty).map(|ty| Column::new(c.name.clone(), ty)))
+        .collect();
+    let bare = |schema: Vec<Column>| {
+        let mut schema = schema;
+        schema.push(Column::new(ord, SqlType::Bigint));
+        (
+            format!(
+                "SELECT *, CAST(row_number() OVER () AS BIGINT) AS \"{ord}\" FROM {}",
+                resolved.from_clause(pins)
+            ),
+            ColumnSchema::new(schema),
+        )
+    };
+    if t.calculated.is_empty() {
+        return bare(schema);
+    }
+    let engine_cols: Vec<egret_core::ColumnMeta> = columns.to_vec();
+    let plan = crate::routes_workbook::calc_plan(
+        t,
+        resolved,
+        pins,
+        &engine_cols,
+        &[],
+        chrono::Utc::now(),
+        usize::MAX,
+    );
+    let mut params = Vec::new();
+    for p in &plan.params {
+        match p {
+            egret_query_api::Param::Str(s) => params.push(SqlParam::Text(s.clone())),
+            _ => return bare(schema),
+        }
+    }
+    let mut select: Vec<String> = columns
+        .iter()
+        .map(|c| format!("\"{}\"", c.name.replace('"', "\"\"")))
+        .collect();
+    for c in plan
+        .calcs
+        .iter()
+        .filter(|c| c.error.is_none() && !c.shadowed)
+    {
+        let Some(ty) = sql_type(&c.engine_ty) else {
+            continue;
+        };
+        select.push(format!(
+            "\"{}\" AS \"{}\"",
+            crate::calc::value_alias(&c.id),
+            c.name.replace('"', "\"\"")
+        ));
+        schema.push(Column::new(c.name.clone(), ty));
+    }
+    schema.push(Column::new(ord, SqlType::Bigint));
+    (
+        format!(
+            "SELECT {}, CAST(row_number() OVER () AS BIGINT) AS \"{ord}\" FROM {}",
+            select.join(", "),
+            inline(&plan.relation, &params)
+        ),
+        ColumnSchema::new(schema),
+    )
+}
+
 /// The lift environment of one viewer, or `None` when the workbook has no data tab. A data tab
 /// the viewer cannot read is `Forbidden`; one that cannot be resolved or described is left out.
 pub(crate) async fn prepare(
@@ -308,24 +383,13 @@ pub(crate) async fn prepare(
             .filter(|(_, f)| *f == Some(true))
             .map(|(n, _)| n.to_lowercase())
             .collect();
-        let mut schema: Vec<Column> = columns
-            .iter()
-            .filter_map(|c| sql_type(&c.ty).map(|ty| Column::new(c.name.clone(), ty)))
-            .collect();
-        schema.push(Column::new(
-            egret_sheets_formula::ORD_COLUMN,
-            SqlType::Bigint,
-        ));
+        let (source_sql, schema) = lift_source(t, &resolved, pins, &columns);
         engine.push(EngineTab {
             name: t.name.clone(),
             database_id: resolved.database_id,
             object: resolved.object.clone(),
-            source_sql: format!(
-                "SELECT *, CAST(row_number() OVER () AS BIGINT) AS \"{}\" FROM {}",
-                egret_sheets_formula::ORD_COLUMN,
-                resolved.from_clause(pins)
-            ),
-            schema: ColumnSchema::new(schema),
+            source_sql,
+            schema,
         });
         tabs.push(LiftTab {
             name: t.name.clone(),
