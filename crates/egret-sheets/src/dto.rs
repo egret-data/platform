@@ -186,7 +186,10 @@ pub struct SheetTab {
     /// Calculated columns of a data tab (≤ 50); never on sheet tabs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calculated: Vec<CalcColumn>,
-    /// Content hash of a sheet tab (`sha256:…`). Set by the server; a client value is ignored.
+    /// Content ref of a sheet tab (`sha256:…`), set by the server. On save, an existing sheet
+    /// tab keeps its stored content whatever the client sends. A new sheet tab keeps the sent
+    /// ref only when it names content already stored for this workbook (duplicating a tab:
+    /// send the source tab's `content`); any other value, or none, gives an empty sheet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     #[serde(default)]
@@ -751,6 +754,10 @@ pub struct CellStyle {
 /// One computed cell of a sheet tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SheetCell {
+    /// The tab the cell is on, set only when it differs from the tab in the request path
+    /// (an op's `changed` list includes dependents on other sheet tabs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
     #[schema(minimum = 0)]
     pub r: u32,
     #[schema(minimum = 0)]

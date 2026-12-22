@@ -33,6 +33,7 @@ pub mod routes_workbook;
 pub mod seek;
 pub mod session;
 pub mod settings;
+pub mod sheet;
 pub mod source;
 pub mod store;
 pub mod summary;

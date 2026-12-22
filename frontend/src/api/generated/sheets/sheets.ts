@@ -1491,6 +1491,11 @@ export type sheetsApplyOpsResponse409 = {
   status: 409
 }
 
+export type sheetsApplyOpsResponse410 = {
+  data: ErrorBody
+  status: 410
+}
+
 export type sheetsApplyOpsResponse413 = {
   data: ErrorBody
   status: 413
@@ -1514,7 +1519,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 
@@ -1531,6 +1536,7 @@ export const getSheetsApplyOpsUrl = (ws: string,
 }
 
 /**
+ * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `set_all`, `copy`, `move`, `fill` and the insert/delete ops answer 501 until they are built.
  * @summary Apply edit ops to a sheet tab
  */
 export const sheetsApplyOps = async (ws: string,
@@ -1625,11 +1631,6 @@ export type sheetsReadCellsResponse410 = {
   status: 410
 }
 
-export type sheetsReadCellsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsReadCellsResponse503 = {
   data: ErrorBody
   status: 503
@@ -1638,7 +1639,7 @@ export type sheetsReadCellsResponse503 = {
 export type sheetsReadCellsResponseSuccess = (sheetsReadCellsResponse200) & {
   headers: Headers;
 };
-export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse501 | sheetsReadCellsResponse503) & {
+export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse503) & {
   headers: Headers;
 };
 
@@ -1655,6 +1656,7 @@ export const getSheetsReadCellsUrl = (ws: string,
 }
 
 /**
+ * Cells in the range that hold an input or a style, computed for the viewer. At most 100,000 cells per range.
  * @summary Read computed cells of a sheet tab by range
  */
 export const sheetsReadCells = async (ws: string,
@@ -2022,7 +2024,7 @@ export const getSheetsOpenTabUrl = (ws: string,
 }
 
 /**
- * @summary Open a workbook data tab
+ * @summary Open a workbook tab
  */
 export const sheetsOpenTab = async (ws: string,
     id: string,
@@ -2073,7 +2075,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SheetsOpenTabMutationError = ErrorBody
 
     /**
- * @summary Open a workbook data tab
+ * @summary Open a workbook tab
  */
 export const useSheetsOpenTab = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsOpenTab>>, TError,{ws: string;id: string;tab: string}, TContext>, request?: SecondParameter<typeof customInstance>}
