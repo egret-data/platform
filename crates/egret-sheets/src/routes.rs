@@ -25,6 +25,8 @@ use crate::{audit, doc, settings, store};
 const PERM_READ: &str = "sheet:read";
 const PERM_WRITE: &str = "sheet:write";
 const PERM_MANAGE: &str = "sheet:manage";
+/// Workspace admin: the permission behind the Workspace settings pages.
+const PERM_WS_ADMIN: &str = "workspace:manage_members";
 
 /// Shared state for the sheets routes.
 #[derive(Clone)]
@@ -190,7 +192,7 @@ fn not_implemented() -> ApiError<SheetsHttpError> {
     ApiError::Domain(SheetsHttpError::NotImplemented)
 }
 
-pub fn sheets_router() -> Router<SheetsApiState> {
+pub(crate) fn sheets_router() -> Router<SheetsApiState> {
     Router::new()
         .route(
             "/v1/ws/{workspace}/sheets",
@@ -201,6 +203,10 @@ pub fn sheets_router() -> Router<SheetsApiState> {
             get(get_workbook)
                 .put(update_workbook)
                 .delete(delete_workbook),
+        )
+        .route(
+            "/v1/ws/{workspace}/sheets/settings",
+            get(get_settings).put(put_settings),
         )
         .route(
             "/v1/ws/{workspace}/sheets/{id}/duplicate",
@@ -701,6 +707,82 @@ async fn duplicate_workbook(
 }
 
 #[utoipa::path(
+    get,
+    path = "/api/v1/ws/{ws}/sheets/settings",
+    summary = "Read the workspace's Egret Sheets limits",
+    description = "The effective limits (defaults where the workspace set none). The grid reads `copy_max_cells` here.",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    responses(
+        (status = 200, description = "Effective limits", body = SheetsSettingsResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing sheet:read", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+async fn get_settings(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+) -> SheetsResult<Json<SheetsSettingsResponse>> {
+    require(&*st.pdp, &ctx, PERM_READ).await?;
+    let current = settings::load(&st.db, ctx.workspace_id).await?;
+    Ok(Json(settings_response(&current)))
+}
+
+fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
+    SheetsSettingsResponse {
+        max_tabs: s.max_tabs as u32,
+        window_max_rows: s.window_max_rows,
+        copy_max_cells: s.copy_max_cells,
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/ws/{ws}/sheets/settings",
+    summary = "Change the workspace's Egret Sheets limits",
+    description = "Workspace admin only. Absent fields are unchanged; one invalid field refuses the whole request.",
+    tag = "sheets",
+    params(("ws" = String, Path, description = "Workspace id or slug")),
+    request_body = SheetsSettingsUpdate,
+    responses(
+        (status = 200, description = "Effective limits after the change", body = SheetsSettingsResponse),
+        (status = 400, description = "Unknown field or value out of range; `details.field` names it", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not a workspace admin", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+async fn put_settings(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Extension(before): Extension<settings::SheetsSettings>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<SheetsSettingsResponse>> {
+    require(&*st.pdp, &ctx, PERM_WS_ADMIN).await?;
+    let raw = read_json(body)?;
+    let Value::Object(map) = raw else {
+        return Err(ValidationError::new("body", "body must be a JSON object").into());
+    };
+    let updates: Vec<(String, Value)> = map.into_iter().collect();
+    let after = settings::set(&st.db, ctx.workspace_id, &updates)
+        .await
+        .map_err(|e| match e {
+            settings::SetError::Invalid(v) => ApiError::from(v),
+            settings::SetError::Db(e) => ApiError::from(e),
+        })?;
+    audit::emit_settings(
+        &st.audit,
+        &ctx,
+        json!(settings_response(&before)),
+        json!(settings_response(&after)),
+    );
+    Ok(Json(settings_response(&after)))
+}
+
+#[utoipa::path(
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/trash",
     summary = "Move a workbook to trash",
@@ -1105,6 +1187,8 @@ async fn refresh_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabRes
 #[openapi(
     paths(
         list_workbooks,
+        get_settings,
+        put_settings,
         create_workbook,
         get_workbook,
         update_workbook,
@@ -1126,6 +1210,8 @@ async fn refresh_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabRes
     components(schemas(
         WorkbookSummary,
         WorkbookList,
+        SheetsSettingsResponse,
+        SheetsSettingsUpdate,
         Workbook,
         WorkbookCreate,
         WorkbookUpdate,

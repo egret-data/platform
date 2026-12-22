@@ -241,7 +241,7 @@ pub const FEATURES: &[Feature] = &[
         // frozen at `/api/v1/ws/{ws}/sheets…` (R5 S1 B1), which `ws_path_suffix` does not
         // recognise — it reads `/api/ws/…` only — so the `WsContext` gate can never see these
         // requests. The key is still the switch: `egret_sheets::settings::feature_gate` is one
-        // router-level layer on `sheets_router()` and answers `503 sheets_not_enabled`, the
+        // router-level layer in `sheets_app()` and answers `503 sheets_not_enabled`, the
         // status the frozen contract declares for this surface, instead of the generic 403.
         // Regenerating a rule here would therefore add nothing at request time; the admin
         // surface (and the nav, from `/me/workspaces`) is what this catalog entry buys.

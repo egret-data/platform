@@ -22570,6 +22570,188 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/settings": {
+      "get": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Read the workspace's Egret Sheets limits",
+        "description": "The effective limits (defaults where the workspace set none). The grid reads `copy_max_cells` here.",
+        "operationId": "get_settings",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SheetsSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing sheet:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Change the workspace's Egret Sheets limits",
+        "description": "Workspace admin only. Absent fields are unchanged; one invalid field refuses the whole request.",
+        "operationId": "put_settings",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SheetsSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Effective limits after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SheetsSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown field or value out of range; `details.field` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a workspace admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}": {
       "get": {
         "tags": [
@@ -112490,6 +112672,65 @@
             "items": {
               "$ref": "#/components/schemas/FilterSpec"
             }
+          }
+        }
+      },
+      "SheetsSettingsResponse": {
+        "type": "object",
+        "description": "Effective Egret Sheets limits for one workspace.",
+        "required": [
+          "max_tabs",
+          "window_max_rows",
+          "copy_max_cells"
+        ],
+        "properties": {
+          "max_tabs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tabs one workbook may hold (1–20, default 20).",
+            "minimum": 0
+          },
+          "window_max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Largest `limit` of one window request (1–500, default 500).",
+            "minimum": 0
+          },
+          "copy_max_cells": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cells one clipboard copy may carry (1–1,000,000, default 100,000).",
+            "minimum": 0
+          }
+        }
+      },
+      "SheetsSettingsUpdate": {
+        "type": "object",
+        "description": "Partial update of the workspace limits; absent fields are unchanged.",
+        "properties": {
+          "max_tabs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "window_max_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "copy_max_cells": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           }
         }
       },

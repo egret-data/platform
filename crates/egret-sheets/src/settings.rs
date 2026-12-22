@@ -7,17 +7,25 @@
 //!   (`egret_workspace::features`), so it is administered where every other
 //!   module switch is (`PUT /api/admin/workspaces/{id}/features`) instead of
 //!   through a second, sheets-only admin route;
-//! - the **limits** are `workspace_settings` rows (migration `0304`): an absent
-//!   row is the code-defined default in [`SETTINGS`], and only
-//!   [`set`] writes them, so every stored value has passed [`validate`].
+//! - the **limits** live in the existing `workspaces.settings` jsonb column
+//!   (migration `0003`), under the key `sheets`
+//!   (`{"max_tabs":…,"window_max_rows":…,"copy_max_cells":…}`). The column had
+//!   no reader or writer before this, so no second table is needed: an absent
+//!   key is the code-defined default in [`SETTINGS`], and only [`set`] writes
+//!   it, so every stored value has passed [`validate`]. [`set`] merges into the
+//!   `sheets` object in one `UPDATE`, leaving other settings keys alone.
+//!
+//! Admins change the limits through `GET`/`PUT
+//! /api/v1/ws/{ws}/sheets/settings` (`routes.rs`); `GET` is also how the
+//! frontend reads `copy_max_cells`.
 //!
 //! The switch cannot be checked in `WsContext`: the sheets surface is frozen at
 //! `/api/v1/ws/{ws}/sheets…` (B1), and `features::ws_path_suffix` only
 //! recognises `/api/ws/` paths, so the generic gate never sees these routes.
 //! [`feature_gate`] therefore runs as one router-level layer, built once in
-//! `sheets_router()`. It authenticates first (a caller without a session still
-//! gets 401, not a 503 that reveals the workspace's feature state) and answers
-//! `503 sheets_not_enabled` before any handler runs.
+//! [`crate::sheets_app`]. It authenticates first (a caller without a session
+//! still gets 401, not a 503 that reveals the workspace's feature state) and
+//! answers `503 sheets_not_enabled` before any handler runs.
 
 use axum::extract::{FromRequestParts, Request, State};
 use axum::middleware::Next;
@@ -29,6 +37,7 @@ use egret_workspace::context::WsContext;
 use serde_json::Value;
 
 use crate::doc;
+use crate::dto::ValidationError;
 use crate::routes::{SheetsApiState, SheetsHttpError};
 
 /// The workspace feature key that switches Egret Sheets on for a workspace.
@@ -50,7 +59,7 @@ pub struct SettingSpec {
 /// Every workspace setting this build knows, in the order the docs list them.
 pub const SETTINGS: &[SettingSpec] = &[
     SettingSpec {
-        key: "sheets.max_tabs",
+        key: "max_tabs",
         label: "Maximum data tabs per workbook",
         description: "Upper bound on the tabs a workbook document may hold.",
         default: 20,
@@ -58,7 +67,7 @@ pub const SETTINGS: &[SettingSpec] = &[
         max: 20,
     },
     SettingSpec {
-        key: "sheets.window_max_rows",
+        key: "window_max_rows",
         label: "Maximum rows per window request",
         description: "Upper bound on `limit` in a window request (the API maximum is 500).",
         default: 500,
@@ -66,7 +75,7 @@ pub const SETTINGS: &[SettingSpec] = &[
         max: 500,
     },
     SettingSpec {
-        key: "sheets.copy_max_cells",
+        key: "copy_max_cells",
         label: "Maximum cells in one copy",
         description: "Clipboard budget for one copy in the grid.",
         default: 100_000,
@@ -87,19 +96,20 @@ pub fn spec(key: &str) -> Option<&'static SettingSpec> {
 
 /// Check one value against its spec and return the canonical integer.
 ///
-/// The error names the key (`sheets.max_tabs must be between 1 and 20 (got 0)`),
-/// which is the `field` a 400 reports. Callers map it to
-/// `Error::InvalidInput`, so an unknown key and an out-of-range value are
-/// refused before anything is written.
-pub fn validate(key: &str, value: &Value) -> std::result::Result<i64, String> {
-    let spec = spec(key).ok_or_else(|| format!("unknown workspace setting `{key}`"))?;
+/// The error's `field` is the key (`max_tabs`), which is what a 400 reports.
+pub fn validate(key: &str, value: &Value) -> std::result::Result<i64, ValidationError> {
+    let spec = spec(key)
+        .ok_or_else(|| ValidationError::new(key, format!("unknown sheets setting `{key}`")))?;
     let n = value
         .as_i64()
-        .ok_or_else(|| format!("{} must be an integer", spec.key))?;
+        .ok_or_else(|| ValidationError::new(key, format!("{key} must be an integer")))?;
     if n < spec.min || n > spec.max {
-        return Err(format!(
-            "{} must be between {} and {} (got {n})",
-            spec.key, spec.min, spec.max
+        return Err(ValidationError::new(
+            key,
+            format!(
+                "{key} must be between {} and {} (got {n})",
+                spec.min, spec.max
+            ),
         ));
     }
     Ok(n)
@@ -116,28 +126,31 @@ pub struct SheetsSettings {
 impl Default for SheetsSettings {
     fn default() -> Self {
         Self {
-            max_tabs: spec("sheets.max_tabs").map_or(20, |s| s.default as usize),
-            window_max_rows: spec("sheets.window_max_rows").map_or(500, |s| s.default as u32),
-            copy_max_cells: spec("sheets.copy_max_cells").map_or(100_000, |s| s.default as u32),
+            max_tabs: spec("max_tabs").map_or(20, |s| s.default as usize),
+            window_max_rows: spec("window_max_rows").map_or(500, |s| s.default as u32),
+            copy_max_cells: spec("copy_max_cells").map_or(100_000, |s| s.default as u32),
         }
     }
 }
 
 impl SheetsSettings {
-    /// Effective settings from stored `(key, value)` rows: a row that this
+    /// Effective settings from the stored `sheets` object: a key that this
     /// build knows and validates overrides the default; an unknown key or a
     /// value out of range is ignored, so a hand-written row cannot widen a
     /// limit without passing [`validate`].
-    pub fn from_rows<'a>(rows: impl IntoIterator<Item = (&'a String, &'a Value)>) -> Self {
+    pub fn from_stored(stored: Option<&Value>) -> Self {
         let mut out = Self::default();
-        for (key, value) in rows {
+        let Some(Value::Object(map)) = stored else {
+            return out;
+        };
+        for (key, value) in map {
             let Ok(n) = validate(key, value) else {
                 continue;
             };
             match key.as_str() {
-                "sheets.max_tabs" => out.max_tabs = n as usize,
-                "sheets.window_max_rows" => out.window_max_rows = n as u32,
-                "sheets.copy_max_cells" => out.copy_max_cells = n as u32,
+                "max_tabs" => out.max_tabs = n as usize,
+                "window_max_rows" => out.window_max_rows = n as u32,
+                "copy_max_cells" => out.copy_max_cells = n as u32,
                 _ => {}
             }
         }
@@ -153,56 +166,56 @@ impl SheetsSettings {
     }
 }
 
-/// Read a workspace's effective sheets settings (one query, defaults for absent rows).
+/// Read a workspace's effective sheets settings (one query, defaults for absent keys).
 pub async fn load(db: &Db, ws: WorkspaceId) -> Result<SheetsSettings> {
-    let rows: Vec<(String, Value)> = sqlx::query_as(
-        "SELECT key, value FROM workspace_settings WHERE workspace_id = $1 AND key LIKE 'sheets.%'",
-    )
-    .bind(ws.0)
-    .fetch_all(&db.pool)
-    .await
-    .map_err(|e| Error::Internal(e.into()))?;
-    let map: std::collections::HashMap<String, Value> = rows.into_iter().collect();
-    Ok(SheetsSettings::from_rows(map.iter()))
+    let stored: Option<Option<Value>> =
+        sqlx::query_scalar("SELECT settings -> 'sheets' FROM workspaces WHERE id = $1")
+            .bind(ws.0)
+            .fetch_optional(&db.pool)
+            .await
+            .map_err(|e| Error::Internal(e.into()))?;
+    Ok(SheetsSettings::from_stored(stored.flatten().as_ref()))
 }
 
-/// Write `updates` (`key` → integer value) for `ws` in one transaction.
+/// Merge `updates` (`key` → integer) into `workspaces.settings.sheets`.
 ///
-/// Every key and value is validated before the first write, so a batch with a
-/// typo or an out-of-range number changes nothing.
+/// Every key and value is validated before the write, so a batch with a typo
+/// or an out-of-range number changes nothing; the merge is one `UPDATE`, so
+/// concurrent writers of different keys do not lose each other's change.
+/// Returns the effective settings afterwards. The first invalid entry is the
+/// error (its `field` names the key).
 pub async fn set(
     db: &Db,
     ws: WorkspaceId,
     updates: &[(String, Value)],
-    actor: Option<egret_core::ids::UserId>,
-) -> Result<()> {
-    let mut checked = Vec::with_capacity(updates.len());
+) -> std::result::Result<SheetsSettings, SetError> {
+    let mut patch = serde_json::Map::new();
     for (key, value) in updates {
-        let n = validate(key, value).map_err(Error::InvalidInput)?;
-        checked.push((key.clone(), n));
+        let n = validate(key, value).map_err(SetError::Invalid)?;
+        patch.insert(key.clone(), Value::from(n));
     }
-    let mut tx = db
-        .pool
-        .begin()
-        .await
-        .map_err(|e| Error::Internal(e.into()))?;
-    for (key, n) in checked {
-        sqlx::query(
-            "INSERT INTO workspace_settings (workspace_id, key, value, updated_by) \
-             VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (workspace_id, key) DO UPDATE \
-             SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by",
-        )
-        .bind(ws.0)
-        .bind(&key)
-        .bind(Value::from(n))
-        .bind(actor.map(|u| u.0))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| Error::Internal(e.into()))?;
-    }
-    tx.commit().await.map_err(|e| Error::Internal(e.into()))?;
-    Ok(())
+    let stored: Option<Value> = sqlx::query_scalar(
+        "UPDATE workspaces \
+         SET settings = jsonb_set(settings, '{sheets}', \
+                                  COALESCE(settings -> 'sheets', '{}'::jsonb) || $2::jsonb, true) \
+         WHERE id = $1 RETURNING settings -> 'sheets'",
+    )
+    .bind(ws.0)
+    .bind(Value::Object(patch))
+    .fetch_optional(&db.pool)
+    .await
+    .map_err(|e| SetError::Db(Error::Internal(e.into())))?
+    .ok_or_else(|| SetError::Db(Error::NotFound("workspace".into())))?;
+    Ok(SheetsSettings::from_stored(stored.as_ref()))
+}
+
+/// Why [`set`] wrote nothing.
+#[derive(Debug)]
+pub enum SetError {
+    /// A key or value failed [`validate`].
+    Invalid(ValidationError),
+    /// The database or the workspace lookup failed.
+    Db(Error),
 }
 
 /// Router-level layer: authenticate and resolve the workspace, refuse a
@@ -252,45 +265,48 @@ mod tests {
     #[test]
     fn validate_admits_the_bounds_and_names_the_key() {
         for (key, value) in [
-            ("sheets.max_tabs", json!(1)),
-            ("sheets.max_tabs", json!(20)),
-            ("sheets.window_max_rows", json!(1)),
-            ("sheets.window_max_rows", json!(500)),
-            ("sheets.copy_max_cells", json!(1_000_000)),
+            ("max_tabs", json!(1)),
+            ("max_tabs", json!(20)),
+            ("window_max_rows", json!(1)),
+            ("window_max_rows", json!(500)),
+            ("copy_max_cells", json!(1_000_000)),
         ] {
             assert!(validate(key, &value).is_ok(), "{key}={value}");
         }
         for (key, value) in [
-            ("sheets.max_tabs", json!(0)),
-            ("sheets.max_tabs", json!(21)),
-            ("sheets.copy_max_cells", json!(1_000_001)),
-            ("sheets.copy_max_cells", json!(1.5)),
-            ("sheets.copy_max_cells", json!("100")),
+            ("max_tabs", json!(0)),
+            ("max_tabs", json!(21)),
+            ("copy_max_cells", json!(1_000_001)),
+            ("copy_max_cells", json!(1.5)),
+            ("copy_max_cells", json!("100")),
         ] {
             let err = validate(key, &value).expect_err("out of range");
-            assert!(err.contains(key), "{key}={value}: {err}");
+            assert_eq!(err.field, key, "{key}={value}");
         }
-        assert!(validate("sheets.unknown", &json!(1))
-            .expect_err("unknown")
-            .contains("sheets.unknown"));
+        assert_eq!(
+            validate("unknown", &json!(1)).expect_err("unknown").field,
+            "unknown"
+        );
     }
 
     #[test]
-    fn rows_override_defaults_only_when_this_build_can_validate_them() {
-        let mut rows: std::collections::HashMap<String, Value> = Default::default();
-        rows.insert("sheets.max_tabs".into(), json!(3));
-        rows.insert("sheets.window_max_rows".into(), json!(100));
-        rows.insert("sheets.unknown".into(), json!(7));
-        let s = SheetsSettings::from_rows(rows.iter());
+    fn stored_keys_override_defaults_only_when_this_build_can_validate_them() {
+        let s = SheetsSettings::from_stored(Some(&json!({
+            "max_tabs": 3, "window_max_rows": 100, "unknown": 7
+        })));
         assert_eq!(s.max_tabs, 3);
         assert_eq!(s.window_max_rows, 100);
         assert_eq!(s.copy_max_cells, 100_000);
 
-        rows.insert("sheets.max_tabs".into(), json!(1_000));
         assert_eq!(
-            SheetsSettings::from_rows(rows.iter()).max_tabs,
+            SheetsSettings::from_stored(Some(&json!({ "max_tabs": 1_000 }))).max_tabs,
             20,
-            "an unvalidatable row cannot widen a limit"
+            "an unvalidatable value cannot widen a limit"
+        );
+        assert_eq!(SheetsSettings::from_stored(None), SheetsSettings::default());
+        assert_eq!(
+            SheetsSettings::from_stored(Some(&json!("not an object"))),
+            SheetsSettings::default()
         );
     }
 }

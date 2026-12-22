@@ -13,7 +13,6 @@ use egret_audit::AuditSink;
 use egret_auth::pdp::CedarPdp;
 use egret_auth::session::SessionService;
 use egret_core::ids::{UserId, WorkspaceId};
-use egret_core::Error;
 use egret_metastore::Db;
 use egret_sheets::settings::{self, SheetsSettings};
 use egret_sheets::{doc, sheets_app, SheetsApiState, WindowRequest};
@@ -27,7 +26,11 @@ struct Fixture {
     ws: Uuid,
     slug: String,
     owner: Uuid,
+    admin: Uuid,
     owner_tok: String,
+    admin_tok: String,
+    viewer_tok: String,
+    audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
 }
 
 async fn connect() -> Db {
@@ -77,9 +80,11 @@ async fn fixture() -> Fixture {
     let db = connect().await;
     let owner = seed_user(&db).await;
     let viewer = seed_user(&db).await;
+    let admin = seed_user(&db).await;
     let (ws, slug) = seed_workspace(&db, owner).await;
     add_member(&db, ws, owner, "ws_editor").await;
     add_member(&db, ws, viewer, "ws_viewer").await;
+    add_member(&db, ws, admin, "ws_admin").await;
 
     let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
         CedarPdp::build(db.clone(), &egret_events::EventBus::new())
@@ -91,7 +96,7 @@ async fn fixture() -> Fixture {
         chrono::Duration::hours(24),
         chrono::Duration::minutes(60),
     );
-    let (sink, _rx) = AuditSink::new(4096);
+    let (sink, audit_rx) = AuditSink::new(4096);
     let st = SheetsApiState {
         db: db.clone(),
         sessions: sessions.clone(),
@@ -105,13 +110,27 @@ async fn fixture() -> Fixture {
         .await
         .expect("session")
         .token;
+    let admin_tok = sessions
+        .create(UserId(admin), "test", "127.0.0.1")
+        .await
+        .expect("session")
+        .token;
+    let viewer_tok = sessions
+        .create(UserId(viewer), "test", "127.0.0.1")
+        .await
+        .expect("session")
+        .token;
     Fixture {
         db,
         app: sheets_app(st),
         ws,
         slug,
         owner,
+        admin,
         owner_tok,
+        admin_tok,
+        viewer_tok,
+        audit_rx: tokio::sync::Mutex::new(audit_rx),
     }
 }
 
@@ -208,6 +227,25 @@ async fn create(f: &Fixture, name: &str, tabs: usize) -> (StatusCode, HeaderMap,
     .await
 }
 
+fn settings_uri(f: &Fixture) -> String {
+    format!("/v1/ws/{}/sheets/settings", f.slug)
+}
+
+/// `PUT` the settings as the workspace admin and require success.
+async fn put_settings(f: &Fixture, body: Value) -> Value {
+    let (status, _, resp) = send(
+        &f.app,
+        "PUT",
+        &settings_uri(f),
+        Some(&f.admin_tok),
+        &[],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    resp
+}
+
 const ID: &str = "00000000-0000-0000-0000-0000000000aa";
 
 /// Every operation in spec §6, with the body the route parses (if any).
@@ -217,6 +255,12 @@ fn routes() -> Vec<(&'static str, String, Option<Value>)> {
     let session = json!({ "session": null });
     vec![
         ("GET", base.clone(), None),
+        ("GET", format!("{base}/settings"), None),
+        (
+            "PUT",
+            format!("{base}/settings"),
+            Some(json!({ "max_tabs": 5 })),
+        ),
         (
             "POST",
             base.clone(),
@@ -267,7 +311,11 @@ async fn sheets_off_answers_503_sheets_not_enabled_on_every_route() {
     set_feature(&f, false).await;
 
     let all = routes();
-    assert_eq!(all.len(), 18, "precondition: 18 operations in spec §6");
+    assert_eq!(
+        all.len(),
+        20,
+        "precondition: 18 operations in spec §6 plus GET and PUT settings"
+    );
     let mut problems = Vec::new();
     for (method, uri, body) in all {
         let uri = uri.replace("{slug}", &f.slug);
@@ -323,14 +371,7 @@ async fn max_tabs_comes_from_the_workspace_setting() {
     let (status, _, body) = create(&f, "Two tabs", 2).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
-    settings::set(
-        &f.db,
-        WorkspaceId(f.ws),
-        &[("sheets.max_tabs".to_string(), json!(1))],
-        Some(UserId(f.owner)),
-    )
-    .await
-    .expect("set max_tabs");
+    put_settings(&f, json!({ "max_tabs": 1 })).await;
 
     let (status, _, body) = create(&f, "Two tabs", 2).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -364,14 +405,7 @@ async fn max_tabs_comes_from_the_workspace_setting() {
 #[tokio::test]
 async fn window_max_rows_comes_from_the_workspace_setting() {
     let f = fixture().await;
-    settings::set(
-        &f.db,
-        WorkspaceId(f.ws),
-        &[("sheets.window_max_rows".to_string(), json!(100))],
-        Some(UserId(f.owner)),
-    )
-    .await
-    .expect("set window_max_rows");
+    put_settings(&f, json!({ "window_max_rows": 100 })).await;
 
     let loaded = settings::load(&f.db, WorkspaceId(f.ws))
         .await
@@ -410,62 +444,224 @@ async fn window_max_rows_comes_from_the_workspace_setting() {
 }
 
 #[tokio::test]
-async fn settings_reject_unknown_keys_and_values_out_of_range() {
+async fn get_settings_returns_defaults_then_the_stored_values() {
     let f = fixture().await;
-    let ws = WorkspaceId(f.ws);
+    let (status, _, body) = send(
+        &f.app,
+        "GET",
+        &settings_uri(&f),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "max_tabs": 20, "window_max_rows": 500, "copy_max_cells": 100_000 })
+    );
 
-    let unknown = settings::set(&f.db, ws, &[("sheets.nope".to_string(), json!(1))], None).await;
-    match unknown {
-        Err(Error::InvalidInput(m)) => assert!(m.contains("sheets.nope"), "{m}"),
-        other => panic!("unknown key must be refused: {other:?}"),
+    put_settings(&f, json!({ "copy_max_cells": 5_000 })).await;
+    let (status, _, body) = send(
+        &f.app,
+        "GET",
+        &settings_uri(&f),
+        Some(&f.viewer_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["copy_max_cells"], 5_000, "{body}");
+    assert_eq!(
+        body["max_tabs"], 20,
+        "an untouched key keeps its default: {body}"
+    );
+}
+
+#[tokio::test]
+async fn put_settings_is_workspace_admin_only() {
+    let f = fixture().await;
+    for (who, tok) in [("editor", &f.owner_tok), ("viewer", &f.viewer_tok)] {
+        let (status, _, body) = send(
+            &f.app,
+            "PUT",
+            &settings_uri(&f),
+            Some(tok),
+            &[],
+            Some(json!({ "max_tabs": 2 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {body}");
     }
+    let loaded = settings::load(&f.db, WorkspaceId(f.ws))
+        .await
+        .expect("load");
+    assert_eq!(loaded.max_tabs, 20, "a refused PUT writes nothing");
 
-    for (key, value) in [
-        ("sheets.max_tabs", json!(0)),
-        ("sheets.max_tabs", json!(21)),
-        ("sheets.window_max_rows", json!(0)),
-        ("sheets.window_max_rows", json!(501)),
-        ("sheets.copy_max_cells", json!(-1)),
-        ("sheets.copy_max_cells", json!("lots")),
+    let resp = put_settings(&f, json!({ "max_tabs": 2 })).await;
+    assert_eq!(resp["max_tabs"], 2, "{resp}");
+    let loaded = settings::load(&f.db, WorkspaceId(f.ws))
+        .await
+        .expect("load");
+    assert_eq!(loaded.max_tabs, 2);
+}
+
+#[tokio::test]
+async fn get_settings_needs_sheet_read() {
+    let f = fixture().await;
+    let stranger = seed_user(&f.db).await;
+    let sessions = SessionService::new(
+        f.db.clone(),
+        chrono::Duration::hours(1),
+        chrono::Duration::minutes(5),
+    );
+    let tok = sessions
+        .create(UserId(stranger), "test", "127.0.0.1")
+        .await
+        .expect("session")
+        .token;
+    let (status, _, body) = send(&f.app, "GET", &settings_uri(&f), Some(&tok), &[], None).await;
+    assert!(
+        status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+        "a non-member must not read the workspace's settings: {status} {body}"
+    );
+}
+
+#[tokio::test]
+async fn put_settings_rejects_unknown_fields_and_values_out_of_range_naming_the_field() {
+    let f = fixture().await;
+    for (field, body) in [
+        ("nope", json!({ "nope": 1 })),
+        ("max_tabs", json!({ "max_tabs": 0 })),
+        ("max_tabs", json!({ "max_tabs": 21 })),
+        ("window_max_rows", json!({ "window_max_rows": 0 })),
+        ("window_max_rows", json!({ "window_max_rows": 501 })),
+        ("copy_max_cells", json!({ "copy_max_cells": -1 })),
+        ("copy_max_cells", json!({ "copy_max_cells": "lots" })),
+        ("copy_max_cells", json!({ "copy_max_cells": 1.5 })),
+        // One bad field refuses the whole batch: the good one is not written.
+        (
+            "copy_max_cells",
+            json!({ "max_tabs": 3, "copy_max_cells": 0 }),
+        ),
     ] {
-        let err = settings::set(&f.db, ws, &[(key.to_string(), value.clone())], None)
-            .await
-            .expect_err("out of range must be refused");
-        let Error::InvalidInput(m) = err else {
-            panic!("{key}={value}: expected InvalidInput, got {err:?}");
-        };
-        assert!(
-            m.contains(key),
-            "{key}={value}: message must name the field: {m}"
-        );
+        let (status, _, resp) = send(
+            &f.app,
+            "PUT",
+            &settings_uri(&f),
+            Some(&f.admin_tok),
+            &[],
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {resp}");
+        assert_eq!(resp["details"]["field"], field, "{body}: {resp}");
     }
+    let loaded = settings::load(&f.db, WorkspaceId(f.ws))
+        .await
+        .expect("load");
+    assert_eq!(
+        loaded,
+        SheetsSettings::default(),
+        "refused batches write nothing"
+    );
+}
 
-    // Nothing was written by any refused batch.
-    let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workspace_settings WHERE workspace_id = $1")
+#[tokio::test]
+async fn settings_follow_the_feature_gate_and_the_session_check() {
+    let f = fixture().await;
+    let uri = settings_uri(&f);
+    set_feature(&f, false).await;
+    for (method, tok, body) in [
+        ("GET", Some(&f.admin_tok), None),
+        ("PUT", Some(&f.admin_tok), Some(json!({ "max_tabs": 2 }))),
+    ] {
+        let (status, _, resp) =
+            send(&f.app, method, &uri, tok.map(String::as_str), &[], body).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method}: {resp}");
+        assert_eq!(resp["code"], "sheets_not_enabled", "{method}: {resp}");
+    }
+    for (method, body) in [("GET", None), ("PUT", Some(json!({ "max_tabs": 2 })))] {
+        let (status, _, resp) = send(&f.app, method, &uri, None, &[], body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method}: {resp}");
+    }
+}
+
+#[tokio::test]
+async fn put_settings_stores_under_workspaces_settings_sheets_and_is_audited() {
+    let f = fixture().await;
+    put_settings(&f, json!({ "max_tabs": 4 })).await;
+    let stored: Value =
+        sqlx::query_scalar("SELECT settings->'sheets' FROM workspaces WHERE id = $1")
             .bind(f.ws)
             .fetch_one(&f.db.pool)
             .await
-            .expect("count");
-    assert_eq!(rows, 0, "a refused batch must write nothing");
+            .expect("row");
+    assert_eq!(
+        stored,
+        json!({ "max_tabs": 4 }),
+        "stored under settings.sheets"
+    );
+
+    let ev = f.audit_rx.lock().await.try_recv().expect("an audit event");
+    let egret_audit::AuditEvent::Mutation {
+        actor,
+        workspace_id,
+        action,
+        detail,
+        ..
+    } = ev
+    else {
+        panic!("expected a mutation event, got {ev:?}");
+    };
+    assert_eq!(action, "sheet.settings_update");
+    assert_eq!(workspace_id, Some(f.ws));
+    assert_eq!(actor, Some(f.admin));
+    assert_eq!(detail["before"]["max_tabs"], 20, "{detail}");
+    assert_eq!(detail["after"]["max_tabs"], 4, "{detail}");
+
+    // A refused PUT is not an audited change.
+    let (status, ..) = send(
+        &f.app,
+        "PUT",
+        &settings_uri(&f),
+        Some(&f.admin_tok),
+        &[],
+        Some(json!({ "max_tabs": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(f.audit_rx.lock().await.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn a_stored_value_that_this_build_cannot_validate_falls_back_to_the_default() {
     let f = fixture().await;
-    // A row written by hand (not through `set`): it must not widen the limit.
-    sqlx::query(
-        "INSERT INTO workspace_settings (workspace_id, key, value) VALUES ($1, 'sheets.max_tabs', $2)",
-    )
-    .bind(f.ws)
-    .bind(json!(10_000))
-    .execute(&f.db.pool)
-    .await
-    .expect("hand write");
+    // Written by hand, not through PUT: it must not widen the limit.
+    sqlx::query("UPDATE workspaces SET settings = $2 WHERE id = $1")
+        .bind(f.ws)
+        .bind(
+            json!({ "sheets": { "max_tabs": 10_000, "copy_max_cells": 7, "junk": 1 }, "other": 1 }),
+        )
+        .execute(&f.db.pool)
+        .await
+        .expect("hand write");
 
     let loaded = settings::load(&f.db, WorkspaceId(f.ws))
         .await
         .expect("load");
     assert_eq!(loaded.max_tabs, doc::MAX_TABS);
-    assert_eq!(loaded, SheetsSettings::default());
+    assert_eq!(loaded.copy_max_cells, 7, "a valid sibling still applies");
+
+    // A PUT merges into the sheets object and leaves other workspace settings alone.
+    put_settings(&f, json!({ "window_max_rows": 50 })).await;
+    let all: Value = sqlx::query_scalar("SELECT settings FROM workspaces WHERE id = $1")
+        .bind(f.ws)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("row");
+    assert_eq!(all["other"], 1, "other keys survive: {all}");
+    assert_eq!(all["sheets"]["window_max_rows"], 50, "{all}");
+    assert_eq!(all["sheets"]["copy_max_cells"], 7, "{all}");
 }
