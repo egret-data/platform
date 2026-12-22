@@ -39,6 +39,8 @@ import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindow
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useAuth } from "@/auth/useAuth";
+import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
@@ -138,14 +140,14 @@ interface OpenState {
   error: unknown;
 }
 
-/** How long after the menu closes a freshly rendered grid still takes the focus (covers the sort save and session open). */
-const REFOCUS_WINDOW_MS = 5000;
-
 function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; etag: string | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const can = useWorkspacePermission();
   const canWrite = can("sheet:write");
+  const { me } = useAuth();
+  // Trash follows the spec's API table (as the Sheets list does): the owner, or a sheet:manage holder; not every editor.
+  const canTrash = canManageWorkbook(workbook, me, can("sheet:manage"));
   const { theme } = useTheme();
   const { trash } = useWorkbookMutations(ws);
   const id = workbook.id;
@@ -161,9 +163,12 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict");
 
   const gridHandle = useRef<SheetGridHandle | null>(null);
-  // When the menu or a dialog closes, focus goes back to the grid. A sort then saves and swaps the grid for a skeleton while
-  // its new session opens, so the closing also leaves a short-lived claim that the next grid takes focus when it renders.
-  const refocusUntil = useRef(0);
+  // When the menu or a dialog closes, focus goes back to the grid at once. A pick that changes the session (sort, filter) also
+  // swaps the grid for a skeleton while the new session opens, so for that pick a claim waits for the new grid and hands it the
+  // focus. The claim lives while the session is pending, and ends as soon as the user moves focus or the pointer outside the grid.
+  const refocusClaim = useRef(false);
+  const menuFromGrid = useRef(false);
+  const pickChangesSession = useRef(false);
   const gridArea = useRef<HTMLDivElement | null>(null);
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -219,21 +224,40 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const refusal = useMemo(() => sortRefusal(sessionError, savedTab?.sort ?? []), [sessionError, savedTab?.sort]);
   const retry = useCallback(() => setRetries(n => n + 1), []);
 
-  // A pending refocus is served as soon as the grid for the new session is on screen.
+  // Serve the claim once the grid for the new session is on screen.
   const gridShown = meta !== null && tab !== undefined && forbidden === null;
+  const openFailed = current?.error != null;
   useEffect(() => {
-    if (!gridShown || Date.now() > refocusUntil.current) return;
-    const until = refocusUntil.current;
+    if (openFailed) refocusClaim.current = false;
+    if (!gridShown || !refocusClaim.current) return;
     // The canvas appears a frame or two after the grid mounts, so try until focus is really inside it.
     const timer = setInterval(() => {
+      if (!refocusClaim.current) {
+        clearInterval(timer);
+        return;
+      }
       giveFocusToGrid();
       if (gridArea.current?.contains(document.activeElement) === true && document.activeElement !== gridArea.current) {
-        refocusUntil.current = 0;
+        refocusClaim.current = false;
         clearInterval(timer);
-      } else if (Date.now() > until) clearInterval(timer);
+      }
     }, 50);
     return () => clearInterval(timer);
-  }, [gridShown, source, giveFocusToGrid]);
+  }, [gridShown, openFailed, source, giveFocusToGrid]);
+  // Focus or a pointer landing outside the grid means the user went elsewhere: the claim ends.
+  useEffect(() => {
+    const outside = (event: Event) => {
+      const target = event.target;
+      if (refocusClaim.current && target instanceof Node && gridArea.current?.contains(target) !== true) refocusClaim.current = false;
+    };
+    document.addEventListener("focusin", outside);
+    document.addEventListener("pointerdown", outside, true);
+    return () => {
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("pointerdown", outside, true);
+      refocusClaim.current = false;
+    };
+  }, []);
 
   const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
@@ -370,6 +394,22 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     }
   }, [change, refusal, savedTab?.sort, sessionError, titles]);
 
+  // The menu's own copy of the actions notes whether the pick changes the session (sort or filter), which decides the refocus claim.
+  const menuActions: ColumnActions = useMemo(
+    () => ({
+      ...actions,
+      sort: (col, dir) => {
+        pickChangesSession.current = true;
+        actions.sort(col, dir);
+      },
+      filter: filter => {
+        pickChangesSession.current = true;
+        actions.filter(filter);
+      },
+    }),
+    [actions],
+  );
+
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
 
@@ -427,7 +467,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           <Button type="button" variant="outline" size="sm" aria-label="Version history" aria-pressed={historyOpen} onClick={() => setHistoryOpen(o => !o)}>
             <HistoryIcon aria-hidden className="mr-1 h-4 w-4" /> History
           </Button>
-          {canWrite && (
+          {canTrash && (
             <Button
               type="button"
               variant="ghost"
@@ -533,7 +573,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                     if (target === undefined || meta === null) return;
                     change(t => moveColumn(t, meta, col, columns.findIndex(c => c.id === target.id)));
                   }}
-                  onHeaderMenu={(col, bounds) => setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height })}
+                  onHeaderMenu={(col, bounds) => {
+                    // Driven from the grid unless focus sat on some other control when the menu opened.
+                    const active = document.activeElement;
+                    menuFromGrid.current = active === null || active === document.body || gridArea.current?.contains(active) === true;
+                    pickChangesSession.current = false;
+                    setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height });
+                  }}
                   onLoadError={setLoadError}
                   selection={gridSelection}
                   onSelectionChange={setGridSelection}
@@ -554,7 +600,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             column={columns.find(c => c.id === menu.id)!}
             anchor={menu}
             sort={tab?.sort?.[0]}
-            actions={actions}
+            actions={menuActions}
             canWrite={writable}
             sortable={!unsortable.has(menu.id)}
             notice={menuNotice?.column === menu.id ? menuNotice.text : null}
@@ -563,7 +609,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               setMenuNotice(null);
               // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
               // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
-              refocusUntil.current = Date.now() + REFOCUS_WINDOW_MS;
+              if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
               setTimeout(giveFocusToGrid, 0);
             }}
           />

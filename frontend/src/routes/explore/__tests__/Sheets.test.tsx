@@ -134,6 +134,44 @@ describe("Sheets list", () => {
   });
 });
 
+describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
+  it("an editor without sheet:manage sees the Trash button", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+  });
+
+  it("a sheet:manage holder without sheet:write sees the Trash button", async () => {
+    h.perms = new Set(["sheet:read", "sheet:manage"]);
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+  });
+
+  it("a ws_editor non-owner sees Trash but no per-item Move to Trash; the owner sees both", async () => {
+    h.perms = new Set(["sheet:read", "sheet:write"]);
+    h.reply = (path, init) =>
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+        ? { items: [workbook({ created_by: "u-other" })] }
+        : defaultReply(path, init);
+    h.userId = "u-me";
+    const first = renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
+    await screen.findByRole("menuitem", { name: "Open" });
+    expect(screen.queryByRole("menuitem", { name: "Move to Trash" })).not.toBeInTheDocument();
+    first.unmount();
+    h.userId = "u-other";
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    expect(screen.getByRole("button", { name: "Trash" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Revenue 2026" }));
+    expect(await screen.findByRole("menuitem", { name: "Move to Trash" })).toBeInTheDocument();
+  });
+});
+
 describe("Move to Trash permission (owner or sheet:manage, spec §5 API table)", () => {
   // Revenue 2026 is u-me's own workbook; Churn cohort belongs to someone else.
   beforeEach(() => {

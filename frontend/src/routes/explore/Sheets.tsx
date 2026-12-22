@@ -7,6 +7,8 @@ import { isSheetsNotEnabled, useWorkbookMutations, useWorkbooks } from "@/api/sh
 import type { WorkbookSummary } from "@/api/generated/model";
 import { ConfirmTrashDialog } from "@/components/explore/ConfirmActionDialog";
 import { EmptyState } from "@/components/explore/EmptyState";
+import { useAuth } from "@/auth/useAuth";
+import { canManageWorkbook } from "@/lib/sheetPermissions";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
 import { ListToolbarButton } from "@/components/explore/ListToolbarButton";
@@ -20,7 +22,6 @@ import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
-import { useAuth } from "@/auth/useAuth";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
@@ -47,16 +48,10 @@ export default function Sheets() {
   const can = useWorkspacePermission();
   const canWrite = can("sheet:write");
   const canManage = can("sheet:manage");
-  // Anyone who can make a workbook can own a trashed one, so the Trash opens for them too; its
-  // row actions still follow canManageItem.
+  // Same rule as the workbook top bar and F3: owner or sheet:manage may trash, restore and delete.
   const canSeeTrash = canManage || canWrite;
   const { me } = useAuth();
-  // Trash, Restore and Delete permanently follow the spec's API table: the owner, or a
-  // sheet:manage holder; not every editor.
-  const canManageItem = useCallback(
-    (w: WorkbookSummary) => canManage || (!!me && w.created_by === me.user_id),
-    [canManage, me],
-  );
+  const canManageItem = (w: { created_by: string }) => canManageWorkbook(w, me, canManage);
   const [searchParams, setSearchParams] = useSearchParams();
   const linked = useMemo(() => initialFromParams(searchParams), [searchParams]);
 
@@ -125,7 +120,7 @@ export default function Sheets() {
                 )}
                 {canManageItem(w) && (
                   <>
-                    <DropdownMenuSeparator />
+                    {canWrite && <DropdownMenuSeparator />}
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setPendingTrash(w)}>
                       Move to Trash
                     </DropdownMenuItem>
