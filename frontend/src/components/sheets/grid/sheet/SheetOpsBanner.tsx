@@ -19,7 +19,9 @@ function unsavedLines(batches: readonly CellOp[][]): { address: string; text: st
 
 /** The two things a sheet tab must say out loud: a save that stopped (409 → Reload, anything else → its sentence) and the unsaved copy kept after Reload. */
 export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
-  const { problem, unsavedCopy } = ops;
+  const { unsavedCopy } = ops;
+  // A blocked paste has its own notice at the bottom of the grid; repeating it here would cover the column headers.
+  const problem = ops.problem?.code === "paste_blocked" ? null : ops.problem;
   const [copied, setCopied] = useState(false);
   if (problem === null && unsavedCopy === null) return null;
   const lines = unsavedCopy === null ? [] : unsavedLines(unsavedCopy);

@@ -29,6 +29,11 @@ describe("SheetOpsBanner", () => {
     expect(dismissProblem).toHaveBeenCalled();
   });
 
+  it("a blocked paste is not repeated here: the grid shows it once, at the bottom, so the column headers stay visible", () => {
+    const { container } = render(<SheetOpsBanner ops={ops({ problem: { kind: "error", message: "Your admin has turned off pasting.", code: "paste_blocked", unsent: [] } })} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("an expired session error offers Reload too", () => {
     render(<SheetOpsBanner ops={ops({ problem: { kind: "error", message: "expired", code: "session_expired", unsent: [] } })} />);
     expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
