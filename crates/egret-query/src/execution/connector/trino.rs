@@ -716,6 +716,52 @@ impl Connector for TrinoConnector {
         })
     }
 
+    /// `completedDrivers / totalDrivers` from `GET /v1/query/{id}?pruned=true` as
+    /// this connection's user. Trino's statement protocol reports the same
+    /// counters as `completedSplits / totalSplits` (one driver per split), so
+    /// this is that ratio, read without the statement's `nextUri`. `None` while
+    /// nothing is scheduled yet, when no stats come back, or for a query the
+    /// coordinator no longer knows.
+    async fn query_progress(&self, query_id: &str) -> Result<Option<f32>, EngineError> {
+        let url = self.query_url(query_id)?;
+        let client = self.client()?;
+        let resp = Self::timed(
+            self.auth(client.get(format!("{url}?pruned=true"))),
+            QUERY_CONTROL_TIMEOUT,
+        )
+        .send()
+        .await
+        .map_err(|e| EngineError::Connect(e.to_string()))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(EngineError::Engine(format!(
+                "query progress: http {}",
+                resp.status()
+            )));
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Stats {
+            total_drivers: u64,
+            completed_drivers: u64,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Info {
+            query_stats: Option<Stats>,
+        }
+        let info: Info = resp
+            .json()
+            .await
+            .map_err(|e| EngineError::Engine(format!("query progress: {e}")))?;
+        Ok(info.query_stats.and_then(|s| {
+            (s.total_drivers > 0)
+                .then(|| (s.completed_drivers as f64 / s.total_drivers as f64).min(1.0) as f32)
+        }))
+    }
+
     /// `DELETE /v1/query/{id}` as this connection's user.
     async fn cancel_query(&self, query_id: &str) -> Result<(), EngineError> {
         let url = self.query_url(query_id)?;
@@ -1625,9 +1671,22 @@ mod tests {
                         if id == "20261222_000000_00000_gone0" {
                             return Err(StatusCode::NOT_FOUND);
                         }
-                        Ok(Json(
-                            serde_json::json!({ "queryId": id, "state": *st.lock().unwrap() }),
-                        ))
+                        let stats = match id.as_str() {
+                            "20261222_000000_00000_nost0" => serde_json::Value::Null,
+                            "20261222_000000_00000_zero0" => {
+                                serde_json::json!({ "totalDrivers": 0, "completedDrivers": 0 })
+                            }
+                            "20261222_000000_00000_over0" => {
+                                serde_json::json!({ "totalDrivers": 4, "completedDrivers": 9 })
+                            }
+                            _ => serde_json::json!({ "totalDrivers": 40, "completedDrivers": 10 }),
+                        };
+                        let mut body =
+                            serde_json::json!({ "queryId": id, "state": *st.lock().unwrap() });
+                        if !stats.is_null() {
+                            body["queryStats"] = stats;
+                        }
+                        Ok(Json(body))
                     }
                 })
                 .delete(move |Path(id): Path<String>, h: HeaderMap| {
@@ -1710,9 +1769,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn query_progress_is_completed_over_total_drivers_as_the_query_user() {
+        let (c, seen, _, srv) = tracked_server().await;
+        let p = |id: &'static str| {
+            let c = &c;
+            async move { c.query_progress(id).await.unwrap() }
+        };
+        assert_eq!(p("20261222_045512_00012_abcde").await, Some(0.25));
+        // No stats yet (planning: nothing scheduled), or none reported: no number.
+        assert_eq!(p("20261222_000000_00000_zero0").await, None);
+        assert_eq!(p("20261222_000000_00000_nost0").await, None);
+        // A query the coordinator forgot: no stats, not an error.
+        assert_eq!(p("20261222_000000_00000_gone0").await, None);
+        // Never above 1, whatever the engine says.
+        assert_eq!(p("20261222_000000_00000_over0").await, Some(1.0));
+        srv.abort();
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.iter().all(|s| s.ends_with(" as alice")), "{seen:?}");
+    }
+
+    #[tokio::test]
     async fn a_query_id_outside_the_engine_alphabet_is_refused_without_a_request() {
         let (c, seen, _, srv) = tracked_server().await;
         for bad in ["../v1/node", "a/b", "", "q?x=1", "q id"] {
+            assert!(c.query_progress(bad).await.is_err(), "{bad:?}");
             assert!(c.query_state(bad).await.is_err(), "{bad:?}");
             assert!(c.cancel_query(bad).await.is_err(), "{bad:?}");
         }

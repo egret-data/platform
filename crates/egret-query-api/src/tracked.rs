@@ -48,6 +48,14 @@ pub trait TrackedQueryPort: Send + Sync {
     /// State of a query this port is running; `Finished` when it no longer tracks it.
     async fn query_state(&self, query_id: &str) -> Result<EngineQueryState, egret_core::Error>;
 
+    /// Fraction 0..=1 of the query's work the engine reports done (Trino
+    /// `completedSplits / totalSplits`), as the connection identity that ran it.
+    /// `None` when the engine gives no stats or the port no longer tracks the
+    /// query; default for ports without stats.
+    async fn query_progress(&self, _query_id: &str) -> Result<Option<f32>, egret_core::Error> {
+        Ok(None)
+    }
+
     /// Ask the engine to cancel a query this port is running; a no-op otherwise.
     async fn cancel_query(&self, query_id: &str) -> Result<(), egret_core::Error>;
 }

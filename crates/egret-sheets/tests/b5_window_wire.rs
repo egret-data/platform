@@ -90,6 +90,14 @@ struct FakeEngine {
     data: StdMutex<Option<Data>>,
     /// The source's only column is a map (nothing can order a window).
     only_map: AtomicBool,
+    /// Production-port builds run the boundary statement (behind `gate`) instead
+    /// of waiting to be cancelled.
+    port_serves: AtomicBool,
+    /// Fractions `query_progress` answers in turn; the last one repeats.
+    /// `None` entries and an empty script mean "no stats".
+    progress_script: StdMutex<Vec<Option<f32>>>,
+    progress_calls: AtomicUsize,
+    progress_ids: StdMutex<Vec<String>>,
 }
 
 /// The semantic table: `v` ascending (duplicates allowed), plus an unorderable `m`.
@@ -478,6 +486,9 @@ impl TrackedQueryPort for FakeEngine {
             .push((p.0, sql.to_string(), params.to_vec()));
         self.builds_started.fetch_add(1, Ordering::SeqCst);
         started(format!("q_port_{}", p.0.simple()));
+        if self.port_serves.load(Ordering::SeqCst) {
+            return self.run(p.0, sql, params).await;
+        }
         loop {
             let notified = self.cancelled.notified();
             if *self.is_cancelled.lock().unwrap() {
@@ -499,6 +510,17 @@ impl TrackedQueryPort for FakeEngine {
     async fn cancel_query(&self, id: &str) -> Result<(), Error> {
         QueryControl::cancel_query(self, id).await.unwrap();
         Ok(())
+    }
+
+    async fn query_progress(&self, id: &str) -> Result<Option<f32>, Error> {
+        self.progress_calls.fetch_add(1, Ordering::SeqCst);
+        self.progress_ids.lock().unwrap().push(id.to_string());
+        let mut script = self.progress_script.lock().unwrap();
+        Ok(if script.len() > 1 {
+            script.remove(0)
+        } else {
+            script.first().copied().flatten()
+        })
     }
 }
 
@@ -1082,6 +1104,97 @@ async fn a_slow_build_answers_202_then_200() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(ids(&v)[0], N - 1 - 600_000);
     assert_eq!(f.engine.boundary_calls().len(), 1);
+}
+
+// ── real build progress (B8) ────────────────────────────────────────────────
+
+/// Window the build once and return the `progress` of a 202, or 1.0 for a 200.
+async fn progress_now(f: &Fixture, wb: Uuid, tok: &str, session: &Option<String>) -> f64 {
+    let (s, _, v) = f.window(wb, tok, session, 600_000, 5).await;
+    match s {
+        StatusCode::ACCEPTED => v["progress"].as_f64().unwrap(),
+        StatusCode::OK => 1.0,
+        other => panic!("{other}: {v}"),
+    }
+}
+
+#[tokio::test]
+async fn building_progress_rises_monotonically_from_engine_stats_before_the_200() {
+    let f = fixture_with(Builds::Port).await;
+    f.engine.port_serves.store(true, Ordering::SeqCst);
+    // The engine's fraction dips once (0.5 -> 0.3): the answer must not.
+    *f.engine.progress_script.lock().unwrap() = vec![Some(0.25), Some(0.5), Some(0.3), Some(0.8)];
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+
+    let started = std::time::Instant::now();
+    let mut seen = vec![progress_now(&f, wb, &f.owner_tok, &session).await];
+    assert_eq!(seen[0], 0.0, "no stats read yet");
+    while seen.last().copied().unwrap() < 0.8 && started.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        seen.push(progress_now(&f, wb, &f.owner_tok, &session).await);
+    }
+    assert!(
+        seen.windows(2).all(|w| w[0] <= w[1]),
+        "not monotonic: {seen:?}"
+    );
+    assert!(seen.contains(&0.5), "{seen:?}");
+    assert!(!seen.contains(&0.3), "{seen:?}");
+    assert_eq!(*seen.last().unwrap(), 0.8, "{seen:?}");
+
+    // Stats are read for the build's own engine query, at most once a second.
+    let elapsed = started.elapsed().as_secs() as usize;
+    let calls = f.engine.progress_calls.load(Ordering::SeqCst);
+    assert!(calls <= elapsed + 1, "{calls} stats calls in {elapsed}s");
+    let owner_query = format!("q_port_{}", f.owner.simple());
+    assert!(f
+        .engine
+        .progress_ids
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|id| *id == owner_query));
+
+    // Progress went up before the 200, and the build still finishes normally.
+    f.engine.gate.release();
+    let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 600_000, 5).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn many_waiters_share_one_stats_call_per_second() {
+    let f = fixture_with(Builds::Port).await;
+    f.engine.port_serves.store(true, Ordering::SeqCst);
+    *f.engine.progress_script.lock().unwrap() = vec![Some(0.4)];
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+    let started = std::time::Instant::now();
+    for _ in 0..30 {
+        let _ = progress_now(&f, wb, &f.owner_tok, &session).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let elapsed = started.elapsed().as_secs() as usize;
+    let calls = f.engine.progress_calls.load(Ordering::SeqCst);
+    assert!(calls <= elapsed + 1, "{calls} stats calls in {elapsed}s");
+    f.engine.gate.release();
+}
+
+#[tokio::test]
+async fn an_engine_without_stats_keeps_progress_at_zero() {
+    let f = fixture_with(Builds::Port).await;
+    f.engine.port_serves.store(true, Ordering::SeqCst);
+    // Empty script: `query_progress` answers None, as StarRocks does.
+    let wb = f.sorted_workbook().await;
+    let session = f.open(wb, &f.owner_tok).await;
+    f.engine.gate.close();
+    for _ in 0..8 {
+        assert_eq!(progress_now(&f, wb, &f.owner_tok, &session).await, 0.0);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(f.engine.progress_calls.load(Ordering::SeqCst) >= 1);
+    f.engine.gate.release();
 }
 
 // ── per-viewer index ────────────────────────────────────────────────────────

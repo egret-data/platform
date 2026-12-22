@@ -116,6 +116,13 @@ impl QueryControl for PortBuildEngine {
             .await
             .map_err(|e| CancelError::Engine(e.to_string()))
     }
+
+    async fn query_progress(&self, query_id: &str) -> Result<Option<f32>, CancelError> {
+        self.port
+            .query_progress(query_id)
+            .await
+            .map_err(|e| CancelError::Engine(e.to_string()))
+    }
 }
 
 #[async_trait::async_trait]
@@ -721,7 +728,7 @@ impl BoundaryFetcher for ExecFetcher {
         &self,
         sql: &str,
         params: &[Param],
-        _progress: &AtomicU8,
+        progress: &AtomicU8,
     ) -> Result<BoundaryIndex, String> {
         let (run, mut cancelled) = self.register();
         let limits = Limits {
@@ -764,9 +771,20 @@ impl BoundaryFetcher for ExecFetcher {
                 }
             }
         };
+        // One poller per build (not per waiter): it dies with this select.
+        let poller = async {
+            match &self.engine {
+                Some(engine) => {
+                    let control: &dyn QueryControl = &**engine;
+                    crate::progress::poll_progress(control, &run.query_id, progress).await
+                }
+                None => std::future::pending().await,
+            }
+        };
         let outcome = tokio::select! {
             r = fut => Some(r),
             _ = cancelled.wait_for(|c| *c) => None,
+            _ = poller => unreachable!("the progress poller never ends"),
         };
         self.unregister(&run);
         match outcome {

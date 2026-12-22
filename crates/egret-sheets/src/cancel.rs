@@ -55,6 +55,11 @@ impl std::error::Error for CancelError {}
 pub trait QueryControl: Send + Sync {
     async fn query_state(&self, query_id: &str) -> Result<QueryState, CancelError>;
     async fn cancel_query(&self, query_id: &str) -> Result<(), CancelError>;
+    /// Fraction 0..=1 of the query's work the engine reports done, or `None`
+    /// when it gives no stats (StarRocks, a query it no longer tracks).
+    async fn query_progress(&self, _query_id: &str) -> Result<Option<f32>, CancelError> {
+        Ok(None)
+    }
 }
 
 /// Retry cadence, per-call timeout and overall deadline (spec S1-10).
