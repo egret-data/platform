@@ -18,9 +18,9 @@ use egret_auth::pdp::CedarPdp;
 use egret_auth::session::SessionService;
 use egret_core::{ColumnMeta, Error, TabularResult, UserId};
 use egret_metastore::Db;
-use egret_query_api::{Limits, Param, QueryExecPort};
+use egret_query_api::{EngineQueryState, Limits, Param, QueryExecPort, TrackedQueryPort};
 use egret_sheets::cancel::{CancelError, CancelPolicy, QueryControl, QueryState};
-use egret_sheets::deep::{BuildEngine, WindowService};
+use egret_sheets::deep::{BuildEngine, PortBuildEngine, WindowService};
 use egret_sheets::session::SessionSigner;
 use egret_sheets::{sheets_router, SheetsApiState};
 use serde_json::{json, Value};
@@ -288,7 +288,7 @@ impl QueryControl for FakeEngine {
 
     async fn cancel_query(&self, id: &str) -> Result<(), CancelError> {
         self.cancelled_ids.lock().unwrap().push(id.to_string());
-        let state = self.query_state(id).await?;
+        let state = QueryControl::query_state(self, id).await?;
         self.deletes.lock().unwrap().push(state);
         if state == QueryState::Running {
             *self.is_cancelled.lock().unwrap() = true;
@@ -324,6 +324,59 @@ impl BuildEngine for FakeEngine {
             notified.await;
         }
     }
+}
+
+/// The production adapter's port: tracked execution with engine query ids.
+#[async_trait::async_trait]
+impl TrackedQueryPort for FakeEngine {
+    async fn execute_tracked(
+        &self,
+        _ws: Uuid,
+        _db: Uuid,
+        p: UserId,
+        sql: &str,
+        params: &[Param],
+        _limits: Limits,
+        started: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<TabularResult, Error> {
+        self.log
+            .lock()
+            .unwrap()
+            .push((p.0, sql.to_string(), params.to_vec()));
+        self.builds_started.fetch_add(1, Ordering::SeqCst);
+        started(format!("q_port_{}", p.0.simple()));
+        loop {
+            let notified = self.cancelled.notified();
+            if *self.is_cancelled.lock().unwrap() {
+                return Err(Error::Internal(anyhow::anyhow!("query was cancelled")));
+            }
+            notified.await;
+        }
+    }
+
+    async fn query_state(&self, id: &str) -> Result<EngineQueryState, Error> {
+        Ok(match QueryControl::query_state(self, id).await.unwrap() {
+            QueryState::Queued => EngineQueryState::Queued,
+            QueryState::Running => EngineQueryState::Running,
+            QueryState::Failed => EngineQueryState::Failed,
+            QueryState::Finished => EngineQueryState::Finished,
+        })
+    }
+
+    async fn cancel_query(&self, id: &str) -> Result<(), Error> {
+        QueryControl::cancel_query(self, id).await.unwrap();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Builds {
+    /// Through `QueryExecPort`; no engine ids.
+    Plain,
+    /// A `BuildEngine` fake.
+    Engine,
+    /// The production adapter (`PortBuildEngine`) over a `TrackedQueryPort`.
+    Port,
 }
 
 struct Fixture {
@@ -401,7 +454,7 @@ async fn insert_database(db: &Db, ws: Uuid, engine: &str) -> Uuid {
     .expect("insert database")
 }
 
-async fn fixture_with(cancellable: bool) -> Fixture {
+async fn fixture_with(builds: Builds) -> Fixture {
     let db = connect().await;
     let owner = seed_user(&db).await;
     let viewer = seed_user(&db).await;
@@ -422,15 +475,18 @@ async fn fixture_with(cancellable: bool) -> Fixture {
     let (sink, _rx) = AuditSink::new(4096);
     let engine = Arc::new(FakeEngine::new());
     let mut windows = WindowService::default().with_build_budget(Duration::from_millis(150), 1);
-    if cancellable {
-        windows = windows.with_build_engine(
-            engine.clone(),
-            CancelPolicy {
-                interval: Duration::from_millis(10),
-                max: Duration::from_secs(5),
-                call_timeout: Duration::from_secs(1),
-            },
-        );
+    let policy = CancelPolicy {
+        interval: Duration::from_millis(10),
+        max: Duration::from_secs(5),
+        call_timeout: Duration::from_secs(1),
+    };
+    match builds {
+        Builds::Plain => {}
+        Builds::Engine => windows = windows.with_build_engine(engine.clone(), policy),
+        Builds::Port => {
+            windows =
+                windows.with_build_engine(Arc::new(PortBuildEngine::new(engine.clone())), policy)
+        }
     }
     let st = SheetsApiState {
         db: db.clone(),
@@ -456,7 +512,7 @@ async fn fixture_with(cancellable: bool) -> Fixture {
 }
 
 async fn fixture() -> Fixture {
-    fixture_with(false).await
+    fixture_with(Builds::Plain).await
 }
 
 impl Fixture {
@@ -924,7 +980,7 @@ async fn a_new_snapshot_builds_a_new_index() {
 
 #[tokio::test]
 async fn cancel_waits_out_queued_deletes_once_running_and_frees_the_slot() {
-    let f = fixture_with(true).await;
+    let f = fixture_with(Builds::Engine).await;
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
     let (s, _, v) = f.window(wb, &f.owner_tok, &session, 900_000, 5).await;
@@ -1033,4 +1089,44 @@ async fn a_stranger_cannot_cancel_or_window() {
         "{s}"
     );
     assert!(f.engine.boundary_calls().is_empty());
+}
+
+#[tokio::test]
+async fn cancel_through_the_production_port_deletes_the_viewers_engine_query() {
+    let f = fixture_with(Builds::Port).await;
+    let wb = f.sorted_workbook().await;
+    let owner_session = f.open(wb, &f.owner_tok).await;
+    let (s, _, v) = f.window(wb, &f.owner_tok, &owner_session, 900_000, 5).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let owner_query = format!("q_port_{}", f.owner.simple());
+
+    // The viewer has no build: their cancel reaches no engine query.
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.viewer_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(f.engine.cancelled_ids.lock().unwrap().is_empty());
+
+    let (s, _, _) = f
+        .call(
+            "DELETE",
+            &format!("/{wb}/tabs/t1/window-build"),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    // QUEUED is waited out; one DELETE, once RUNNING, of the owner's own query id.
+    assert_eq!(*f.engine.cancelled_ids.lock().unwrap(), vec![owner_query]);
+    assert_eq!(*f.engine.deletes.lock().unwrap(), vec![QueryState::Running]);
+    assert_eq!(
+        f.engine.boundary_calls()[0].0,
+        f.owner,
+        "built as the viewer"
+    );
 }

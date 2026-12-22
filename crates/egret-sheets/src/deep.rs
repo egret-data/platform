@@ -21,13 +21,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egret_core::{ColumnMeta as EngineColumn, Error, TabularResult, UserId};
-use egret_query_api::{Limits, Param, QueryExecPort};
+use egret_query_api::{EngineQueryState, Limits, Param, QueryExecPort, TrackedQueryPort};
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::{sleep, Instant};
 use uuid::Uuid;
 
-use crate::cancel::{cancel_until_terminal, CancelPolicy, QueryControl};
+use crate::cancel::{cancel_until_terminal, CancelError, CancelPolicy, QueryControl, QueryState};
 use crate::dto::{ColumnType, SheetTab, ValidationError};
 use crate::filters::{self, FilterClause};
 use crate::index::{
@@ -55,8 +55,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// An engine that can name the query a boundary build runs, so a cancel can
-/// reach it. The default production path (plain [`QueryExecPort`]) does not
-/// expose query ids; such builds are cancelled by dropping the client.
+/// reach it. Production wires [`PortBuildEngine`]; without one (plain
+/// [`QueryExecPort`]) builds are cancelled only by dropping the client.
 #[async_trait::async_trait]
 pub trait BuildEngine: QueryControl {
     /// Run the boundary statement as `principal` with `params` bound, calling
@@ -76,6 +76,61 @@ pub trait BuildEngine: QueryControl {
 
 /// Tie-breaker key found per (database, viewer, pinned source): `None` = keyless.
 type KeyCache = Arc<Mutex<HashMap<String, Option<String>>>>;
+
+/// The production [`BuildEngine`]: boundary builds run through a
+/// [`TrackedQueryPort`], which names each engine query, so `DELETE
+/// …/window-build` reaches the engine (spec S1-10) instead of only dropping
+/// the client.
+pub struct PortBuildEngine {
+    port: Arc<dyn TrackedQueryPort>,
+}
+
+impl PortBuildEngine {
+    pub fn new(port: Arc<dyn TrackedQueryPort>) -> Self {
+        Self { port }
+    }
+}
+
+#[async_trait::async_trait]
+impl QueryControl for PortBuildEngine {
+    async fn query_state(&self, query_id: &str) -> Result<QueryState, CancelError> {
+        self.port
+            .query_state(query_id)
+            .await
+            .map(|s| match s {
+                EngineQueryState::Queued => QueryState::Queued,
+                EngineQueryState::Running => QueryState::Running,
+                EngineQueryState::Finished => QueryState::Finished,
+                EngineQueryState::Failed => QueryState::Failed,
+            })
+            .map_err(|e| CancelError::Engine(e.to_string()))
+    }
+
+    async fn cancel_query(&self, query_id: &str) -> Result<(), CancelError> {
+        self.port
+            .cancel_query(query_id)
+            .await
+            .map_err(|e| CancelError::Engine(e.to_string()))
+    }
+}
+
+#[async_trait::async_trait]
+impl BuildEngine for PortBuildEngine {
+    async fn run_boundary(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        principal: UserId,
+        sql: &str,
+        params: &[Param],
+        limits: Limits,
+        started: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<TabularResult, Error> {
+        self.port
+            .execute_tracked(ws, database_id, principal, sql, params, limits, started)
+            .await
+    }
+}
 
 /// Running builds: scope (workbook/tab/viewer) → cache key → run.
 type RunMap = Arc<Mutex<HashMap<String, HashMap<String, Arc<BuildRun>>>>>;
