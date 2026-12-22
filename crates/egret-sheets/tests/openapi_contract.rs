@@ -504,7 +504,11 @@ fn sheets_settings_update_fields_are_non_nullable_and_at_least_one() {
     assert!(schema.is_object(), "SheetsSettingsUpdate missing");
     for field in ["max_tabs", "window_max_rows", "copy_max_cells"] {
         let prop = &schema["properties"][field];
-        assert_eq!(prop["type"], json!("integer"), "{field} not nullable: {prop}");
+        assert_eq!(
+            prop["type"],
+            json!("integer"),
+            "{field} not nullable: {prop}"
+        );
         assert_eq!(prop["minimum"], json!(1), "{field} minimum 1: {prop}");
         assert!(prop.get("nullable").is_none(), "{field}: {prop}");
     }
@@ -524,7 +528,10 @@ fn etag_header_is_declared_on_get_put_and_restore_version() {
     ] {
         let headers = &op(&doc, method, &path)["responses"]["200"]["headers"];
         let etag = &headers["ETag"];
-        assert!(etag.is_object(), "{method} {path}: no ETag header: {headers}");
+        assert!(
+            etag.is_object(),
+            "{method} {path}: no ETag header: {headers}"
+        );
         let text = etag["description"].as_str().unwrap_or("");
         assert!(
             text.contains("rev"),
@@ -545,5 +552,8 @@ fn put_workbook_documents_413_and_428() {
     assert!(responses["428"].is_object(), "428 missing: {responses}");
     // GET is not a write: no precondition or body-size responses.
     let get = &op(&doc, "get", &format!("{BASE}/{{id}}"))["responses"];
-    assert!(get.get("413").is_none() && get.get("428").is_none(), "{get}");
+    assert!(
+        get.get("413").is_none() && get.get("428").is_none(),
+        "{get}"
+    );
 }
