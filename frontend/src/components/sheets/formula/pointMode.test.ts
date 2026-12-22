@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { createPointState, reducePointKey, type PointState } from "./pointMode";
+import {
+  CASES,
+  parseCell,
+  toKeyEvent,
+  type PointCase,
+} from "./pointModeCases";
+
+const ROWS = 100;
+const COLS = 26;
+
+function startState(testCase: PointCase): PointState {
+  const { row, col } = parseCell(testCase.cell);
+  return createPointState({
+    rows: ROWS,
+    cols: COLS,
+    row,
+    col,
+    original: testCase.original ?? "",
+    buffer: testCase.buffer,
+    caret: testCase.caret,
+    mode: testCase.mode ?? "edit",
+  });
+}
+
+function runCase(testCase: PointCase): PointState {
+  let state = startState(testCase);
+  for (const step of testCase.keys) state = reducePointKey(state, toKeyEvent(step));
+  return state;
+}
+
+describe("point mode reducer — 56 cases derived from FE research § 2.2", () => {
+  it("has exactly 56 table cases", () => {
+    expect(CASES).toHaveLength(56);
+  });
+
+  it("a bare Shift keydown keeps Point state after an arrow inserted a reference", () => {
+    let state = createPointState({
+      rows: ROWS,
+      cols: COLS,
+      row: 1,
+      col: 0,
+      original: "",
+      buffer: "=SUM(",
+      mode: "edit",
+    });
+    state = reducePointKey(state, { key: "ArrowDown" });
+    expect(state.buffer).toBe("=SUM(A3");
+    expect(state.pointing).toBe(true);
+    const refBefore = state.ref;
+    expect(refBefore).not.toBeNull();
+    const afterShift = reducePointKey(state, { key: "Shift", shiftKey: true });
+    expect(afterShift.mode).toBe("edit");
+    expect(afterShift.buffer).toBe("=SUM(A3");
+    expect(afterShift.pointing).toBe(true);
+    expect(afterShift.ref).toEqual(refBefore);
+  });
+
+  for (const testCase of CASES) {
+    it(testCase.name, () => {
+      const state = runCase(testCase);
+      if (testCase.expect.mode !== undefined) expect(state.mode).toBe(testCase.expect.mode);
+      if (testCase.expect.buffer !== undefined) expect(state.buffer).toBe(testCase.expect.buffer);
+      if (testCase.expect.caret !== undefined) expect(state.caret).toBe(testCase.expect.caret);
+      if (testCase.expect.commit !== undefined) expect(state.commit).toEqual(testCase.expect.commit);
+      if (testCase.expect.row !== undefined) expect(state.row).toBe(testCase.expect.row);
+      if (testCase.expect.col !== undefined) expect(state.col).toBe(testCase.expect.col);
+      expect(state.pointing).toBe(testCase.expect.pointing);
+    });
+  }
+});
