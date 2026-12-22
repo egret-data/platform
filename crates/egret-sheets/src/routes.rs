@@ -419,9 +419,9 @@ async fn require_owner_or_manage(
     responses(
         (status = 200, description = "Workbooks the caller can read", body = WorkbookList),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing sheet:read, or the sheets feature is disabled", body = ErrorBody),
+        (status = 403, description = "Missing sheet:read", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn list_workbooks(
@@ -482,7 +482,7 @@ async fn list_workbooks(
         (status = 403, description = "Missing sheet:write", body = ErrorBody),
         (status = 404, description = "Folder not in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn create_workbook(
@@ -534,7 +534,7 @@ async fn create_workbook(
         (status = 403, description = "No read access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn get_workbook(
@@ -568,7 +568,7 @@ async fn get_workbook(
         (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn update_workbook(
@@ -630,7 +630,7 @@ async fn update_workbook(
         (status = 403, description = "No read access to this workbook, or missing sheet:write", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn duplicate_workbook(
@@ -678,7 +678,7 @@ async fn duplicate_workbook(
         (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn trash_workbook(
@@ -717,7 +717,7 @@ async fn trash_workbook(
         (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn restore_workbook(
@@ -757,7 +757,7 @@ async fn restore_workbook(
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 409, description = "Workbook is not in the trash", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn delete_workbook(
@@ -799,7 +799,7 @@ async fn delete_workbook(
         (status = 403, description = "No read access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn list_versions(
@@ -829,7 +829,7 @@ async fn list_versions(
         (status = 403, description = "No read access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn get_version(
@@ -861,7 +861,7 @@ async fn get_version(
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook or version", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn restore_version(
@@ -904,7 +904,7 @@ async fn restore_version(
         (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn open_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabResponse>> {
@@ -932,7 +932,7 @@ async fn open_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabRespon
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn read_window(WsContext(_ctx): WsContext) -> SheetsResult<Json<WindowResponse>> {
@@ -955,7 +955,7 @@ async fn read_window(WsContext(_ctx): WsContext) -> SheetsResult<Json<WindowResp
         (status = 403, description = "No read access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn cancel_window_build(WsContext(_ctx): WsContext) -> SheetsResult<StatusCode> {
@@ -981,7 +981,7 @@ async fn cancel_window_build(WsContext(_ctx): WsContext) -> SheetsResult<StatusC
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn count_rows(WsContext(_ctx): WsContext) -> SheetsResult<Json<CountResponse>> {
@@ -1007,7 +1007,7 @@ async fn count_rows(WsContext(_ctx): WsContext) -> SheetsResult<Json<CountRespon
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn summarize_column(WsContext(_ctx): WsContext) -> SheetsResult<Json<SummaryResponse>> {
@@ -1033,7 +1033,7 @@ async fn summarize_column(WsContext(_ctx): WsContext) -> SheetsResult<Json<Summa
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn find_edge(WsContext(_ctx): WsContext) -> SheetsResult<Json<EdgeResponse>> {
@@ -1056,7 +1056,7 @@ async fn find_edge(WsContext(_ctx): WsContext) -> SheetsResult<Json<EdgeResponse
         (status = 403, description = "No read access to the workbook or source (`source_forbidden`)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
 async fn refresh_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabResponse>> {

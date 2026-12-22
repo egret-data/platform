@@ -9,7 +9,10 @@
 export interface WindowRequest {
   /** @minimum 0 */
   offset: number;
-  /** @minimum 0 */
+  /**
+     * @minimum 1
+     * @maximum 500
+     */
   limit: number;
   /** @nullable */
   session?: string | null;
