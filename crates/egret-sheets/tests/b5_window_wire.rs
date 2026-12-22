@@ -1478,3 +1478,32 @@ async fn a_tab_on_another_database_does_not_reuse_the_index() {
         "a new database, a new index"
     );
 }
+
+#[tokio::test]
+async fn out_of_range_limit_or_offset_is_a_400_naming_the_field() {
+    let f = fixture().await;
+    let wb = f.workbook(json!([]), json!([])).await;
+    // Default workspace `window_max_rows` is 500.
+    let cases = [
+        (json!({ "offset": 0, "limit": -1 }), "limit"),
+        (json!({ "offset": -1, "limit": 10 }), "offset"),
+        (json!({ "offset": 0, "limit": 0 }), "limit"),
+        (json!({ "offset": 0, "limit": 4_294_967_296_u64 }), "limit"),
+        (json!({ "offset": 0, "limit": 501 }), "limit"),
+    ];
+    for (body, field) in cases {
+        let (s, _, v) = f
+            .call(
+                "POST",
+                &format!("/{wb}/tabs/t1/window"),
+                &f.owner_tok,
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
+        assert_eq!(v["code"], json!("invalid_input"), "{body}: {v}");
+        assert_eq!(v["details"]["field"], json!(field), "{body}: {v}");
+    }
+    assert!(f.engine.window_calls().is_empty());
+    assert!(f.engine.boundary_calls().is_empty());
+}

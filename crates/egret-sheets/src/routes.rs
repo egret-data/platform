@@ -472,6 +472,22 @@ fn read_json(body: Result<Json<Value>, JsonRejection>) -> SheetsResult<Value> {
     }
 }
 
+/// `offset` and `limit` must be non-negative integers that fit their types.
+/// Checked before serde so a bad value names its field, not `body`.
+fn window_bounds_fit(raw: &Value) -> Result<(), ValidationError> {
+    for (field, max) in [("offset", u64::MAX), ("limit", u64::from(u32::MAX))] {
+        if let Some(v) = raw.get(field) {
+            if !v.as_u64().is_some_and(|n| n <= max) {
+                return Err(ValidationError::new(
+                    field,
+                    format!("{field} must be a non-negative integer no larger than {max}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_name(raw: &str) -> Result<String, ValidationError> {
     let name = raw.trim();
     let len = name.chars().count();
@@ -1234,6 +1250,7 @@ async fn read_window(
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Response> {
     let raw = read_json(body)?;
+    window_bounds_fit(&raw)?;
     let req: WindowRequest =
         serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
     // The workspace's `window_max_rows`, capped at the API maximum (plan B4).
