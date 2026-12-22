@@ -1,5 +1,5 @@
 import { Pencil, Trash2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -34,11 +34,42 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const strip = useRef<HTMLDivElement | null>(null);
+  // The tab that gets focus back once its rename field or menu has gone.
+  const [refocus, setRefocus] = useState<string | null>(null);
+  useEffect(() => {
+    if (refocus === null || renaming !== null || menuFor !== null) return;
+    strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(refocus)}"]`)?.focus();
+    setRefocus(null);
+  }, [refocus, renaming, menuFor]);
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
+    const at = tabs.findIndex(t => t.key === key);
+    const to =
+      event.key === "ArrowRight" ? (at + 1) % tabs.length
+      : event.key === "ArrowLeft" ? (at - 1 + tabs.length) % tabs.length
+      : event.key === "Home" ? 0
+      : event.key === "End" ? tabs.length - 1
+      : null;
+    if (to !== null) {
+      event.preventDefault();
+      strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(tabs[to]!.key)}"]`)?.focus();
+    } else if (event.key === "F2" && writable) {
+      event.preventDefault();
+      setRenaming(key);
+    } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      if (!writable) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      setMenuFor({ key, x: rect.left, y: rect.bottom });
+    }
+  };
+
   const menuTab = tabs.find(t => t.key === menuFor?.key);
   const deletingTab = tabs.find(t => t.key === deleting);
 
   return (
-    <div role="tablist" aria-label="Workbook tabs" className="mt-3 flex items-end gap-0.5 border-b">
+    <div ref={strip} role="tablist" aria-label="Workbook tabs" className="mt-3 flex items-end gap-0.5 border-b">
       {tabs.map(t =>
         renaming === t.key ? (
           <Input
@@ -51,6 +82,7 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
             onBlur={event => {
               const name = event.target.value.trim();
               setRenaming(null);
+              setRefocus(t.key);
               if (name !== "" && name !== t.name && event.target.dataset.cancelled !== "1") onRename(t.key, name);
             }}
             onKeyDown={event => {
@@ -64,6 +96,9 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
             type="button"
             role="tab"
             aria-selected={t.key === activeKey}
+            data-tab-key={t.key}
+            tabIndex={t.key === activeKey ? 0 : -1}
+            onKeyDown={event => onTabKeyDown(event, t.key)}
             onClick={() => onSelect(t.key)}
             onDoubleClick={() => writable && setRenaming(t.key)}
             onContextMenu={event => {
@@ -82,7 +117,11 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
       {trailing !== undefined && <div className="mb-1 ml-auto">{trailing}</div>}
 
       {menuFor !== null && menuTab !== undefined && (
-        <DropdownMenu open modal={false} onOpenChange={open => !open && setMenuFor(null)}>
+        <DropdownMenu open modal={false} onOpenChange={open => {
+          if (open) return;
+          setRefocus(menuFor.key);
+          setMenuFor(null);
+        }}>
           <DropdownMenuTrigger asChild>
             <span aria-hidden style={{ position: "fixed", left: menuFor.x, top: menuFor.y, width: 1, height: 1, pointerEvents: "none" }} />
           </DropdownMenuTrigger>

@@ -135,7 +135,7 @@ function RenameDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSub
   const [value, setValue] = useState(column.label ?? "");
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-sm" onCloseAutoFocus={event => event.preventDefault()}>
         <DialogHeader>
           <DialogTitle>Rename column</DialogTitle>
         </DialogHeader>
@@ -166,7 +166,7 @@ function FilterDialog({ column, onSubmit, onClose }: { column: ViewColumn; onSub
   const needsValue = FILTER_OPS.find(o => o.op === op)?.needsValue ?? true;
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-sm" onCloseAutoFocus={event => event.preventDefault()}>
         <DialogHeader>
           <DialogTitle>Filter {columnTitle(column)}</DialogTitle>
         </DialogHeader>

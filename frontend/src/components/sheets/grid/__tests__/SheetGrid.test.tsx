@@ -1,9 +1,10 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ViewColumn } from "../../doc/docOps";
 import { rowGutterOptions, ROW_GUTTER_WIDTH } from "../RowGutter";
-import { SheetGrid } from "../SheetGrid";
+import { createRef } from "react";
+import { SheetGrid, type SheetGridHandle } from "../SheetGrid";
 import { ServerWindowSource } from "../source/ServerWindowSource";
 import { sheetTheme } from "../theme/sheetTheme";
 import { COLUMNS, FakeSheetsServer, TAB, WORKBOOK, WS } from "./fakeSheetsServer";
@@ -115,5 +116,36 @@ describe("SheetGrid with the real Glide grid", () => {
     outside.focus();
     expect(document.activeElement).toBe(outside);
     expect(document.querySelector('[data-name="sheet-grid"]')!.contains(outside)).toBe(false);
+  });
+
+  it("opens the header menu of the active column from Shift+F10 and from the context-menu key", async () => {
+    const server = new FakeSheetsServer();
+    const onHeaderMenu = vi.fn();
+    mount(server, { onHeaderMenu });
+    const canvas = await vi.waitFor(() => {
+      const found = document.querySelector('[data-testid="data-grid-canvas"]');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.keyDown(canvas, { key: "F10", keyCode: 121, shiftKey: true });
+    expect(onHeaderMenu).toHaveBeenCalledTimes(1);
+    expect(onHeaderMenu.mock.calls[0]![0]).toBe("order_id");
+    fireEvent.keyDown(canvas, { key: "ContextMenu", keyCode: 93 });
+    expect(onHeaderMenu).toHaveBeenCalledTimes(2);
+    // Plain F10 and Shift+other keys are not the menu.
+    fireEvent.keyDown(canvas, { key: "F10", keyCode: 121 });
+    fireEvent.keyDown(canvas, { key: "a", keyCode: 65, shiftKey: true });
+    expect(onHeaderMenu).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands focus back to the grid through its ref", async () => {
+    const server = new FakeSheetsServer();
+    const handle = createRef<SheetGridHandle>();
+    mount(server, { handleRef: handle });
+    screen.getByRole("button", { name: "outside" }).focus();
+    await vi.waitFor(() => expect(handle.current).not.toBeNull());
+    act(() => handle.current!.focus());
+    const frame = document.querySelector('[data-name="sheet-grid"]') as HTMLElement;
+    expect(frame.contains(document.activeElement)).toBe(true);
   });
 });

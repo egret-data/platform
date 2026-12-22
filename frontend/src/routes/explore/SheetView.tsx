@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Columns3, History as HistoryIcon, Redo2, Sheet, Trash2, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useWorkbookMutations } from "@/api/sheets";
@@ -28,7 +28,7 @@ import {
 } from "@/components/sheets/doc/docOps";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
-import { SheetGrid } from "@/components/sheets/grid/SheetGrid";
+import { SheetGrid, type SheetGridHandle } from "@/components/sheets/grid/SheetGrid";
 import { ServerWindowSource } from "@/components/sheets/grid/source/ServerWindowSource";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
@@ -129,6 +129,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   const { value, saved, edit } = editor;
   useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict");
 
+  const gridHandle = useRef<SheetGridHandle | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [optionsId, setOptionsId] = useState<string | null>(null);
@@ -312,6 +313,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
                 </p>
               )}
               <SheetGrid
+                handleRef={gridHandle}
                 source={source}
                 columns={visible}
                 frozen={Math.min(tab.frozen?.columns ?? 0, visible.length)}
@@ -338,7 +340,11 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
             sort={tab?.sort?.[0]}
             actions={actions}
             canWrite={writable}
-            onClose={() => setMenu(null)}
+            onClose={() => {
+              setMenu(null);
+              // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
+              setTimeout(() => gridHandle.current?.focus(), 0);
+            }}
           />
         )}
         {historyOpen && (

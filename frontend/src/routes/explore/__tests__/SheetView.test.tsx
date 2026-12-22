@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -275,6 +275,47 @@ describe("workbook screen: columns, sort and filter", () => {
     await waitFor(() => expect(server.puts).toHaveLength(2));
     expect(tabDoc(lastPut().doc).filters ?? []).toEqual([]);
     await waitFor(() => expect(server.opens).toBe(3));
+  });
+});
+
+describe("workbook screen: keyboard and focus", () => {
+  const frame = () => document.querySelector('[data-name="sheet-grid"]') as HTMLElement;
+  const gridCanvas = () => document.querySelector('[data-testid="data-grid-canvas"]') as HTMLElement;
+
+  async function openMenuByKeyboard() {
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    fireEvent.keyDown(gridCanvas(), { key: "F10", keyCode: 121, shiftKey: true });
+    return screen.findByRole("menu", { name: "Column order_id" });
+  }
+
+  it("Shift+F10 on the grid opens the column menu, and Esc returns focus to the grid", async () => {
+    const u = user();
+    renderScreen();
+    await openMenuByKeyboard();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Column order_id" })).toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("a menu pick that opens the Rename dialog returns focus to the grid when the dialog closes", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await u.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
+    await screen.findByRole("dialog");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+  });
+
+  it("the first ArrowDown in the column menu moves focus to the first item", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await u.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[0]);
   });
 });
 

@@ -6,7 +6,7 @@ import {
   type Item,
   type Rectangle,
 } from "@glide-grid";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref } from "react";
 import type { ColumnType, FilterSpec, SortSpec } from "@/api/generated/model";
 import { columnTitle, type ViewColumn } from "../doc/docOps";
 import { fitColumnWidth, measureHeaderText, FIT_SAMPLE_ROWS } from "./autoFit";
@@ -38,6 +38,12 @@ export interface SheetGridProps {
   onColumnMove: (id: string, toVisibleIndex: number) => void;
   onHeaderMenu: (id: string, bounds: Rectangle) => void;
   onLoadError: (error: unknown) => void;
+  /** Lets a menu or dialog that closed hand focus back to the grid's active cell. */
+  handleRef?: Ref<SheetGridHandle>;
+}
+
+export interface SheetGridHandle {
+  focus: () => void;
 }
 
 /** The app's theme tokens, read again when the page's theme class flips (the provider applies it after children render). */
@@ -75,8 +81,10 @@ export function SheetGrid({
   onColumnMove,
   onHeaderMenu,
   onLoadError,
+  handleRef,
 }: SheetGridProps) {
   const gridRef = useRef<DataEditorRef | null>(null);
+  useImperativeHandle(handleRef, () => ({ focus: () => gridRef.current?.focus() }), []);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [, setTick] = useState(0);
@@ -336,6 +344,18 @@ export function SheetGrid({
           onHeaderMenuClick={(col, bounds) => {
             const column = columns[col];
             if (column !== undefined) onHeaderMenu(column.id, bounds);
+          }}
+          onKeyDown={event => {
+            // Shift+F10 and the context-menu key open the active column's header menu, as a right-click does.
+            const menuKey = event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+            if (!menuKey) return;
+            const column = columns[Math.min(event.location?.[0] ?? 0, columns.length - 1)];
+            if (column === undefined) return;
+            event.preventDefault();
+            event.cancel();
+            const col = columns.indexOf(column);
+            const bounds = gridRef.current?.getBounds(col, -1) ?? event.bounds ?? frameRef.current?.getBoundingClientRect();
+            onHeaderMenu(column.id, bounds ?? { x: 0, y: 0, width: 0, height: 0 });
           }}
           onHeaderContextMenu={(col, event) => {
             const column = columns[col];
