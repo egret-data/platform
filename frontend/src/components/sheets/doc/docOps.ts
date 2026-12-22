@@ -198,6 +198,7 @@ export function validateTabName(name: string, tabs: readonly { key: string; name
   if (letters(trimmed) > MAX_TAB_NAME) return `A tab name can be at most ${MAX_TAB_NAME} characters.`;
   if (FORBIDDEN_TAB_CHARS.test(trimmed)) return "A tab name can't contain any of these characters: [ ] : * ? / \\";
   if (trimmed.startsWith("__")) return "A tab name can't start with two underscores (__).";
+  if (trimmed.startsWith("'") || trimmed.endsWith("'")) return "A tab name can't start or end with an apostrophe (').";
   const other = tabs.find(t => t.key !== selfKey && sameName(t.name, trimmed));
   if (other !== undefined) return `Another tab is already called “${other.name}”. Choose a different name.`;
   return null;
@@ -221,7 +222,7 @@ export function uniqueTabName(base: string, tabs: readonly { name: string }[]): 
  * spaces, leading underscores go, an empty result is "Data", and `uniqueTabName` makes it free and short enough.
  */
 export function defaultTabName(base: string, tabs: readonly { name: string }[]): string {
-  const cleaned = base.replace(new RegExp(FORBIDDEN_TAB_CHARS.source, "g"), " ").replace(/\s+/g, " ").trim().replace(/^_+/, "").trim();
+  const cleaned = base.replace(new RegExp(FORBIDDEN_TAB_CHARS.source, "g"), " ").replace(/\s+/g, " ").trim().replace(/^_+/, "").replace(/^'+|'+$/g, "").trim();
   return uniqueTabName(cleaned === "" ? "Data" : cleaned, tabs);
 }
 

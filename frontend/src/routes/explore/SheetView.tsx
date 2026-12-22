@@ -247,7 +247,13 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           const reply = await sheetsGetWorkbook(ws, id);
           if (reply.status !== 200) throw new Error("workbook not read");
           const held = reply.data.doc.tabs ?? [];
-          apply({ ...target, doc: { ...target.doc, tabs: (target.doc.tabs ?? []).map(t => (back.includes(t) ? { ...t, content: held.find(h => h.key === t.key)?.content ?? t.content } : t)) } });
+          // A tab the server no longer holds has no current ref to read, and the recorded one may be older than cell ops it took: do not restore it on a guess.
+          const lost = back.filter(t => !held.some(h => h.key === t.key));
+          if (lost.length > 0) {
+            setTabNotice(`${lost.map(t => t.name).join(", ")} was not restored: the server no longer holds its content.`);
+            return;
+          }
+          apply({ ...target, doc: { ...target.doc, tabs: (target.doc.tabs ?? []).map(t => (back.includes(t) ? { ...t, content: held.find(h => h.key === t.key)!.content } : t)) } });
           setTabNotice(null);
         } catch {
           setTabNotice(`${back.map(t => t.name).join(", ")} was not restored: its latest content could not be read.`);

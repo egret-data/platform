@@ -1201,6 +1201,32 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
   });
 
+  it("undoing the delete of a sheet tab the server has already dropped says so and does not put the old content ref back", async () => {
+    const doc = server.workbook.doc;
+    const open: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };
+    const gone: import("@/api/generated/model").SheetTab = { key: "t8", name: "Extra", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, active_tab: "t9", tabs: [...doc.tabs!, open, gone] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(document.querySelector("[data-name='sheet-tab-grid']")).not.toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Extra" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await u.click(within(dialog).getAllByRole("button").find(b => /delete/i.test(b.textContent ?? ""))!);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    // The delete is saved: the server's document no longer has the tab, so there is no current ref to read.
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.filter(t => t.key !== "t8") } };
+    const puts = server.puts.length;
+    await u.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Extra was not restored: the server no longer holds its content.")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull();
+    await pastDebounce();
+    expect(server.puts).toHaveLength(puts);
+  });
+
   it("document steps made while a sheet tab is open undo and redo once each, and Undo ends disabled (no bounce through the editor's own history)", async () => {
     const doc = server.workbook.doc;
     const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-plan" };

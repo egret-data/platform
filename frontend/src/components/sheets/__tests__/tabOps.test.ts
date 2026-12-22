@@ -24,6 +24,14 @@ describe("validateTabName (spec §4.1)", () => {
     expect(validateTabName(`a${ch}b`, TABS, null)).toBe("A tab name can't contain any of these characters: [ ] : * ? / \\");
   });
 
+  it("refuses a name that starts or ends with an apostrophe, but not one inside", () => {
+    const message = "A tab name can't start or end with an apostrophe (').";
+    expect(validateTabName("'x", TABS, null)).toBe(message);
+    expect(validateTabName("x'", TABS, null)).toBe(message);
+    expect(validateTabName("  'x  ", TABS, null)).toBe(message);
+    expect(validateTabName("it's", TABS, null)).toBeNull();
+  });
+
   it("refuses a name that starts with two underscores, but not one", () => {
     expect(validateTabName("__x", TABS, null)).toBe("A tab name can't start with two underscores (__).");
     expect(validateTabName("_x", TABS, null)).toBeNull();
@@ -134,6 +142,8 @@ describe("defaultTabName", () => {
     }
     expect(defaultTabName("a/b", tabs)).toBe("a b");
     expect(defaultTabName("__x", tabs)).toBe("x");
+    expect(defaultTabName("'q's'", tabs)).toBe("q's");
+    expect(defaultTabName("''", tabs)).toBe("Data");
     expect(defaultTabName("___", tabs)).toBe("Data");
     expect(defaultTabName("orders", tabs)).toBe("orders (2)");
     expect(defaultTabName("Plan", tabs)).toBe("Plan");
