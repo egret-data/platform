@@ -362,3 +362,31 @@ describe("useSheetOps: idle", () => {
     expect(done).toBe(true);
   });
 });
+
+describe("useSheetOps: one stack for doc and cell steps", () => {
+  it("undoes a doc step handed to onDocStep, then the cell batch under it, in stack order", async () => {
+    const source = new SheetCellSource(snap(), { tab: "Sheet 1" });
+    const onDocStep = vi.fn();
+    const hook = renderHook(() => useSheetOps({ ws: "w", workbookId: "wb1", tab: "Sheet 1", session: "sess", rev: 5, source, onReload: vi.fn(), onDocStep }));
+    act(() => void hook.result.current.submit([set(0, 0, "a")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "")] })));
+    act(() => hook.result.current.recordDocStep({ doc: "before" }, { doc: "after" }));
+    expect(hook.result.current.canUndo).toBe(true);
+
+    await act(async () => void hook.result.current.undo());
+    expect(onDocStep).toHaveBeenCalledWith("undo", { kind: "doc", before: { doc: "before" }, after: { doc: "after" } });
+    expect(calls).toHaveLength(1); // the doc step needs no request
+
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toEqual([set(0, 0, "")]);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7 })));
+
+    await act(async () => void hook.result.current.redo());
+    await act(async () => void hook.result.current.redo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.resolve(reply({ rev: 8 })));
+    await waitFor(() => expect(onDocStep).toHaveBeenCalledWith("redo", expect.objectContaining({ kind: "doc", after: { doc: "after" } })));
+  });
+});

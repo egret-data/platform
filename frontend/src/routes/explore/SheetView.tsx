@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { EdgeDir, OpenTabResponse, SheetColumnMeta, SortSpec, Workbook } from "@/api/generated/model";
-import { getSheetsListVersionsQueryKey, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
+import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GoToRowDialog } from "@/components/sheets/chrome/GoToRowDialog";
 import { selectionFromGrid } from "@/components/sheets/chrome/selection";
@@ -20,6 +20,8 @@ import { useFormulaTools } from "@/components/sheets/calc/formulaTools";
 import { FormulaBar } from "@/components/sheets/chrome/FormulaBar";
 import { OpenSourceDialog } from "@/components/sheets/dialogs/OpenSourceDialog";
 import { SheetTabPane } from "@/components/sheets/grid/sheet/SheetTabPane";
+import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
+import { latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { isWindowLimit, isWindowUnavailable, NOTHING_ORDERABLE_TEXT, sheetErrorText, sortRefusal, unsortableText, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
@@ -196,7 +198,40 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
     etag,
     onSaved: () => void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) }),
   });
-  const { value, saved, edit } = editor;
+  const { value, saved, edit: editRaw } = editor;
+  // The open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
+  // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
+  // the document's own history.
+  const sheetOps = useRef<SheetOps | null>(null);
+  const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
+  const applyingDocStep = useRef(false);
+  const onOps = useCallback((ops: SheetOps | null) => {
+    sheetOps.current = ops;
+    setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
+  }, []);
+  const onDocStep = useCallback<NonNullable<UseSheetOpsOptions["onDocStep"]>>(
+    (direction, step) => {
+      applyingDocStep.current = true;
+      try {
+        const target = (direction === "undo" ? step.before : step.after) as typeof editor.value;
+        editRaw(() => target, { now: true });
+      } finally {
+        applyingDocStep.current = false;
+      }
+    },
+    [editRaw],
+  );
+  const edit = useCallback<typeof editRaw>(
+    (change, options) => {
+      editRaw(current => {
+        const next = change(current);
+        const ops = sheetOps.current;
+        if (ops !== null && !applyingDocStep.current && next !== current && options?.coalesce === undefined && next.doc.active_tab === current.doc.active_tab) ops.recordDocStep(current, next);
+        return next;
+      }, options);
+    },
+    [editRaw],
+  );
   useUnsavedChangesWarning(editor.status === "dirty" || editor.status === "saving" || editor.status === "offline" || editor.status === "conflict" || editor.status === "too_large");
 
   const gridHandle = useRef<SheetGridHandle | null>(null);
@@ -232,6 +267,26 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
   // A sheet tab has no source to open a session on: SheetTabPane opens it and mounts its cell grid (spec §9).
   const sheetTab = tab !== undefined && tabKind(tab) === "sheet";
   const [newDataTabOpen, setNewDataTabOpen] = useState(false);
+  // The mixed stack first; the document's own history for what never went on it.
+  const undoAny = () => (sheetOps.current?.canUndo === true ? void sheetOps.current.undo() : editor.undo());
+  const redoAny = () => (sheetOps.current?.canRedo === true ? void sheetOps.current.redo() : editor.redo());
+  // A copy of a sheet tab takes the content the server holds now: cell ops move it and their replies do not say where to.
+  const duplicate = async (key: string) => {
+    const source = tabByKey(value.doc, key);
+    if (source === undefined || tabKind(source) !== "sheet") {
+      edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }));
+      return;
+    }
+    const content = await latestContent(key, {
+      flush: () => (key === activeKey ? (sheetOps.current?.idle() ?? Promise.resolve()) : Promise.resolve()),
+      fetchWorkbook: async () => {
+        const reply = await sheetsGetWorkbook(ws, id);
+        if (reply.status !== 200) throw new Error("workbook not read");
+        return reply.data;
+      },
+    });
+    edit(c => ({ ...c, doc: duplicateTab(c.doc, key, content) }));
+  };
   // The server reads sort and filters from the saved tab: a different key is a different session.
   const sessionKey = sortFilterKey(savedTab);
 
@@ -510,10 +565,10 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
           )}
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <Button type="button" variant="ghost" size="sm" aria-label="Undo" disabled={!editor.canUndo} onClick={editor.undo}>
+          <Button type="button" variant="ghost" size="sm" aria-label="Undo" disabled={!editor.canUndo && !sheetUndo.canUndo} onClick={undoAny}>
             <Undo2 aria-hidden className="h-4 w-4" />
           </Button>
-          <Button type="button" variant="ghost" size="sm" aria-label="Redo" disabled={!editor.canRedo} onClick={editor.redo}>
+          <Button type="button" variant="ghost" size="sm" aria-label="Redo" disabled={!editor.canRedo && !sheetUndo.canRedo} onClick={redoAny}>
             <Redo2 aria-hidden className="h-4 w-4" />
           </Button>
           <div className="relative">
@@ -564,7 +619,7 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
         onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
         onRename={(key, name) => edit(c => ({ ...c, doc: patchTab(c.doc, key, x => ({ ...x, name })) }))}
         onDelete={key => edit(c => ({ ...c, doc: removeTab(c.doc, key) }))}
-        onDuplicate={key => edit(c => ({ ...c, doc: duplicateTab(c.doc, key) }))}
+        onDuplicate={key => void duplicate(key)}
         onMove={(key, toIndex) => edit(c => ({ ...c, doc: moveTab(c.doc, key, toIndex) }))}
         onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
         onNewDataTab={() => setNewDataTabOpen(true)}
@@ -620,6 +675,8 @@ function Workbench({ ws, workbook, etag }: { ws: string; workbook: Workbook; eta
               currentRev={editor.currentRev}
               fallbackRev={editor.version}
               onRev={editor.adoptRev}
+              onDocStep={onDocStep}
+              onOps={onOps}
             />
           ) : forbidden !== null ? (
             <div className="p-4">

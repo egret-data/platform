@@ -57,6 +57,8 @@ export interface SheetOps {
   reload: () => void;
   /** Resolves once every queued batch has been answered (or the queue stopped on a problem): what must wait for the server's latest state. */
   idle: () => Promise<void>;
+  /** Puts a document change (a tab added, renamed, moved…) on the same undo stack as the cell batches. */
+  recordDocStep: (before: unknown, after: unknown) => void;
   dismissProblem: () => void;
   dismissUnsavedCopy: () => void;
 }
@@ -302,6 +304,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     [pump],
   );
 
+  const recordDocStep = useCallback((before: unknown, after: unknown) => {
+    steps.current = pushStep(steps.current, { kind: "doc", before, after });
+    setStepState(steps.current);
+  }, []);
+
   const undo = useCallback(() => enqueueHistory("undo"), [enqueueHistory]);
   const redo = useCallback(() => enqueueHistory("redo"), [enqueueHistory]);
 
@@ -331,6 +338,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     unsavedCopy,
     reload,
     idle,
+    recordDocStep,
     dismissProblem,
     dismissUnsavedCopy,
   };

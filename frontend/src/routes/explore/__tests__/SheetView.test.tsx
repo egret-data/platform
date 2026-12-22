@@ -1093,4 +1093,22 @@ describe("workbook screen: tab strip (S2 F4)", () => {
     expect(tabs[2]).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-plan" });
     expect(tabs[2]!.key).not.toBe("t9");
   });
+
+  it("Duplicate on a sheet tab gives the copy the content ref the server holds now, not the stale one the client has", async () => {
+    const doc = server.workbook.doc;
+    const plan: import("@/api/generated/model").SheetTab = { key: "t9", name: "Plan", kind: "sheet", content: "c-old" };
+    server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, plan] } };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    // Cell ops since the document was read moved the tab's content on the server.
+    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.map(t => (t.key === "t9" ? { ...plan, content: "c-new" } : t)) } };
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    await u.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tabs = lastPut().doc.tabs! as unknown as Record<string, unknown>[];
+    expect(tabs[2]).toEqual({ key: expect.any(String), name: "Plan (2)", kind: "sheet", content: "c-new" });
+    expect(tabs[1]!.content).toBe("c-old");
+  });
 });

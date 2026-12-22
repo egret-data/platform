@@ -8,7 +8,7 @@ import type { SheetThemeMode } from "../theme/sheetTheme";
 import { createReadCells } from "./readCells";
 import { SheetCellSource } from "./SheetCellSource";
 import { SheetTabGrid } from "./SheetTabGrid";
-import { useSheetOps } from "./useSheetOps";
+import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 
 export interface SheetTabPaneProps {
   ws: string;
@@ -23,6 +23,10 @@ export interface SheetTabPaneProps {
   currentRev: () => number | null;
   fallbackRev: number;
   onRev: (rev: number) => void;
+  /** The mixed undo stack's doc side: the workbook screen applies a doc step the stack hands back. */
+  onDocStep?: UseSheetOpsOptions["onDocStep"];
+  /** The open tab's ops (undo, redo, flush, doc steps) for the screen around it; null when the tab closes. */
+  onOps?: (ops: SheetOps | null) => void;
 }
 
 interface Opened {
@@ -70,7 +74,7 @@ export function SheetTabPane(props: SheetTabPaneProps) {
   return <OpenedSheetTab key={key} {...props} opened={state.opened} onReopen={() => setOpens(n => n + 1)} />;
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, fallbackRev, onRev, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, fallbackRev, onRev, onDocStep, onOps, opened, onReopen }: SheetTabPaneProps & { opened: Opened; onReopen: () => void }) {
   const source = useMemo(
     () =>
       new SheetCellSource(opened.snapshot, {
@@ -88,6 +92,13 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev() ?? fallbackRev, source, currentRev, onRev, onReload: onReopen });
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev() ?? fallbackRev, source, currentRev, onRev, onReload: onReopen, onDocStep });
+  const { canUndo, canRedo, undo, redo, idle, recordDocStep } = ops;
+  useEffect(() => {
+    onOps?.({ ...ops });
+    // `ops` is a new object each render; what the screen uses is below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canUndo, canRedo, undo, redo, idle, recordDocStep, onOps]);
+  useEffect(() => () => onOps?.(null), [onOps]);
   return <SheetTabGrid ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} />;
 }

@@ -14,13 +14,15 @@ export interface DuplicateDeps {
  * server's ref. If the read fails the copy keeps the client's ref (the server then gives it an empty sheet, never another tab's data).
  */
 export async function duplicateWithLatestContent(doc: WorkbookDoc, key: string, isSheetTab: boolean, deps: DuplicateDeps): Promise<WorkbookDoc> {
-  if (!isSheetTab) return duplicateTab(doc, key);
+  return duplicateTab(doc, key, isSheetTab ? await latestContent(key, deps) : null);
+}
+
+/** The server's content ref of sheet tab `key` once its queued ops are answered; null when it cannot be read. */
+export async function latestContent(key: string, deps: DuplicateDeps): Promise<string | null> {
   await deps.flush();
-  let latest: string | null = null;
   try {
-    latest = (await deps.fetchWorkbook()).doc.tabs?.find(t => t.key === key)?.content ?? null;
+    return (await deps.fetchWorkbook()).doc.tabs?.find(t => t.key === key)?.content ?? null;
   } catch {
-    latest = null;
+    return null;
   }
-  return duplicateTab(doc, key, latest);
 }
