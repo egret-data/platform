@@ -12,4 +12,5 @@ ironcalc_base = "0.9.1"
 
 [dev-dependencies]
 sqlparser = { workspace = true }
+serde_json = { workspace = true }
 proptest = "1"
