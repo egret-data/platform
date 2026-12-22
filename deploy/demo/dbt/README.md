@@ -4,12 +4,12 @@ DEMO / TEST ONLY. Runs the demo stack with dbt switched on, so the dbt screens a
 (`EGRET_E2E_DBT_REAL=1`) have a server to talk to.
 
 ```bash
-just demo-dbt-up        # build (the first Rust build takes 20-40 min), start, seed
-just demo-dbt-up-ghcr   # no Rust build: egret, frontend and renderer come from GHCR (tag edge, or `just demo-dbt-up-ghcr 1.2.0`); only the dbt layer is built
-just demo-dbt-reset     # stop and delete the volumes
+just demo-up-build    # build (the first Rust build takes 20-40 min), start, seed
+just demo-up          # no Rust build: pull the published images (tag defaults to deploy/demo/DEMO_TAG, or `just demo-up 1.2.0`)
+just demo-reset       # stop and delete the volumes
 ```
 
-Stop it with `demo-dbt-reset`, which also DELETES the data volumes (`down -v`), not with `demo-down`: `demo-down` does not know the dbt override, so it leaves the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
+Stop it with `demo-reset` (or `demo-down` to keep the data volumes): the demo stack includes the dbt override, so either command also stops the `githost-stub` and `trino-tls` services.
 
 If you edit the `dbt-demo-trino` connection in the UI or with `PUT`, `verify` is lost (the update goes through `ConnOptions`, which has no such field). Run `deploy/demo/seed-dbt.sh` again to set it back.
 

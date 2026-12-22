@@ -26,8 +26,8 @@ The seed creates, in workspace `default`: database `trino-demo`, dataset `orders
 ## Requirements
 
 - Docker with Compose v2, [`just`](https://github.com/casey/just), `curl` and `python3` (the seed and readiness scripts use them).
-- About 6 to 8 GB of RAM free for Docker, plus about 1.5 to 2 GB for each engine you add (a single-node engine measured 1.5 GB resident with its default 1 GB heap).
-- The first `just demo-up` builds the backend (a Rust compile) and takes 20 to 40 minutes (`just demo-up-ghcr` pulls published images instead, see "Images: build or pull"). The first build also pip-installs the Data Apps payload (marimo, duckdb, polars, pyarrow, plotly and more; the backend image is about 1.5 GB). Later runs reuse the cached images.
+- Docker must be able to use at least 5.5 GiB of memory (Docker Desktop: Settings → Resources), plus about 1.5 to 2 GB for each engine you add (a single-node engine measured 1.5 GB resident with its default 1 GB heap), and 15 GiB of free disk on Docker's data root. Port 8080 must be free (`EGRET_DEMO_PORT` changes the port the check looks at). `deploy/demo/preflight.sh` checks all of this first and prints one line per failed check; `EGRET_DEMO_SKIP_PREFLIGHT=1` skips it.
+- `just demo-up` pulls published images, so it does not compile anything. `just demo-up-build` builds from this checkout: the first Rust build takes 20 to 40 minutes and also pip-installs the Data Apps payload (marimo, duckdb, polars, pyarrow, plotly and more; the backend image is about 1.5 GB). Later runs reuse the cached images.
 - `*.localtest.me` resolves to `127.0.0.1` through public DNS. On an offline machine add this line to `/etc/hosts`:
 
   ```text
@@ -43,7 +43,7 @@ The seed creates, in workspace `default`: database `trino-demo`, dataset `orders
 just demo-up
 ```
 
-The command builds and starts the services, waits until Egret answers, prints the address and logins, then seeds the sample content. Open `http://egret.localtest.me:8080`.
+The command checks that the machine can run the stack (`deploy/demo/preflight.sh`), pulls the published images (tag from `deploy/demo/DEMO_TAG`; `just demo-up 0.1.0` or `just demo-up edge` picks another), starts the services with dbt Studio, waits until Egret answers, then seeds the sample content and the dbt demo project. To build the images from this checkout instead (the first Rust build takes 20 to 40 minutes), run `just demo-up-build`. Open `http://egret.localtest.me:8080`.
 
 - **Local admin**: on the login page choose "Admin sign-in (break-glass)" and use `admin@egret.local` / `Admin12345!`. This account sees the `default` workspace and everything seeded.
 - **SSO users**: the "Sign in with SSO" button signs `admin-sso` or `member-sso` in through Keycloak. They have **no workspace** until an admin adds them ("No workspaces yet" is the expected first screen), and egret only knows them after their first sign-in. Sign in once with the SSO user, then add the user to a workspace as the local admin.
@@ -106,13 +106,14 @@ The demo sets these in `deploy/docker-compose.demo.yml`. They live in the `[engi
 
 ## Images: build or pull
 
-`just demo-up` builds the three egret images of the stack from this checkout (`egret-demo-backend:dev` from the `demo` stage of `deploy/docker/backend.Dockerfile`, `egret-demo-frontend:dev`, `egret-demo-renderer:dev`). That is the path for changing egret, and `docker compose ... up -d --build --no-deps egret` (or `frontend`) rebuilds one service.
+`just demo-up-build` builds the three egret images of the stack from this checkout (`egret-demo-egret-dbt:dev` from the `demo-dbt` stage of `deploy/docker/backend.Dockerfile`, `egret-demo-frontend:dev`, `egret-demo-renderer:dev`). That is the path for changing egret, and `docker compose ... up -d --build --no-deps egret` (or `frontend`) rebuilds one service.
 
 To skip the 20 to 40 minute Rust build, run the stack on the images published to GHCR instead:
 
 ```bash
-just demo-up-ghcr          # edge: the last build of main
-just demo-up-ghcr 1.2.0    # a release (or `latest`)
+just demo-up               # the tag in deploy/demo/DEMO_TAG
+just demo-up edge          # the last build of main
+just demo-up 1.2.0         # a release (or `latest`)
 ```
 
 It adds `deploy/docker-compose.demo.ghcr.yml`, which replaces the three images with `ghcr.io/egret-data/egret-backend-demo`, `egret-frontend` and `egret-renderer` at that tag and drops their `build:` sections. The configuration files and scripts still come from this checkout, so for a release check out its tag (`git checkout v1.2.0`) first. `just demo-down` and `just demo-reset` work the same for both. How images are published: [`releasing.md`](releasing.md).
@@ -147,18 +148,12 @@ Mailpit stays on `http://localhost:8025`.
 
 ## dbt Studio demo
 
-The same stack can run with dbt Studio on, a sample project and a git host stub, so the dbt screens have a server to talk to. It is demo and test only, like the rest of this page.
+`just demo-up` and `just demo-up-build` start dbt Studio too: a sample project and a git host stub, so the dbt screens have a server to talk to. It is demo and test only, like the rest of this page. The first dbt walk-through is [Your first dbt run](https://egret-data.github.io/docs/platform/get-started/first-dbt-run).
 
-```bash
-just demo-dbt-up           # builds everything (the first Rust build takes 20 to 40 minutes), then seeds
-just demo-dbt-up-ghcr      # no Rust build: egret, frontend and renderer come from GHCR at :edge, only the dbt layer is built here
-just demo-dbt-up-ghcr 1.2.0   # the same on a release tag
-just demo-dbt-reset        # stop and DELETE the data volumes
-```
-
-- **Stop it with `demo-dbt-reset`, not `demo-down` or `demo-reset`.** `demo-dbt-reset` runs `down -v`, so it **deletes the data volumes** (the dbt one included); run it before a second `demo-dbt-up` when you want the seed to start from zero. `demo-down` and `demo-reset` do not know the dbt override, so they leave the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
+- **Stop it** with `just demo-down` (keeps the data volumes) or `just demo-reset` (**deletes the data volumes**, the dbt one included; run it before a new `just demo-up` when you want the seed to start from zero). Both know the dbt override.
+- Recipes from before the one-command demo still work as deprecated aliases and print a notice; use the commands above.
 - **What the seed adds** (workspace `default`): the `dbt` feature on, project `jaffle-shop`, a Trino engine row for the demo Trino, group `data-team` mapped to `ws_editor`, and the git host row.
-- **Logins**: `member-sso` / `Member12345!` stays `ws_editor` (develop, open a change request, review, merge, CI) and gets nothing extra; `reviewer@egret.local` / `Reviewer12345!` is a second `ws_editor` for reviews; `admin@egret.local` / `Admin12345!` does release, deploy and backfill.
+- **Logins**: start with the local admin, `admin@egret.local` / `Admin12345!`, who is in the workspace and does release, deploy and backfill. `member-sso` / `Member12345!` (sign in with SSO, username form) stays `ws_editor` (develop, open a change request, review, merge, CI) and gets nothing extra; `reviewer@egret.local` / `Reviewer12345!` is a second `ws_editor` for reviews.
 - **Git host stub** (`githost-stub`): a stand-in for the GitHub API and for git over https. It accepts any credential and has no user database. Reviews as another login go to `POST /__stub/review`, signed webhooks to `POST /__stub/webhook`, and `GET /__stub/state` shows its state. Details: `deploy/demo/dbt/README.md`.
 - **`trino-tls` is demo-only.** dbt-trino insists on https when it sends the JWT, and the demo Trino speaks plain http, so an nginx container (`trino-tls`, port 8443) sits in front of it. Its certificate is self-signed and generated when the image is built (the same one the git host stub uses), and the seed writes `verify=false` into the engine row's options in the database (the connection API does not keep that option), so the certificate is never checked. Do not reuse this setup for a real engine, and do not expose the stack to a network.
 - The dbt sessions run as subprocesses of Egret with no isolation between them.
@@ -197,7 +192,6 @@ just demo-dbt-reset        # stop and DELETE the data volumes
 - **An engine stays `provisioning`**: list its containers with `docker ps -a --filter label=egret.engine=<name>` and read the log with `docker logs egret-engine-egret-engines-<name>-coordinator`. An engine with no container at all was removed outside Egret (for example by `just demo-down`): delete it in the UI and add it again. If the container exited, Docker may be short of memory: on Docker Desktop raise the memory limit (Settings → Resources), give each engine 1.5 to 2 GB, and prefer single-node engines (worker replicas `0`).
 - **Known behaviour, engines** (product issues found while checking this stack; they are not specific to Docker):
   - The engine's *Monitor* tab shows "Engine not reachable — is a coordinator running?" and lists no queries. The cluster summary calls Trino's `GET /v1/node`, which answers 404 on Trino 483; an engine with JWT delegation (the default) gets no `egret-monitor` sign-in at all; and with impersonation the monitor signs in but Ranger lets it see no other user's queries.
-  - After `just demo-down` and `just demo-up`, an engine that was running stays listed as `provisioning` with no containers: the containers are gone and nothing recreates them. *Restart* answers that the engine has no containers; delete the engine and add it again. Restarting only Egret (`docker compose … restart egret`) leaves the engines running, and they report `running` again as soon as Egret is back.
   - The delete dialog says "This destroys the engine's Kubernetes cluster"; it removes the engine's containers. After a delete the Engines list can keep showing the engine until you reload the page.
   - The engine's log repeats every 30 s "Error getting Roles; service not found … secureMode=true, response=404" from the Ranger plugin. The plugin signs in to Egret's `/ranger` surface with the engine's own credential (`engine-<uuid>`), and Egret answers the roles route 404 to an authenticated caller because it does not serve Ranger roles; the policy downloads succeed. Queries are not affected. A `response=401` in that log instead means the engine's containers carry no credential (created before this Egret version): save the engine's settings once, which recreates its containers with one (*Restart* does not). See [ranger-surface.md](ranger-surface.md).
 - **The login is `admin-sso` and nothing shows**: that is the "No workspaces yet" screen. See "Run it".

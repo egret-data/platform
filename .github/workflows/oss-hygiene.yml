@@ -3,6 +3,8 @@ name: oss-hygiene
 on:
   push:
     branches: [main]
+    # demo-tag must also run on the release tag itself: a tag on a commit that still says `edge` fails here.
+    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -24,6 +26,14 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses
+  demo-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Validate the demo tag file
+        run: ./deploy/demo/test-demo-tag.sh
   docs-reminder:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

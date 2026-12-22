@@ -24,32 +24,50 @@ up:
 down:
     docker compose -f deploy/docker-compose.dev.yml down
 
-# ---- Demo stack: the whole platform on Docker, no Kubernetes (see docs/en/guides/demo-stack.md) ----
+# ---- Demo stack: the whole platform on Docker, no Kubernetes, dbt included (see docs/en/guides/demo-stack.md) ----
 demo_compose := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml"
+demo_dbt_compose := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo-dbt.yml"
+demo_dbt_compose_ghcr := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo.ghcr.yml -f deploy/docker-compose.demo-dbt.yml"
 
-# Build, start, seed, and print the URL and credentials
-demo-up:
-    {{demo_compose}} up -d --build
+# Pull the published images (tag defaults to deploy/demo/DEMO_TAG), start with dbt, wait, seed, and print the URL and credentials
+demo-up tag="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag={{quote(tag)}}
+    if [ -z "$tag" ]; then
+      tag=$(cat deploy/demo/DEMO_TAG)
+    fi
+    if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+      printf 'demo-up: invalid tag %q; use a Docker tag such as edge, latest or 0.1.0\n' "$tag" >&2
+      exit 2
+    fi
+    ./deploy/demo/preflight.sh
+    EGRET_TAG="$tag" {{demo_dbt_compose_ghcr}} up -d
     ./deploy/demo/wait.sh
     ./deploy/demo/seed.sh
+    ./deploy/demo/seed-dbt.sh
 
-# Like demo-up, on the images published to GHCR (no build): tag = edge, latest or a version such as 1.2.0
-demo-up-ghcr tag="edge":
-    EGRET_TAG={{tag}} {{demo_compose}} -f deploy/docker-compose.demo.ghcr.yml up -d
+# Same stack built from this checkout (the first Rust build takes 20-40 minutes)
+demo-up-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ./deploy/demo/preflight.sh
+    {{demo_dbt_compose}} up -d --build
     ./deploy/demo/wait.sh
     ./deploy/demo/seed.sh
+    ./deploy/demo/seed-dbt.sh
 
 # Stop the demo; removes engine containers egret provisioned (labels egret.managed=true and egret.project=egret-demo); keeps data volumes
 demo-down:
-    -{{demo_compose}} stop egret
+    -{{demo_dbt_compose}} stop egret
     -EGRET_DEMO_PROJECT=${COMPOSE_PROJECT_NAME:-egret-demo} ./deploy/demo/remove-engines.sh
-    {{demo_compose}} down
+    {{demo_dbt_compose}} down
 
 # Stop the demo and DELETE its data volumes
 demo-reset:
-    -{{demo_compose}} stop egret
+    -{{demo_dbt_compose}} stop egret
     -EGRET_DEMO_PROJECT=${COMPOSE_PROJECT_NAME:-egret-demo} ./deploy/demo/remove-engines.sh
-    {{demo_compose}} down -v
+    {{demo_dbt_compose}} down -v
 
 # Re-run the idempotent seed
 demo-seed:
@@ -57,31 +75,24 @@ demo-seed:
 
 # Follow the demo's logs (optionally one service: just demo-logs egret)
 demo-logs service="":
-    {{demo_compose}} logs -f {{service}}
+    {{demo_dbt_compose}} logs -f {{service}}
 
-# ---- Demo stack + dbt Studio and a GitHub-compatible git host stub (deploy/demo/dbt/README.md) ----
-demo_dbt_compose := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo-dbt.yml"
-demo_dbt_compose_ghcr := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo.ghcr.yml -f deploy/docker-compose.demo-dbt.yml"
+# ---- Deprecated aliases (kept for one release; use the new names) ----
+demo-up-ghcr tag="edge":
+    @echo "deprecated: use just demo-up" >&2
+    just demo-up {{quote(tag)}}
 
-# Start the demo with dbt on: builds the dbt image, seeds the demo, then the dbt project, reviewer and git host
 demo-dbt-up:
-    {{demo_dbt_compose}} up -d --build
-    ./deploy/demo/wait.sh
-    ./deploy/demo/seed.sh
-    ./deploy/demo/seed-dbt.sh
+    @echo "deprecated: use just demo-up-build" >&2
+    just demo-up-build
 
-# Same, without a Rust build: egret, frontend and renderer come from GHCR (tag edge or a version), only the dbt layer is built here
 demo-dbt-up-ghcr tag="edge":
-    EGRET_TAG={{tag}} DEMO_DBT_BASE=ghcr.io/egret-data/egret-backend-demo:{{tag}} {{demo_dbt_compose_ghcr}} up -d --build
-    ./deploy/demo/wait.sh
-    ./deploy/demo/seed.sh
-    ./deploy/demo/seed-dbt.sh
+    @echo "deprecated: use just demo-up" >&2
+    just demo-up {{quote(tag)}}
 
-# Stop the dbt demo and DELETE its data volumes
 demo-dbt-reset:
-    -{{demo_dbt_compose}} stop egret
-    -EGRET_DEMO_PROJECT=${COMPOSE_PROJECT_NAME:-egret-demo} ./deploy/demo/remove-engines.sh
-    {{demo_dbt_compose}} down -v
+    @echo "deprecated: use just demo-reset" >&2
+    just demo-reset
 
 # Browser check of the Data Apps lifecycle (needs Node and Playwright; see deploy/demo/verify-apps.mjs)
 demo-verify-apps:
@@ -105,6 +116,17 @@ demo-verify-engine:
     [ -z "$CALLER_PORT" ] || DEMO_PORT="$CALLER_PORT"
     [ -z "$CALLER_URL" ] || DEMO_URL="$CALLER_URL"
     exec node deploy/demo/verify-engine.mjs
+
+# API check of the dbt seed: project, environment and job exist, then run build_all and wait for success (see deploy/demo/verify-dbt.mjs)
+demo-verify-dbt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # demo.env supplies the defaults; values the caller exported win (as in deploy/demo/wait.sh).
+    CALLER_PORT="${DEMO_PORT:-}"; CALLER_URL="${DEMO_URL:-}"
+    set -a; . deploy/demo/demo.env; set +a
+    [ -z "$CALLER_PORT" ] || DEMO_PORT="$CALLER_PORT"
+    [ -z "$CALLER_URL" ] || DEMO_URL="$CALLER_URL"
+    exec node deploy/demo/verify-dbt.mjs
 
 # Scrub the DB-skip opt-out from any recipe that is supposed to actually run the tests.
 #
@@ -191,8 +213,8 @@ check:
     # reporting `1 passed … 0.00s` each, so their contribution to that green was
     # zero. The instrument with the best hit rate in the package — seven defects in
     # code that 127 unit tests and three review rounds had passed — was reached by
-    # nothing that actually runs: GitHub CI is out of quota on this project, so
-    # `just check` IS the pre-merge gate, and the flag appeared nowhere in it.
+    # nothing that actually runs: `just check` IS the local pre-merge gate, and
+    # the flag appeared nowhere in it.
     # Expensive (~2-3 min) so it runs after everything cheap, and it is a named
     # recipe so a failure is attributable to it rather than lost in a workspace run.
     just test-ranger-gates
