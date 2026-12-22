@@ -19,6 +19,7 @@ pub enum ObjectKind {
     Folder,
     SavedQuery,
     App,
+    Sheet,
     DataApiEndpoint,
     Workflow,
     /// An `automation.schedules` row (alert/report/schedule); spelled `alert`.
@@ -27,13 +28,14 @@ pub enum ObjectKind {
 
 impl ObjectKind {
     /// Every kind, for exhaustive tests and iteration.
-    pub const ALL: [ObjectKind; 9] = [
+    pub const ALL: [ObjectKind; 10] = [
         ObjectKind::Dashboard,
         ObjectKind::Chart,
         ObjectKind::Dataset,
         ObjectKind::Folder,
         ObjectKind::SavedQuery,
         ObjectKind::App,
+        ObjectKind::Sheet,
         ObjectKind::DataApiEndpoint,
         ObjectKind::Workflow,
         ObjectKind::Schedule,
@@ -48,6 +50,7 @@ impl ObjectKind {
             ObjectKind::Folder => "folder",
             ObjectKind::SavedQuery => "saved_query",
             ObjectKind::App => "app",
+            ObjectKind::Sheet => "sheet",
             ObjectKind::DataApiEndpoint => "data_api_endpoint",
             ObjectKind::Workflow => "workflow",
             ObjectKind::Schedule => "alert",
@@ -156,6 +159,9 @@ pub fn classify(key: &str) -> Option<PermissionMapping> {
         "app:read" => return object_grant(ObjectKind::App, Privilege::Read),
         "app:write" => return object_grant(ObjectKind::App, Privilege::Write),
         "app:manage" => return object_grant(ObjectKind::App, Privilege::Manage),
+        "sheet:read" => return object_grant(ObjectKind::Sheet, Privilege::Read),
+        "sheet:write" => return object_grant(ObjectKind::Sheet, Privilege::Write),
+        "sheet:manage" => return object_grant(ObjectKind::Sheet, Privilege::Manage),
         "data_api_endpoint:read" => {
             return object_grant(ObjectKind::DataApiEndpoint, Privilege::Read)
         }
@@ -175,8 +181,8 @@ pub fn classify(key: &str) -> Option<PermissionMapping> {
     }
     // Every other known permission is a typed EP privilege (EO-D3): engine,
     // catalog, storage, secret, policy, tag, workspace, user, group, role,
-    // service_account, workflow:use_secrets, query, and the non-data object verbs
-    // (certify, invoke).
+    // service_account, workflow:use_secrets, query, sheet:export, and the
+    // non-data object verbs (certify, invoke).
     if rbac::is_known(key) {
         return Some(PermissionMapping::TypedEpPrivilege);
     }
@@ -203,9 +209,13 @@ mod tests {
             Some(ObjectKind::Schedule)
         );
         assert_eq!(ObjectKind::from_str_opt("schedule"), None);
-        assert_eq!(ObjectKind::ALL.len(), 9);
+        assert_eq!(ObjectKind::ALL.len(), 10);
         assert_eq!(
             classify("workflow:use_secrets"),
+            Some(PermissionMapping::TypedEpPrivilege)
+        );
+        assert_eq!(
+            classify("sheet:export"),
             Some(PermissionMapping::TypedEpPrivilege)
         );
         assert_eq!(ObjectKind::from_str_opt(""), None);
@@ -255,6 +265,9 @@ mod tests {
             ("app:read", App, Read),
             ("app:write", App, Write),
             ("app:manage", App, Manage),
+            ("sheet:read", Sheet, Read),
+            ("sheet:write", Sheet, Write),
+            ("sheet:manage", Sheet, Manage),
             ("data_api_endpoint:read", DataApiEndpoint, Read),
             ("data_api_endpoint:manage", DataApiEndpoint, Manage),
             ("workflow:read", Workflow, Read),
@@ -262,7 +275,7 @@ mod tests {
             ("alert:read", Schedule, Read),
             ("alert:manage", Schedule, Manage),
         ];
-        assert_eq!(cases.len(), 17);
+        assert_eq!(cases.len(), 20);
         for (key, kind, priv_) in cases {
             assert_eq!(
                 classify(key),
@@ -281,7 +294,7 @@ mod tests {
         // the author classifies the new key as an object grant or a typed EP
         // privilege. If you add a key and this fails, update classify() and
         // this count, deciding deliberately which bucket the key belongs in.
-        const OBJECT_GRANT_KEYS: usize = 17;
+        const OBJECT_GRANT_KEYS: usize = 20;
 
         let mut object_grants = 0usize;
         for p in rbac::PERMISSIONS {
@@ -308,8 +321,9 @@ mod tests {
             // `dbt:gate:override`, `dbt:gate:floor`) + the two P4.4 keys (`pipeline:manage`,
             // `pipeline:backfill`) + the R1.5 `pipeline:script` + `pipeline:run_operation` + `dbt:asset:publish` (G2) + the three design keys (`dbt:design:read`, `dbt:design:write`,
             // `dbt:design:approve`): feature permissions like `dbt:manage`, so typed-EP, not
-            // object grants.
-            96,
+            // object grants + the four Egret Sheets S1 keys (`sheet:read`, `sheet:write`,
+            // `sheet:manage` are object grants on `sheet`, `sheet:export` is typed).
+            100,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

@@ -69,6 +69,7 @@ impl Authorizer {
                     OR (ag.object_type = 'dataset'   AND ag.scope_id IN (SELECT id FROM analytics.datasets   WHERE workspace_id = $2)) \
                     OR (ag.object_type = 'saved_query' AND ag.scope_id IN (SELECT id FROM analytics.saved_queries WHERE workspace_id = $2)) \
                     OR (ag.object_type = 'app'       AND ag.scope_id IN (SELECT id FROM analytics.apps       WHERE workspace_id = $2)) \
+                    OR (ag.object_type = 'sheet'     AND ag.scope_id IN (SELECT id FROM sheets.workbooks      WHERE workspace_id = $2)) \
                     OR (ag.object_type = 'workflow'  AND ag.scope_id IN (SELECT id FROM workflow.flows       WHERE workspace_id = $2)) \
                     OR (ag.object_type = 'alert'     AND ag.scope_id IN (SELECT id FROM automation.schedules WHERE workspace_id = $2)) ) )",
         )

@@ -165,7 +165,12 @@ const GATE_CALLS: &[&str] = &[
 /// `manage_action` in `egret-bi/src/shares.rs` is the second case: the share and
 /// tag handlers gate with `require_object(.., manage_action_for(&kind)?, obj)`, so
 /// `app:manage` never appears on a gate line.
-const PERM_TABLE_FNS: &[&str] = &["fn kind_perms(", "fn manage_action(", "fn read_action("];
+const PERM_TABLE_FNS: &[&str] = &[
+    "fn kind_perms(",
+    "fn manage_action(",
+    "fn read_action(",
+    "fn export_action(",
+];
 
 /// Functions whose whole body IS the gate, so the permission is named inside
 /// them rather than on the line that calls the gate.
@@ -430,6 +435,17 @@ fn every_enforced_key_can_be_held_by_someone() {
          admin-graph action -- so the route refuses everyone: {unknown:?}. Add the key to the \
          catalog and grant it in a migration, or gate on a key that exists."
     );
+}
+
+#[test]
+fn sheet_permissions_are_seen_as_enforced() {
+    let enforced = enforced_keys();
+    for key in ["sheet:read", "sheet:write", "sheet:manage", "sheet:export"] {
+        assert!(
+            enforced.contains(key),
+            "expected the source scan to find a call site for {key}; enforced={enforced:?}"
+        );
+    }
 }
 
 /// Sanity check on the scan itself: a handful of well-known keys must show up,
