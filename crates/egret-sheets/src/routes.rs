@@ -907,7 +907,7 @@ async fn restore_version(
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn open_tab() -> SheetsResult<Json<OpenTabResponse>> {
+async fn open_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabResponse>> {
     Err(not_implemented())
 }
 
@@ -935,7 +935,7 @@ async fn open_tab() -> SheetsResult<Json<OpenTabResponse>> {
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn read_window() -> SheetsResult<Json<WindowResponse>> {
+async fn read_window(WsContext(_ctx): WsContext) -> SheetsResult<Json<WindowResponse>> {
     Err(not_implemented())
 }
 
@@ -958,7 +958,7 @@ async fn read_window() -> SheetsResult<Json<WindowResponse>> {
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn cancel_window_build() -> SheetsResult<StatusCode> {
+async fn cancel_window_build(WsContext(_ctx): WsContext) -> SheetsResult<StatusCode> {
     Err(not_implemented())
 }
 
@@ -984,7 +984,7 @@ async fn cancel_window_build() -> SheetsResult<StatusCode> {
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn count_rows() -> SheetsResult<Json<CountResponse>> {
+async fn count_rows(WsContext(_ctx): WsContext) -> SheetsResult<Json<CountResponse>> {
     Err(not_implemented())
 }
 
@@ -1010,7 +1010,7 @@ async fn count_rows() -> SheetsResult<Json<CountResponse>> {
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn summarize_column() -> SheetsResult<Json<SummaryResponse>> {
+async fn summarize_column(WsContext(_ctx): WsContext) -> SheetsResult<Json<SummaryResponse>> {
     Err(not_implemented())
 }
 
@@ -1036,7 +1036,7 @@ async fn summarize_column() -> SheetsResult<Json<SummaryResponse>> {
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn find_edge() -> SheetsResult<Json<EdgeResponse>> {
+async fn find_edge(WsContext(_ctx): WsContext) -> SheetsResult<Json<EdgeResponse>> {
     Err(not_implemented())
 }
 
@@ -1059,7 +1059,7 @@ async fn find_edge() -> SheetsResult<Json<EdgeResponse>> {
         (status = 503, description = "Sheets are not enabled for this workspace", body = ErrorBody),
     ),
 )]
-async fn refresh_tab() -> SheetsResult<Json<OpenTabResponse>> {
+async fn refresh_tab(WsContext(_ctx): WsContext) -> SheetsResult<Json<OpenTabResponse>> {
     Err(not_implemented())
 }
 
