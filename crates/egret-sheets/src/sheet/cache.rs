@@ -4,7 +4,7 @@
 //! [`ModelCache::take`] removes the model so one request owns it while it evaluates (IronCalc
 //! is synchronous and runs on a blocking thread); the request puts it back under the new rev.
 //! A model out of the cache still counts toward the byte cap while a request holds it
-//! ([`ModelCache::hold`]), and saving a rev drops every cached model of older revs.
+//! ([`ModelCache::hold`]), and saving or reading a rev drops every cached model of older revs.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -97,9 +97,11 @@ impl ModelCache {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Remove and return the model for `key`.
+    /// Remove and return the model for `key`. The caller read `key.rev` as current, so every
+    /// cached model of an older rev of the workbook goes too, for every viewer.
     pub fn take(&self, key: &CacheKey) -> Option<SheetModel> {
         let mut g = self.lock();
+        Self::drop_older(&mut g, key);
         let e = g.map.remove(key)?;
         g.bytes -= e.bytes;
         Some(e.model)
@@ -114,6 +116,21 @@ impl ModelCache {
         InUse {
             cache: self.clone(),
             bytes,
+        }
+    }
+
+    /// Drop every cached model of an older rev of `key`'s workbook.
+    fn drop_older(g: &mut Inner, key: &CacheKey) {
+        let stale: Vec<CacheKey> = g
+            .map
+            .keys()
+            .filter(|k| k.workbook == key.workbook && k.rev < key.rev)
+            .cloned()
+            .collect();
+        for k in stale {
+            if let Some(e) = g.map.remove(&k) {
+                g.bytes -= e.bytes;
+            }
         }
     }
 
@@ -139,17 +156,7 @@ impl ModelCache {
     pub fn put(&self, key: CacheKey, model: SheetModel) {
         let bytes = model.approx_bytes();
         let mut g = self.lock();
-        let stale: Vec<CacheKey> = g
-            .map
-            .keys()
-            .filter(|k| k.workbook == key.workbook && k.rev < key.rev)
-            .cloned()
-            .collect();
-        for k in stale {
-            if let Some(e) = g.map.remove(&k) {
-                g.bytes -= e.bytes;
-            }
-        }
+        Self::drop_older(&mut g, &key);
         if bytes > self.cap {
             return;
         }
@@ -211,7 +218,7 @@ mod tests {
             c.take(&key(2, 1)).is_none(),
             "viewer B never gets A's model"
         );
-        assert!(c.take(&key(1, 2)).is_none(), "another rev is another model");
+        assert!(c.take(&key(1, 0)).is_none(), "another rev is another model");
         assert!(c.take(&key(1, 1)).is_some());
         assert!(c.is_empty());
     }
@@ -283,5 +290,29 @@ mod tests {
         c.put(key(1, 1), model());
         assert!(c.is_empty());
         assert_eq!(c.bytes(), 0);
+    }
+
+    #[test]
+    fn reading_a_newer_rev_drops_cached_models_of_older_revs() {
+        let c = ModelCache::default();
+        c.put(key(1, 1), model());
+        c.put(key(2, 1), model());
+        let other = CacheKey {
+            workbook: Uuid::from_u128(99),
+            ..key(1, 1)
+        };
+        c.put(other.clone(), model());
+        // Viewer 3 reads rev 2 (saved elsewhere): nothing to take, and rev 1 goes for everyone.
+        assert!(c.take(&key(3, 2)).is_none());
+        assert!(!c.contains(&key(1, 1)));
+        assert!(!c.contains(&key(2, 1)));
+        assert!(c.contains(&other), "other workbooks keep theirs");
+        assert_eq!(c.len(), 1);
+        assert_eq!(c.bytes(), model().approx_bytes());
+        // A read of the current rev keeps the newer models of other viewers.
+        c.put(key(1, 2), model());
+        c.put(key(2, 2), model());
+        assert!(c.take(&key(1, 2)).is_some());
+        assert!(c.contains(&key(2, 2)));
     }
 }

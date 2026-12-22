@@ -83,20 +83,50 @@ pub const FORBIDDEN_TAB_CHARS: &[char] = &['[', ']', ':', '*', '?', '/', '\\'];
 /// Letters a tab name may hold (spec §4.1).
 pub const MAX_TAB_NAME: usize = 31;
 
-fn same_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+/// The name a sheet tab goes by: trimmed and NFC-composed, as the doc rules read it. The model
+/// names its IronCalc sheet with it, so decomposed letters count once there too.
+pub fn canonical_tab_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.trim().nfc().collect()
 }
 
-/// Whether a stored tab name can name its IronCalc sheet: the tab-name rules, no quote at either
-/// end, and no earlier sheet with the same name in any case.
-fn model_name_ok(name: &str, taken: &[String]) -> bool {
-    !name.trim().is_empty()
-        && name.chars().count() <= MAX_TAB_NAME
-        && !name.contains(FORBIDDEN_TAB_CHARS)
-        && !name.starts_with("__")
-        && !name.starts_with('\'')
-        && !name.ends_with('\'')
-        && !taken.iter().any(|t| same_name(t, name))
+/// [`canonical_tab_name`] in lower case: two tab names clash when these are equal.
+pub fn fold_tab_name(name: &str) -> String {
+    canonical_tab_name(name).to_lowercase()
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    fold_tab_name(a) == fold_tab_name(b)
+}
+
+/// Why a sheet-tab name breaks the rules (spec §4.1), worded as the F4 tab strip words it. The
+/// doc validation and the model both read names through this, so they always agree.
+pub fn tab_name_problem(name: &str) -> Option<String> {
+    let name = canonical_tab_name(name);
+    if name.is_empty() {
+        return Some("Type a name for the tab.".into());
+    }
+    if name.chars().count() > MAX_TAB_NAME {
+        return Some(format!(
+            "A tab name can be at most {MAX_TAB_NAME} characters."
+        ));
+    }
+    if name.contains(FORBIDDEN_TAB_CHARS) {
+        return Some("A tab name can't contain any of these characters: [ ] : * ? / \\".into());
+    }
+    if name.starts_with("__") {
+        return Some("A tab name can't start with two underscores (__).".into());
+    }
+    if name.starts_with('\'') || name.ends_with('\'') {
+        return Some("A tab name can't start or end with an apostrophe (').".into());
+    }
+    None
+}
+
+/// Whether a stored tab name can name its IronCalc sheet: the tab-name rules and no earlier
+/// sheet with the same folded name.
+pub(crate) fn model_name_ok(name: &str, taken: &[String]) -> bool {
+    tab_name_problem(name).is_none() && !taken.iter().any(|t| same_name(t, name))
 }
 
 /// The model name of a tab whose stored name cannot be used: `_tab_<key>`, made free. Formulas
@@ -133,7 +163,7 @@ impl SheetModel {
         let mut names: Vec<String> = Vec::with_capacity(tabs.len() + 1);
         for (i, (key, name, grid)) in tabs.into_iter().enumerate() {
             let mut chosen = if model_name_ok(&name, &names) {
-                name.clone()
+                canonical_tab_name(&name)
             } else {
                 internal_name(&key, &names)
             };
@@ -746,5 +776,55 @@ mod tests {
         g.cells.get_mut(&(0, 2)).unwrap().input = "8".into();
         m.sync(&touched).unwrap();
         assert_eq!(value(&m, "t1", 0, 2), Cell::N { v: "8".into() });
+    }
+
+    #[test]
+    fn the_model_takes_every_name_the_doc_rules_accept_and_folds_them_the_same_way() {
+        let decomposed: String = "ệ"
+            .repeat(31)
+            .chars()
+            .flat_map(|c| match c {
+                'ệ' => vec!['e', '\u{323}', '\u{302}'],
+                x => vec![x],
+            })
+            .collect();
+        let composed = "ệ".repeat(31);
+        let m = SheetModel::build(vec![
+            ("a".into(), decomposed.clone(), grid(&[(0, 0, "1")])),
+            ("b".into(), "  Data ".into(), grid(&[(0, 0, "2")])),
+            ("c".into(), "Cafe\u{301}".into(), grid(&[(0, 0, "3")])),
+            (
+                "f".into(),
+                "F".into(),
+                grid(&[
+                    (0, 0, &format!("={composed}!A1")),
+                    (0, 1, "=Data!A1"),
+                    (0, 2, "='Café'!A1"),
+                ]),
+            ),
+        ])
+        .unwrap();
+        // Decomposed letters count once, surrounding spaces are not part of the name.
+        assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
+        assert_eq!(value(&m, "f", 0, 1), Cell::N { v: "2".into() });
+        assert_eq!(value(&m, "f", 0, 2), Cell::N { v: "3".into() });
+        // Names that differ only in spacing or composition clash: the first one keeps it.
+        let m = SheetModel::build(vec![
+            ("a".into(), "Café".into(), grid(&[(0, 0, "1")])),
+            ("b".into(), "cafe\u{301} ".into(), grid(&[(0, 0, "2")])),
+            ("f".into(), "F".into(), grid(&[(0, 0, "='Café'!A1")])),
+        ])
+        .unwrap();
+        assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
+        assert!(m.names[1].starts_with("_tab_b"), "{:?}", m.names);
+        // Each rule refuses the same names on both sides.
+        for name in ["", "   ", "__x", " __x", "a:b", "'x", "x'", &"n".repeat(32)] {
+            assert!(tab_name_problem(name).is_some(), "{name:?}");
+            assert!(!model_name_ok(name, &[]), "{name:?}");
+        }
+        for name in ["Data", " Data ", decomposed.as_str(), "_x", "it's"] {
+            assert_eq!(tab_name_problem(name), None, "{name:?}");
+            assert!(model_name_ok(name, &[]), "{name:?}");
+        }
     }
 }

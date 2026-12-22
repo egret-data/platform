@@ -1132,6 +1132,10 @@ async fn put_refuses_tab_names_the_tab_strip_refuses_with_the_field_path() {
         ("", "Type a name"),
         ("   ", "Type a name"),
         (long.as_str(), "31 characters"),
+        ("'Inputs", "apostrophe"),
+        ("Summary'", "apostrophe"),
+        ("  __x", "two underscores"),
+        ("  Inputs ", "Another tab"),
     ] {
         let doc = doc_with_tabs(vec![
             sheet_tab("in", "Inputs", None),

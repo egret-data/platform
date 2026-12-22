@@ -110,38 +110,15 @@ pub fn parse_with(value: Value, limits: &Limits) -> Result<WorkbookDoc, Validati
 /// IronCalc sheets, so a name must fit there; data tabs (S1 docs) keep the names they have,
 /// but no sheet tab may share one in any case.
 fn validate_tab_names(tabs: &[crate::dto::SheetTab]) -> Result<(), ValidationError> {
-    use crate::sheet::model::{FORBIDDEN_TAB_CHARS, MAX_TAB_NAME};
-    use unicode_normalization::UnicodeNormalization;
+    use crate::sheet::model::{fold_tab_name, tab_name_problem};
 
-    let folded: Vec<String> = tabs
-        .iter()
-        .map(|t| t.name.trim().nfc().collect::<String>().to_lowercase())
-        .collect();
+    let folded: Vec<String> = tabs.iter().map(|t| fold_tab_name(&t.name)).collect();
     for (i, tab) in tabs.iter().enumerate() {
         let field = format!("tabs[{i}].name");
         let is_sheet = tab.kind == TabKind::Sheet;
         if is_sheet {
-            let trimmed = tab.name.trim();
-            if trimmed.is_empty() {
-                return Err(ValidationError::new(field, "Type a name for the tab."));
-            }
-            if trimmed.nfc().count() > MAX_TAB_NAME {
-                return Err(ValidationError::new(
-                    field,
-                    format!("A tab name can be at most {MAX_TAB_NAME} characters."),
-                ));
-            }
-            if trimmed.contains(FORBIDDEN_TAB_CHARS) {
-                return Err(ValidationError::new(
-                    field,
-                    "A tab name can't contain any of these characters: [ ] : * ? / \\",
-                ));
-            }
-            if trimmed.starts_with("__") {
-                return Err(ValidationError::new(
-                    field,
-                    "A tab name can't start with two underscores (__).",
-                ));
+            if let Some(problem) = tab_name_problem(&tab.name) {
+                return Err(ValidationError::new(field, problem));
             }
         }
         let clash = (0..i)
