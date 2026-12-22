@@ -36,12 +36,12 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
   const [deleting, setDeleting] = useState<string | null>(null);
   const strip = useRef<HTMLDivElement | null>(null);
   // The tab that gets focus back once its rename field or menu has gone.
-  const [refocus, setRefocus] = useState<string | null>(null);
+  const refocus = useRef<string | null>(null);
   useEffect(() => {
-    if (refocus === null || renaming !== null || menuFor !== null) return;
-    strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(refocus)}"]`)?.focus();
-    setRefocus(null);
-  }, [refocus, renaming, menuFor]);
+    if (refocus.current === null || renaming !== null || menuFor !== null) return;
+    strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(refocus.current)}"]`)?.focus();
+    refocus.current = null;
+  }, [renaming, menuFor]);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
     const at = tabs.findIndex(t => t.key === key);
@@ -82,7 +82,7 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
             onBlur={event => {
               const name = event.target.value.trim();
               setRenaming(null);
-              setRefocus(t.key);
+              refocus.current = t.key;
               if (name !== "" && name !== t.name && event.target.dataset.cancelled !== "1") onRename(t.key, name);
             }}
             onKeyDown={event => {
@@ -119,7 +119,7 @@ export function TabStrip({ tabs, activeKey, writable, onSelect, onRename, onDele
       {menuFor !== null && menuTab !== undefined && (
         <DropdownMenu open modal={false} onOpenChange={open => {
           if (open) return;
-          setRefocus(menuFor.key);
+          refocus.current = menuFor.key;
           setMenuFor(null);
         }}>
           <DropdownMenuTrigger asChild>
