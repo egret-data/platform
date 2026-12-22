@@ -1,0 +1,940 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthContext } from "@/auth/useAuth";
+import { ThemeProvider } from "@/components/theme-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { FakeSheetsServer, TAB, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
+import { NOTHING_ORDERABLE_TEXT, TOO_LARGE_TEXT, UNAVAILABLE_TEXT, WINDOW_LIMIT_TEXT, WORKBOOK_TOO_LARGE_TEXT } from "@/components/sheets/sheetErrors";
+import { SHEET_HEADER_HEIGHT, SHEET_ROW_HEIGHT } from "@/components/sheets/grid/theme/sheetTheme";
+import SheetView from "../SheetView";
+
+const h = vi.hoisted(() => ({ perms: new Set<string>() }));
+vi.mock("@/hooks/useWorkspaceFeatures", () => ({
+  useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
+    p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some((x) => h.perms.has(x))),
+  useWorkspaceFeatures: () => ["sheets"],
+}));
+
+let server: FakeSheetsServer;
+
+/** The signed-in user the screen sees; the fake workbook is created by "u1". */
+function renderScreen(userId = "u1") {
+  server.installFetch(vi.stubGlobal);
+  return render(
+    <AuthContext.Provider value={{ me: { user_id: userId, email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ThemeProvider defaultTheme="light">
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
+            <Routes>
+              <Route path="/explore/:workspace/sheets" element={<p>the list</p>} />
+              <Route path="/explore/:workspace/sheets/:id" element={<SheetView />} />
+              <Route path="/explore/:workspace/settings/requests" element={<p>access requests page</p>} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </ThemeProvider>
+    </QueryClientProvider>
+    </AuthContext.Provider>,
+  );
+}
+
+const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+const lastPut = () => server.puts[server.puts.length - 1]!;
+const tabDoc = (doc: { tabs?: { key: string }[] }) => doc.tabs!.find(t => t.key === TAB) as import("@/api/generated/model").SheetTab;
+
+/** Advance past the autosave debounce and let the PUT settle. */
+const pastDebounce = () => act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+
+/** Opens a Radix select by its accessible name and picks an option by its text. */
+async function pick(u: ReturnType<typeof user>, name: string, option: string) {
+  await u.click(screen.getByRole("combobox", { name }));
+  await u.click(await screen.findByRole("option", { name: option }));
+}
+
+async function openColumnOptions(u: ReturnType<typeof user>, column: string) {
+  const toggle = screen.getByRole("button", { name: "Columns" });
+  if (toggle.getAttribute("aria-expanded") !== "true") await u.click(toggle);
+  const options = await screen.findByRole("button", { name: `Options for ${column}` });
+  if (options.getAttribute("aria-expanded") !== "true") await u.click(options);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  HTMLElement.prototype.getBoundingClientRect = () =>
+    ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect;
+  h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
+  server = new FakeSheetsServer();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("workbook screen: autosave", () => {
+  it("saves 1.5 s after the last change and says Saved", async () => {
+    const u = user();
+    renderScreen();
+    const name = await screen.findByRole("textbox", { name: "Workbook name" });
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+
+    await u.clear(name);
+    await u.type(name, "Revenue 2027");
+    expect(server.puts).toHaveLength(0);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1400); });
+    expect(server.puts).toHaveLength(0);
+    expect(screen.getByRole("status")).toHaveTextContent(/Saving|Not saved|Unsaved/i);
+
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(lastPut().name).toBe("Revenue 2027");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+  });
+
+  it("keeps changes made during a save and sends them next, still with If-Match", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await openColumnOptions(u, "paid");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(server.puts.map(p => p.ifMatch)).toEqual(['"3"', '"4"']);
+  });
+
+  it("on 409 shows Reload, stops saving, and keeps the local edit as an Unsaved copy", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.putOverride = () => ({ status: 409, body: { error: "The workbook changed", code: "version_conflict" } });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+
+    const status = await screen.findByRole("status");
+    await waitFor(() => expect(status).toHaveTextContent(/changed elsewhere|conflict/i));
+    const reload = within(status).getByRole("button", { name: "Reload" });
+    const puts = server.puts.length;
+    await pastDebounce();
+    expect(server.puts).toHaveLength(puts); // no retry loop
+
+    server.putOverride = null;
+    await u.click(reload);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+    await u.click(screen.getByRole("button", { name: "Version history" }));
+    expect(await screen.findByText("Unsaved copy")).toBeInTheDocument();
+  });
+
+  it("413 payload_too_large says the workbook is too large to save and does not retry", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.putOverride = () => ({ status: 413, body: { error: "too big", code: "payload_too_large" } });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^This workbook is too large to save\./));
+    expect(screen.getByRole("status")).toHaveTextContent(WORKBOOK_TOO_LARGE_TEXT);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/offline|reconnecting/i);
+    const puts = server.puts.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(server.puts).toHaveLength(puts);
+  });
+
+  it("retries after a network error and says Not saved: reconnecting", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    server.putOverride = () => ({ status: 503, body: { error: "down", code: "unavailable" } });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await pastDebounce();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Not saved: reconnecting"));
+    server.putOverride = null;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+  });
+});
+
+describe("workbook screen: columns, sort and filter", () => {
+  it("hide, label and width land in the saved doc", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await openColumnOptions(u, "paid");
+    const label = screen.getByRole("textbox", { name: "Label" });
+    await u.clear(label);
+    await u.type(label, "Paid?");
+    await u.click(screen.getByRole("button", { name: "Apply label" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const cols = tabDoc(lastPut().doc).columns!;
+    expect(cols.find(c => c.id === "status")?.hidden).toBe(true);
+    expect(cols.find(c => c.id === "paid")?.label).toBe("Paid?");
+  });
+
+  it("freeze and format are saved on the tab", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Freeze up to here" }));
+    await openColumnOptions(u, "order_id");
+    await pick(u, "Format", "Percent (12.3%)");
+    await pastDebounce();
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    const tab = tabDoc(lastPut().doc);
+    expect(tab.frozen?.columns).toBe(2);
+    expect(tab.columns?.find(c => c.id === "order_id")?.format).toBeDefined();
+  });
+
+  it("sort is saved at once, then the grid opens a new session over the saved doc", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort descending" }));
+    // No 1.5 s wait: the server reads the sort from the saved doc. 100 ms is far under the debounce.
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(server.puts).toHaveLength(1);
+    expect(tabDoc(lastPut().doc).sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    await waitFor(() => expect(server.opens).toBe(2));
+    expect(server.sessionDocs.get("s2")!.tabs![0]!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    // The session was opened after the save, never before it.
+    expect(server.sessionDocs.get("s1")!.tabs![0]!.sort ?? []).toEqual([]);
+  });
+
+  it("returning to a sorted tab opens a session over its saved sort again", async () => {
+    server.workbook.doc.tabs!.push({
+      key: "t2",
+      name: "Customers",
+      kind: "data",
+      source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "customers" },
+    });
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort descending" }));
+    await waitFor(() => expect(server.opens).toBe(2));
+    await u.click(screen.getByRole("tab", { name: "Customers" }));
+    await waitFor(() => expect(server.opens).toBe(3));
+    await u.click(screen.getByRole("tab", { name: "Orders" }));
+    await waitFor(() => expect(server.opens).toBe(4));
+    expect(server.openedTabs).toEqual([TAB, TAB, "t2", TAB]);
+    // The re-open carries the sort: the session the grid reads from is over a doc that sorts Orders descending.
+    const reopened = server.sessions[3]!;
+    expect(server.sessionDocs.get(reopened)!.tabs!.find(t => t.key === TAB)!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+    // And the grid asks that session for its rows, not the first one.
+    await waitFor(() => expect(server.windows.at(-1)?.session).toBe(reopened));
+  });
+
+  it("switching tabs and back while the sort save is in flight still ends on a session over the sort", async () => {
+    server.workbook.doc.tabs!.push({
+      key: "t2",
+      name: "Customers",
+      kind: "data",
+      source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "customers" },
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    server.delay = async method => {
+      if (method === "PUT" && server.puts.length === 1) await held;
+    };
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(server.opens).toBe(1));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort descending" }));
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await u.click(screen.getByRole("tab", { name: "Customers" }));
+    await u.click(screen.getByRole("tab", { name: "Orders" }));
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(2000); });
+    await waitFor(() => expect(server.windows.length).toBeGreaterThan(0));
+    const last = server.windows.at(-1)!.session!;
+    expect(server.sessionTabs.get(last)).toBe(TAB);
+    expect(server.sessionDocs.get(last)!.tabs!.find(t => t.key === TAB)!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
+  });
+
+  it("filter is saved with a chip and reopens the session; removing it saves again", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await pick(u, "Filter operator", "is");
+    await u.type(screen.getByRole("textbox", { name: "Filter value" }), "status-1");
+    await u.click(screen.getByRole("button", { name: "Apply filter" }));
+    await waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(tabDoc(lastPut().doc).filters).toEqual([{ column: "status", op: "eq", values: ["status-1"] }]);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await u.click(screen.getByRole("button", { name: "Remove filter on status" }));
+    await waitFor(() => expect(server.puts).toHaveLength(2));
+    expect(tabDoc(lastPut().doc).filters ?? []).toEqual([]);
+    await waitFor(() => expect(server.opens).toBe(3));
+  });
+});
+
+describe("workbook screen: keyboard and focus", () => {
+  const frame = () => document.querySelector('[data-name="sheet-grid"]') as HTMLElement;
+  const gridCanvas = () => document.querySelector('[data-testid="data-grid-canvas"]') as HTMLElement;
+
+  async function openMenuByKeyboard() {
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    fireEvent.keyDown(gridCanvas(), { key: "F10", keyCode: 121, shiftKey: true });
+    return screen.findByRole("menu", { name: "Column order_id" });
+  }
+
+  it("Shift+F10 on the grid opens the column menu, and Esc returns focus to the grid", async () => {
+    const u = user();
+    renderScreen();
+    await openMenuByKeyboard();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Column order_id" })).toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("a menu pick that opens the Rename dialog returns focus to the grid when the dialog closes", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await u.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
+    await screen.findByRole("dialog");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+  });
+
+  it("sorting from the column menu by keyboard leaves focus inside the grid once the new session renders", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await waitFor(() => expect(server.opens).toBe(1));
+    await u.keyboard("{ArrowDown}");
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort Z → A/ }));
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  /** Makes every session open after the first take `ms` (fake) milliseconds. */
+  function slowReopen(ms: number) {
+    server.delay = async (method, path) => {
+      if (method === "POST" && path.includes("/open")) await new Promise<void>(resolve => setTimeout(resolve, ms));
+    };
+  }
+
+  async function sortZaByKeyboard(u: ReturnType<typeof user>, slowMs = 0) {
+    const menu = await openMenuByKeyboard();
+    await waitFor(() => expect(server.opens).toBe(1));
+    if (slowMs > 0) slowReopen(slowMs);
+    await u.keyboard("{ArrowDown}");
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort Z → A/ }));
+  }
+
+  it("Esc closes the menu, then a click on another tab keeps focus on the tab", async () => {
+    server.workbook.doc.tabs!.push({
+      key: "t2",
+      name: "Customers",
+      kind: "data",
+      source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "customers" },
+    });
+    const u = user();
+    renderScreen();
+    await openMenuByKeyboard();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Column order_id" })).toBeNull());
+    const customers = screen.getByRole("tab", { name: "Customers" });
+    await u.click(customers);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(frame().contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(customers);
+  });
+
+  it("a keyboard sort does not pull focus back to the grid after the user clicked the workbook name and typed", async () => {
+    const u = user();
+    renderScreen();
+    await sortZaByKeyboard(u, 1500);
+    const name = screen.getByRole("textbox", { name: "Workbook name" });
+    await u.click(name);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.activeElement).toBe(name);
+    await u.keyboard("x");
+    expect((name as HTMLInputElement).value).toMatch(/x$/);
+  });
+
+  it("a keyboard sort whose session takes 7 s to open still ends with focus in the grid", async () => {
+    const u = user();
+    renderScreen();
+    await sortZaByKeyboard(u, 7000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(7500); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+  });
+
+  it("the refocus retry stops once focus landed in the grid", async () => {
+    const u = user();
+    renderScreen();
+    await sortZaByKeyboard(u);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(focus).not.toHaveBeenCalled();
+    focus.mockRestore();
+  });
+
+  it("the refocus retry is cleared when the screen unmounts", async () => {
+    const u = user();
+    const view = renderScreen();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(() => {});
+    const made = vi.spyOn(globalThis, "setInterval");
+    const cleared = vi.spyOn(globalThis, "clearInterval");
+    await sortZaByKeyboard(u);
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    // Focus never lands (the spy swallows it), so the retry is still running.
+    const retries = made.mock.calls.flatMap((call, i) => (call[1] === 50 ? [made.mock.results[i]!.value] : []));
+    expect(retries.length).toBeGreaterThan(0);
+    const before = focus.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(focus.mock.calls.length).toBeGreaterThan(before);
+    view.unmount();
+    for (const id of retries) expect(cleared).toHaveBeenCalledWith(id);
+  });
+
+  it("a keyboard sort from a menu opened while focus sat on another control does not pull focus into the grid", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await waitFor(() => expect(server.opens).toBe(1));
+    const name = screen.getByRole("textbox", { name: "Workbook name" });
+    name.focus();
+    fireEvent.keyDown(gridCanvas(), { key: "F10", keyCode: 121, shiftKey: true });
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort Z → A/ }));
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(frame().contains(document.activeElement)).toBe(false);
+  });
+
+  it("Esc in the Filter dialog returns focus to the grid", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await u.click(within(menu).getByRole("menuitem", { name: /Filter…/ }));
+    await screen.findByRole("dialog");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+  });
+
+  it("the first ArrowDown in the column menu moves focus to the first item", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await u.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[0]);
+  });
+});
+
+describe("workbook screen: undo and redo", () => {
+  it("steps back and forward over column, name and filter changes", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const undo = screen.getByRole("button", { name: "Undo" });
+    const redo = screen.getByRole("button", { name: "Redo" });
+    expect(undo).toBeDisabled();
+    expect(redo).toBeDisabled();
+
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await openColumnOptions(u, "status");
+    await pick(u, "Filter operator", "is");
+    await u.type(screen.getByRole("textbox", { name: "Filter value" }), "x");
+    await u.click(screen.getByRole("button", { name: "Apply filter" }));
+    expect(screen.getByRole("button", { name: "Remove filter on status" })).toBeInTheDocument();
+
+    await u.click(undo); // the filter goes first
+    expect(screen.queryByRole("button", { name: "Remove filter on status" })).toBeNull();
+    await pastDebounce();
+    await waitFor(() => expect(tabDoc(lastPut().doc).filters ?? []).toEqual([]));
+    expect(tabDoc(lastPut().doc).columns?.find(c => c.id === "status")?.hidden).toBe(true);
+
+    await u.click(undo); // then the hide
+    await pastDebounce();
+    await waitFor(() => expect(tabDoc(lastPut().doc).columns?.find(c => c.id === "status")?.hidden ?? false).toBe(false));
+    expect(undo).toBeDisabled();
+
+    await u.click(redo);
+    await u.click(redo);
+    await pastDebounce();
+    await waitFor(() => expect(tabDoc(lastPut().doc).filters).toHaveLength(1));
+    expect(redo).toBeDisabled();
+  });
+});
+
+describe("workbook screen: version history", () => {
+  it("lists versions, previews one without changing the workbook, and restores it", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.click(screen.getByRole("button", { name: "Version history" }));
+    const panel = await screen.findByRole("complementary", { name: "Version history" });
+    expect(await within(panel).findByText(/Grace Hopper/)).toBeInTheDocument();
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(3);
+
+    await u.click(within(panel).getByRole("button", { name: "Preview version 2" }));
+    expect(await within(panel).findByText(/1 column hidden/i)).toBeInTheDocument();
+    expect(server.puts).toHaveLength(0);
+
+    await u.click(within(panel).getByRole("button", { name: "Restore version 2" }));
+    await waitFor(() => expect(server.workbook.version).toBe(4));
+    expect(server.versions[0]!.label).toBe("Restored from v2");
+    // The screen now shows the restored doc: status is hidden.
+    await openColumnOptions(u, "status");
+    expect(screen.getByRole("button", { name: "Show column" })).toBeInTheDocument();
+  });
+});
+
+describe("workbook screen: negatives", () => {
+  describe("Move to Trash follows the owner-or-manage rule", () => {
+    const trashButton = () => screen.queryByRole("button", { name: /Move to Trash/ });
+
+    it("an editor who does not own the workbook has no Move to Trash", async () => {
+      h.perms = new Set(["sheet:read", "sheet:write"]);
+      renderScreen("u2");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).toBeNull();
+    });
+
+    it("the owner with sheet:write has Move to Trash", async () => {
+      h.perms = new Set(["sheet:read", "sheet:write"]);
+      renderScreen("u1");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).not.toBeNull();
+    });
+
+    it("a sheet:manage holder without sheet:write and without ownership has Move to Trash", async () => {
+      h.perms = new Set(["sheet:read", "sheet:manage"]);
+      renderScreen("u2");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).not.toBeNull();
+    });
+
+    it("a read-only viewer who is the creator has Move to Trash (backend lets the owner through)", async () => {
+      h.perms = new Set(["sheet:read"]);
+      renderScreen("u1");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).not.toBeNull();
+    });
+
+    it("a read-only viewer who is not the creator has no Move to Trash", async () => {
+      h.perms = new Set(["sheet:read"]);
+      renderScreen("u2");
+      await screen.findByRole("textbox", { name: "Workbook name" });
+      expect(trashButton()).toBeNull();
+    });
+  });
+
+  it("a viewer without sheet:write sees a read-only workbook and never saves", async () => {
+    h.perms = new Set(["sheet:read"]);
+    const u = user();
+    renderScreen();
+    const name = await screen.findByRole("textbox", { name: "Workbook name" });
+    expect(name).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("View only");
+    await u.click(screen.getByRole("button", { name: "Columns" }));
+    await u.click(await screen.findByRole("button", { name: "Options for status" }));
+    expect(screen.queryByRole("button", { name: "Hide column" })).toBeNull();
+    await pastDebounce();
+    expect(server.puts).toHaveLength(0);
+    expect(server.requests.filter(r => r.method === "PUT")).toHaveLength(0);
+  });
+
+  it("every PUT carries If-Match and the server never answers 428", async () => {
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await openColumnOptions(u, "status");
+    await u.click(screen.getByRole("button", { name: "Hide column" }));
+    await openColumnOptions(u, "order_id");
+    await u.click(screen.getByRole("button", { name: "Sort ascending" }));
+    await pastDebounce();
+    await waitFor(() => expect(server.puts.length).toBeGreaterThan(0));
+    for (const put of server.puts) expect(put.ifMatch).toMatch(/^"?\d+"?$/);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/precondition/i);
+  });
+
+  it("503 sheets_not_enabled shows the disabled message", async () => {
+    server.getWorkbookOverride = { status: 503, body: { error: "off", code: "sheets_not_enabled" } };
+    renderScreen();
+    expect(await screen.findByText("Egret Sheets is not turned on for this workspace.")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Workbook name" })).toBeNull();
+  });
+
+  it("403 source_forbidden on open says there is no access, links Access requests, and still lets the workbook be trashed", async () => {
+    server.onOpen = () => ({ status: 403, body: { error: "no", code: "source_forbidden", object: "sales.orders" } });
+    const u = user();
+    renderScreen();
+    const alert = await screen.findByText(/sales\.orders/);
+    expect(alert).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Access requests" })).toHaveAttribute("href", `/explore/${WS}/settings/requests`);
+    expect(screen.getByRole("textbox", { name: "Workbook name" })).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Move to Trash" }));
+    await waitFor(() => expect(server.requests.some(r => r.method === "POST" && r.path.endsWith(`/sheets/${WORKBOOK}/trash`))).toBe(true));
+  });
+});
+
+describe("workbook screen: status bar, go to row, Ctrl+Arrow", () => {
+  const canvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']")!;
+  const hasRow = (row: number) => server.windows.some(w => w.offset <= row && w.offset + w.limit > row);
+
+  beforeEach(() => {
+    // jsdom has no element scrolling; the grid's scroller may call it on a jump.
+    Element.prototype.scrollTo = (() => {}) as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+
+  async function ready(rows = "1,000") {
+    renderScreen();
+    await screen.findByText(`${rows} rows`);
+    await waitFor(() => expect(canvas()).not.toBeNull());
+  }
+
+  it("shows the row count under the grid", async () => {
+    await ready();
+    expect(screen.getByRole("button", { name: "Go to row" })).toBeInTheDocument();
+  });
+
+  it("Go to row reads the window holding that exact row", async () => {
+    const u = user();
+    await ready();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "732{Enter}");
+
+    await waitFor(() => expect(hasRow(731)).toBe(true));
+    expect(screen.queryByRole("textbox", { name: "Row number" })).toBeNull();
+  });
+
+  it("Ctrl+G opens Go to row from the grid", async () => {
+    await ready();
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByRole("textbox", { name: "Row number" })).toBeInTheDocument();
+  });
+
+  it("Ctrl+Down asks /edge for the active cell's column and row, then loads the answer row", async () => {
+    server.onEdge = () => ({ status: 200, body: { row: 640 } });
+    const u = user();
+    await ready();
+    // Land on row 5 of the first column, then jump down.
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "6{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+
+    await waitFor(() => expect(server.edges).toHaveLength(1));
+    expect(server.edges[0]).toMatchObject({ column: "order_id", from_row: 5, dir: "down", session: server.sessions[0] });
+    await waitFor(() => expect(hasRow(640)).toBe(true));
+  });
+
+  it("Ctrl+Up on a source the engine cannot probe says so inline and keeps the grid", async () => {
+    server.onEdge = () => ({ status: 400, body: { error: "count, summary and edge support Trino sources only", code: "unsupported_engine" } });
+    const u = user();
+    await ready();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "10{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, bubbles: true }));
+    });
+
+    expect(await screen.findByText("Jumping to the edge of the data works on Trino sources only.")).toBeInTheDocument();
+    expect(canvas()).not.toBeNull();
+  });
+
+  it("Ctrl+C on a million-row selection says the copy limit at once and a new selection clears it", async () => {
+    server.total = 1_000_000;
+    const u = user();
+    await ready("1,000,000");
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "1{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    await waitFor(() => expect(document.activeElement?.closest("[data-name='sheet-grid']")).not.toBeNull());
+
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copy, "clipboardData", { value: { setData: vi.fn() } });
+    act(() => {
+      document.activeElement!.dispatchEvent(copy);
+    });
+
+    expect(copy.defaultPrevented).toBe(true);
+    expect(await screen.findByText("This selection has 1,000,000 cells. Copy takes up to 100,000: select fewer cells.")).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "2{Enter}");
+    await waitFor(() => expect(screen.queryByText(/Copy takes up to/)).toBeNull());
+  });
+
+  it("Ctrl+Down re-opens an expired session once and still lands", async () => {
+    server.onEdge = call => (call === 1 ? { status: 410, body: { error: "expired", code: "session_expired" } } : { status: 200, body: { row: 900 } });
+    const u = user();
+    await ready();
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "1{Enter}");
+    act(() => {
+      canvas().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+
+    await waitFor(() => expect(server.edges).toHaveLength(2));
+    expect(server.opens).toBe(2);
+    await waitFor(() => expect(hasRow(900)).toBe(true));
+  });
+});
+
+describe("workbook screen: window index and sort errors", () => {
+  const canvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+  const gridCanvas = () => document.querySelector('[data-testid="data-grid-canvas"]') as HTMLElement;
+  const unavailable = { status: 503, body: { error: "internal error", code: "window_build_unavailable" } };
+  const tooLarge = { status: 503, body: { error: "internal error", code: "window_build_too_large" } };
+  const unorderable = (field: string) => ({
+    status: 400,
+    body: { error: `${field}: column "order_id" cannot be sorted: its type has no order`, code: "invalid_input", details: { field } },
+  });
+  const sessionSort = (session: string | null | undefined) => server.sessionDocs.get(session ?? "")?.tabs?.[0]?.sort ?? [];
+
+  beforeEach(() => {
+    Element.prototype.scrollTo = (() => {}) as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+
+  it("503 window_build_too_large on /window says to add a filter, never the raw 503, and offers no Retry", async () => {
+    server.onWindow = () => tooLarge;
+    renderScreen();
+    expect(await screen.findByText(TOO_LARGE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(/internal error|503|Something went wrong/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("a workspace window_max_rows of 100: no window asks for more than 100 rows and the viewport still fills", async () => {
+    server.windowMaxRows = 100;
+    renderScreen();
+    expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
+    // The first screen plus its prefetch is more than 100 rows, so it must arrive as several clamped windows.
+    await waitFor(() => expect(server.windows.length).toBeGreaterThan(1));
+    expect(server.windows.map(w => w.limit).filter(limit => limit > 100)).toEqual([]);
+    const visibleRows = Math.ceil((400 - SHEET_HEADER_HEIGHT) / SHEET_ROW_HEIGHT);
+    const unread = Array.from({ length: visibleRows }, (_, row) => row).filter(
+      row => !server.windows.some(w => w.offset <= row && w.offset + w.limit > row),
+    );
+    expect(unread).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a 400 on limit that a smaller read cannot cure says so with a Retry, not a blank grid", async () => {
+    server.onWindow = () => ({ status: 400, body: { error: "limit must be between 1 and 10", code: "invalid_input", details: { field: "limit" } } });
+    renderScreen();
+    expect(await screen.findByText(WINDOW_LIMIT_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("503 window_build_unavailable on /window offers Retry, which reads the rows again and clears the message", async () => {
+    server.onWindow = call => (call === 1 ? unavailable : null);
+    const u = user();
+    renderScreen();
+    expect(await screen.findByText(UNAVAILABLE_TEXT)).toBeInTheDocument();
+    const windows = server.windows.length;
+    await u.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(server.windows.length).toBeGreaterThan(windows));
+    await waitFor(() => expect(screen.queryByText(UNAVAILABLE_TEXT)).toBeNull());
+    expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
+  });
+
+  it("503 window_build_too_large on /edge says to add a filter and keeps the grid", async () => {
+    server.onEdge = () => tooLarge;
+    const u = user();
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "6{Enter}");
+    act(() => {
+      canvas()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByText(TOO_LARGE_TEXT)).toBeInTheDocument();
+    expect(canvas()).not.toBeNull();
+  });
+
+  it("503 window_build_unavailable on /edge offers Retry, which asks /edge again and lands", async () => {
+    server.onEdge = call => (call === 1 ? unavailable : { status: 200, body: { row: 700 } });
+    const u = user();
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "6{Enter}");
+    act(() => {
+      canvas()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByText(UNAVAILABLE_TEXT)).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(server.edges).toHaveLength(2));
+    expect(server.edges[1]).toMatchObject({ column: server.edges[0]!.column, from_row: server.edges[0]!.from_row, dir: "down" });
+    await waitFor(() => expect(server.windows.some(w => w.offset <= 700 && w.offset + w.limit > 700)).toBe(true));
+    expect(screen.queryByText(UNAVAILABLE_TEXT)).toBeNull();
+  });
+
+  it("sorting by an unorderable column undoes the sort, says so at the column menu, and disables Sort there", async () => {
+    server.onWindow = (_call, request) => (sessionSort(request.session).length > 0 ? unorderable("sort[0].column") : null);
+    const u = user();
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    fireEvent.keyDown(gridCanvas(), { key: "F10", keyCode: 121, shiftKey: true });
+    const menu = await screen.findByRole("menu", { name: "Column order_id" });
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort A → Z/ }));
+
+    // The sort is saved, the server refuses it, and the screen saves the sort it had before.
+    await waitFor(() => expect(server.puts.length).toBeGreaterThanOrEqual(2));
+    expect(tabDoc(server.puts[0]!.doc).sort).toEqual([{ column: "order_id", dir: "asc" }]);
+    expect(tabDoc(lastPut().doc).sort ?? []).toEqual([]);
+
+    const reopened = await screen.findByRole("menu", { name: "Column order_id" });
+    expect(within(reopened).getByRole("alert")).toHaveTextContent("“order_id” can't be sorted: its type has no order.");
+    expect(within(reopened).getByRole("menuitem", { name: /Sort A → Z/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(reopened).getByRole("menuitem", { name: /Sort Z → A/ })).toHaveAttribute("aria-disabled", "true");
+    // The raw server sentence never shows.
+    expect(screen.queryByText(/sort\[0\]\.column/)).toBeNull();
+    // The undone sort reopens a session that reads rows again, and the refusal does not loop.
+    await waitFor(() => expect(screen.getByText("1,000 rows")).toBeInTheDocument());
+    const puts = server.puts.length;
+    await pastDebounce();
+    expect(server.puts).toHaveLength(puts);
+  });
+
+  it("a source with nothing orderable says so in plain words and never saves", async () => {
+    server.onWindow = () => unorderable("sort");
+    renderScreen();
+    expect(await screen.findByText(NOTHING_ORDERABLE_TEXT)).toBeInTheDocument();
+    await pastDebounce();
+    expect(server.puts).toHaveLength(0);
+    expect(screen.queryByText(/cannot be sorted: its type/)).toBeNull();
+  });
+});
+
+describe("workbook screen: copy progress and build progress", () => {
+  const canvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+
+  beforeEach(() => {
+    Element.prototype.scrollTo = (() => {}) as typeof Element.prototype.scrollTo;
+  });
+  afterEach(() => {
+    delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  });
+
+  it("a copy that has to load rows says Copying… until it is written, then clears", async () => {
+    const writeText = vi.fn(async () => {});
+    // After user-event's setup, which puts its own clipboard on navigator.
+    const u = user();
+    vi.stubGlobal("navigator", { ...navigator, platform: navigator.platform, userAgent: navigator.userAgent, clipboard: { writeText } });
+    renderScreen();
+    await screen.findByText("1,000 rows");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await u.click(screen.getByRole("button", { name: "Go to row" }));
+    await u.type(screen.getByRole("textbox", { name: "Row number" }), "1{Enter}");
+    act(() => {
+      canvas()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    await waitFor(() => expect(document.activeElement?.closest("[data-name='sheet-grid']")).not.toBeNull());
+    const held: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => { held.push(resolve); });
+
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(copy, "clipboardData", { value: { setData: vi.fn() } });
+    act(() => {
+      document.activeElement!.dispatchEvent(copy);
+    });
+
+    expect(await screen.findByText("Copying…")).toBeInTheDocument();
+    expect(screen.getByText("Copying…").closest("[role='status']")).not.toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+    server.windowReplyDelay = null;
+    for (const release of held) release();
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText("Copying…")).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a building window shows an indeterminate bar at 0, a determinate one once progress is reported, and no ETA", async () => {
+    // Every window read polls once a second; the build reports 0, then 40 %, then the rows are ready.
+    let progress: number | null = 0;
+    server.onWindow = () =>
+      progress === null ? null : { status: 202, body: { building: true, progress }, headers: { "retry-after": "1" } };
+    renderScreen();
+
+    const bar = await screen.findByRole("progressbar", { name: "Preparing rows" });
+    expect(bar).not.toHaveAttribute("aria-valuenow");
+    // Indeterminate is a sliding segment, not a 0 % (empty) fill.
+    const indicator = within(bar).getByTestId("progress-indicator");
+    expect(indicator).toHaveClass("progress-indeterminate");
+    expect(indicator.style.transform).not.toBe("translateX(-100%)");
+    expect(screen.getByText("Preparing rows…")).toBeInTheDocument();
+    progress = 0.4;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Preparing rows" })).toHaveAttribute("aria-valuenow", "40"));
+    expect(screen.getByText("Preparing rows… 40%")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/remaining|left|ETA|\bsec|\bmin/i);
+    progress = null;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await waitFor(() => expect(screen.queryByRole("progressbar", { name: "Preparing rows" })).toBeNull());
+    expect(await screen.findByText("1,000 rows")).toBeInTheDocument();
+  });
+});

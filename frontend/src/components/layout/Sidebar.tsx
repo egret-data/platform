@@ -105,7 +105,7 @@ const EXPLORE_GROUPS: NavGroup[] = [
     heading: "Explore",
     // The modules + their order/route come from EXPLORE_MODULES, the
     // single source of truth shared with useDefaultExplorePath — see there.
-    items: EXPLORE_MODULES.map((m) => ({ label: m.label, icon: m.icon, feature: m.key, to: m.path })),
+    items: EXPLORE_MODULES.map((m) => ({ label: m.label, icon: m.icon, feature: m.key, to: m.path, wsPerm: m.wsPerm })),
   },
   {
     heading: "Data API",

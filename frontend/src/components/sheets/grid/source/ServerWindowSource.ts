@@ -1,0 +1,529 @@
+import { ApiError } from "@/api/client";
+import { sheetsFindEdge, sheetsGetSettings, sheetsOpenTab, sheetsReadWindow, sheetsSummarizeColumn } from "@/api/generated/sheets/sheets";
+import type {
+  ColumnType,
+  EdgeDir,
+  EdgeResponse,
+  OpenTabResponse,
+  RowsRange,
+  SheetColumnMeta,
+  SummaryResponse,
+  WindowBuilding,
+  WindowResponse,
+} from "@/api/generated/model";
+import type { Cell, CellSource } from "./CellSource.js";
+
+/** Spec §6: one window request reads at most this many rows (the workspace's `window_max_rows` can only lower it). */
+export const MAX_WINDOW_ROWS = 500;
+
+/** How long the build bar stays after its only read is aborted, so the read that replaces it can join. */
+const BUILDING_GRACE_MS = 300;
+
+/** Waited before retrying a `202 building` window that sends no `Retry-After`. */
+export const DEFAULT_RETRY_AFTER_MS = 500;
+
+/** Total time one window read waits on `202 building` replies before it gives up. */
+export const MAX_BUILD_WAIT_MS = 60_000;
+
+/** The least wait between `202 building` attempts: `Retry-After: 0` (or a past date) must not spin the loop. */
+export const MIN_RETRY_AFTER_MS = 250;
+
+/** `202 building` replies one request takes before it gives up, whatever `Retry-After` says. */
+export const MAX_BUILD_ATTEMPTS = 120;
+
+const DEFAULT_WIDTHS: Record<ColumnType, number> = { n: 110, s: 140, b: 80, d: 110, ts: 170 };
+
+type ColumnHeader = CellSource["columns"][number];
+type Listener = (rows: { from: number; to: number }) => void;
+
+export interface ServerWindowSourceOptions {
+  ws: string;
+  workbookId: string;
+  tab: string;
+  /** Rows kept in memory; the oldest go first (default 20,000, as the S0 fake source). */
+  maxCachedRows?: number;
+  /** Waits between a `202 building` reply and its retry; a test injects it to avoid real timers. */
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Every `202 building` reply's progress, so the screen can say what it is waiting for. */
+  onProgress?: (building: WindowBuilding) => void;
+  /** The open reply, for the "Data as of" chip and the pinned flag. */
+  onOpen?: (opened: OpenTabResponse) => void;
+}
+
+interface PendingRequest {
+  from: number;
+  to: number;
+  signal?: AbortSignal;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
+  settled: boolean;
+}
+
+interface PlannedWindow {
+  from: number;
+  to: number;
+  owners: PendingRequest[];
+}
+
+function abortError(): Error {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+/** By name: an `AbortError` DOMException need not be an `Error` of this realm (jsdom's is not). */
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+}
+
+function isSessionExpired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "session_expired";
+}
+
+/** A 400 `invalid_input` on `limit`: the window asked for more rows than the workspace allows. */
+function isLimitRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 400 || error.code !== "invalid_input") return false;
+  const details = (error.body as { details?: { field?: unknown } | null } | undefined)?.details;
+  return details?.field === "limit";
+}
+
+/** `Retry-After` is either a delay in seconds or an HTTP date; never less than `MIN_RETRY_AFTER_MS`. */
+function retryAfterMs(value: string | null): number {
+  if (value === null) return DEFAULT_RETRY_AFTER_MS;
+  const seconds = Number(value);
+  if (value.trim() !== "" && Number.isFinite(seconds) && seconds >= 0) return Math.max(MIN_RETRY_AFTER_MS, Math.round(seconds * 1000));
+  const at = Date.parse(value);
+  if (!Number.isNaN(at)) return Math.max(MIN_RETRY_AFTER_MS, at - Date.now());
+  return DEFAULT_RETRY_AFTER_MS;
+}
+
+function sleepMs(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Merges overlapping or contiguous requests, then splits the span at the window cap. */
+function planWindows(requests: readonly PendingRequest[], maxRows: number): PlannedWindow[] {
+  const sorted = [...requests].sort((a, b) => a.from - b.from || a.to - b.to);
+  const merged: PlannedWindow[] = [];
+  for (const request of sorted) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && request.from <= last.to) {
+      last.to = Math.max(last.to, request.to);
+      last.owners.push(request);
+    } else {
+      merged.push({ from: request.from, to: request.to, owners: [request] });
+    }
+  }
+  const planned: PlannedWindow[] = [];
+  for (const span of merged) {
+    for (let from = span.from; from < span.to; from += maxRows) {
+      const to = Math.min(span.to, from + maxRows);
+      planned.push({ from, to, owners: span.owners.filter(owner => owner.from < to && owner.to > from) });
+    }
+  }
+  return planned;
+}
+
+function headerOf(column: SheetColumnMeta): ColumnHeader {
+  return { id: column.id, title: column.title, width: DEFAULT_WIDTHS[column.type] };
+}
+
+/**
+ * The S0 `CellSource` over the S1 window API (spec §6): opens the tab once for a
+ * session, then reads windows of at most 500 rows, merging the ranges the grid
+ * asks for in the same tick into one request.
+ *
+ * A window that is still building (`202 building`) is retried after its
+ * `Retry-After`, reporting progress; a `410 session_expired` re-opens the tab
+ * once before the error reaches the caller.
+ */
+export class ServerWindowSource implements CellSource {
+  private readonly ws: string;
+  private readonly workbookId: string;
+  private readonly tab: string;
+  private readonly maxCachedRows: number;
+  private readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
+  private readonly onProgress: ((building: WindowBuilding) => void) | undefined;
+  private readonly onOpen: ((opened: OpenTabResponse) => void) | undefined;
+  private readonly cache = new Map<number, Cell[]>();
+  private readonly listeners = new Set<Listener>();
+  private readonly buildingListeners = new Set<() => void>();
+  /** Requests now waiting on `202 building`, and the latest progress (0..1) any of them was told. */
+  private buildingCalls = 0;
+  private buildProgress: number | null = null;
+  private maxRows = MAX_WINDOW_ROWS;
+  private batch: PendingRequest[] = [];
+  private flushScheduled = false;
+  private opening: Promise<OpenTabResponse> | null = null;
+  private windowLimit: Promise<void> | null = null;
+  private sessionToken: string | null = null;
+  private dataAsOfValue: string | null = null;
+  private total: number | null = null;
+  private header: readonly ColumnHeader[] = [];
+
+  constructor(options: ServerWindowSourceOptions) {
+    this.ws = options.ws;
+    this.workbookId = options.workbookId;
+    this.tab = options.tab;
+    this.maxCachedRows = options.maxCachedRows ?? 20_000;
+    this.wait = options.sleep ?? sleepMs;
+    this.onProgress = options.onProgress;
+    this.onOpen = options.onOpen;
+  }
+
+  get columns(): readonly ColumnHeader[] {
+    return this.header;
+  }
+
+  rowCount(): number | null {
+    return this.total;
+  }
+
+  dataAsOf(): string | null {
+    return this.dataAsOfValue;
+  }
+
+  /** The open reply's session, as the window and count requests carry it. */
+  session(): string | null {
+    return this.sessionToken;
+  }
+
+  peek(row: number, col: number): Cell | undefined {
+    if (!Number.isInteger(row) || !Number.isInteger(col)) return undefined;
+    if (row < 0 || col < 0 || col >= this.header.length) return undefined;
+    if (this.total !== null && row >= this.total) return undefined;
+    return this.cache.get(row)?.[col];
+  }
+
+  /**
+   * Opens the tab (once; a second call shares the first reply) so the screen can
+   * render the columns before it asks for rows.
+   */
+  open(): Promise<OpenTabResponse> {
+    if (this.opening === null) {
+      this.opening = this.openTab().catch((error: unknown) => {
+        this.opening = null;
+        throw error;
+      });
+    }
+    return this.opening;
+  }
+
+  ensure(offset: number, limit: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted === true) return Promise.reject(abortError());
+    const rawFrom = Math.floor(offset);
+    const rawTo = rawFrom + Math.max(0, Math.floor(limit));
+    const from = Math.max(0, rawFrom);
+    const to = this.total === null ? rawTo : Math.min(this.total, rawTo);
+    if (from >= to) return Promise.resolve();
+
+    return new Promise<void>((resolve, reject) => {
+      this.batch.push({ from, to, signal, resolve, reject, settled: false });
+      this.scheduleFlush();
+    });
+  }
+
+  /** Progress (0..1) of the window index the server is building for this tab, or null when nothing waits on one. */
+  building(): number | null {
+    return this.buildProgress;
+  }
+
+  subscribeBuilding(onChange: () => void): () => void {
+    this.buildingListeners.add(onChange);
+    return () => {
+      this.buildingListeners.delete(onChange);
+    };
+  }
+
+  private setBuilding(progress: number | null): void {
+    if (progress === this.buildProgress) return;
+    this.buildProgress = progress;
+    for (const listener of this.buildingListeners) listener();
+  }
+
+  subscribe(onChange: Listener): () => void {
+    this.listeners.add(onChange);
+    return () => {
+      this.listeners.delete(onChange);
+    };
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      this.flush();
+    });
+  }
+
+  private flush(): void {
+    const batch = this.batch;
+    this.batch = [];
+    const live: PendingRequest[] = [];
+    for (const request of batch) {
+      if (request.signal?.aborted === true) this.settle(request, abortError());
+      else live.push(request);
+    }
+    if (live.length === 0) return;
+    void this.loadAll(live);
+  }
+
+  /**
+   * Takes the workspace's `window_max_rows` as the window size, never above `MAX_WINDOW_ROWS`. A setting that cannot be
+   * read leaves the size as it was: the server's 400 on `limit` is then handled by `readWindow`.
+   */
+  private async readWindowLimit(): Promise<void> {
+    try {
+      const response = await sheetsGetSettings(this.ws);
+      const max = response.status === 200 ? response.data.window_max_rows : null;
+      if (typeof max === "number" && Number.isInteger(max) && max >= 1) this.maxRows = Math.min(MAX_WINDOW_ROWS, max);
+    } catch {
+      // Keep the current size.
+    }
+  }
+
+  private async loadAll(requests: PendingRequest[]): Promise<void> {
+    try {
+      this.windowLimit ??= this.readWindowLimit();
+      await Promise.all([this.open(), this.windowLimit]);
+    } catch (error) {
+      for (const request of requests) this.settle(request, error);
+      return;
+    }
+    const windows = planWindows(requests, this.maxRows);
+    const failures = new Map<PendingRequest, unknown>();
+    for (const window of windows) {
+      await this.loadWindow(window, failures);
+    }
+    for (const request of requests) {
+      const failure = failures.get(request);
+      if (failure === undefined) this.settle(request);
+      else this.settle(request, failure);
+    }
+  }
+
+  private async loadWindow(window: PlannedWindow, failures: Map<PendingRequest, unknown>): Promise<void> {
+    const controller = new AbortController();
+    // An owner that aborted while an earlier window loaded has no listener to fire any more.
+    const owners = new Set(window.owners.filter(owner => owner.signal?.aborted !== true));
+    for (const owner of window.owners) {
+      if (!owners.has(owner)) this.settle(owner, abortError());
+    }
+    if (owners.size === 0) return;
+    const detach: (() => void)[] = [];
+    for (const owner of owners) {
+      const signal = owner.signal;
+      if (signal === undefined) continue;
+      const onAbort = () => {
+        owners.delete(owner);
+        this.settle(owner, abortError());
+        if (owners.size === 0) controller.abort();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      detach.push(() => signal.removeEventListener("abort", onAbort));
+    }
+    try {
+      if (controller.signal.aborted) return;
+      await this.readWindow(window.from, window.to - window.from, controller.signal);
+      if (controller.signal.aborted) return;
+    } catch (error) {
+      for (const owner of owners) {
+        failures.set(owner, error);
+        if (isAbortError(error)) this.settle(owner, error);
+      }
+    } finally {
+      for (const stop of detach) stop();
+    }
+  }
+
+  private async readWindow(from: number, limit: number, signal: AbortSignal): Promise<void> {
+    let window: WindowResponse;
+    try {
+      window = await this.call<WindowResponse>(
+        "window",
+        // The generated fetcher, not a hook: one abort signal per window request (FE-DATA-2 exception).
+        session => sheetsReadWindow(this.ws, this.workbookId, this.tab, { offset: from, limit, session }, { signal }),
+        signal,
+      );
+    } catch (error) {
+      if (!isLimitRefusal(error)) throw error;
+      // The setting was out of reach or has dropped since: read it again once, then read the same rows in smaller windows.
+      await this.readWindowLimit();
+      if (this.maxRows >= limit) throw error;
+      const end = from + limit;
+      for (let next = from; next < end; next += this.maxRows) {
+        await this.readWindow(next, Math.min(this.maxRows, end - next), signal);
+      }
+      return;
+    }
+    this.applyWindow(window);
+  }
+
+  /**
+   * Count, sum, avg, min and max of one column over the session's rows: a half-open `{from, to}` range
+   * (at most 100,000 rows, server-checked) or `"all"`. Every figure but `count` stays a decimal string.
+   */
+  summary(column: string, rows: RowsRange | "all", signal?: AbortSignal): Promise<SummaryResponse> {
+    const live = signal ?? new AbortController().signal;
+    if (live.aborted) return Promise.reject(abortError());
+    return this.withOpen(live, () =>
+      this.call<SummaryResponse>(
+        "summary",
+        session => sheetsSummarizeColumn(this.ws, this.workbookId, this.tab, { session, column, rows }, { signal: live }),
+        live,
+      ),
+    );
+  }
+
+  /** The Ctrl+Arrow target row from `fromRow` in one column (spec §6 `/edge`). */
+  async edge(column: string, fromRow: number, dir: EdgeDir, signal?: AbortSignal): Promise<number> {
+    const live = signal ?? new AbortController().signal;
+    if (live.aborted) throw abortError();
+    const reply = await this.withOpen(live, () =>
+      this.call<EdgeResponse>(
+        "edge",
+        session => sheetsFindEdge(this.ws, this.workbookId, this.tab, { session, column, from_row: fromRow, dir }, { signal: live }),
+        live,
+      ),
+    );
+    if (!Number.isInteger(reply.row) || reply.row < 0) throw new Error(`the edge route answered row ${String(reply.row)}`);
+    return reply.row;
+  }
+
+  private async withOpen<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    await this.open();
+    if (signal.aborted) throw abortError();
+    return run();
+  }
+
+  /**
+   * One session-bound request: a `202 building` reply is retried after its `Retry-After` (at least 250 ms,
+   * reporting progress) for at most a minute and `MAX_BUILD_ATTEMPTS` replies in total; a `410 session_expired` re-opens the tab once and retries.
+   */
+  private async call<T>(
+    route: string,
+    send: (session: string | null) => Promise<{ status: number; data: unknown; headers: Headers }>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    let reopened = false;
+    let waited = 0;
+    let building = 0;
+    // A request made while the index is building joins it, so a read the grid replaces (scrolling aborts the
+    // old one) does not blink the bar off and on.
+    let joined = this.buildProgress !== null;
+    if (joined) this.buildingCalls += 1;
+    let aborted = false;
+    try {
+      for (;;) {
+        try {
+          const response = await send(this.sessionToken);
+          if (response.status === 202) {
+            const reply = response.data as WindowBuilding;
+            this.onProgress?.(reply);
+            if (!joined) {
+              joined = true;
+              this.buildingCalls += 1;
+            }
+            building += 1;
+            const progress = typeof reply.progress === "number" && Number.isFinite(reply.progress) ? reply.progress : 0;
+            this.setBuilding(Math.min(1, Math.max(0, progress)));
+            const delay = retryAfterMs(response.headers.get("retry-after"));
+            if (building >= MAX_BUILD_ATTEMPTS || waited + delay > MAX_BUILD_WAIT_MS) {
+              throw new Error("The sorted view is still building after a minute. Try again later.");
+            }
+            waited += delay;
+            await this.wait(delay, signal);
+            continue;
+          }
+          if (response.status !== 200) throw new Error(`the ${route} route answered ${response.status}`);
+          if (signal.aborted) throw abortError();
+          return response.data as T;
+        } catch (error) {
+          if (!reopened && isSessionExpired(error)) {
+            reopened = true;
+            await this.reopen();
+            if (signal.aborted) throw abortError();
+            continue;
+          }
+          throw error;
+        }
+      }
+    } catch (error) {
+      aborted = isAbortError(error);
+      throw error;
+    } finally {
+      if (joined) {
+        this.buildingCalls -= 1;
+        if (this.buildingCalls === 0) {
+          // An aborted read is usually replaced at once; give its successor a moment to join before clearing.
+          if (aborted) setTimeout(() => this.buildingCalls === 0 && this.setBuilding(null), BUILDING_GRACE_MS);
+          else this.setBuilding(null);
+        }
+      }
+    }
+  }
+
+  private applyWindow(window: WindowResponse): void {
+    for (let index = 0; index < window.rows.length; index += 1) {
+      const row = window.offset + index;
+      if (this.total !== null && row >= this.total) break;
+      this.cache.set(row, window.rows[index] as Cell[]);
+    }
+    if (typeof window.total === "number") this.total = window.total;
+    const to = window.offset + window.rows.length;
+    if (to > window.offset) this.notify({ from: window.offset, to });
+    this.evict();
+  }
+
+  private notify(rows: { from: number; to: number }): void {
+    for (const listener of this.listeners) listener(rows);
+  }
+
+  private settle(request: PendingRequest, error?: unknown): void {
+    if (request.settled) return;
+    request.settled = true;
+    if (error === undefined) request.resolve();
+    else request.reject(error);
+  }
+
+  private async openTab(): Promise<OpenTabResponse> {
+    // The generated fetcher, not a hook: the session is opened once and shared by every window (FE-DATA-2 exception).
+    const response = await sheetsOpenTab(this.ws, this.workbookId, this.tab);
+    if (response.status !== 200) throw new Error(`the open route answered ${response.status}`);
+    const opened = response.data;
+    this.sessionToken = opened.session ?? null;
+    this.header = opened.columns.map(headerOf);
+    this.dataAsOfValue = opened.data_as_of;
+    this.onOpen?.(opened);
+    return opened;
+  }
+
+  private async reopen(): Promise<void> {
+    this.opening = null;
+    await this.open();
+  }
+
+  private evict(): void {
+    if (this.cache.size <= this.maxCachedRows) return;
+    const iterator = this.cache.keys();
+    while (this.cache.size > this.maxCachedRows) {
+      const key = iterator.next();
+      if (key.done === true) break;
+      this.cache.delete(key.value);
+    }
+  }
+}

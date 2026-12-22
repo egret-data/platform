@@ -24,6 +24,8 @@ paths = [
   '''frontend/src/routes/control-plane/SecretDataFields\.tsx''',
   '''docs/.*/plans/''',
   '''frontend/tests/e2e/''',
+  # Vendored glide-data-grid: keybinding names (selectGrowLeft…) trip generic-api-key.
+  '''frontend/vendor/glide-data-grid/''',
   '''frontend/src/.*__tests__/''',
   '''plugin-host/src/test/''',
   '''crates/egret-engine-mgmt/src/engines\.rs''',

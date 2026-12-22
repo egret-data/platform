@@ -9,6 +9,7 @@ import type { GrantView, TagDto } from "@/api/generated/model";
 import { GrantDialog } from "@/routes/governance/GrantDialog";
 import { useCanEditCatalogTags } from "@/routes/governance/ClassificationChip";
 import { useRemoveClassification } from "@/routes/governance/RemoveClassificationDialog";
+import { useMyWorkspaces } from "@/api/hooks";
 import { AddTagDialog, TAGS_EGRET_ONLY, type TagTarget } from "@/routes/governance/data/AddTagDialog";
 import { dottedPath, type NodeKind } from "@/routes/governance/data/CatalogTree";
 import { ColumnPanel } from "@/routes/governance/data/ColumnPanel";
@@ -147,6 +148,26 @@ export default function ObjectPage() {
         }
       : undefined;
 
+  // "Open in Sheets" needs a workspace to create the workbook in, and the Data area has none: take the first
+  // workspace this catalog is assigned to where the viewer has Sheets on and may write (spec §7).
+  const { data: myWorkspaces } = useMyWorkspaces(true);
+  const sheetsWorkspace =
+    found && level === "object" && (kind === "table" || kind === "view" || kind === "materialized_view")
+      ? found.workspaces.find((w) => {
+          const mine = myWorkspaces?.find((m) => m.slug === w.slug);
+          return !!mine && mine.features.includes("sheets") && (mine.permissions ?? []).includes("sheet:write");
+        })
+      : undefined;
+  const openInSheetsTo =
+    sheetsWorkspace && found && path.schema !== undefined && path.object !== undefined
+      ? `/explore/${encodeURIComponent(sheetsWorkspace.slug)}/sheets?${new URLSearchParams({
+          new: "table",
+          catalog: found.name,
+          schema: path.schema,
+          table: item?.name ?? path.object,
+        }).toString()}`
+      : undefined;
+
   const closeColumn = () =>
     setSearch((prev) => {
       const params = new URLSearchParams(prev);
@@ -167,6 +188,7 @@ export default function ObjectPage() {
         onAddTag={onAddTag}
         onWhoCanRead={onWhoCanRead}
         onRemoveTag={onRemoveTag}
+        openInSheetsTo={openInSheetsTo}
         disabledReasons={found && found.warehouseId == null ? { onAddTag: TAGS_EGRET_ONLY } : undefined}
       />
       <ObjectTabs

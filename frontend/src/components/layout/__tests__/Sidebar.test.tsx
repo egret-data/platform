@@ -987,3 +987,34 @@ describe("Sidebar – Legacy workflows (R1.5 PR8)", () => {
     expect(screen.queryByRole("link", { name: "Legacy workflows" })).not.toBeInTheDocument();
   });
 });
+
+describe("Sidebar – Sheets entry", () => {
+  const ME_ADMIN_SHEETS = (features: string[], permissions: string[]) => async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/me/workspaces")) {
+      return new Response(JSON.stringify([{ slug: "eng", name: "Eng", features, permissions }]), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Promise<Response>(() => {});
+  };
+
+  test("shows Sheets after Dashboards, linking to the list, for a reader with the feature on", async () => {
+    renderSidebar("/explore/eng/sheets", ADMIN_ME, ME_ADMIN_SHEETS(["dashboards", "sheets"], ["sheet:read"]));
+    const link = await screen.findByRole("link", { name: "Sheets" });
+    expect(link).toHaveAttribute("href", "/explore/eng/sheets");
+    const labels = screen.getAllByRole("link").map((a) => a.textContent);
+    expect(labels.indexOf("Dashboards")).toBeGreaterThanOrEqual(0);
+    expect(labels.indexOf("Sheets")).toBe(labels.indexOf("Dashboards") + 1);
+  });
+
+  test("hides Sheets without sheet:read", async () => {
+    renderSidebar("/explore/eng/dashboards", ADMIN_ME, ME_ADMIN_SHEETS(["dashboards", "sheets"], ["dashboard:read"]));
+    await screen.findByRole("link", { name: "Dashboards" });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Sheets" })).not.toBeInTheDocument());
+  });
+
+  test("hides Sheets when the workspace has the feature off", async () => {
+    renderSidebar("/explore/eng/dashboards", ADMIN_ME, ME_ADMIN_SHEETS(["dashboards"], ["sheet:read"]));
+    await screen.findByRole("link", { name: "Dashboards" });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Sheets" })).not.toBeInTheDocument());
+  });
+});

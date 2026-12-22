@@ -19,6 +19,7 @@ function mockApi(opts: { saved?: unknown[] } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
     const u = String(url); const m = (init?.method ?? "GET").toUpperCase();
     const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+    if (u.endsWith("/me/workspaces")) return json([]);
     if (u.match(/\/ws\/[^/]+\/databases$/)) return json([{ id: "db1", name: "trino", engine: "trino" }]);
     if (u.includes("/folders")) return json([]);                     // saved-query folders
     if (u.includes("/sqllab/databases/")) return json([]);            // schema selects

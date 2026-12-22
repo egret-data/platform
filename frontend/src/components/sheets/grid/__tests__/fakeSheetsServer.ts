@@ -1,0 +1,359 @@
+/**
+ * An in-memory stand-in for the S1 sheets bootstrap and window routes (spec §6),
+ * installed into `fetch` for the `ServerWindowSource` tests. It answers the two
+ * routes the source calls and keeps what it was asked, so a test can assert on
+ * the requests themselves (merged ranges, the session handed out, `limit`).
+ *
+ * Pure: `handle(method, url, body)` returns a reply; `installFetch` wires it in.
+ */
+import type {
+  Cell,
+  EdgeRequest,
+  SheetColumnMeta,
+  SummaryRequest,
+  VersionSummary,
+  Workbook,
+  WorkbookDoc,
+  WindowRequest,
+} from "@/api/generated/model";
+
+export const WS = "acme";
+export const WORKBOOK = "wb1";
+export const TAB = "t1";
+export const SETTINGS_URL = `/api/v1/ws/${WS}/sheets/settings`;
+export const WB_URL = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
+export const BASE = `${WB_URL}/tabs/${TAB}`;
+
+/** A one-tab workbook document over a table source, as `newWorkbookBody` makes it. */
+export function baseDoc(): WorkbookDoc {
+  return {
+    schema: 1,
+    active_tab: TAB,
+    tabs: [
+      {
+        key: TAB,
+        name: "Orders",
+        kind: "data",
+        source: { type: "table", database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" },
+      },
+    ],
+  };
+}
+
+/** A request the fake workbook routes saw, with the headers `If-Match` rides in. */
+export interface IssuedPut {
+  name: string | null | undefined;
+  doc: WorkbookDoc;
+  ifMatch: string | null;
+}
+
+export interface Reply {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
+export const COLUMNS: readonly SheetColumnMeta[] = [
+  { id: "order_id", title: "order_id", type: "n", key: true, masked: false },
+  { id: "status", title: "status", type: "s", key: false, masked: false },
+  { id: "paid", title: "paid", type: "b", key: false, masked: false },
+  { id: "day", title: "day", type: "d", key: false, masked: false },
+  { id: "created", title: "created", type: "ts", key: false, masked: false },
+];
+
+export interface IssuedRequest {
+  method: string;
+  path: string;
+  body?: unknown;
+  signal: AbortSignal | null;
+}
+
+export class FakeSheetsServer {
+  columns: readonly SheetColumnMeta[] = COLUMNS;
+  total: number | null = 1000;
+  totalExact = true;
+  dataAsOf = "2026-12-22T07:45:00Z";
+  /** Sessions handed out so far, oldest first; each `open` appends one. */
+  sessions: string[] = [];
+  opens = 0;
+  /** Every window body the source sent, in order. */
+  windows: WindowRequest[] = [];
+  /** The workspace's `window_max_rows`: a larger `limit` is a 400 `invalid_input` on `limit`, and the settings route reports it. */
+  windowMaxRows = 500;
+  /** Answers the settings route with this reply instead of the limits; `null` keeps the default. */
+  settingsOverride: Reply | null = null;
+  /** Every request the generated client made, with the signal `apiFetch` received. */
+  requests: IssuedRequest[] = [];
+  /** Awaited before a window reply, for the in-flight abort test. */
+  windowReplyDelay: (() => Promise<void>) | null = null;
+  /** Overrides the open reply for a call (1-based); `null` keeps the default. */
+  onOpen: ((call: number) => Reply | null) | null = null;
+  /** Overrides the window reply for a call (1-based); `null` keeps the default. */
+  onWindow: ((call: number, request: WindowRequest) => Reply | null) | null = null;
+  /**
+   * Answers every window after this many calls with a 500 `retry_storm`, so a
+   * source that retries forever fails fast instead of starving the event loop
+   * (and with it the test timeout).
+   */
+  maxWindowCalls: number | null = null;
+
+  // ---- summary and edge routes (B6) ----
+  /** Every summary body, in order. */
+  summaries: SummaryRequest[] = [];
+  /** Every edge body, in order. */
+  edges: EdgeRequest[] = [];
+  /** Overrides the summary reply for a call (1-based); `null` keeps the default. */
+  onSummary: ((call: number, request: SummaryRequest) => Reply | null) | null = null;
+  /** Overrides the edge reply for a call (1-based); `null` keeps the default. */
+  onEdge: ((call: number, request: EdgeRequest) => Reply | null) | null = null;
+  /** Answers summary and edge with a 500 after this many calls, as `maxWindowCalls` does for windows. */
+  maxSideCalls: number | null = null;
+  /** Decimal strings past 2^53 with a scale: a client that runs them through `Number` shows other digits. */
+  summaryNumbers = { sum: "98765432109876543210.55", avg: "1234567890123456789.0125", min: "0.10", max: "12345678901234567890.10" };
+
+  // ---- workbook routes (GET/PUT/versions) ----
+  workbook: Workbook = {
+    id: WORKBOOK,
+    name: "Revenue 2026",
+    folder_id: null,
+    created_by: "u1",
+    created_at: "2026-12-01T08:00:00Z",
+    updated_at: "2026-12-10T09:30:00Z",
+    version: 3,
+    deleted_at: null,
+    doc: baseDoc(),
+  };
+  /**
+   * The server's concurrency token, as `wb.rev` is on the backend: the ETag is this, never `version`. A coalesced
+   * save (same author, close in time) keeps `version` and still bumps `rev`.
+   */
+  rev = 3;
+  /** The next PUT is merged into the last version: `version` stays, `rev` moves. */
+  coalesceNextPut = false;
+  /** Whether the restore reply carries an ETag header (the backend adds it later; until then the client must refetch). */
+  restoreSendsEtag = true;
+  /** Awaited before any reply to a request, so a test can hold a PUT or a restore in flight. */
+  delay: ((method: string, path: string) => Promise<void> | null) | null = null;
+  /** Every PUT, in order. */
+  puts: IssuedPut[] = [];
+  /** Doc of each version, by version number, for the preview and restore routes. */
+  versionDocs = new Map<number, WorkbookDoc>();
+  versions: VersionSummary[] = [
+    { version: 3, author: "Ada Lovelace", created_at: "2026-12-10T09:30:00Z", label: null },
+    { version: 2, author: "Grace Hopper", created_at: "2026-12-05T14:00:00Z", label: null },
+    { version: 1, author: "Ada Lovelace", created_at: "2026-12-01T08:00:00Z", label: null },
+  ];
+  /** Answers the next PUT with this reply instead of saving (409, 403, 500). */
+  putOverride: (() => Reply | null) | null = null;
+  /** Replaces the GET workbook reply (503 feature off, 404). */
+  getWorkbookOverride: Reply | null = null;
+  /** The saved doc each session was opened over, by session token. */
+  sessionDocs = new Map<string, WorkbookDoc>();
+  /** The tab each session was opened for, by session token. */
+  sessionTabs = new Map<string, string>();
+  /** Tab keys of every `open` call, in order: a test asserts a re-open for the tab it switched back to. */
+  openedTabs: string[] = [];
+
+  constructor() {
+    const v1 = baseDoc();
+    const v2 = baseDoc();
+    v2.tabs![0]!.columns = [{ id: "status", hidden: true, width: 140 }];
+    this.versionDocs.set(1, v1);
+    this.versionDocs.set(2, v2);
+    this.versionDocs.set(3, this.workbook.doc);
+  }
+
+  /** The cell the default window body carries at a row and column. */
+  cellAt(row: number, col: number): Cell {
+    switch (col) {
+      case 0:
+        // Longer than 2^53 with a scale: `Number` would lose both the digits and the scale.
+        return { t: "n", v: row === 0 ? "12345678901234567890.10" : String(row * 10 + 1) };
+      case 1:
+        return { t: "s", v: `status-${row % 3}` };
+      case 2:
+        return { t: "b", v: row % 2 === 0 };
+      case 3:
+        return { t: "d", v: `2026-01-${String((row % 28) + 1).padStart(2, "0")}` };
+      case 4:
+        return { t: "ts", v: "2026-12-22T07:45:00Z" };
+      default:
+        return { t: "null" };
+    }
+  }
+
+  /** Descending sort over the first column reverses the rows, so a reopened session is visibly different. */
+  private rowFor(row: number, session: string | null | undefined): number {
+    const doc = session ? this.sessionDocs.get(session) : undefined;
+    const tabKey = session ? (this.sessionTabs.get(session) ?? TAB) : TAB;
+    const sort = doc?.tabs?.find(t => t.key === tabKey)?.sort ?? [];
+    const total = this.total ?? 0;
+    return sort[0]?.dir === "desc" && total > 0 ? total - 1 - row : row;
+  }
+
+  /** How a 409 reports `details.current_version`: B3 sends a number; the other shapes are what the client also accepts. */
+  conflictVersionShape: "number" | "quoted" | "bare" = "number";
+
+  private conflictVersion(): number | string {
+    if (this.conflictVersionShape === "number") return this.rev;
+    return this.conflictVersionShape === "quoted" ? `"${this.rev}"` : String(this.rev);
+  }
+
+  private etag(): Record<string, string> {
+    return { etag: `"${this.rev}"` };
+  }
+
+  private bumpVersion(name: string | null | undefined, doc: WorkbookDoc, label: string | null): Workbook {
+    this.rev += 1;
+    if (this.coalesceNextPut) {
+      this.coalesceNextPut = false;
+      this.workbook = { ...this.workbook, name: name ?? this.workbook.name, doc, updated_at: "2026-12-22T08:00:00Z" };
+      this.versionDocs.set(this.workbook.version, doc);
+      return this.workbook;
+    }
+    const version = this.workbook.version + 1;
+    this.workbook = {
+      ...this.workbook,
+      name: name ?? this.workbook.name,
+      doc,
+      version,
+      updated_at: "2026-12-22T08:00:00Z",
+    };
+    this.versionDocs.set(version, doc);
+    this.versions = [{ version, author: "Ada Lovelace", created_at: "2026-12-22T08:00:00Z", label }, ...this.versions];
+    return this.workbook;
+  }
+
+  handle(method: string, url: string, body?: unknown, headers: Headers = new Headers()): Reply {
+    const [path] = url.split("?");
+    if (path === WB_URL && method === "GET") {
+      if (this.getWorkbookOverride) return this.getWorkbookOverride;
+      return { status: 200, body: this.workbook, headers: this.etag() };
+    }
+    if (path === SETTINGS_URL && method === "GET") {
+      return this.settingsOverride ?? { status: 200, body: { max_tabs: 20, window_max_rows: this.windowMaxRows, copy_max_cells: 100000 } };
+    }
+    if (path === WB_URL && method === "PUT") {
+      const input = body as { name?: string | null; doc: WorkbookDoc };
+      const ifMatch = headers.get("if-match");
+      this.puts.push({ name: input.name, doc: input.doc, ifMatch });
+      const override = this.putOverride?.() ?? null;
+      if (override) return override;
+      if (ifMatch === null) return { status: 428, body: { error: "If-Match is required", code: "precondition_required" } };
+      if (ifMatch.replace(/"/g, "") !== String(this.rev)) {
+        return {
+          status: 409,
+          body: { error: "The workbook changed", code: "version_conflict", details: { current_version: this.conflictVersion() } },
+        };
+      }
+      const saved = this.bumpVersion(input.name, input.doc, null);
+      return { status: 200, body: saved, headers: this.etag() };
+    }
+    if (path === `${WB_URL}/trash` && method === "POST") return { status: 204 };
+    if (path === `${WB_URL}/versions` && method === "GET") return { status: 200, body: { items: this.versions } };
+    const versionMatch = path.match(/\/versions\/(\d+)(\/restore)?$/);
+    if (versionMatch && path.startsWith(`${WB_URL}/versions/`)) {
+      const v = Number(versionMatch[1]);
+      const doc = this.versionDocs.get(v);
+      if (!doc) return { status: 404, body: { error: "no such version", code: "not_found" } };
+      if (method === "GET" && versionMatch[2] === undefined) return { status: 200, body: { version: v, doc } };
+      if (method === "POST" && versionMatch[2] !== undefined) {
+        const restored = this.bumpVersion(null, doc, `Restored from v${v}`);
+        return { status: 200, body: restored, headers: this.restoreSendsEtag ? this.etag() : undefined };
+      }
+    }
+    const tabRoute = path.startsWith(`${WB_URL}/tabs/`) ? path.slice(`${WB_URL}/tabs/`.length).split("/") : null;
+    const routeTab = tabRoute?.length === 2 ? tabRoute[0]! : null;
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "open") {
+      this.opens += 1;
+      this.openedTabs.push(routeTab);
+      const session = `s${this.opens}`;
+      this.sessions.push(session);
+      this.sessionDocs.set(session, this.workbook.doc);
+      this.sessionTabs.set(session, routeTab);
+      const override = this.onOpen?.(this.opens) ?? null;
+      if (override) return override;
+      return {
+        status: 200,
+        body: { session, columns: this.columns, data_as_of: this.dataAsOf, pinned: true },
+      };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "window") {
+      const request = body as WindowRequest;
+      this.windows.push(request);
+      if (this.maxWindowCalls !== null && this.windows.length > this.maxWindowCalls) {
+        return { status: 500, body: { error: "the test server saw too many window calls", code: "retry_storm" } };
+      }
+      const override = this.onWindow?.(this.windows.length, request) ?? null;
+      if (override) return override;
+      if (!Number.isInteger(request.limit) || request.limit < 1 || request.limit > this.windowMaxRows) {
+        return {
+          status: 400,
+          body: { error: `limit must be between 1 and ${this.windowMaxRows}`, code: "invalid_input", details: { field: "limit" } },
+        };
+      }
+      const offset = Math.max(0, request.offset);
+      const end = Math.min(offset + request.limit, this.total ?? offset + request.limit);
+      const rows: Cell[][] = [];
+      for (let row = offset; row < end; row += 1) {
+        const source = this.rowFor(row, request.session);
+        rows.push(this.columns.map((_, col) => this.cellAt(source, col)));
+      }
+      return {
+        status: 200,
+        body: {
+          offset,
+          rows,
+          total: this.total,
+          total_exact: this.totalExact,
+          session: request.session ?? null,
+          data_as_of: this.dataAsOf,
+        },
+      };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "summary") {
+      const request = body as SummaryRequest;
+      this.summaries.push(request);
+      if (this.maxSideCalls !== null && this.summaries.length > this.maxSideCalls) {
+        return { status: 500, body: { error: "the test server saw too many summary calls", code: "retry_storm" } };
+      }
+      const override = this.onSummary?.(this.summaries.length, request) ?? null;
+      if (override) return override;
+      const rows = request.rows;
+      const count = rows === "all" ? (this.total ?? 0) : rows.to - rows.from;
+      const numeric = this.columns.find(c => c.id === request.column)?.type === "n";
+      return {
+        status: 200,
+        body: numeric ? { count, ...this.summaryNumbers } : { count, sum: null, avg: null, min: null, max: null },
+      };
+    }
+    if (method === "POST" && routeTab !== null && tabRoute![1] === "edge") {
+      const request = body as EdgeRequest;
+      this.edges.push(request);
+      if (this.maxSideCalls !== null && this.edges.length > this.maxSideCalls) {
+        return { status: 500, body: { error: "the test server saw too many edge calls", code: "retry_storm" } };
+      }
+      const override = this.onEdge?.(this.edges.length, request) ?? null;
+      if (override) return override;
+      return { status: 200, body: { row: request.dir === "down" ? Math.max(0, (this.total ?? 1) - 1) : 0 } };
+    }
+    return { status: 404, body: { error: `the fake sheets server does not handle ${method} ${path}` } };
+  }
+
+  /** Install into `fetch` (vitest). `stub` is `vi.stubGlobal`. */
+  installFetch(stub: (name: "fetch", value: unknown) => void): void {
+    stub("fetch", async (input: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const text = typeof init?.body === "string" ? init.body : undefined;
+      const body = text === undefined ? undefined : JSON.parse(text);
+      this.requests.push({ method, path: String(input), body, signal: init?.signal ?? null });
+      const reply = this.handle(method, String(input), body, new Headers(init?.headers));
+      if (String(input).endsWith("/window") && this.windowReplyDelay !== null) await this.windowReplyDelay();
+      await this.delay?.(method, String(input));
+      return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
+        status: reply.status,
+        headers: { "content-type": "application/json", ...(reply.headers ?? {}) },
+      });
+    });
+  }
+}

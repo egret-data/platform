@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import linaria from "@linaria/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
@@ -7,10 +8,25 @@ import path from "node:path";
 const here = import.meta.dirname;
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    // plugin-react 6 renamed `refreshExclude` to `exclude`; the old key is ignored, so the vendored grid
+    // (evaluated by linaria below) kept getting an `import "/@react-refresh"` that linaria then read from disk.
+    react({ exclude: [/\/node_modules\//, /\/vendor\//] }),
+    linaria({
+      include: /vendor\/glide-data-grid\/src/,
+      babelOptions: {
+        presets: [
+          ["@babel/preset-typescript", { allExtensions: true, isTSX: true }],
+          ["@babel/preset-react", { runtime: "automatic" }],
+        ],
+      },
+    }),
+    tailwindcss(),
+  ],
   resolve: {
     alias: [
       { find: "@", replacement: path.resolve(here, "src") },
+      { find: "@glide-grid", replacement: path.resolve(here, "vendor/glide-data-grid/src/index.ts") },
       // `monaco-yaml`'s worker (through `monaco-worker-manager/worker`) imports
       // `monaco-editor/esm/vs/editor/editor.worker.js`, a path monaco 0.56's
       // exports map rewrites to `esm/vs/esm/vs/…`, which does not exist.

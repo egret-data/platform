@@ -208,6 +208,48 @@ afterEach(() => {
   toast.error.mockClear();
 });
 
+/** Answers `/me/workspaces` on top of the fake Data server, which does not serve it. */
+function serveMyWorkspaces(list: unknown[]) {
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    new URL(String(input), "http://localhost").pathname === "/api/me/workspaces"
+      ? Promise.resolve(new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } }))
+      : inner(input, init),
+  );
+}
+
+describe("ObjectHeader – Open in Sheets", () => {
+  it("links a table to the Sheets list of a workspace the catalog is in and the viewer may write in", async () => {
+    serveData(fixture());
+    serveMyWorkspaces([
+      { id: "w2", slug: "sales", name: "Sales", features: ["sheets"], permissions: ["sheet:read"] },
+      { id: "w1", slug: "finance", name: "Finance", features: ["sheets"], permissions: ["sheet:read", "sheet:write"] },
+    ]);
+    renderPage("/governance/data/ice/sales/orders");
+    const link = await within(header()).findByRole("link", { name: "Open in Sheets" });
+    expect(link).toHaveAttribute("href", "/explore/finance/sheets?new=table&catalog=ice&schema=sales&table=orders");
+  });
+
+  it("shows no link when no such workspace has Sheets on with sheet:write", async () => {
+    serveData(fixture());
+    serveMyWorkspaces([
+      { id: "w1", slug: "finance", name: "Finance", features: ["dashboards"], permissions: ["sheet:write"] },
+      { id: "w2", slug: "sales", name: "Sales", features: ["sheets"], permissions: ["sheet:read"] },
+    ]);
+    renderPage("/governance/data/ice/sales/orders");
+    await within(header()).findByText("Table");
+    expect(within(header()).queryByRole("link", { name: "Open in Sheets" })).not.toBeInTheDocument();
+  });
+
+  it("shows no link on a schema page", async () => {
+    serveData(fixture());
+    serveMyWorkspaces([{ id: "w1", slug: "finance", name: "Finance", features: ["sheets"], permissions: ["sheet:write"] }]);
+    renderPage("/governance/data/ice/sales");
+    await within(header()).findByRole("heading", { level: 1, name: "sales" });
+    expect(within(header()).queryByRole("link", { name: "Open in Sheets" })).not.toBeInTheDocument();
+  });
+});
+
 describe("ObjectHeader", () => {
   it("shows a table's name, kind, path, attached engines and its own tags", async () => {
     serveData(fixture());

@@ -1,0 +1,10 @@
+@glideapps/glide-data-grid 6.0.4-alpha24
+
+Vendored for Egret Sheets (frontend/vendor/glide-data-grid) from the
+published npm tarball:
+
+  npm pack @glideapps/glide-data-grid@6.0.4-alpha24
+  shasum 8b91bd9535f9fb45f8327761937c5306e250c50b
+
+License: MIT (see LICENSE in this directory, Copyright (c) 2021 typeguard, Inc.).
+Local fork changes are kept in src/ and listed in PATCHES.md in this directory.

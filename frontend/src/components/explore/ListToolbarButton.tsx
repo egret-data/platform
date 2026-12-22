@@ -31,25 +31,29 @@ export function ListToolbarButton({
   label,
   active,
   filled = false,
+  showLabel = false,
   onClick,
 }: {
   icon: ComponentType<{ className?: string }>;
   label: string;
   active?: boolean;
   filled?: boolean;
+  /** Print `label` beside the icon, for a page whose toolbar has room and no other cue. */
+  showLabel?: boolean;
   onClick: () => void;
 }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          size="icon"
+          size={showLabel ? "default" : "icon"}
           variant={active ? "secondary" : "outline"}
           aria-label={label}
           aria-pressed={active}
           onClick={onClick}
         >
           <Icon className={`h-4 w-4 ${active && filled ? "fill-current" : ""}`} />
+          {showLabel && <span>{label}</span>}
         </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>

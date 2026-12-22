@@ -1,0 +1,70 @@
+import { test, expect, type Page } from "@playwright/test";
+import { loginLocalAdmin } from "./helpers";
+
+/**
+ * F5 against a real stack: a Trino-backed sheet over a seeded 1M-row table. Go to row 500,000 lands on the exact
+ * row; after a sort, Ctrl+Down lands on the last row and the row count matches a direct /count.
+ * Opt-in: EGRET_E2E_SHEETS_REAL=1 with EGRET_E2E_SHEETS_WS and EGRET_E2E_SHEETS_WORKBOOK naming a workbook whose
+ * first tab reads the 1M-row table, plus the usual EGRET_E2E_BASE_URL and EGRET_E2E_PASSWORD.
+ */
+const ENABLED = process.env.EGRET_E2E_SHEETS_REAL === "1";
+const WS = process.env.EGRET_E2E_SHEETS_WS ?? "";
+const WORKBOOK = process.env.EGRET_E2E_SHEETS_WORKBOOK ?? "";
+const TOTAL = Number(process.env.EGRET_E2E_SHEETS_ROWS ?? "1000000");
+const GUTTER = 56;
+const HEADER = 44;
+const ROW = 21;
+
+/** The grid's accessible cell for a data column (Glide counts the row-number gutter as column 0). */
+const cell = (page: Page, col: number, row: number) => page.locator(`#glide-cell-${col + 1}-${row}`);
+
+async function open(page: Page) {
+  await loginLocalAdmin(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
+  const grid = page.locator('[data-name="sheet-grid"]');
+  await expect(grid.locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(`${TOTAL.toLocaleString("en-US")} rows`)).toBeVisible({ timeout: 120_000 });
+  return { grid, box: (await grid.boundingBox())! };
+}
+
+test.describe("Sheets status bar, go to row, Ctrl+Arrow (real stack)", () => {
+  test.skip(!ENABLED || !WS || !WORKBOOK, "opt-in: EGRET_E2E_SHEETS_REAL=1, EGRET_E2E_SHEETS_WS, EGRET_E2E_SHEETS_WORKBOOK");
+  test.setTimeout(300_000);
+
+  test("go to row 500,000 lands on exactly that row", async ({ page }) => {
+    await open(page);
+    const windows: { offset: number; limit: number }[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/window")) windows.push(r.postDataJSON());
+    });
+    await page.getByRole("button", { name: "Go to row" }).click();
+    await page.getByRole("textbox", { name: "Row number" }).fill("500000");
+    await page.keyboard.press("Enter");
+    const target = cell(page, 0, 499_999);
+    await expect(target).toHaveAttribute("aria-selected", "true", { timeout: 120_000 });
+    await expect(page.locator('tr[aria-rowindex="500001"]')).toHaveCount(1);
+    expect(windows.some((w) => w.offset <= 499_999 && w.offset + w.limit > 499_999)).toBe(true);
+  });
+
+  test("after a sort, Ctrl+Down lands on the last row and the count matches /count", async ({ page }) => {
+    const { box } = await open(page);
+    await page.mouse.click(box.x + GUTTER + 60, box.y + HEADER / 2, { button: "right" });
+    await page.getByRole("menuitem", { name: "Sort Z → A" }).click();
+    await page.mouse.click(box.x + GUTTER + 40, box.y + HEADER + ROW + 10);
+    const edge = page.waitForResponse((r) => r.url().endsWith("/edge") && r.status() === 200, { timeout: 120_000 });
+    await page.keyboard.press("Control+ArrowDown");
+    const { row } = (await (await edge).json()) as { row: number };
+
+    const count = await page.evaluate(async ([ws, wb]) => {
+      const tabs = await fetch(`/api/v1/ws/${ws}/sheets/${wb}`, { credentials: "include" }).then((r) => r.json());
+      const tab = tabs.doc.tabs[0].key as string;
+      const res = await fetch(`/api/v1/ws/${ws}/sheets/${wb}/tabs/${tab}/count`, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: "{}" });
+      return (await res.json()).total as number;
+    }, [WS, WORKBOOK] as const);
+
+    expect(row).toBe(count - 1);
+    await expect(cell(page, 0, count - 1)).toHaveAttribute("aria-selected", "true", { timeout: 60_000 });
+    await expect(page.getByText(`${count.toLocaleString("en-US")} rows`)).toBeVisible();
+  });
+});

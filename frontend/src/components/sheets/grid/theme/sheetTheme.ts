@@ -1,0 +1,188 @@
+import { getDefaultTheme, type Theme } from "@glide-grid";
+import type { ColumnType } from "../source/FakeWindowSource.js";
+
+export type SheetThemeMode = "light" | "dark";
+
+export const SHEET_ROW_HEIGHT = 21;
+export const SHEET_COLUMN_WIDTH = 100;
+export const SHEET_HEADER_HEIGHT = 44;
+export const SHEET_FONT_SIZE = "13px";
+export const SHEET_CELL_HORIZONTAL_PADDING = 8;
+export const SHEET_MIN_TIMESTAMP_WIDTH = 150;
+export const SHEET_FONT_FAMILY =
+  'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+export const SHEET_ACCENT_COLOR = "#1a73e8";
+export const SHEET_DARK_ACCENT_COLOR = "#8ab4f8";
+
+export function columnLetter(col: number): string {
+  const index = Math.floor(col);
+  if (!Number.isFinite(index) || index < 0) return "";
+  let n = index;
+  let letters = "";
+  do {
+    letters = String.fromCharCode(65 + (n % 26)) + letters;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return letters;
+}
+
+export function cellName(row: number, col: number): string {
+  const safeRow = Number.isFinite(row) ? Math.max(0, Math.floor(row)) : 0;
+  return `${columnLetter(col)}${safeRow + 1}`;
+}
+
+const LIGHT_PALETTE: Partial<Theme> = {
+  accentColor: SHEET_ACCENT_COLOR,
+  accentFg: "#ffffff",
+  accentLight: "rgba(26, 115, 232, 0.12)",
+  textDark: "#202124",
+  textMedium: "#5f6368",
+  textLight: "#80868b",
+  textBubble: "#202124",
+  textHeader: "#3c4043",
+  textHeaderSelected: "#ffffff",
+  bgIconHeader: "#5f6368",
+  fgIconHeader: "#ffffff",
+  bgCell: "#ffffff",
+  bgCellMedium: "#f8f9fa",
+  bgHeader: "#f8f9fa",
+  bgHeaderHasFocus: "#e8f0fe",
+  bgHeaderHovered: "#eef1f4",
+  bgBubble: "#f1f3f4",
+  bgBubbleSelected: "#ffffff",
+  bgSearchResult: "#fef7e0",
+  borderColor: "#dadce0",
+  horizontalBorderColor: "#e0e3e7",
+  headerBottomBorderColor: "#c4c7c5",
+  drilldownBorder: "rgba(0, 0, 0, 0)",
+  linkColor: "#1a73e8",
+  cellHorizontalPadding: SHEET_CELL_HORIZONTAL_PADDING,
+  cellVerticalPadding: 2,
+  headerIconSize: 16,
+  headerFontStyle: "600 13px",
+  baseFontStyle: SHEET_FONT_SIZE,
+  markerFontStyle: "12px",
+  fontFamily: SHEET_FONT_FAMILY,
+  editorFontSize: SHEET_FONT_SIZE,
+  lineHeight: 1.25,
+  checkboxMaxSize: 16,
+};
+
+const DARK_PALETTE: Partial<Theme> = {
+  accentColor: SHEET_DARK_ACCENT_COLOR,
+  accentFg: "#0b1729",
+  accentLight: "rgba(138, 180, 248, 0.18)",
+  textDark: "#e8eaed",
+  textMedium: "#bdc1c6",
+  textLight: "#9aa0a6",
+  textBubble: "#e8eaed",
+  textHeader: "#e8eaed",
+  textHeaderSelected: "#0b1729",
+  bgIconHeader: "#bdc1c6",
+  fgIconHeader: "#0b1729",
+  bgCell: "#1f2023",
+  bgCellMedium: "#25272b",
+  bgHeader: "#282b30",
+  bgHeaderHasFocus: "#2f4768",
+  bgHeaderHovered: "#30343a",
+  bgBubble: "#30343a",
+  bgBubbleSelected: "#1f2023",
+  bgSearchResult: "#3b3525",
+  borderColor: "#3c4043",
+  horizontalBorderColor: "#35373b",
+  headerBottomBorderColor: "#4a4d52",
+  drilldownBorder: "rgba(0, 0, 0, 0)",
+  linkColor: "#8ab4f8",
+  cellHorizontalPadding: SHEET_CELL_HORIZONTAL_PADDING,
+  cellVerticalPadding: 2,
+  headerIconSize: 16,
+  headerFontStyle: "600 13px",
+  baseFontStyle: SHEET_FONT_SIZE,
+  markerFontStyle: "12px",
+  fontFamily: SHEET_FONT_FAMILY,
+  editorFontSize: SHEET_FONT_SIZE,
+  lineHeight: 1.25,
+  checkboxMaxSize: 16,
+};
+
+/** The app's colours the grid takes over its own palette, so gridlines and chrome follow the theme tokens. */
+export interface SheetTokens {
+  border: string;
+  header: string;
+  cell: string;
+  ink: string;
+  inkMuted: string;
+}
+
+export function sheetTheme(mode: SheetThemeMode, tokens?: SheetTokens | null): Theme {
+  const base = { ...getDefaultTheme(), ...(mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE) };
+  if (tokens === undefined || tokens === null) return base;
+  return {
+    ...base,
+    borderColor: tokens.border,
+    horizontalBorderColor: tokens.border,
+    headerBottomBorderColor: tokens.border,
+    bgHeader: tokens.header,
+    bgCell: tokens.cell,
+    bgCellMedium: tokens.header,
+    textDark: tokens.ink,
+    textHeader: tokens.ink,
+    textMedium: tokens.inkMuted,
+  };
+}
+
+export function effectiveColumnWidth(width: number, type: ColumnType): number {
+  const base = Number.isFinite(width) && width > 0 ? width : SHEET_COLUMN_WIDTH;
+  return type === "ts" ? Math.max(base, SHEET_MIN_TIMESTAMP_WIDTH) : base;
+}
+
+export function formatTimestampDisplay(value: string): string {
+  return value.includes("T") ? value.replace("T", " ") : value;
+}
+
+export function fitTextWithTailEllipsis(
+  text: string,
+  maxWidth: number,
+  measure: (text: string) => number
+): string {
+  if (text.length === 0) return text;
+  if (maxWidth <= 0) return "";
+  if (measure(text) <= maxWidth) return text;
+  const ellipsis = "…";
+  if (measure(ellipsis) > maxWidth) return "";
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${text.slice(0, mid).trimEnd()}${ellipsis}`;
+    if (measure(candidate) <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${text.slice(0, lo).trimEnd()}${ellipsis}`;
+}
+
+let measureContext: CanvasRenderingContext2D | null | undefined;
+
+function defaultTextMeasure(text: string): number {
+  let context = measureContext;
+  if (context === undefined) {
+    context = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+    if (context !== null) context.font = `${SHEET_FONT_SIZE} ${SHEET_FONT_FAMILY}`;
+    measureContext = context;
+  }
+  if (context === null) return text.length * 7;
+  return context.measureText(text).width;
+}
+
+export function measureSheetText(text: string): number {
+  return defaultTextMeasure(text);
+}
+
+export function fitCellText(
+  text: string,
+  columnWidth: number,
+  measure: (text: string) => number = defaultTextMeasure
+): string {
+  const maxWidth = Math.max(0, columnWidth - SHEET_CELL_HORIZONTAL_PADDING * 2);
+  return fitTextWithTailEllipsis(text, maxWidth, measure);
+}
