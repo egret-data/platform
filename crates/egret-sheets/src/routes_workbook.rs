@@ -792,12 +792,12 @@ pub(crate) async fn get_workbook(
     responses(
         (status = 200, description = "Saved as a new version", body = Workbook,
          headers(("ETag" = String, description = "Quoted new workbook rev"))),
-        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`", body = ErrorBody),
+        (status = 400, description = "Invalid name or workbook document. Over a lowered `sheets.max_calc_columns`, a data tab may keep its calculated columns (same count and formulas, e.g. a rename) or reduce them; adding one or changing a formula is refused as `tabs[i].calculated`. A new sheet tab copying stored content that uses a row past `sheets.max_sheet_rows` is refused as `tabs[i].content`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
         (status = 409, description = "Stale version (`version_conflict`)", body = ErrorBody),
-        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`)", body = ErrorBody),
+        (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -834,6 +834,7 @@ pub(crate) async fn update_workbook(
         &doc,
         expected,
         st.sheets.limits.max_filled_cells.min(limits.max_cells),
+        limits.max_sheet_rows.min(crate::sheet::content::MAX_ROWS),
     )
     .await?;
     match outcome {
@@ -855,6 +856,7 @@ pub(crate) async fn update_workbook(
         store::UpdateOutcome::SheetTooLarge { limit, would } => {
             Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
+        store::UpdateOutcome::Invalid(e) => Err(domain(SheetsHttpError::Validation(e))),
     }
 }
 

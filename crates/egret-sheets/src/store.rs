@@ -33,6 +33,9 @@ pub enum UpdateOutcome {
         limit: u64,
         would: u64,
     },
+    /// A field of the saved document is over a workspace limit (a new sheet tab copying stored
+    /// content past `sheets.max_sheet_rows`: `tabs[i].content`).
+    Invalid(ValidationError),
 }
 
 /// One sheet-tab content to store with a save (content-addressed per workbook).
@@ -539,36 +542,50 @@ async fn check_caps(
             would,
         }));
     }
-    if caps.max_sheet_rows >= content::MAX_ROWS {
-        // Stored content never reaches past the hard ceiling.
-        return Ok(None);
-    }
     for (i, tab) in doc.tabs.iter().enumerate() {
         if tab.kind != TabKind::Sheet {
             continue;
         }
-        let Some(hash) = tab.content.as_deref().and_then(content::parse_ref) else {
-            continue;
-        };
-        let found = contents_by_hash(&mut *conn, workbook_id, &[hash]).await?;
-        let Some((_, c)) = found.into_iter().next() else {
-            continue;
-        };
-        let grid = Grid::from_content(&c)
-            .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
-        if let Some(last) = grid.last_row().filter(|r| *r >= caps.max_sheet_rows) {
-            return Ok(Some(LimitBreach::Invalid(ValidationError::new(
-                format!("tabs[{i}].content"),
-                format!(
-                    "this sheet tab uses row {}, past this workspace's limit of {} rows per \
-                     sheet tab",
-                    last + 1,
-                    caps.max_sheet_rows
-                ),
-            ))));
+        if let Some(e) =
+            tab_rows_breach(&mut *conn, workbook_id, i, tab, caps.max_sheet_rows).await?
+        {
+            return Ok(Some(LimitBreach::Invalid(e)));
         }
     }
     Ok(None)
+}
+
+/// `tabs[i].content` when sheet tab `i`'s stored content uses a row at or past `max_rows`.
+async fn tab_rows_breach(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    i: usize,
+    tab: &crate::dto::SheetTab,
+    max_rows: u32,
+) -> Result<Option<ValidationError>> {
+    if max_rows >= content::MAX_ROWS {
+        // Stored content never reaches past the hard ceiling.
+        return Ok(None);
+    }
+    let Some(hash) = tab.content.as_deref().and_then(content::parse_ref) else {
+        return Ok(None);
+    };
+    let found = contents_by_hash(&mut *conn, workbook_id, &[hash]).await?;
+    let Some((_, c)) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    let grid = Grid::from_content(&c)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
+    Ok(grid.last_row().filter(|r| *r >= max_rows).map(|last| {
+        ValidationError::new(
+            format!("tabs[{i}].content"),
+            format!(
+                "this sheet tab uses row {}, past this workspace's limit of {max_rows} rows per \
+                 sheet tab",
+                last + 1
+            ),
+        )
+    }))
 }
 
 /// Delete the workbook's contents no remaining version refers to.
@@ -626,7 +643,10 @@ async fn contents_by_hash<'e>(
 /// What a save writes besides the document.
 enum Save<'a> {
     /// A client PUT: content refs are settled against the stored document.
-    Put { max_filled_cells: u64 },
+    Put {
+        max_filled_cells: u64,
+        max_sheet_rows: u32,
+    },
     /// A cell-ops save: the server built the refs and brings the new contents.
     Ops(&'a [NewContent]),
 }
@@ -647,10 +667,14 @@ pub async fn update(
     expected_rev: i64,
 ) -> Result<UpdateOutcome> {
     let limit = crate::sheet::MAX_FILLED_CELLS;
-    update_doc(db, ws, id, author, name, doc, expected_rev, limit).await
+    let rows = content::MAX_ROWS;
+    update_doc(db, ws, id, author, name, doc, expected_rev, limit, rows).await
 }
 
-/// [`update`] with the workspace's filled-cell limit for the sheet tabs.
+/// [`update`] with the workspace's filled-cell and row limits for the sheet tabs.
+///
+/// Over a lowered `max_filled_cells`, a save that does not add filled cells (a rename, say)
+/// still passes. A new sheet tab that copies stored content is held to both limits.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_doc(
     db: &Db,
@@ -661,8 +685,12 @@ pub async fn update_doc(
     doc: &WorkbookDoc,
     expected_rev: i64,
     max_filled_cells: u64,
+    max_sheet_rows: u32,
 ) -> Result<UpdateOutcome> {
-    let save = Save::Put { max_filled_cells };
+    let save = Save::Put {
+        max_filled_cells,
+        max_sheet_rows,
+    };
     save_doc(db, ws, id, author, name, doc, expected_rev, save).await
 }
 
@@ -715,7 +743,10 @@ async fn save_doc(
         return Ok(UpdateOutcome::VersionConflict { current_rev: rev });
     }
     match save {
-        Save::Put { max_filled_cells } => {
+        Save::Put {
+            max_filled_cells,
+            max_sheet_rows,
+        } => {
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
             if let Some(previous) = &previous {
@@ -724,10 +755,32 @@ async fn save_doc(
             }
             let would = sheet_cells(&mut tx, id, &doc).await?;
             if would > max_filled_cells {
-                return Ok(UpdateOutcome::SheetTooLarge {
-                    limit: max_filled_cells,
-                    would,
+                // Over a lowered limit, only a save that adds filled cells is refused.
+                let had = match &previous {
+                    Some(p) => sheet_cells(&mut tx, id, p).await?,
+                    None => 0,
+                };
+                if would > had {
+                    return Ok(UpdateOutcome::SheetTooLarge {
+                        limit: max_filled_cells,
+                        would,
+                    });
+                }
+            }
+            // A sheet tab that keeps its stored content may stay past a lowered row limit; a
+            // new one copying stored content (a duplicated tab) may not.
+            for (i, tab) in doc.tabs.iter().enumerate() {
+                let kept = previous.as_ref().is_some_and(|p| {
+                    p.tabs
+                        .iter()
+                        .any(|o| o.key == tab.key && o.kind == TabKind::Sheet)
                 });
+                if tab.kind != TabKind::Sheet || kept {
+                    continue;
+                }
+                if let Some(e) = tab_rows_breach(&mut tx, id, i, tab, max_sheet_rows).await? {
+                    return Ok(UpdateOutcome::Invalid(e));
+                }
             }
         }
         Save::Ops(contents) => {

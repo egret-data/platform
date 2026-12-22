@@ -934,3 +934,84 @@ async fn a_lowered_max_calc_columns_blocks_only_saves_that_grow_or_rewrite_calc_
     assert_eq!(s, StatusCode::BAD_REQUEST, "new tab with 2 of 1: {b}");
     assert_eq!(b["details"]["field"], "tabs[2].calculated", "{b}");
 }
+
+// ── B9 QA follow-up: PUT over a lowered max_cells, duplicated sheet tabs ─────
+
+/// The stored doc with sheet tab `s` copied as a new tab `s2` (same content ref).
+fn with_tab_copy(stored: &Value) -> Value {
+    let mut d = stored["doc"].clone();
+    let mut copy = d["tabs"][0].clone();
+    assert_eq!(copy["key"], "s", "{d}");
+    copy["key"] = json!("s2");
+    copy["name"] = json!("Plan copy");
+    d["tabs"].as_array_mut().unwrap().push(copy);
+    d
+}
+
+#[tokio::test]
+async fn a_put_over_a_lowered_max_cells_passes_unless_it_adds_filled_cells() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, _, b) = f.ops(id, &etag, five_cells()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_cells": 4 })).await;
+
+    let (stored, etag) = f.get(id).await;
+    let (s, b) = f
+        .put_named(id, &etag, "Renamed", stored["doc"].clone())
+        .await;
+    assert_eq!(s, StatusCode::OK, "rename at 5 of 4 cells: {b}");
+
+    let (stored, etag) = f.get(id).await;
+    let before = f.version_count(id).await;
+    let (s, b) = f.put_doc(id, &etag, with_tab_copy(&stored)).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "tab copy 10 of 4: {b}");
+    assert_eq!(b["details"]["kind"], "filled", "{b}");
+    assert_eq!(b["details"]["would"], 10, "{b}");
+    assert_eq!(f.version_count(id).await, before, "nothing written");
+}
+
+#[tokio::test]
+async fn a_put_copying_a_sheet_tab_is_held_to_max_cells_at_its_boundary() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, _, b) = f.ops(id, &etag, five_cells()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_cells": 9 })).await;
+    let (stored, etag) = f.get(id).await;
+    let (s, b) = f.put_doc(id, &etag, with_tab_copy(&stored)).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "tab copy 10 of 9: {b}");
+    assert_eq!(b["details"]["limit"], 9, "{b}");
+
+    f.set(json!({ "max_cells": 10 })).await;
+    let (s, b) = f.put_doc(id, &etag, with_tab_copy(&stored)).await;
+    assert_eq!(s, StatusCode::OK, "tab copy 10 of 10: {b}");
+}
+
+#[tokio::test]
+async fn a_put_copying_a_sheet_tab_past_a_lowered_max_sheet_rows_is_refused() {
+    let f = fixture().await;
+    let (id, etag) = f.workbook().await;
+    let (s, _, b) = f.ops(id, &etag, json!([set(20, 0, "row 21")])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    f.set(json!({ "max_sheet_rows": 20 })).await;
+
+    // The oversized tab itself may still be saved (renamed) as it is.
+    let (stored, etag) = f.get(id).await;
+    let (s, b) = f
+        .put_named(id, &etag, "Renamed", stored["doc"].clone())
+        .await;
+    assert_eq!(s, StatusCode::OK, "rename with row 21 of 20: {b}");
+
+    let (stored, etag) = f.get(id).await;
+    let before = f.version_count(id).await;
+    let (s, b) = f.put_doc(id, &etag, with_tab_copy(&stored)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "copy with row 21 of 20: {b}");
+    assert_eq!(b["code"], "invalid_input", "{b}");
+    assert_eq!(b["details"]["field"], "tabs[2].content", "{b}");
+    assert_eq!(f.version_count(id).await, before, "nothing written");
+
+    f.set(json!({ "max_sheet_rows": 21 })).await;
+    let (s, b) = f.put_doc(id, &etag, with_tab_copy(&stored)).await;
+    assert_eq!(s, StatusCode::OK, "copy with row 21 of 21: {b}");
+}

@@ -410,6 +410,7 @@ pub(crate) async fn apply_ops(
         UpdateOutcome::SheetTooLarge { limit, would } => {
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
+        UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
     };
     st.sheets.cache.put(
         CacheKey::new(saved.id, saved.rev, viewer, req.session.as_deref()),
