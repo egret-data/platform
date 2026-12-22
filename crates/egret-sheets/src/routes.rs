@@ -894,7 +894,7 @@ async fn restore_version(
     State(st): State<SheetsApiState>,
     WsContext(ctx): WsContext,
     Path((_workspace, id, v)): Path<(String, Uuid, i64)>,
-) -> SheetsResult<Json<Workbook>> {
+) -> SheetsResult<Response> {
     let (obj, wb) = resolve(&st, &ctx, id).await?;
     require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     match store::restore_version(&st.db, ctx.workspace_id, wb.id, ctx.principal.user_id, v).await? {
@@ -907,7 +907,7 @@ async fn restore_version(
                 wb.version,
                 json!({ "restored_from": v }),
             );
-            Ok(Json(wb))
+            Ok(([(ETAG, etag(wb.rev))], Json(wb)).into_response())
         }
         store::RestoreOutcome::WorkbookNotFound => Err(Error::NotFound("sheet".into()).into()),
         store::RestoreOutcome::VersionNotFound => Err(Error::NotFound("version".into()).into()),

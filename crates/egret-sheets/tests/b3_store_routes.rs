@@ -1239,3 +1239,50 @@ async fn restore_version_moves_the_etag_so_a_stale_tab_cannot_overwrite_the_rest
     let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&before), None, d).await;
     assert_eq!(s, StatusCode::CONFLICT, "stale tab after restore: {b}");
 }
+
+#[tokio::test]
+async fn restore_version_returns_an_etag_usable_for_the_next_put() {
+    let f = fixture().await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    let mut d = minimal_doc();
+    d["tabs"][0]["name"] = json!("B");
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let (s, h, b) = send(
+        &f.app,
+        "POST",
+        &format!("/v1/ws/{}/sheets/{id}/versions/1/restore", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let restore_tag = h
+        .get("etag")
+        .expect("restore response carries an ETag")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (_, gh, _) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{id}", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(
+        restore_tag,
+        gh["etag"].to_str().unwrap(),
+        "restore ETag equals the following GET's"
+    );
+    let (s, _, b) = put_workbook(&f, &f.owner_tok, id, Some(&restore_tag), None, d.clone()).await;
+    assert_eq!(s, StatusCode::OK, "PUT with the restore ETag: {b}");
+    // negative: the pre-restore token is stale
+    let (s, _, _) = put_workbook(&f, &f.owner_tok, id, Some("1"), None, d).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
