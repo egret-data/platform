@@ -87,7 +87,8 @@ for (const theme of ["light", "dark"] as const) {
       await expect(region).toContainText("Not saved: The formula calls a function that does not exist.", { timeout: 8000 });
       await page.getByRole("button", { name: "Columns" }).click(); // close the panel so it does not cover the row
       await expect(page.getByRole("button", { name: "Add calculated column" })).toHaveCount(0);
-      await page.screenshot({ path: `${SHOTS}/broken-formulas-not-saved-${theme}.png` });
+      // Crop below the title bar: it says "Not saved: reconnecting" after a refused save, which is a transient state, not part of the feature.
+      await page.screenshot({ path: `${SHOTS}/broken-formulas-not-saved-${theme}.png`, clip: { x: 224, y: 170, width: 1216, height: 400 } });
     });
 
     test("sheet tab with the formula bar and the Format menu", async ({ page }) => {
