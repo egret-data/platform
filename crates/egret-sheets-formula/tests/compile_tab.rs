@@ -536,6 +536,16 @@ fn d_a_row_equality_criterion_is_one_grouped_join_not_a_correlated_subquery() {
     assert_ok(&t);
     assert!(t.sql.contains("GROUP BY"), "{}", t.sql);
     assert!(t.sql.contains("LEFT JOIN"), "{}", t.sql);
+    assert!(
+        t.sql.contains("__kt0"),
+        "keyed on the cell value: {}",
+        t.sql
+    );
+    assert!(
+        !t.sql.contains("SELECT DISTINCT"),
+        "no per-distinct-value pass for plain equality: {}",
+        t.sql
+    );
 }
 
 #[test]

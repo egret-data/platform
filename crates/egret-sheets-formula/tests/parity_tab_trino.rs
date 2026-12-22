@@ -357,6 +357,8 @@ fn whole_column_aggregates_count_error_cells_report_the_first_error_and_skip_bla
         d("c3", "=MIN([@Rev],3)"),
         d("c4", "=AVERAGE([@Rev],3)"),
         d("c5", "=MAX([@Rev],-3)"),
+        d("c6", "=SWITCH([@Qty],0,\"z\")"),
+        d("c7", "=COUNTA(Sales[C6])"),
     ];
     let t = egret_sheets_formula::compile_tab(
         &TabInput {
@@ -374,7 +376,7 @@ fn whole_column_aggregates_count_error_cells_report_the_first_error_and_skip_bla
     );
     assert!(t.broken.is_empty(), "{:?}", t.broken);
     let sql = format!(
-        "SELECT \"c1__v\", COALESCE(\"c2__e\", ''), \"c3__v\", \"c4__v\", \"c5__v\" FROM ({}) ORDER BY \"__ord\"",
+        "SELECT \"c1__v\", COALESCE(\"c2__e\", ''), \"c3__v\", \"c4__v\", \"c5__v\", \"c7__v\" FROM ({}) ORDER BY \"__ord\"",
         inline(&t.sql, &t.params)
     );
     let rows = run(&sql);
@@ -387,4 +389,6 @@ fn whole_column_aggregates_count_error_cells_report_the_first_error_and_skip_bla
     assert_eq!(n(&rows[2][2]), 3.0, "{rows:?}");
     assert_eq!(n(&rows[2][3]), 3.0, "{rows:?}");
     assert_eq!(n(&rows[2][4]), -3.0, "{rows:?}");
+    // A text column whose #N/A cells have a NULL value: still counted by COUNTA (2 values + 2 errors).
+    assert_eq!(rows[0][5], "4", "{rows:?}");
 }
