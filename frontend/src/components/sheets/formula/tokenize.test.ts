@@ -119,4 +119,11 @@ describe("tokenize: everything else", () => {
     expect(tokenize("hello")[0]).toMatchObject({ kind: "name", start: 0, end: 5 });
     expect(() => tokenize("=((()),,#@[")).not.toThrow();
   });
+
+  it("`;` is not a separator: only `,` is", () => {
+    const t = tokenize("=SUM(A1;B2)");
+    expect(t.some((x) => x.kind === "comma")).toBe(false);
+    expect(t.find((x) => x.text === ";")?.kind).toBe("unknown");
+    expect(t.map((x) => x.text).join("")).toBe("=SUM(A1;B2)");
+  });
 });

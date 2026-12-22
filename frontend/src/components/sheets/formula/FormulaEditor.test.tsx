@@ -155,6 +155,63 @@ describe("FormulaEditor: live check", () => {
     expect(document.querySelector("[data-formula-error]")).toBeNull();
   });
 
+  it("an old answer arriving after the newer one does not replace it", async () => {
+    let first!: (r: FormulaCheckResponse) => void;
+    const check = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<FormulaCheckResponse>((res) => (first = res)))
+      .mockResolvedValueOnce({ ...OK, ok: false, error: { code: "x", message: "new error", start: 1, end: 2 } });
+    const { u, box } = setup({ check });
+    await u.type(box, "=1+");
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    await u.type(box, "2");
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status")).toHaveTextContent("new error");
+    await act(async () => first(OK));
+    expect(screen.getByRole("status")).toHaveTextContent("new error");
+  });
+
+  it("an answer is hidden as soon as the text it was for changes", async () => {
+    const check = vi.fn(async () => ({ ...OK, ok: false, error: { code: "x", message: "bad", start: 1, end: 2 } }));
+    const { u, box } = setup({ check });
+    await u.type(box, "=1+");
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status")).toHaveTextContent("bad");
+    await u.type(box, "2");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("a host re-rendering with a new `at` object does not reset the debounce", async () => {
+    const check = vi.fn(async (_req: unknown) => OK);
+    const props: FormulaEditorProps = {
+      initialValue: "",
+      startMode: "edit",
+      tab: "Sales",
+      at: { r: 2, c: 2 },
+      grid: { rows: 100, cols: 26, row: 2, col: 2 },
+      functions: FUNCTIONS,
+      onCommit: vi.fn(),
+      onCancel: vi.fn(),
+      check: async (req) => check(req),
+    };
+    const u = userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) });
+    const { rerender } = render(<FormulaEditor {...props} />);
+    await u.type(screen.getByRole("textbox", { name: "Formula" }), "=1+");
+    for (let i = 0; i < 4; i++) {
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      rerender(<FormulaEditor {...props} at={{ r: 2, c: 2 }} check={async (req) => check(req)} />);
+    }
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a server message through errorText, never the raw string", async () => {
+    const check = vi.fn(async () => ({ ...OK, ok: false, error: { code: "x", message: "<html>502 upstream</html>", start: 1, end: 2 } }));
+    const { u, box } = setup({ check });
+    await u.type(box, "=1+");
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("status")).not.toHaveTextContent("<html>");
+  });
+
   it("does not check a plain value or an empty box", async () => {
     const check = vi.fn(async () => OK);
     const { u, box } = setup({ check });
