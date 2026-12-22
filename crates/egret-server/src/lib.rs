@@ -100,6 +100,9 @@ pub struct AppState {
     /// Data Apps management API (`/api/ws/{workspace}/apps…`): cookie session,
     /// behind CSRF; `None` in unit tests.
     pub apps_api: Option<egret_apps::AppsApiState>,
+    /// Egret Sheets API (`/api/v1/ws/{ws}/sheets…`): cookie session, behind CSRF;
+    /// `None` in unit tests.
+    pub sheets_api: Option<egret_sheets::SheetsApiState>,
     /// dbt Studio API (`/api/ws/{workspace}/dbt…`): cookie session, behind CSRF; gated by the
     /// `dbt` workspace feature (default off); `None` in unit tests.
     pub dbt: Option<egret_dbt::DbtState>,
@@ -141,6 +144,7 @@ impl AppState {
             workflow_webhooks_enabled: false,
             apps: None,
             apps_api: None,
+            sheets_api: None,
             dbt: None,
             apps_pod: None,
             pdp_source: None,
@@ -205,6 +209,13 @@ impl AppState {
     /// the CSRF layer — the opposite of the gateway.
     pub fn with_apps_api(mut self, apps_api: egret_apps::AppsApiState) -> Self {
         self.apps_api = Some(apps_api);
+        self
+    }
+
+    /// Attach the Egret Sheets API to an otherwise-empty test state, so a test
+    /// can prove through the COMPOSED router that it is mounted and behind CSRF.
+    pub fn with_sheets_api(mut self, sheets_api: egret_sheets::SheetsApiState) -> Self {
+        self.sheets_api = Some(sheets_api);
         self
     }
 
@@ -277,6 +288,7 @@ pub fn openapi_doc() -> utoipa::openapi::OpenApi {
     doc.merge(egret_dataapi::openapi());
     doc.merge(egret_workflow::openapi());
     doc.merge(egret_apps::openapi());
+    doc.merge(egret_sheets::openapi());
     doc.merge(egret_dbt::openapi());
     // A SECOND document from the same crate, kept as its own line rather than
     // folded into the one above: the management surface is a browser-session API
@@ -503,6 +515,16 @@ pub fn build_router(state: AppState) -> Router {
             .nest("/api", egret_apps::apps_router())
             .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
             .with_state(apps_api);
+        router = router.merge(group);
+    }
+
+    if let Some(sheets_api) = state.sheets_api.clone() {
+        // Egret Sheets: browser-session routes, CSRF-protected like every other
+        // cookie-session group here.
+        let group = Router::new()
+            .nest("/api", egret_sheets::sheets_router())
+            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
+            .with_state(sheets_api);
         router = router.merge(group);
     }
 

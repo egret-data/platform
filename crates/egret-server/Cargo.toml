@@ -26,6 +26,7 @@ egret-query.workspace = true
 egret-bi.workspace = true
 egret-automation.workspace = true
 egret-apps.workspace = true
+egret-sheets.workspace = true
 axum.workspace = true
 # `serve_with_drain` + `shutdown_signal`: the SIGTERM handler, the `watch`
 # channel that starts the drain clock, and the deadline that bounds it. A

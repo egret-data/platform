@@ -4582,6 +4582,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         workflow_webhooks_enabled: config.workflow.webhooks_enabled,
         apps,
         apps_api,
+        sheets_api: Some(Default::default()),
         apps_pod,
         dbt,
     };
