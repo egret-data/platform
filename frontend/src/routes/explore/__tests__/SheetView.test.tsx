@@ -310,6 +310,31 @@ describe("workbook screen: keyboard and focus", () => {
     await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
   });
 
+  it("sorting from the column menu by keyboard leaves focus inside the grid once the new session renders", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await waitFor(() => expect(server.opens).toBe(1));
+    await u.keyboard("{ArrowDown}");
+    await u.click(within(menu).getByRole("menuitem", { name: /Sort Z → A/ }));
+    await waitFor(() => expect(server.opens).toBe(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    await waitFor(() => expect(gridCanvas()).not.toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("Esc in the Filter dialog returns focus to the grid", async () => {
+    const u = user();
+    renderScreen();
+    const menu = await openMenuByKeyboard();
+    await u.click(within(menu).getByRole("menuitem", { name: /Filter…/ }));
+    await screen.findByRole("dialog");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
+  });
+
   it("the first ArrowDown in the column menu moves focus to the first item", async () => {
     const u = user();
     renderScreen();

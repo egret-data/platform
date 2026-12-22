@@ -141,4 +141,31 @@ test.describe("Workbook screen polish, mock API", () => {
     await expect.poll(() => server.windows.at(-1)?.session).toBe(session);
     expect(server.sessionDocs.get(session)!.tabs!.find((t) => t.key === "t1")!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
   });
+  test("sorting from the column menu by keyboard keeps focus in the grid", async ({ page }) => {
+    const server = seed();
+    await mockApi(page, server);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => localStorage.setItem("egret-theme", "light"));
+    await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
+    const grid = page.locator('[data-name="sheet-grid"]');
+    await expect(grid.locator("canvas").first()).toBeVisible();
+    const box = (await grid.boundingBox())!;
+    await page.mouse.click(box.x + 56 + 60, box.y + 40);
+    await page.keyboard.press("Shift+F10");
+    await expect(page.getByRole("menu", { name: "Column order_id" })).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Sort Z → A" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => server.openedTabs.length, { timeout: 8000 }).toBe(2);
+    await expect.poll(() => server.windows.at(-1)?.session).toBe(server.sessions.at(-1));
+    // The grid is replaced while the new session opens: focus must land in the new one and stay there.
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement) ?? false))
+      .toBe(true);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("ArrowRight");
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  });
 });

@@ -17,6 +17,7 @@ describe("toGridCell: booleans", () => {
       expect(cell.data).toBe(v);
       expect(cell.readonly).toBe(true);
       expect(cell.allowOverlay).toBe(false);
+      expect(cell.hoverEffectIntensity).toBe(0);
       expect(cell.contentAlign).toBe("center");
       expect(cell.copyData).toBe(v ? "TRUE" : "FALSE");
     }

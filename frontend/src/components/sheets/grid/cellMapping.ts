@@ -32,6 +32,8 @@ export function toGridCell(cell: Cell | undefined, column: ViewColumn): GridCell
       readonly: true,
       allowOverlay: false,
       contentAlign: "center",
+      // A read-only boolean is drawn at 40% alpha by default, which washes the tick out; draw it solid.
+      hoverEffectIntensity: 0,
       copyData: cell.v ? "TRUE" : "FALSE",
     };
   }
