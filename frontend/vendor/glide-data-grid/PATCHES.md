@@ -1,0 +1,20 @@
+# Vendored Glide Data Grid fork — local patches
+
+Upstream package: `@glideapps/glide-data-grid@6.0.4-alpha24`
+Source: published npm tarball (`npm pack @glideapps/glide-data-grid@6.0.4-alpha24`)
+Tarball shasum: `8b91bd9535f9fb45f8327761937c5306e250c50b`
+Licence: MIT (`LICENSE` in this directory)
+
+Only the seven files below differ from the extracted package source. Every change is listed here; no
+generated `dist/` files or other package files are edited.
+
+| File | Change | Reason |
+|---|---|---|
+| `src/internal/scrolling-data-grid/infinite-scroller.tsx` | Add `VirtualScrollHandle` (`scrollToVirtualPx`) and optional `virtualScrollRef` prop; `scrollToVirtualPx` sets `virtualScrollY`, syncs the DOM `scrollTop` proportionally, and calls `update({...})` | Exact go-to-row over 100M rows: upstream `scrollTo(col,row)` is clamped by the scaled DOM scroll height |
+| `src/internal/scrolling-data-grid/scrolling-data-grid.tsx` | Thread `virtualScrollRef` through to `InfiniteScroller` | Plumbing for the Task 5 go-to-row handle |
+| `src/internal/data-grid-search/data-grid-search.tsx` | Thread `virtualScrollRef` through to `DataGrid` | Plumbing for the Task 5 go-to-row handle |
+| `src/data-editor/data-editor.tsx` | Accept optional `virtualScrollRef` prop and pass it to `DataGridSearch` | Plumbing for the Task 5 go-to-row handle |
+| `src/data-editor/data-editor.tsx` | Replace the `React.lazy(() => import(DataGridOverlayEditor))` const with a static import of `DataGridOverlayEditor` | Fixes upstream #1202: React 19 Suspense throttles the first type-to-edit overlay ~300 ms late and drops keystrokes |
+| `src/index.ts` | Export the `VirtualScrollHandle` type | Public typing for the Task 5 go-to-row handle |
+| `src/common/utils.tsx` | `useDebouncedMemo` re-arms `mountedRef.current = true` inside the mount effect before its cleanup sets it to `false` | Fixes upstream #1198: StrictMode mount/unmount/mount left `mountedRef` false, so the accessibility tree never rendered |
+| `src/cells/number-cell.tsx` | Replace the `React.lazy(() => import(NumberOverlayEditor))` const with a static import of `NumberOverlayEditor` | Same upstream #1202 lazy-overlay pattern for number cells |

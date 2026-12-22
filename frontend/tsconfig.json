@@ -4,7 +4,7 @@
     "module": "ESNext", "skipLibCheck": true, "moduleResolution": "bundler",
     "resolveJsonModule": true, "isolatedModules": true, "noEmit": true, "jsx": "react-jsx",
     "strict": true, "noUnusedLocals": true, "noUnusedParameters": true, "noFallthroughCasesInSwitch": true,
-    "baseUrl": ".", "paths": { "@/*": ["src/*"] },
+    "baseUrl": ".", "paths": { "@/*": ["src/*"], "@glide-grid": ["vendor/glide-data-grid/dist/dts/index.d.ts"] },
     // `node` is listed explicitly as of Vitest 4: v2's `vitest/globals` pulled in
     // @types/node transitively, v4 does not, and an explicit `types` array excludes
     // every @types package it does not name. The harness script and the guard tests

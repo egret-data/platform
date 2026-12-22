@@ -1,0 +1,11 @@
+Clipboard module attribution
+============================
+
+excelHtml.ts adapts HTML clipboard conversion rules from Univer
+(https://github.com/dream-num/univer), licensed under Apache License 2.0.
+See the copyright and licence header at the top of excelHtml.ts and the
+UNIVER-LICENSE file in this directory.
+
+tsv.ts is an original Egret Sheets implementation (Excel-quoted TSV
+serialization, parsing and value inference). It does not adapt Univer code or
+parsing rules.

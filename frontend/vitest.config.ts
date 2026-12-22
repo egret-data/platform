@@ -1,4 +1,5 @@
 import { defineConfig, configDefaults } from "vitest/config";
+import linaria from "@linaria/vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 
@@ -13,10 +14,22 @@ const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
 const webStorageFlag = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 4) ? ["--no-experimental-webstorage"] : [];
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    linaria({
+      include: /vendor\/glide-data-grid\/src/,
+      babelOptions: {
+        presets: [
+          ["@babel/preset-typescript", { allExtensions: true, isTSX: true }],
+          ["@babel/preset-react", { runtime: "automatic" }],
+        ],
+      },
+    }),
+  ],
   resolve: {
     alias: [
       { find: "@", replacement: path.resolve(here, "src") },
+      { find: "@glide-grid", replacement: path.resolve(here, "vendor/glide-data-grid/src/index.ts") },
       // `monaco-yaml`'s worker (through `monaco-worker-manager/worker`) imports
       // `monaco-editor/esm/vs/editor/editor.worker.js`, a path monaco 0.56's
       // exports map rewrites to `esm/vs/esm/vs/…`, which does not exist.
@@ -43,7 +56,7 @@ export default defineConfig({
     testTimeout: 15_000,
     // Playwright e2e specs live under tests/e2e and run via `npm run test:e2e`,
     // not Vitest — exclude them so `vitest run` doesn't try to execute them.
-    exclude: [...configDefaults.exclude, "tests/e2e/**"],
+    exclude: [...configDefaults.exclude, "tests/e2e/**", "vendor/**"],
     // Vitest leaves node_modules to Node, which never sees the alias above, so the two
     // packages on the path to it (`monaco-yaml`'s worker imports the other) run through Vite.
     server: { deps: { inline: ["monaco-yaml", "monaco-worker-manager"] } },
