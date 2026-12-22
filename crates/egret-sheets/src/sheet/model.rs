@@ -817,6 +817,10 @@ mod tests {
         .unwrap();
         assert_eq!(value(&m, "f", 0, 0), Cell::N { v: "1".into() });
         assert!(m.names[1].starts_with("_tab_b"), "{:?}", m.names);
+        let taken = ["Café".to_string()];
+        assert!(!model_name_ok("cafe\u{301} ", &taken), "folded names clash");
+        assert!(!model_name_ok(" CAFÉ", &taken), "folded names clash");
+        assert!(model_name_ok("Cafe", &taken));
         // Each rule refuses the same names on both sides.
         for name in ["", "   ", "__x", " __x", "a:b", "'x", "x'", &"n".repeat(32)] {
             assert!(tab_name_problem(name).is_some(), "{name:?}");

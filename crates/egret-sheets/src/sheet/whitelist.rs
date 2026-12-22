@@ -207,10 +207,28 @@ pub fn check_in(input: &str, ctx: &Context<'_>) -> Verdict {
 /// Letters a column may have (`XFD`).
 const MAX_COLUMN_LETTERS: usize = 3;
 
-/// Whether, outside string literals and quoted sheet names, a `!` is followed (after an optional
-/// `$`) by more letters than a column has, or by a name and `(`: a sheet-qualified function call.
+/// Whether, outside string literals and quoted sheet names, a part of a sheet-qualified
+/// reference (after its `!`, or after the `:` of `Sheet!A1:...`) starts, after an optional `$`,
+/// with more letters than a column has, or is a name followed by `(`: a sheet-qualified call.
 fn qualified_call_or_long_column(formula: &str) -> bool {
     let chars: Vec<char> = formula.chars().collect();
+    // One part at `j`: whether it is refused, and where it ends.
+    let part = |mut j: usize| -> (bool, usize) {
+        if chars.get(j) == Some(&'$') {
+            j += 1;
+        }
+        let letters = chars[j..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .count();
+        let name = chars[j..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
+            .count();
+        let after = chars[j + name..].iter().find(|c| !c.is_whitespace());
+        let call = name > 0 && after == Some(&'(');
+        (letters > MAX_COLUMN_LETTERS || call, j + name)
+    };
     let (mut in_text, mut in_sheet) = (false, false);
     let mut i = 0;
     while i < chars.len() {
@@ -220,25 +238,18 @@ fn qualified_call_or_long_column(formula: &str) -> bool {
             '"' if !in_sheet => in_text = !in_text,
             '\'' if !in_text => in_sheet = !in_sheet,
             '!' if !in_text && !in_sheet => {
-                let mut j = i;
-                if chars.get(j) == Some(&'$') {
-                    j += 1;
-                }
-                let letters = chars[j..]
-                    .iter()
-                    .take_while(|c| c.is_ascii_alphabetic())
-                    .count();
-                if letters > MAX_COLUMN_LETTERS {
+                let (refused, mut end) = part(i);
+                if refused {
                     return true;
                 }
-                let name = chars[j..]
-                    .iter()
-                    .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
-                    .count();
-                let after = chars[j + name..].iter().find(|c| !c.is_whitespace());
-                if name > 0 && after == Some(&'(') {
-                    return true;
+                if chars.get(end) == Some(&':') {
+                    let (refused, next) = part(end + 1);
+                    if refused {
+                        return true;
+                    }
+                    end = next;
                 }
+                i = end;
             }
             _ => {}
         }
@@ -702,6 +713,10 @@ mod tests {
             "\"Sheet1!INDIRECT(1)\"",
             "'a!INDIRECT(1)'!A1",
             "INDIRECT(\"A1\")",
+            "Sheet1!A1:B2",
+            "Sheet1!$A$1:$XFD$9",
+            "Sheet1!1:5",
+            "A1:INDIRECT(1)",
         ] {
             assert!(!qualified_call_or_long_column(body), "{body}");
         }
