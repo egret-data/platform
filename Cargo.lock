@@ -4007,6 +4007,7 @@ dependencies = [
  "egret-query-api",
  "egret-test-db",
  "egret-workspace",
+ "hex",
  "hmac 0.12.1",
  "serde",
  "serde_json",

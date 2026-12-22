@@ -27,9 +27,11 @@ chrono.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
+hex.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 egret-test-db.workspace = true
 egret-events.workspace = true
 tower.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["full", "test-util"] }
