@@ -23555,7 +23555,7 @@
           "sheets"
         ],
         "summary": "Apply edit ops to a sheet tab",
-        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `set_all`, `copy`, `move`, `fill` and the insert/delete ops answer 501 until they are built.",
+        "description": "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
         "operationId": "apply_ops",
         "parameters": [
           {
@@ -23697,16 +23697,6 @@
           },
           "428": {
             "description": "`precondition_required`: If-Match is missing",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Op not built yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {

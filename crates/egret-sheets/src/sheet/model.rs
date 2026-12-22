@@ -59,6 +59,19 @@ fn number_text(n: f64) -> String {
     format!("{n}")
 }
 
+/// Text as an input that keeps it text.
+fn value_text(v: &str) -> String {
+    let looks_typed = v.starts_with(['=', '\'', '+', '-'])
+        || v.chars().any(|c| c.is_ascii_digit())
+        || v.eq_ignore_ascii_case("true")
+        || v.eq_ignore_ascii_case("false");
+    if looks_typed {
+        format!("'{v}")
+    } else {
+        v.to_string()
+    }
+}
+
 impl SheetModel {
     /// Build from the sheet tabs (key, name, grid) in doc order, then evaluate.
     pub fn build(tabs: Vec<(String, String, Grid)>) -> Result<Self, String> {
@@ -297,6 +310,32 @@ impl SheetModel {
                 .map(|((r, c), _)| self.sheet_cell(tab, &table, *r, *c))
                 .collect(),
         )
+    }
+
+    /// Computed values of the formula cells of `range`, as inputs that paste the same value
+    /// (`copy` with `mode: values`): text that would parse as something else gets a `'`.
+    pub fn value_inputs(&self, key: &str, range: CellRange) -> BTreeMap<(u32, u32), String> {
+        let Some(tab) = self.tab(key) else {
+            return BTreeMap::new();
+        };
+        tab.grid
+            .cells
+            .range((range.r0, 0)..=(range.r1, u32::MAX))
+            .filter(|((_, c), cell)| {
+                *c >= range.c0 && *c <= range.c1 && cell.input.starts_with('=')
+            })
+            .map(|((r, c), _)| {
+                let v = match self.values.get(&(tab.sheet, *r, *c)).map(|x| &x.0) {
+                    Some(Cell::N { v } | Cell::D { v } | Cell::Ts { v } | Cell::E { v, .. }) => {
+                        v.clone()
+                    }
+                    Some(Cell::B { v }) => if *v { "TRUE" } else { "FALSE" }.to_string(),
+                    Some(Cell::S { v }) => value_text(v),
+                    Some(Cell::Null) | None => String::new(),
+                };
+                ((*r, *c), v)
+            })
+            .collect()
     }
 
     /// Push the `touched` cells (tab key → cells) from the grids into IronCalc, evaluate, and

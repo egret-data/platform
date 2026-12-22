@@ -203,7 +203,7 @@ enum OpsOutcome {
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells",
     summary = "Apply edit ops to a sheet tab",
-    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `set_all`, `copy`, `move`, `fill` and the insert/delete ops answer 501 until they are built.",
+    description = "Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -223,7 +223,6 @@ enum OpsOutcome {
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`sheet_too_large` (over the filled-cell limit of the workbook or 100,000 cells touched); `payload_too_large` (body over the limit)", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
-        (status = 501, description = "Op not built yet (`not_implemented`)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -272,12 +271,30 @@ pub(crate) async fn apply_ops(
         .filter(|t| t.kind == TabKind::Data)
         .map(|t| t.key.clone())
         .collect();
+    let names: BTreeMap<String, String> = wb
+        .doc
+        .tabs
+        .iter()
+        .map(|t| (t.key.clone(), t.name.clone()))
+        .collect();
     let op_list = req.ops.clone();
     let path_key = tab.clone();
     let outcome = with_model(&st, &wb, &key, move |mut model| {
+        let mut values: BTreeMap<String, BTreeMap<(u32, u32), String>> = BTreeMap::new();
+        for (src_tab, range) in ops::value_sources(&op_list) {
+            values
+                .entry(src_tab.clone())
+                .or_default()
+                .extend(model.value_inputs(&src_tab, range));
+        }
+        let env = ops::Env {
+            data_tabs: &data_tabs,
+            names: &names,
+            values: &values,
+        };
         let applied = {
             let mut grids = model.grids_mut();
-            ops::apply(&mut grids, &data_tabs, &path_key, &op_list)
+            ops::apply_in(&mut grids, &env, &path_key, &op_list)
         };
         let applied = match applied {
             Ok(a) => a,
@@ -320,12 +337,8 @@ pub(crate) async fn apply_ops(
         let OpsOutcome::Failed(f) = outcome else {
             unreachable!()
         };
-        return Err(match f {
-            OpFailure::Invalid { index, reason } => {
-                domain(SheetsHttpError::InvalidOp { index, reason })
-            }
-            OpFailure::NotBuilt { .. } => domain(SheetsHttpError::NotImplemented),
-        });
+        let OpFailure::Invalid { index, reason } = f;
+        return Err(domain(SheetsHttpError::InvalidOp { index, reason }));
     };
     if filled > limits.max_filled_cells {
         return Err(domain(SheetsHttpError::SheetTooLarge {

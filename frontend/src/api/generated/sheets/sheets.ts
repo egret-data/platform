@@ -1506,11 +1506,6 @@ export type sheetsApplyOpsResponse428 = {
   status: 428
 }
 
-export type sheetsApplyOpsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsApplyOpsResponse503 = {
   data: ErrorBody
   status: 503
@@ -1519,7 +1514,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 
@@ -1536,7 +1531,7 @@ export const getSheetsApplyOpsUrl = (ws: string,
 }
 
 /**
- * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `set_all`, `copy`, `move`, `fill` and the insert/delete ops answer 501 until they are built.
+ * Applies the ops in order and saves (coalescing like PUT). `changed` lists every cell whose input, style, value or format changed, on any sheet tab; a cell on another tab than the path's carries `tab`. Over 20,000 changed cells the list is empty and `reload` is true. `copy`, `move`, `fill` and the insert/delete ops shift relative refs; `move` and insert/delete rewrite formulas on every sheet tab that point at the cells; a ref pushed off the sheet or deleted becomes `#REF!`.
  * @summary Apply edit ops to a sheet tab
  */
 export const sheetsApplyOps = async (ws: string,

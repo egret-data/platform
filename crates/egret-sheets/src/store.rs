@@ -8,7 +8,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::dto::{TabKind, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary};
-use crate::sheet::content::{self, SheetContent};
+use crate::sheet::content::{self, Grid, SheetContent};
+use crate::sheet::shift;
 
 /// Last versions kept per workbook, pruned inline at insert (spec §3 S1-3).
 pub const VERSION_RETENTION: i64 = 200;
@@ -402,6 +403,53 @@ async fn settle_sheet_refs(
     Ok(())
 }
 
+/// Tabs `doc` renames from `previous` rewrite every sheet formula that names them (S2 §6.3):
+/// changed contents are stored under their new hash and the tabs point at it.
+async fn rename_in_formulas(
+    conn: &mut sqlx::PgConnection,
+    workbook_id: Uuid,
+    doc: &mut WorkbookDoc,
+    previous: &WorkbookDoc,
+) -> Result<()> {
+    let renames: Vec<(String, String)> = doc
+        .tabs
+        .iter()
+        .filter_map(|t| {
+            let old = previous.tabs.iter().find(|o| o.key == t.key)?;
+            (old.name != t.name).then(|| (old.name.clone(), t.name.clone()))
+        })
+        .collect();
+    if renames.is_empty() {
+        return Ok(());
+    }
+    let edit = shift::Edit::Rename(&renames);
+    let hashes = sheet_refs(doc);
+    let mut moved: Vec<([u8; 32], String)> = Vec::new();
+    for (hash, stored) in contents_by_hash(&mut *conn, workbook_id, &hashes).await? {
+        let mut grid = Grid::from_content(&stored)
+            .map_err(|e| Error::Internal(anyhow::anyhow!("stored sheet content: {e}")))?;
+        let mut changed = false;
+        for cell in grid.cells.values_mut() {
+            if let Some(v) = shift::rewrite(&cell.input, "", &edit) {
+                cell.input = v;
+                changed = true;
+            }
+        }
+        if changed {
+            let c = NewContent::of(grid.to_content(), grid.filled());
+            put_content(conn, workbook_id, &c).await?;
+            moved.push((hash, content::content_ref(&c.hash)));
+        }
+    }
+    for tab in doc.tabs.iter_mut().filter(|t| t.kind == TabKind::Sheet) {
+        let now = tab.content.as_deref().and_then(content::parse_ref);
+        if let Some((_, r)) = moved.iter().find(|(h, _)| Some(*h) == now) {
+            tab.content = Some(r.clone());
+        }
+    }
+    Ok(())
+}
+
 /// Filled cells across the document's sheet tabs (a tab sharing content counts again).
 async fn sheet_cells(
     conn: &mut sqlx::PgConnection,
@@ -454,13 +502,21 @@ pub async fn load_contents(
     workbook_id: Uuid,
     hashes: &[[u8; 32]],
 ) -> Result<Vec<([u8; 32], SheetContent)>> {
+    contents_by_hash(&db.pool, workbook_id, hashes).await
+}
+
+async fn contents_by_hash<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
+    workbook_id: Uuid,
+    hashes: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], SheetContent)>> {
     let keys: Vec<Vec<u8>> = hashes.iter().map(|h| h.to_vec()).collect();
     let rows: Vec<(Vec<u8>, Value)> = sqlx::query_as(
         "SELECT hash, content FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = ANY($2)",
     )
     .bind(workbook_id)
     .bind(&keys)
-    .fetch_all(&db.pool)
+    .fetch_all(exec)
     .await
     .map_err(row_err)?;
     rows.into_iter()
@@ -570,6 +626,9 @@ async fn save_doc(
         Save::Put { max_filled_cells } => {
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
+            if let Some(previous) = &previous {
+                rename_in_formulas(&mut tx, id, &mut doc, previous).await?;
+            }
             let would = sheet_cells(&mut tx, id, &doc).await?;
             if would > max_filled_cells {
                 return Ok(UpdateOutcome::SheetTooLarge {

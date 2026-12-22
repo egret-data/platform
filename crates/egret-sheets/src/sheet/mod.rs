@@ -5,6 +5,8 @@ pub mod cache;
 pub mod content;
 pub mod model;
 pub mod ops;
+pub mod series;
+pub mod shift;
 pub mod whitelist;
 
 use std::sync::Arc;

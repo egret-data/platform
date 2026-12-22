@@ -910,21 +910,6 @@ async fn from_data_tab_must_name_a_data_tab_of_this_workbook() {
     assert_eq!(find_cell(&b["changed"], None, 1, 1).unwrap()["i"], "12");
 }
 
-#[tokio::test]
-async fn ops_built_in_b8_answer_501() {
-    let f = fixture().await;
-    let (id, etag) = two_sheet_workbook(&f).await;
-    let (s, _, b) = ops(
-        &f,
-        id,
-        "in",
-        &etag,
-        json!([{ "op": "insert_rows", "at": 0, "count": 1 }]),
-    )
-    .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{b}");
-}
-
 // ── Limits ──────────────────────────────────────────────────────────────────
 
 #[tokio::test]
