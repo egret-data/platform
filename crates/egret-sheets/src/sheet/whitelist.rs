@@ -742,4 +742,22 @@ mod tests {
             Verdict::Unreadable
         );
     }
+
+    /// Shapes the pre-check lets through (no `!`): only the `catch_unwind` in `parse_guarded`
+    /// refuses them.
+    #[test]
+    fn shapes_the_pre_check_lets_through_are_refused_by_the_parse_guard() {
+        let sheets = ["Sheet1".to_string(), HIDDEN_SHEET.to_string()];
+        for formula in ["A1:INDIRECT(1)", "Z1:ZZZZZZZZZ9"] {
+            assert!(
+                !qualified_call_or_long_column(formula),
+                "{formula}: the pre-check is expected to let this through"
+            );
+            assert_eq!(
+                check_in(&format!("={formula}"), &one_sheet(&sheets)),
+                Verdict::Unreadable,
+                "{formula}"
+            );
+        }
+    }
 }

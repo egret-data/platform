@@ -458,6 +458,30 @@ fn lift_queries_stop_at_the_cap_and_the_rest_say_why() {
 }
 
 #[test]
+fn cells_refused_by_the_cap_are_read_again_on_the_next_evaluation() {
+    let f = Fake::new(|_, _| LiftValue::Num(7.0));
+    let mut m = build_owned(&many_cells(5), many_tabs(f.clone(), 5).with_max_queries(2));
+    let cap = err("#VALUE!", Some(LIFT_CAP_SENTENCE));
+    assert_eq!(at(&m, 2, 0), cap);
+    // Drop two of the references: the third now fits under the cap and must be read, not
+    // answered from the earlier refusal.
+    for r in [3u32, 4] {
+        m.grids_mut().get_mut("t1").unwrap().cells.insert(
+            (r, 0),
+            GridCell {
+                input: "1".into(),
+                style: StyleAttrs::default(),
+            },
+        );
+    }
+    let touched = [("t1".to_string(), BTreeSet::from([(3u32, 0u32), (4, 0)]))]
+        .into_iter()
+        .collect();
+    m.sync(&touched).unwrap();
+    assert_eq!(at(&m, 2, 0), num("7"), "stale refusal kept");
+}
+
+#[test]
 fn an_exhausted_deadline_runs_no_query() {
     let f = Fake::new(|_, _| LiftValue::Num(7.0));
     let past = std::time::Instant::now();

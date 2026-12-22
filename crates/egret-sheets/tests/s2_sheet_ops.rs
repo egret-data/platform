@@ -1317,3 +1317,32 @@ async fn a_formula_that_panics_ironcalc_is_a_refused_cell_not_a_500() {
     let (s, b) = open(&f, &f.owner_tok, id, "in").await;
     assert_eq!(s, StatusCode::OK, "{b}");
 }
+
+#[tokio::test]
+async fn a_saved_cell_that_panics_ironcalc_when_evaluated_cannot_brick_the_workbook() {
+    let f = fixture().await;
+    let (id, etag) = two_sheet_workbook(&f).await;
+    let (s, h, b) = ops(
+        &f,
+        id,
+        "in",
+        &etag,
+        json!([
+            set(0, 0, "=DATE(2020,99999999,1)"),
+            set(1, 0, "=EDATE(1,99999999)"),
+            set(2, 0, "=2+3"),
+            set(3, 0, "=A3*2")
+        ]),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for r in [0, 1] {
+        let c = find_cell(&b["changed"], None, r, 0).unwrap();
+        assert_eq!(c["v"]["v"], "#NUM!", "row {r}: {c}");
+    }
+    assert_eq!(find_cell(&b["changed"], None, 2, 0).unwrap()["v"]["v"], "5");
+    // A fresh open (a rebuild from the saved cells) is a 200 with the same cells.
+    let (s, b) = open(&f, &f.owner_tok, id, "in").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let _ = h;
+}
