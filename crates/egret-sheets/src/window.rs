@@ -53,6 +53,26 @@ pub(crate) fn base_type(engine_type: &str) -> String {
     }
 }
 
+/// Whether the engine can `ORDER BY` a column of this type, and a boundary
+/// literal can carry it. Map, json, array, row and the sketch types cannot.
+pub fn is_orderable(engine_type: &str) -> bool {
+    let t = base_type(engine_type);
+    ![
+        "map",
+        "json",
+        "array",
+        "row",
+        "hyperloglog",
+        "p4hyperloglog",
+        "khyperloglog",
+        "setdigest",
+        "qdigest",
+        "tdigest",
+    ]
+    .iter()
+    .any(|p| t == *p || t.starts_with(&format!("{p}(")) || t.starts_with(&format!("{p} ")))
+}
+
 /// Map an engine type name to the S0 cell tag.
 pub fn column_type(engine_type: &str) -> ColumnType {
     let t = base_type(engine_type);
@@ -76,19 +96,28 @@ fn text_of(value: &Value) -> String {
 
 fn number_cell(value: &Value) -> Cell {
     match value {
-        Value::Number(n) => Cell::N { v: n.to_string() },
+        Value::Number(n) => Cell::N {
+            v: canonical_number(&n.to_string()),
+        },
         Value::String(s) => {
             let t = s.trim();
             if matches!(t, "NaN" | "Infinity" | "-Infinity" | "+Infinity") {
                 Cell::E { v: "#NUM!".into() }
             } else if is_decimal_text(t) {
-                Cell::N { v: t.to_string() }
+                Cell::N {
+                    v: canonical_number(t),
+                }
             } else {
                 Cell::S { v: s.clone() }
             }
         }
         other => Cell::S { v: text_of(other) },
     }
+}
+
+/// Drop a leading `+`: `+5` and `5` are the same cell value.
+fn canonical_number(t: &str) -> String {
+    t.strip_prefix('+').unwrap_or(t).to_string()
 }
 
 /// `-?digits(.digits)?([eE][+-]?digits)?` — what an engine writes for a number.
@@ -457,6 +486,17 @@ mod tests {
         assert_eq!(
             cell_for("decimal(5,2)", &json!("1e")),
             Cell::S { v: "1e".into() }
+        );
+        // A leading `+` is dropped: `+5` and `5` are one value.
+        assert_eq!(cell_for("bigint", &json!("+5")), Cell::N { v: "5".into() });
+        assert_eq!(
+            cell_for("double", &json!(" +1.5e+3 ")),
+            Cell::N { v: "1.5e+3".into() }
+        );
+        assert_eq!(cell_for("double", &json!("-5")), Cell::N { v: "-5".into() });
+        assert_eq!(
+            cell_for("double", &json!("+Infinity")),
+            Cell::E { v: "#NUM!".into() }
         );
     }
 

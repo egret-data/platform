@@ -19,8 +19,8 @@ use crate::dto::{SheetTab, ValidationError};
 use crate::filters;
 use crate::index::{self, BoundaryFetcher, BoundaryIndex, BoundaryIndexKey, PolicyFingerprint};
 use crate::resolved::{ResolvedTab, TabQuery};
-use crate::seek::{is_valid_decimal, is_valid_double, Literal};
-use crate::window::{base_type, column_type};
+use crate::seek::{is_valid_decimal, is_valid_double, Literal, SortKey};
+use crate::window::{base_type, column_type, is_orderable};
 
 /// Rows any single count, summary or edge statement may return.
 pub const TAB_QUERY_MAX_ROWS: usize = 10_000;
@@ -38,19 +38,25 @@ pub struct TabPlan {
 }
 
 /// Resolve `tab` over `source_sql` (pinned form) with the engine's columns:
-/// the type map, the total sort order (`index::sort_keys`, no declared key in
-/// S1, so every column is a tie-breaker) and the compiled, bound filters.
+/// the type map, the total sort order (`index::sort_keys`, tie-broken by `declared_key`, the
+/// source's proven unique key, else every column) and the compiled, bound filters.
 pub fn plan_tab(
     tab: &SheetTab,
     source_sql: String,
     engine_columns: &[EngineColumn],
+    declared_key: &[String],
 ) -> Result<TabPlan, ValidationError> {
     let columns: HashMap<String, _> = engine_columns
         .iter()
         .map(|c| (c.name.clone(), column_type(&c.ty)))
         .collect();
     let names: Vec<String> = engine_columns.iter().map(|c| c.name.clone()).collect();
-    let keys = index::sort_keys(&tab.sort, &[], &[], &names)?;
+    let unorderable: Vec<String> = engine_columns
+        .iter()
+        .filter(|c| !is_orderable(&c.ty))
+        .map(|c| c.name.clone())
+        .collect();
+    let keys = index::sort_keys(&tab.sort, declared_key, &[], &names, &unorderable)?;
     let filters = filters::compile(&tab.filters, &columns)?;
     let key_types = keys
         .iter()
@@ -73,24 +79,37 @@ pub fn plan_tab(
     })
 }
 
+/// Whose index it is: the workspace and database the source lives in, the
+/// workbook, and the viewer. Two scopes never share a cached index.
+#[derive(Clone, Copy)]
+pub struct IndexScope {
+    pub workspace_id: Uuid,
+    pub database_id: Uuid,
+    pub workbook_id: Uuid,
+    pub viewer: Uuid,
+}
+
 /// The cache key of the viewer's boundary index for this tab.
 pub fn index_key(
-    workbook_id: Uuid,
+    scope: IndexScope,
     tab: &SheetTab,
-    viewer: Uuid,
     source_sql: &str,
     pins: &BTreeMap<String, i64>,
+    order: &[SortKey],
     now: DateTime<Utc>,
 ) -> BoundaryIndexKey {
     BoundaryIndexKey {
-        workbook_id,
+        workspace_id: scope.workspace_id,
+        database_id: scope.database_id,
+        workbook_id: scope.workbook_id,
         tab: tab.key.clone(),
         source_sql: source_sql.to_string(),
         sort: tab.sort.clone(),
         filters: tab.filters.clone(),
-        viewer,
+        viewer: scope.viewer,
         policy: PolicyFingerprint::fallback(now),
         snapshot_ids: pins.values().copied().collect(),
+        order: order.iter().map(|k| k.column.clone()).collect(),
     }
 }
 
@@ -165,7 +184,7 @@ impl BoundaryFetcher for ViewerBoundaryFetcher {
     }
 }
 
-/// Parse boundary rows `<keys…>, rn, total` (sorted by `rn`) into an index.
+/// Parse boundary rows `<keys…>, rn, total, dup` (sorted by `rn`) into an index.
 pub fn boundary_index_from_rows(
     key_types: &[String],
     rows: &[Vec<Value>],
@@ -173,9 +192,10 @@ pub fn boundary_index_from_rows(
 ) -> Result<BoundaryIndex, String> {
     let width = key_types.len();
     let mut keys = Vec::with_capacity(rows.len());
+    let mut dups = Vec::with_capacity(rows.len());
     let mut total = 0;
     for (i, row) in rows.iter().enumerate() {
-        if row.len() < width + 2 {
+        if row.len() < width + 3 {
             return Err(format!("boundary row {i} has {} cells", row.len()));
         }
         let rn = as_u64(&row[width]).ok_or_else(|| format!("boundary row {i}: bad rn"))?;
@@ -183,6 +203,12 @@ pub fn boundary_index_from_rows(
             return Err(format!("boundary row {i}: rn {rn} out of order"));
         }
         total = as_u64(&row[width + 1]).ok_or_else(|| format!("boundary row {i}: bad total"))?;
+        let dup = as_u64(&row[width + 2]).ok_or_else(|| format!("boundary row {i}: bad dup"))?;
+        // A run of equal rows cannot start before row 0.
+        if dup > rn - 1 {
+            return Err(format!("boundary row {i}: dup {dup} exceeds its ordinal"));
+        }
+        dups.push(dup);
         keys.push(
             key_types
                 .iter()
@@ -191,7 +217,7 @@ pub fn boundary_index_from_rows(
                 .collect::<Result<Vec<_>, _>>()?,
         );
     }
-    Ok(BoundaryIndex::new(keys, total, step))
+    Ok(BoundaryIndex::new(keys, dups, total, step))
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
@@ -298,7 +324,7 @@ mod tests {
                 values: Some(vec!["'; DROP TABLE x; --".into()]),
             }],
         );
-        let plan = plan_tab(&tab, "\"t\"".into(), &cols()).unwrap();
+        let plan = plan_tab(&tab, "\"t\"".into(), &cols(), &[]).unwrap();
         let keys: Vec<(&str, bool)> = plan
             .resolved
             .keys
@@ -325,7 +351,9 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            plan_tab(&bad_sort, "t".into(), &cols()).unwrap_err().field,
+            plan_tab(&bad_sort, "t".into(), &cols(), &[])
+                .unwrap_err()
+                .field,
             "sort[0].column"
         );
         let bad_filter = sheet_tab(
@@ -337,7 +365,7 @@ mod tests {
             }],
         );
         assert_eq!(
-            plan_tab(&bad_filter, "t".into(), &cols())
+            plan_tab(&bad_filter, "t".into(), &cols(), &[])
                 .unwrap_err()
                 .field,
             "filters[0].column"
@@ -351,22 +379,32 @@ mod tests {
         pins.insert("iceberg.s.t".to_string(), 42);
         let now = Utc::now();
         let a = index_key(
-            Uuid::from_u128(1),
+            IndexScope {
+                workspace_id: Uuid::from_u128(8),
+                database_id: Uuid::from_u128(9),
+                workbook_id: Uuid::from_u128(1),
+                viewer: Uuid::from_u128(2),
+            },
             &tab,
-            Uuid::from_u128(2),
             "src",
             &pins,
+            &[],
             now,
         );
         assert_eq!(a.snapshot_ids, vec![42]);
         assert_eq!(a.viewer, Uuid::from_u128(2));
         assert_eq!(a.tab, "t1");
         let b = index_key(
-            Uuid::from_u128(1),
+            IndexScope {
+                workspace_id: Uuid::from_u128(8),
+                database_id: Uuid::from_u128(9),
+                workbook_id: Uuid::from_u128(1),
+                viewer: Uuid::from_u128(3),
+            },
             &tab,
-            Uuid::from_u128(3),
             "src",
             &pins,
+            &[],
             now,
         );
         assert_ne!(a.cache_key(), b.cache_key());
@@ -376,12 +414,19 @@ mod tests {
     fn boundary_rows_parse_into_typed_keys_and_total() {
         let types = vec!["decimal(12, 2)".to_string(), "bigint".to_string()];
         let rows = vec![
-            vec![json!("-0.10"), json!(1), json!(1), json!(15000)],
-            vec![json!(null), json!("7"), json!(10001), json!("15000")],
+            vec![json!("-0.10"), json!(1), json!(1), json!(15000), json!(0)],
+            vec![
+                json!(null),
+                json!("7"),
+                json!(10001),
+                json!("15000"),
+                json!("3"),
+            ],
         ];
         let index = boundary_index_from_rows(&types, &rows, 10_000).unwrap();
         assert_eq!(index.total, 15_000);
         assert_eq!(index.step, 10_000);
+        assert_eq!(index.dups, vec![0, 3]);
         assert_eq!(
             index.keys,
             vec![
@@ -397,10 +442,15 @@ mod tests {
     fn boundary_rows_reject_bad_shapes_and_literals() {
         let types = vec!["decimal(12, 2)".to_string()];
         assert!(boundary_index_from_rows(&types, &[vec![json!("1")]], 10).is_err());
-        let skipped = vec![vec![json!("1"), json!(2), json!(5)]];
+        let skipped = vec![vec![json!("1"), json!(2), json!(5), json!(0)]];
         assert!(boundary_index_from_rows(&types, &skipped, 10).is_err());
-        let injected = vec![vec![json!("1; DROP"), json!(1), json!(5)]];
+        let injected = vec![vec![json!("1; DROP"), json!(1), json!(5), json!(0)]];
         assert!(boundary_index_from_rows(&types, &injected, 10).is_err());
+        // No dup column, or a tie run longer than the rows before the boundary.
+        let no_dup = vec![vec![json!("1"), json!(1), json!(5)]];
+        assert!(boundary_index_from_rows(&types, &no_dup, 10).is_err());
+        let too_many = vec![vec![json!("1"), json!(1), json!(5), json!(1)]];
+        assert!(boundary_index_from_rows(&types, &too_many, 10).is_err());
     }
 
     #[test]

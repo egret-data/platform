@@ -175,6 +175,7 @@ impl QueryExecPort for FakeEngine {
                 json!("r0"),
                 json!(1),
                 json!(8),
+                json!(0),
             ]]));
         }
         if let Some(text) = self.fail.lock().unwrap().clone() {
@@ -187,9 +188,9 @@ impl QueryExecPort for FakeEngine {
             return Ok(table(vec![self.summary.lock().unwrap().clone()]));
         }
         if sql.contains(") AS w ORDER BY") {
-            // A probe: rows after the row-0 boundary (literal 'r0') when present,
-            // then OFFSET/LIMIT.
-            let base = usize::from(sql.contains("'r0'"));
+            // A probe: rows from the row-0 boundary (inclusive `>= 'r0'`), then
+            // OFFSET/LIMIT; the boundary row is row 0, so the base is 0.
+            let base = 0;
             let skip = number_after(sql, " OFFSET ").unwrap_or(0);
             let limit = number_after(sql, " LIMIT ").unwrap_or(0);
             let data = name_column();
@@ -313,7 +314,11 @@ async fn fixture() -> Fixture {
         audit: sink,
         exec: engine.clone(),
         signer: signer.clone(),
-        index_cache: cache.clone(),
+        windows: {
+            let mut w = egret_sheets::deep::WindowService::default();
+            w.cache = cache.clone();
+            w
+        },
     };
     Fixture {
         db: db.clone(),
@@ -523,7 +528,7 @@ async fn summary_over_a_row_range_uses_the_index_and_keeps_decimal_strings() {
         .find(|q| q.starts_with("SELECT count(\"amount\")"))
         .expect("summary ran");
     assert!(summary.contains(PINNED), "{summary}");
-    assert!(summary.ends_with("OFFSET 1 LIMIT 3) AS w"), "{summary}");
+    assert!(summary.ends_with("OFFSET 2 LIMIT 3) AS w"), "{summary}");
 }
 
 #[tokio::test]
@@ -846,8 +851,8 @@ async fn expired_or_tampered_sessions_are_410_and_400() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["code"], json!("invalid_session"));
-    // A fresh token for the same claims works.
-    let fresh = f.token(wb, f.owner, chrono::Utc::now());
+    // A freshly opened session works (a hand-signed token has no tab fingerprint).
+    let fresh = f.open(wb, &f.owner_tok).await;
     let (s, v) = f.count(wb, &f.owner_tok, json!({ "session": fresh })).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }

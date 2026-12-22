@@ -197,9 +197,9 @@ mod tests {
         assert_eq!(
             plan.sql,
             "SELECT count(\"amount\"), sum(\"amount\"), avg(\"amount\"), min(\"amount\"), \
-             max(\"amount\") FROM (SELECT * FROM \"t\" WHERE (\"name\" = ?) AND (\"id\" > 10) \
+             max(\"amount\") FROM (SELECT * FROM \"t\" WHERE (\"name\" = ?) AND (\"id\" >= 10) \
              AND (\"id\" <= 20) AND (\"id\" >= 10 AND \"id\" <= 20) ORDER BY \"id\" ASC NULLS LAST \
-             OFFSET 4 LIMIT 3) AS w"
+             OFFSET 5 LIMIT 3) AS w"
         );
         assert_eq!(plan.params, status_filter().params);
         assert!(!plan.sql.contains("DROP"));
@@ -408,7 +408,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(plan.sql.contains("OFFSET 4 LIMIT 5"), "{}", plan.sql);
+        assert!(plan.sql.contains("OFFSET 5 LIMIT 5"), "{}", plan.sql);
     }
 
     #[test]

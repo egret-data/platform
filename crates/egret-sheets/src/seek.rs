@@ -216,7 +216,12 @@ pub fn first_screen_sql(source: &str, columns: &[String], limit: u32) -> String 
     )
 }
 
-/// Boundary-index SQL: every `step`-th sort key of the **filtered** window.
+/// Boundary-index SQL: every `step`-th sort key of the **filtered** window,
+/// as `<keys…>, rn, total, dup`.
+///
+/// `dup` is how many rows tying the boundary row on every key come **before** it
+/// (`row_number() - rank()` over the same ORDER BY, one sort pass): the window
+/// seek reads from the first row of the tie run (`>= key`) and skips `dup` more.
 ///
 /// The filter is applied inside the subquery, before `row_number()` and
 /// `count(*) OVER ()`, so both the ordinal and the total are over the rows the
@@ -240,8 +245,8 @@ pub fn boundary_index_sql(
         .collect::<Vec<_>>()
         .join(", ");
     let mut inner = format!(
-        "SELECT {key_columns}, row_number() OVER (ORDER BY {}) AS rn, count(*) OVER () AS total FROM {source}",
-        order_by_clause(keys)
+        "SELECT {key_columns}, row_number() OVER (ORDER BY {order}) AS rn, rank() OVER (ORDER BY {order}) AS rk, count(*) OVER () AS total FROM {source}",
+        order = order_by_clause(keys)
     );
     if let Some(fragment) = filter_sql.filter(|sql| !sql.is_empty()) {
         inner.push_str(" WHERE (");
@@ -249,7 +254,7 @@ pub fn boundary_index_sql(
         inner.push(')');
     }
     Ok(format!(
-        "SELECT {key_columns}, rn, total FROM ({inner}) AS b WHERE rn % {step} = 1"
+        "SELECT {key_columns}, rn, total, rn - rk AS dup FROM ({inner}) AS b WHERE rn % {step} = 1"
     ))
 }
 
@@ -274,6 +279,22 @@ fn greater_than_term(key: &SortKey, literal: &Literal) -> Option<String> {
     }
 }
 
+/// `col >= K` (`<=` descending) for the last key of an inclusive lower bound;
+/// a NULL bound is exactly the NULL rows (NULLS LAST: nothing follows them).
+fn at_or_after_term(key: &SortKey, literal: &Literal) -> String {
+    let column = quote_ident(&key.column);
+    if matches!(literal, Literal::Null) {
+        return format!("{column} IS NULL");
+    }
+    let comparison = if key.desc { "<=" } else { ">=" };
+    let value = render_literal(literal);
+    if key.nullable {
+        format!("({column} {comparison} {value} OR {column} IS NULL)")
+    } else {
+        format!("{column} {comparison} {value}")
+    }
+}
+
 fn equality_term(key: &SortKey, literal: &Literal) -> String {
     let column = quote_ident(&key.column);
     if matches!(literal, Literal::Null) {
@@ -288,18 +309,14 @@ fn predicate_from(keys: &[SortKey], after: &[Literal], index: usize) -> Predicat
     let literal = &after[index];
     let greater = greater_than_term(key, literal);
     if index + 1 == keys.len() {
+        // The last key is inclusive: the bound row and its tie run are read, and
+        // the caller skips the rows of the run that come before the window.
         return Predicate {
-            sql: greater.unwrap_or_else(|| "FALSE".to_string()),
+            sql: at_or_after_term(key, literal),
             top_level_or: false,
         };
     }
     let rest = predicate_from(keys, after, index + 1);
-    if rest.sql == "FALSE" {
-        return Predicate {
-            sql: greater.unwrap_or_else(|| "FALSE".to_string()),
-            top_level_or: false,
-        };
-    }
     let rest_sql = if rest.top_level_or {
         format!("({})", rest.sql)
     } else {
@@ -447,14 +464,15 @@ fn validate_boundary(keys: &[SortKey], boundary: &[Literal]) -> Result<(), SeekE
 
 /// Bounded keyset window.
 ///
-/// `after` is an exclusive lower boundary and `before` an inclusive upper
-/// boundary, both in `keys` order. `filter_sql` is a compiled filter fragment
+/// `from` is an **inclusive** lower boundary (the tie run it belongs to is read
+/// whole, so a caller skips the run's earlier rows with `skip`) and `before` an
+/// inclusive upper boundary, both in `keys` order. `filter_sql` is a compiled filter fragment
 /// (already `?`-parameterised) ANDed in front of the boundary clauses; the
 /// caller passes its params to `execute_as_with_params`.
 pub fn window_sql(
     source: &str,
     keys: &[SortKey],
-    after: Option<&[Literal]>,
+    from: Option<&[Literal]>,
     before: Option<&[Literal]>,
     skip: u64,
     limit: u32,
@@ -463,7 +481,7 @@ pub fn window_sql(
     if keys.is_empty() {
         return Err(SeekError::EmptyKeys);
     }
-    if let Some(boundary) = after {
+    if let Some(boundary) = from {
         validate_boundary(keys, boundary)?;
     }
     if let Some(boundary) = before {
@@ -473,7 +491,7 @@ pub fn window_sql(
     if let Some(fragment) = filter_sql.filter(|sql| !sql.is_empty()) {
         clauses.push(format!("({fragment})"));
     }
-    if let Some(boundary) = after {
+    if let Some(boundary) = from {
         clauses.push(format!("({})", predicate_from(keys, boundary, 0).sql));
     }
     if let Some(boundary) = before {
@@ -482,7 +500,7 @@ pub fn window_sql(
             clauses.push(format!("({upper})"));
         }
     }
-    if let Some(range) = leading_key_range(keys, after, before) {
+    if let Some(range) = leading_key_range(keys, from, before) {
         clauses.push(format!("({range})"));
     }
     let mut sql = format!("SELECT * FROM {source}");
@@ -549,7 +567,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT \"l_orderkey\", \"l_linenumber\", rn, total FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn, count(*) OVER () AS total FROM iceberg.spike_r5.lineitem_100m) AS b WHERE rn % 10000 = 1"
+            "SELECT \"l_orderkey\", \"l_linenumber\", rn, total, rn - rk AS dup FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn, rank() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rk, count(*) OVER () AS total FROM iceberg.spike_r5.lineitem_100m) AS b WHERE rn % 10000 = 1"
         );
     }
 
@@ -564,7 +582,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT \"l_orderkey\", rn, total FROM (SELECT \"l_orderkey\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST) AS rn, count(*) OVER () AS total FROM iceberg.sales.orders WHERE (\"status\" = ?)) AS b WHERE rn % 10000 = 1"
+            "SELECT \"l_orderkey\", rn, total, rn - rk AS dup FROM (SELECT \"l_orderkey\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST) AS rn, rank() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST) AS rk, count(*) OVER () AS total FROM iceberg.sales.orders WHERE (\"status\" = ?)) AS b WHERE rn % 10000 = 1"
         );
         let subquery_end = sql.find(") AS b").expect("subquery end");
         let filter_at = sql.find("WHERE (\"").expect("filter WHERE");
@@ -610,7 +628,7 @@ mod tests {
         let sql = window_sql("t", &keys, Some(&[Literal::Int(100)]), None, 0, 50, None).unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"k1\" > 100) AND (\"k1\" >= 100) ORDER BY \"k1\" ASC NULLS LAST LIMIT 50"
+            "SELECT * FROM t WHERE (\"k1\" >= 100) AND (\"k1\" >= 100) ORDER BY \"k1\" ASC NULLS LAST LIMIT 50"
         );
         assert!(!sql.contains("ROW("), "row-value comparison leaked: {sql}");
     }
@@ -633,7 +651,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM iceberg.spike_r5.lineitem_100m WHERE (\"l_orderkey\" > 10 OR (\"l_orderkey\" = 10 AND \"l_linenumber\" > 20)) AND (\"l_orderkey\" < 20 OR (\"l_orderkey\" = 20 AND \"l_linenumber\" <= 30)) AND (\"l_orderkey\" >= 10 AND \"l_orderkey\" <= 20) ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST OFFSET 5 LIMIT 200"
+            "SELECT * FROM iceberg.spike_r5.lineitem_100m WHERE (\"l_orderkey\" > 10 OR (\"l_orderkey\" = 10 AND \"l_linenumber\" >= 20)) AND (\"l_orderkey\" < 20 OR (\"l_orderkey\" = 20 AND \"l_linenumber\" <= 30)) AND (\"l_orderkey\" >= 10 AND \"l_orderkey\" <= 20) ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST OFFSET 5 LIMIT 200"
         );
         assert!(!sql.contains("ROW("), "row-value comparison leaked: {sql}");
         assert!(
@@ -661,7 +679,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"k1\" > 1 OR (\"k1\" = 1 AND (\"k2\" > 2 OR (\"k2\" = 2 AND \"k3\" > 3)))) AND (\"k1\" < 4 OR (\"k1\" = 4 AND (\"k2\" < 5 OR (\"k2\" = 5 AND \"k3\" <= 6)))) AND (\"k1\" >= 1 AND \"k1\" <= 4) ORDER BY \"k1\" ASC NULLS LAST, \"k2\" ASC NULLS LAST, \"k3\" ASC NULLS LAST LIMIT 200"
+            "SELECT * FROM t WHERE (\"k1\" > 1 OR (\"k1\" = 1 AND (\"k2\" > 2 OR (\"k2\" = 2 AND \"k3\" >= 3)))) AND (\"k1\" < 4 OR (\"k1\" = 4 AND (\"k2\" < 5 OR (\"k2\" = 5 AND \"k3\" <= 6)))) AND (\"k1\" >= 1 AND \"k1\" <= 4) ORDER BY \"k1\" ASC NULLS LAST, \"k2\" ASC NULLS LAST, \"k3\" ASC NULLS LAST LIMIT 200"
         );
         assert!(!sql.contains("ROW("), "row-value comparison leaked: {sql}");
     }
@@ -681,7 +699,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"k1\" < 10 OR (\"k1\" = 10 AND \"k2\" > 5)) AND (\"k1\" > 4 OR (\"k1\" = 4 AND \"k2\" <= 9)) AND (\"k1\" <= 10 AND \"k1\" >= 4) ORDER BY \"k1\" DESC NULLS LAST, \"k2\" ASC NULLS LAST LIMIT 200"
+            "SELECT * FROM t WHERE (\"k1\" < 10 OR (\"k1\" = 10 AND \"k2\" >= 5)) AND (\"k1\" > 4 OR (\"k1\" = 4 AND \"k2\" <= 9)) AND (\"k1\" <= 10 AND \"k1\" >= 4) ORDER BY \"k1\" DESC NULLS LAST, \"k2\" ASC NULLS LAST LIMIT 200"
         );
         assert!(!sql.contains("ROW("), "row-value comparison leaked: {sql}");
     }
@@ -705,7 +723,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"k1\" < 10 OR (\"k1\" = 10 AND (\"k2\" > 20 OR (\"k2\" = 20 AND \"k3\" < 30)))) AND (\"k1\" > 5 OR (\"k1\" = 5 AND (\"k2\" < 6 OR (\"k2\" = 6 AND \"k3\" >= 7)))) AND (\"k1\" <= 10 AND \"k1\" >= 5) ORDER BY \"k1\" DESC NULLS LAST, \"k2\" ASC NULLS LAST, \"k3\" DESC NULLS LAST LIMIT 200"
+            "SELECT * FROM t WHERE (\"k1\" < 10 OR (\"k1\" = 10 AND (\"k2\" > 20 OR (\"k2\" = 20 AND \"k3\" <= 30)))) AND (\"k1\" > 5 OR (\"k1\" = 5 AND (\"k2\" < 6 OR (\"k2\" = 6 AND \"k3\" >= 7)))) AND (\"k1\" <= 10 AND \"k1\" >= 5) ORDER BY \"k1\" DESC NULLS LAST, \"k2\" ASC NULLS LAST, \"k3\" DESC NULLS LAST LIMIT 200"
         );
         assert!(!sql.contains("ROW("), "row-value comparison leaked: {sql}");
     }
@@ -725,8 +743,36 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE ((\"k1\" > 10 OR \"k1\" IS NULL) OR (\"k1\" = 10 AND \"k2\" > 20)) AND (\"k1\" >= 10 OR \"k1\" IS NULL) ORDER BY \"k1\" ASC NULLS LAST, \"k2\" ASC NULLS LAST LIMIT 100"
+            "SELECT * FROM t WHERE ((\"k1\" > 10 OR \"k1\" IS NULL) OR (\"k1\" = 10 AND \"k2\" >= 20)) AND (\"k1\" >= 10 OR \"k1\" IS NULL) ORDER BY \"k1\" ASC NULLS LAST, \"k2\" ASC NULLS LAST LIMIT 100"
         );
+    }
+
+    #[test]
+    fn window_lower_bound_on_the_last_key_is_inclusive_and_exactly_null_rows_for_null() {
+        let keys = [key("a", false, false), key("b", true, true)];
+        let sql = window_sql(
+            "t",
+            &keys,
+            Some(&[Literal::Int(1), Literal::Int(5)]),
+            None,
+            3,
+            10,
+            None,
+        )
+        .unwrap();
+        assert!(sql.contains("(\"b\" <= 5 OR \"b\" IS NULL)"), "{sql}");
+        assert!(!sql.contains("\"b\" < 5"), "{sql}");
+        let sql = window_sql(
+            "t",
+            &keys,
+            Some(&[Literal::Int(1), Literal::Null]),
+            None,
+            0,
+            10,
+            None,
+        )
+        .unwrap();
+        assert!(sql.contains("\"a\" = 1 AND \"b\" IS NULL"), "{sql}");
     }
 
     #[test]
@@ -743,7 +789,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            sql.contains("\"id\" IS NULL AND \"k2\" > 20"),
+            sql.contains("\"id\" IS NULL AND \"k2\" >= 20"),
             "a NULL key boundary must stay NULL-safe: {sql}"
         );
     }
@@ -783,7 +829,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"status\" = ?) AND (\"k1\" > 100) AND (\"k1\" >= 100) ORDER BY \"k1\" ASC NULLS LAST LIMIT 50"
+            "SELECT * FROM t WHERE (\"status\" = ?) AND (\"k1\" >= 100) AND (\"k1\" >= 100) ORDER BY \"k1\" ASC NULLS LAST LIMIT 50"
         );
     }
 
@@ -820,7 +866,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"d\" > DATE '1995-03-14' OR (\"d\" = DATE '1995-03-14' AND (\"n\" > 17.5 OR (\"n\" = 17.5 AND \"t\" > 'MAIL')))) AND (\"d\" >= DATE '1995-03-14') ORDER BY \"d\" ASC NULLS LAST, \"n\" ASC NULLS LAST, \"t\" ASC NULLS LAST LIMIT 10"
+            "SELECT * FROM t WHERE (\"d\" > DATE '1995-03-14' OR (\"d\" = DATE '1995-03-14' AND (\"n\" > 17.5 OR (\"n\" = 17.5 AND \"t\" >= 'MAIL')))) AND (\"d\" >= DATE '1995-03-14') ORDER BY \"d\" ASC NULLS LAST, \"n\" ASC NULLS LAST, \"t\" ASC NULLS LAST LIMIT 10"
         );
     }
 
@@ -847,7 +893,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT * FROM t WHERE (\"b\" > TRUE OR (\"b\" = TRUE AND (\"ts\" > TIMESTAMP '2026-12-22 10:00:00' OR (\"ts\" = TIMESTAMP '2026-12-22 10:00:00' AND \"x\" > 1.2e5)))) AND (\"b\" >= TRUE) ORDER BY \"b\" ASC NULLS LAST, \"ts\" ASC NULLS LAST, \"x\" ASC NULLS LAST LIMIT 10"
+            "SELECT * FROM t WHERE (\"b\" > TRUE OR (\"b\" = TRUE AND (\"ts\" > TIMESTAMP '2026-12-22 10:00:00' OR (\"ts\" = TIMESTAMP '2026-12-22 10:00:00' AND \"x\" >= 1.2e5)))) AND (\"b\" >= TRUE) ORDER BY \"b\" ASC NULLS LAST, \"ts\" ASC NULLS LAST, \"x\" ASC NULLS LAST LIMIT 10"
         );
     }
 

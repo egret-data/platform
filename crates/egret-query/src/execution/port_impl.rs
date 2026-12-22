@@ -115,7 +115,7 @@ fn describe_error(e: EngineError) -> Error {
 /// preview loop shows it to them, and at the serving seam `InvalidInput` is
 /// provably the only variant whose text came from the engine — which is what
 /// lets the serving router classify it without a typed marker.
-fn execute_error(e: EngineError) -> Error {
+pub(crate) fn execute_error(e: EngineError) -> Error {
     let detail = e.to_string();
     match e {
         EngineError::Forbidden => Error::Forbidden,
@@ -179,7 +179,7 @@ fn delegation_error(e: EngineApiError) -> Error {
 /// means calling this, not copying it.
 ///
 /// Returns a `ConnSpec`; the caller supplies the verb.
-async fn connect_as(
+pub(crate) async fn connect_as(
     st: &EngineState,
     ws: Uuid,
     database_id: Uuid,
