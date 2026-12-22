@@ -147,6 +147,18 @@ pub(crate) fn number_of(x: &Frag, ty: SqlType) -> Option<Frag> {
     }
 }
 
+/// Trimmed text as a finite DOUBLE; NULL when it is not a number, and for `NaN`, `Infinity` and `-Infinity`,
+/// which `TRY_CAST` accepts but a spreadsheet user means as words (the literal path parses them as text).
+pub(crate) fn finite_double(trimmed: &Frag) -> Frag {
+    sql![
+        "CASE WHEN IS_FINITE(TRY_CAST(",
+        trimmed,
+        " AS DOUBLE)) THEN TRY_CAST(",
+        trimmed,
+        " AS DOUBLE) END"
+    ]
+}
+
 fn op_sql(op: Op) -> &'static str {
     match op {
         Op::Eq => "=",
@@ -173,9 +185,9 @@ pub fn literal_predicate(cell: &Frag, ty: SqlType, c: &Criterion) -> Frag {
         Operand::Blank => blank_cell(cell, ty),
         Operand::Number(n) => match (ty, number_of(cell, ty)) {
             (SqlType::Varchar, _) => sql![
-                "(TRY_CAST(TRIM(",
-                cell,
-                ") AS DOUBLE) = ",
+                "(",
+                finite_double(&sql!["TRIM(", cell, ")"]),
+                " = ",
                 Frag::trusted(double_literal(*n)),
                 ")"
             ],
@@ -272,7 +284,13 @@ pub(crate) fn runtime_predicate(cell: &Frag, ty: SqlType, crit: &Val) -> Frag {
             let want = sql!["COALESCE(", want, ", 0.0)"];
             match (ty, number_of(cell, ty)) {
                 (SqlType::Varchar, _) => {
-                    sql!["(TRY_CAST(TRIM(", cell, ") AS DOUBLE) = ", want, ")"]
+                    sql![
+                        "(",
+                        finite_double(&sql!["TRIM(", cell, ")"]),
+                        " = ",
+                        want,
+                        ")"
+                    ]
                 }
                 (_, Some(x)) => sql!["(", x, " = ", want, ")"],
                 _ => Frag::lit("FALSE"),
@@ -317,13 +335,19 @@ fn runtime_text(cell: &Frag, ty: SqlType, raw: &Frag) -> Frag {
         " THEN 1 ELSE 0 END"
     ];
     let rest = sql!["SUBSTR(", &cs, ", ", op_len, " + 1)"];
-    let num = sql!["TRY_CAST(TRIM(", &rest, ") AS DOUBLE)"];
+    let num = finite_double(&sql!["TRIM(", &rest, ")"]);
     let like = like_sql(&rest);
 
     // `=`: the answer for one row, NULL when the cell is blank and the criterion is not about blanks.
     let blank = blank_cell(cell, ty);
     let by_number = match (ty, number_of(cell, ty)) {
-        (SqlType::Varchar, _) => sql!["(TRY_CAST(TRIM(", cell, ") AS DOUBLE) = ", &num, ")"],
+        (SqlType::Varchar, _) => sql![
+            "(",
+            finite_double(&sql!["TRIM(", cell, ")"]),
+            " = ",
+            &num,
+            ")"
+        ],
         (_, Some(x)) => sql!["(", x, " = ", &num, ")"],
         _ => Frag::lit("FALSE"),
     };
