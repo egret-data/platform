@@ -300,6 +300,7 @@ async fn fixture() -> Fixture {
         audit: sink,
         exec: engine.clone(),
         signer: signer.clone(),
+        windows: Default::default(),
     };
     Fixture {
         owner_tok: token_for(&sessions, owner).await,
@@ -1020,7 +1021,8 @@ async fn window_bounds_and_later_tasks() {
         )
         .await;
     assert_eq!(s, StatusCode::OK);
-    // Past the first screen, or a sorted tab: the boundary index (B5).
+    // Past the first screen, or a sorted tab: no longer 501 — the boundary
+    // index serves them (B5; `tests/b5_window_wire.rs`).
     let (s, _) = f
         .window(
             wb,
@@ -1029,14 +1031,15 @@ async fn window_bounds_and_later_tasks() {
             json!({ "offset": 500, "limit": 5 }),
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    assert_ne!(s, StatusCode::NOT_IMPLEMENTED);
     let mut sorted = f.tab("t1", f.table_source());
     sorted["sort"] = json!([{ "column": "amount", "dir": "desc" }]);
     let (wb2, _) = f.workbook(vec![sorted]).await;
-    let (s, _) = f
+    let (s, v) = f
         .window(wb2, "t1", &f.viewer_tok, json!({ "offset": 0, "limit": 5 }))
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(f.engine.sqls().iter().any(|q| q.contains("ORDER BY \"amount\" DESC")));
 }
 
 #[tokio::test]

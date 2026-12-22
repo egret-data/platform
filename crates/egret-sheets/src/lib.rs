@@ -16,6 +16,7 @@
 
 pub mod audit;
 pub mod cancel;
+pub mod deep;
 pub mod doc;
 pub mod dto;
 pub mod filters;

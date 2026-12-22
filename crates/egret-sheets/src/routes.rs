@@ -1,9 +1,9 @@
 //! HTTP routes for Egret Sheets (`/api/v1/ws/{ws}/sheets…`).
 //!
 //! Task B3 implements workbook CRUD, versions, trash and audit; B4 open, refresh
-//! and the first-screen window. Count, summary, edge and window-build cancel stay
-//! `501 not_implemented` until B5/B6, as do windows past the first screen or over
-//! a sorted/filtered tab (B5).
+//! and the first-screen window; B5 sorted, filtered and deep windows over the
+//! boundary index, `202 building` and window-build cancel ([`crate::deep`]).
+//! Count, summary and edge stay `501 not_implemented` until B6.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -46,6 +46,8 @@ pub struct SheetsApiState {
     pub exec: Arc<dyn QueryExecPort>,
     /// Signs and checks open/window session tokens (key derived from `security.secret_key`).
     pub signer: SessionSigner,
+    /// Boundary-index cache and cancellable builds for windows past the first screen.
+    pub windows: crate::deep::WindowService,
 }
 
 impl Default for SheetsApiState {
@@ -65,6 +67,7 @@ impl Default for SheetsApiState {
             audit,
             exec: Arc::new(NoEngine),
             signer: SessionSigner::from_key(rand_key()),
+            windows: crate::deep::WindowService::default(),
             db,
         }
     }
@@ -1064,7 +1067,7 @@ async fn read_window(
     WsContext(ctx): WsContext,
     Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
     body: Result<Json<Value>, JsonRejection>,
-) -> SheetsResult<Json<WindowResponse>> {
+) -> SheetsResult<Response> {
     let raw = read_json(body)?;
     let req: WindowRequest =
         serde_json::from_value(raw).map_err(|e| ValidationError::new("body", e.to_string()))?;
@@ -1093,14 +1096,16 @@ async fn read_window(
         None => (wb.doc.clone(), BTreeMap::new(), chrono::Utc::now()),
     };
     let tab = find_tab(&doc, &tab_key)?;
-    if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
-        // Past the first screen, or sorted/filtered: the boundary index (Task B5).
-        return Err(not_implemented());
-    }
     let src = source::resolve(&st.db, &*st.pdp, &ctx, &tab.source)
         .await
         .map_err(source_error)?;
     let columns = describe(&st, &ctx, &src, &pins).await?;
+    if req.offset >= FIRST_SCREEN_ROWS || !tab.sort.is_empty() || !tab.filters.is_empty() {
+        // Past the first screen, or sorted/filtered: bounded seek over the
+        // viewer's boundary index (Task B5).
+        return deep_window(&st, &ctx, wb.id, tab, &src, &pins, &columns, &req, data_as_of)
+            .await;
+    }
     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
     let sql = window::first_window_sql(
         src.engine,
@@ -1141,7 +1146,104 @@ async fn read_window(
         total_exact: false,
         session: req.session,
         data_as_of,
-    }))
+    })
+    .into_response())
+}
+
+/// A sorted, filtered or deep window: `200 WindowResponse`, or `202
+/// WindowBuilding` with `Retry-After` while the boundary index builds.
+#[allow(clippy::too_many_arguments)]
+async fn deep_window(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    workbook_id: Uuid,
+    tab: &SheetTab,
+    src: &ResolvedSource,
+    pins: &BTreeMap<String, i64>,
+    columns: &[egret_core::ColumnMeta],
+    req: &WindowRequest,
+    data_as_of: chrono::DateTime<chrono::Utc>,
+) -> SheetsResult<Response> {
+    use crate::deep::{DeepError, WindowCall, WindowOutcome};
+    if src.engine != egret_query_api::Engine::Trino {
+        return Err(ValidationError::new(
+            "source",
+            "sorted, filtered or deep windows need a Trino source in S1",
+        )
+        .into());
+    }
+    let source_sql = src.from_clause(pins);
+    let outcome = st
+        .windows
+        .window(
+            Arc::clone(&st.exec),
+            WindowCall {
+                ws: ctx.workspace_id.0,
+                workbook_id,
+                viewer: ctx.principal.user_id,
+                database_id: src.database_id,
+                source_sql: &source_sql,
+                pins,
+                columns,
+                tab,
+                offset: req.offset,
+                limit: req.limit,
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            DeepError::Invalid(v) => v.into(),
+            DeepError::Forbidden => domain(SheetsHttpError::SourceForbidden {
+                object: src.object.clone(),
+            }),
+            DeepError::Engine(e) => engine_error(e, src),
+            DeepError::Build(msg) => {
+                tracing::warn!(%msg, "sheets window: boundary index unavailable");
+                Error::DependencyUnavailable(
+                    "the row index for this tab could not be built; try again".into(),
+                )
+                .into()
+            }
+        })?;
+    match outcome {
+        WindowOutcome::Building { progress } => {
+            let mut resp = (
+                StatusCode::ACCEPTED,
+                Json(WindowBuilding {
+                    building: true,
+                    progress: progress.clamp(0.0, 1.0),
+                }),
+            )
+                .into_response();
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from(st.windows.retry_after_secs),
+            );
+            Ok(resp)
+        }
+        WindowOutcome::Rows { result, total } => {
+            let tag_columns = if result.columns.is_empty() {
+                columns
+            } else {
+                &result.columns
+            };
+            let rows = result
+                .rows
+                .iter()
+                .take(req.limit as usize)
+                .map(|r| window::row_cells(tag_columns, r))
+                .collect();
+            Ok(Json(WindowResponse {
+                offset: req.offset,
+                rows,
+                total,
+                total_exact: total.is_some(),
+                session: req.session.clone(),
+                data_as_of,
+            })
+            .into_response())
+        }
+    }
 }
 
 #[utoipa::path(
@@ -1163,8 +1265,18 @@ async fn read_window(
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
-async fn cancel_window_build(WsContext(_ctx): WsContext) -> SheetsResult<StatusCode> {
-    Err(not_implemented())
+async fn cancel_window_build(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id, tab_key)): Path<(String, Uuid, String)>,
+) -> SheetsResult<StatusCode> {
+    let wb = readable_workbook(&st, &ctx, id).await?;
+    find_tab(&wb.doc, &tab_key)?;
+    // Only the caller's own builds: the index and its build are per viewer.
+    st.windows
+        .cancel(wb.id, &tab_key, ctx.principal.user_id.0)
+        .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
