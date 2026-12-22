@@ -30,6 +30,7 @@ struct Fixture {
     owner_tok: String,
     admin_tok: String,
     viewer_tok: String,
+    nosheet_tok: String,
     audit_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
 }
 
@@ -86,6 +87,23 @@ async fn fixture() -> Fixture {
     add_member(&db, ws, viewer, "ws_viewer").await;
     add_member(&db, ws, admin, "ws_admin").await;
 
+    let nosheet = seed_user(&db).await;
+    let role_name = format!("ws_nosheet_{}", Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO roles (scope, name) VALUES ('workspace', $1)")
+        .bind(&role_name)
+        .execute(&db.pool)
+        .await
+        .expect("role");
+    sqlx::query(
+        "INSERT INTO role_permissions (role_id, permission) \
+         SELECT id, 'workflow:read' FROM roles WHERE name = $1",
+    )
+    .bind(&role_name)
+    .execute(&db.pool)
+    .await
+    .expect("role perm");
+    add_member(&db, ws, nosheet, &role_name).await;
+
     let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
         CedarPdp::build(db.clone(), &egret_events::EventBus::new())
             .await
@@ -120,6 +138,11 @@ async fn fixture() -> Fixture {
         .await
         .expect("session")
         .token;
+    let nosheet_tok = sessions
+        .create(UserId(nosheet), "test", "127.0.0.1")
+        .await
+        .expect("session")
+        .token;
     Fixture {
         db,
         app: sheets_app(st),
@@ -130,6 +153,7 @@ async fn fixture() -> Fixture {
         owner_tok,
         admin_tok,
         viewer_tok,
+        nosheet_tok,
         audit_rx: tokio::sync::Mutex::new(audit_rx),
     }
 }
@@ -510,22 +534,18 @@ async fn put_settings_is_workspace_admin_only() {
 #[tokio::test]
 async fn get_settings_needs_sheet_read() {
     let f = fixture().await;
-    let stranger = seed_user(&f.db).await;
-    let sessions = SessionService::new(
-        f.db.clone(),
-        chrono::Duration::hours(1),
-        chrono::Duration::minutes(5),
-    );
-    let tok = sessions
-        .create(UserId(stranger), "test", "127.0.0.1")
-        .await
-        .expect("session")
-        .token;
-    let (status, _, body) = send(&f.app, "GET", &settings_uri(&f), Some(&tok), &[], None).await;
-    assert!(
-        status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
-        "a non-member must not read the workspace's settings: {status} {body}"
-    );
+    // A member whose role carries no `sheet:*` permission: admitted by
+    // `WsContext`, so only the handler's own `sheet:read` check can refuse.
+    let (status, _, body) = send(
+        &f.app,
+        "GET",
+        &settings_uri(&f),
+        Some(&f.nosheet_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
 #[tokio::test]
