@@ -31,12 +31,11 @@ pub(crate) fn profile_masks(p: &ExplainProfile) -> Option<bool> {
             }
             match &mask.decision {
                 WireMaskDecision::NoMask => Some(false),
-                WireMaskDecision::Masked { result } => Some(
-                    result
-                        .mask_type
-                        .as_deref()
-                        .is_some_and(|t| t != "MASK_NONE"),
-                ),
+                // A decision naming no mask type says nothing about the
+                // transform the engine applies: unknown, never "clear".
+                WireMaskDecision::Masked { result } => {
+                    result.mask_type.as_deref().map(|t| t != "MASK_NONE")
+                }
                 WireMaskDecision::Undecidable { .. } => None,
             }
         }
@@ -75,4 +74,80 @@ pub async fn column_masks_for_user(
         out.push(answer.first().and_then(|r| agreed(&r.profiles)));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{agreed, profile_masks};
+    use crate::explain_wire::{
+        ExplainOpa, WireEngineType, WireMaskDecision, WireMaskResult, WireMechanism,
+    };
+    use crate::routes::{ExplainMask, ExplainProfile};
+
+    fn profile(mechanism: WireMechanism) -> ExplainProfile {
+        ExplainProfile {
+            service_id: 1,
+            service_name: "p".into(),
+            engine: WireEngineType::Trino,
+            mechanism,
+            opa: None,
+            engines_not_reapplied: Vec::new(),
+            no_tag_service_warning: None,
+            accesses: Vec::new(),
+            tags: Vec::new(),
+            tag_policies_in_download: 0,
+            mask: None,
+            row_filter: None,
+            clearance_masks_missing: Vec::new(),
+            effect_lines: Vec::new(),
+            masked_read_skips_access: false,
+            other_columns_access: None,
+        }
+    }
+
+    fn ranger(decision: WireMaskDecision) -> ExplainProfile {
+        ExplainProfile {
+            mask: Some(ExplainMask {
+                access_type: "select".into(),
+                decision,
+                attribution: None,
+                exemption: None,
+                replayed: None,
+            }),
+            ..profile(WireMechanism::Ranger)
+        }
+    }
+
+    fn masked(mask_type: Option<&str>) -> ExplainProfile {
+        ranger(WireMaskDecision::Masked {
+            result: WireMaskResult {
+                policy_id: Some(1),
+                policy_name: "m".into(),
+                mask_type: mask_type.map(str::to_string),
+                masked_value: None,
+                mask_condition: None,
+            },
+        })
+    }
+
+    fn opa(mask: Option<&str>) -> ExplainProfile {
+        ExplainProfile {
+            opa: Some(ExplainOpa {
+                column_mask: mask.map(str::to_string),
+                column_mask_type: None,
+                row_filter: None,
+            }),
+            ..profile(WireMechanism::Opa)
+        }
+    }
+
+    /// A mask decision that names no transform says nothing about what the
+    /// engine does: unknown, never "clear".
+    #[test]
+    fn a_masked_decision_without_a_mask_type_is_unknown() {
+        assert_eq!(profile_masks(&masked(None)), None);
+        assert_eq!(profile_masks(&masked(Some("MASK_NONE"))), Some(false));
+        assert_eq!(profile_masks(&masked(Some("MASK_HASH"))), Some(true));
+        assert_eq!(profile_masks(&ranger(WireMaskDecision::NoMask)), Some(false));
+    }
 }
