@@ -157,7 +157,10 @@ fn number_cell(value: &Value) -> Cell {
         Value::String(s) => {
             let t = s.trim();
             if matches!(t, "NaN" | "Infinity" | "-Infinity" | "+Infinity") {
-                Cell::E { v: "#NUM!".into() }
+                Cell::E {
+                    v: "#NUM!".into(),
+                    m: None,
+                }
             } else if is_decimal_text(t) {
                 Cell::N {
                     v: canonical_number(t),
@@ -349,6 +352,9 @@ pub fn open_columns(
                 ty: column_type(&c.ty),
                 key: false,
                 masked: masked.get(i).copied().flatten(),
+                calc: false,
+                formula: None,
+                error: None,
             }
         })
         .collect()
@@ -517,12 +523,14 @@ mod tests {
             key: "t1".into(),
             name: "Orders".into(),
             kind: TabKind::Data,
-            source: TabSource::Table {
+            source: Some(TabSource::Table {
                 database_id: Uuid::nil(),
                 catalog: "iceberg".into(),
                 schema: "sales".into(),
                 table: "orders".into(),
-            },
+            }),
+            calculated: Vec::new(),
+            content: None,
             columns: vec![TabColumn {
                 id: "a".into(),
                 label: Some("Amount".into()),
@@ -551,6 +559,9 @@ mod tests {
             ty,
             key: false,
             masked,
+            calc: false,
+            formula: None,
+            error: None,
         };
         assert_eq!(
             open_columns(&cols, &tab, &[Some(false), Some(true)]),
@@ -573,11 +584,17 @@ mod tests {
     fn non_finite_and_odd_numbers_are_not_passed_as_n() {
         assert_eq!(
             cell_for("double", &json!("NaN")),
-            Cell::E { v: "#NUM!".into() }
+            Cell::E {
+                v: "#NUM!".into(),
+                m: None
+            }
         );
         assert_eq!(
             cell_for("double", &json!("-Infinity")),
-            Cell::E { v: "#NUM!".into() }
+            Cell::E {
+                v: "#NUM!".into(),
+                m: None
+            }
         );
         assert_eq!(
             cell_for("double", &json!("1.5E10")),
@@ -615,7 +632,10 @@ mod tests {
         assert_eq!(cell_for("double", &json!("-5")), Cell::N { v: "-5".into() });
         assert_eq!(
             cell_for("double", &json!("+Infinity")),
-            Cell::E { v: "#NUM!".into() }
+            Cell::E {
+                v: "#NUM!".into(),
+                m: None
+            }
         );
     }
 

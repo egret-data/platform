@@ -145,6 +145,14 @@ fn compile_one(
             let high = typed_value(index, 1, ty, &values[1])?;
             Ok((format!("{column} BETWEEN ? AND ?"), vec![low, high]))
         }
+        // A source cell never holds an error value; calculated columns (B5) compile their own
+        // error predicate.
+        FilterOp::IsError => {
+            if !values.is_empty() {
+                return Err(wrong_count());
+            }
+            Ok(("FALSE".to_string(), Vec::new()))
+        }
     }
 }
 

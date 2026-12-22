@@ -76,15 +76,37 @@ const ROUTES: &[(&str, &str)] = &[
         "POST",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/refresh",
     ),
+    // S2 (B1 stubs until B5/B6): still behind the workspace auth extractor.
+    ("GET", "/v1/ws/ws1/sheets/functions"),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/formula/check",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/cells",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/tabs/t1/cells/read",
+    ),
 ];
 
 #[tokio::test]
 async fn every_sheets_route_without_a_session_returns_401() {
-    assert_eq!(ROUTES.len(), 18, "precondition: 18 operations in spec §6");
+    assert_eq!(
+        ROUTES.len(),
+        22,
+        "precondition: 18 S1 operations + 4 S2 operations"
+    );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();
     for (method, uri) in ROUTES {
-        assert!(uri.contains(ID) || *uri == "/v1/ws/ws1/sheets");
+        assert!(
+            uri.contains(ID)
+                || *uri == "/v1/ws/ws1/sheets"
+                || *uri == "/v1/ws/ws1/sheets/functions"
+        );
         let req = Request::builder()
             .method(*method)
             .uri(*uri)
