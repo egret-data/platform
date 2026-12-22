@@ -1,5 +1,9 @@
 //! Bounded keyset window SQL for data tabs (spec §6, S0 finding 1).
 //!
+//! **Trino only for S1.** These builders emit Trino 483 SQL; StarRocks rendering
+//! is out of scope for S1 and is not attempted here. If StarRocks is added later
+//! it needs its own dialect module rather than branching this one.
+//!
 //! The S0 spike measured two equivalent predicates on Trino 483: a row-value
 //! comparison `(a, b) > (x, y)` stays in the scan filter and is evaluated per
 //! row (~1.6 s CPU at 100M rows), while the expanded OR form
@@ -27,42 +31,56 @@ pub struct SortKey {
 }
 
 /// A typed boundary value read from the boundary index.
+///
+/// `Decimal` and `Double` keep their text so no floating-point rounding is
+/// introduced; validation rejects anything that is not a plain numeric literal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Literal {
     Null,
+    Bool(bool),
     Int(i64),
     /// Exact decimal kept as text; validated by [`is_valid_decimal`].
     Decimal(String),
+    /// Double, including scientific notation; validated by [`is_valid_double`].
+    Double(String),
     Text(String),
     /// `YYYY-MM-DD`.
     Date(String),
+    /// `YYYY-MM-DD HH:MM:SS[.fff]`.
+    Timestamp(String),
 }
 
 /// Why a window statement could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeekError {
-    StepZero,
+    /// The boundary step must be at least 2 (a step of 1 would index every row).
+    StepTooSmall(u64),
     EmptyKeys,
-    BoundaryLengthMismatch { expected: usize, actual: usize },
+    BoundaryLengthMismatch {
+        expected: usize,
+        actual: usize,
+    },
     InvalidDecimal(String),
+    InvalidDouble(String),
 }
 
 impl fmt::Display for SeekError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SeekError::StepZero => write!(f, "step must be greater than 0"),
+            SeekError::StepTooSmall(step) => write!(f, "step must be at least 2, got {step}"),
             SeekError::EmptyKeys => write!(f, "at least one sort key is required"),
             SeekError::BoundaryLengthMismatch { expected, actual } => {
                 write!(f, "boundary has {actual} values for {expected} sort keys")
             }
             SeekError::InvalidDecimal(value) => write!(f, "invalid decimal literal: {value:?}"),
+            SeekError::InvalidDouble(value) => write!(f, "invalid double literal: {value:?}"),
         }
     }
 }
 
 impl std::error::Error for SeekError {}
 
-/// Quote an identifier for Trino/StarRocks, doubling embedded double quotes.
+/// Quote an identifier for Trino, doubling embedded double quotes.
 pub fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -72,6 +90,7 @@ fn quote_text(value: &str) -> String {
 }
 
 const MAX_DECIMAL_LITERAL_LEN: usize = 40;
+const MAX_DOUBLE_LITERAL_LEN: usize = 40;
 
 /// Whether `value` is an ASCII decimal (`-?[0-9]+(\.[0-9]+)?`, at most 40 chars).
 pub(crate) fn is_valid_decimal(value: &str) -> bool {
@@ -104,13 +123,70 @@ pub(crate) fn is_valid_decimal(value: &str) -> bool {
     index > fraction_start && index == bytes.len()
 }
 
+/// Whether `value` is an ASCII double literal, including scientific notation.
+///
+/// `NaN` and the infinities are rejected: Trino accepts the text, but a boundary
+/// key can never be one and rendering it would make the predicate meaningless.
+pub(crate) fn is_valid_double(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_DOUBLE_LITERAL_LEN {
+        return false;
+    }
+    let lowered = value.to_ascii_lowercase();
+    if matches!(
+        lowered.as_str(),
+        "nan" | "+nan" | "-nan" | "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity"
+    ) {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    if matches!(bytes.first(), Some(b'+') | Some(b'-')) {
+        index += 1;
+    }
+    let integer_start = index;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    let integer_digits = index - integer_start;
+    let mut fraction_digits = 0;
+    if index < bytes.len() && bytes[index] == b'.' {
+        index += 1;
+        let fraction_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        fraction_digits = index - fraction_start;
+    }
+    if integer_digits == 0 && fraction_digits == 0 {
+        return false;
+    }
+    if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
+        index += 1;
+        if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
+            index += 1;
+        }
+        let exponent_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == exponent_start {
+            return false;
+        }
+    }
+    index == bytes.len()
+}
+
 fn render_literal(literal: &Literal) -> String {
     match literal {
         Literal::Null => "NULL".to_string(),
+        Literal::Bool(true) => "TRUE".to_string(),
+        Literal::Bool(false) => "FALSE".to_string(),
         Literal::Int(value) => value.to_string(),
         Literal::Decimal(value) => value.clone(),
+        Literal::Double(value) => value.clone(),
         Literal::Text(value) => quote_text(value),
         Literal::Date(value) => format!("DATE {}", quote_text(value)),
+        Literal::Timestamp(value) => format!("TIMESTAMP {}", quote_text(value)),
     }
 }
 
@@ -140,10 +216,20 @@ pub fn first_screen_sql(source: &str, columns: &[String], limit: u32) -> String 
     )
 }
 
-/// Boundary-index SQL: every `step`-th sort key in the window's order.
-pub fn boundary_index_sql(source: &str, keys: &[SortKey], step: u64) -> Result<String, SeekError> {
-    if step == 0 {
-        return Err(SeekError::StepZero);
+/// Boundary-index SQL: every `step`-th sort key of the **filtered** window.
+///
+/// The filter is applied inside the subquery, before `row_number()` and
+/// `count(*) OVER ()`, so both the ordinal and the total are over the rows the
+/// viewer actually sees. `filter_sql` carries `?` placeholders; the caller binds
+/// its params when it runs the statement.
+pub fn boundary_index_sql(
+    source: &str,
+    keys: &[SortKey],
+    step: u64,
+    filter_sql: Option<&str>,
+) -> Result<String, SeekError> {
+    if step <= 1 {
+        return Err(SeekError::StepTooSmall(step));
     }
     if keys.is_empty() {
         return Err(SeekError::EmptyKeys);
@@ -153,9 +239,17 @@ pub fn boundary_index_sql(source: &str, keys: &[SortKey], step: u64) -> Result<S
         .map(|key| quote_ident(&key.column))
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(format!(
-        "SELECT {key_columns}, rn FROM (SELECT {key_columns}, row_number() OVER (ORDER BY {}) AS rn FROM {source}) AS b WHERE rn % {step} = 1",
+    let mut inner = format!(
+        "SELECT {key_columns}, row_number() OVER (ORDER BY {}) AS rn, count(*) OVER () AS total FROM {source}",
         order_by_clause(keys)
+    );
+    if let Some(fragment) = filter_sql.filter(|sql| !sql.is_empty()) {
+        inner.push_str(" WHERE (");
+        inner.push_str(fragment);
+        inner.push(')');
+    }
+    Ok(format!(
+        "SELECT {key_columns}, rn, total FROM ({inner}) AS b WHERE rn % {step} = 1"
     ))
 }
 
@@ -338,10 +432,14 @@ fn validate_boundary(keys: &[SortKey], boundary: &[Literal]) -> Result<(), SeekE
         });
     }
     for literal in boundary {
-        if let Literal::Decimal(value) = literal {
-            if !is_valid_decimal(value) {
+        match literal {
+            Literal::Decimal(value) if !is_valid_decimal(value) => {
                 return Err(SeekError::InvalidDecimal(value.clone()));
             }
+            Literal::Double(value) if !is_valid_double(value) => {
+                return Err(SeekError::InvalidDouble(value.clone()));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -438,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn boundary_index_uses_row_number_and_step_filter() {
+    fn boundary_index_uses_row_number_step_and_filtered_total() {
         let sql = boundary_index_sql(
             "iceberg.spike_r5.lineitem_100m",
             &[
@@ -446,19 +544,64 @@ mod tests {
                 key("l_linenumber", false, false),
             ],
             10_000,
+            None,
         )
         .unwrap();
         assert_eq!(
             sql,
-            "SELECT \"l_orderkey\", \"l_linenumber\", rn FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn FROM iceberg.spike_r5.lineitem_100m) AS b WHERE rn % 10000 = 1"
+            "SELECT \"l_orderkey\", \"l_linenumber\", rn, total FROM (SELECT \"l_orderkey\", \"l_linenumber\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST, \"l_linenumber\" ASC NULLS LAST) AS rn, count(*) OVER () AS total FROM iceberg.spike_r5.lineitem_100m) AS b WHERE rn % 10000 = 1"
         );
     }
 
     #[test]
-    fn boundary_index_errors_on_step_zero_and_empty_keys() {
+    fn boundary_index_applies_the_filter_before_row_number_and_count() {
+        let sql = boundary_index_sql(
+            "iceberg.sales.orders",
+            &[key("l_orderkey", false, false)],
+            10_000,
+            Some("\"status\" = ?"),
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT \"l_orderkey\", rn, total FROM (SELECT \"l_orderkey\", row_number() OVER (ORDER BY \"l_orderkey\" ASC NULLS LAST) AS rn, count(*) OVER () AS total FROM iceberg.sales.orders WHERE (\"status\" = ?)) AS b WHERE rn % 10000 = 1"
+        );
+        let subquery_end = sql.find(") AS b").expect("subquery end");
+        let filter_at = sql.find("WHERE (\"").expect("filter WHERE");
+        let row_number_at = sql.find("row_number()").expect("row_number");
+        assert!(
+            filter_at > sql.find("FROM iceberg.sales.orders").expect("source"),
+            "filter must constrain the source inside the subquery: {sql}"
+        );
+        assert!(
+            filter_at < subquery_end && row_number_at < subquery_end,
+            "the filter and row_number must be in the same subquery: {sql}"
+        );
+        assert!(
+            sql.rfind(" WHERE ").expect("outer WHERE") > subquery_end,
+            "only the outer step filter may follow the subquery: {sql}"
+        );
+        assert!(
+            sql.contains("count(*) OVER () AS total"),
+            "total must count the filtered rows: {sql}"
+        );
+    }
+
+    #[test]
+    fn boundary_index_rejects_step_one_and_zero_and_empty_keys() {
         let keys = [key("k1", false, false)];
-        assert_eq!(boundary_index_sql("t", &keys, 0), Err(SeekError::StepZero));
-        assert_eq!(boundary_index_sql("t", &[], 10), Err(SeekError::EmptyKeys));
+        assert_eq!(
+            boundary_index_sql("t", &keys, 0, None),
+            Err(SeekError::StepTooSmall(0))
+        );
+        assert_eq!(
+            boundary_index_sql("t", &keys, 1, None),
+            Err(SeekError::StepTooSmall(1))
+        );
+        assert_eq!(
+            boundary_index_sql("t", &[], 10, None),
+            Err(SeekError::EmptyKeys)
+        );
     }
 
     #[test]
@@ -587,6 +730,25 @@ mod tests {
     }
 
     #[test]
+    fn window_nullable_key_null_boundary_keeps_later_keys() {
+        let keys = [key("id", false, true), key("k2", false, false)];
+        let sql = window_sql(
+            "t",
+            &keys,
+            Some(&[Literal::Null, Literal::Int(20)]),
+            None,
+            0,
+            10,
+            None,
+        )
+        .unwrap();
+        assert!(
+            sql.contains("\"id\" IS NULL AND \"k2\" > 20"),
+            "a NULL key boundary must stay NULL-safe: {sql}"
+        );
+    }
+
+    #[test]
     fn window_before_only_nullable_leading_key() {
         let keys = [key("k1", false, true)];
         let sql = window_sql("t", &keys, None, Some(&[Literal::Int(10)]), 0, 200, None).unwrap();
@@ -663,6 +825,33 @@ mod tests {
     }
 
     #[test]
+    fn window_renders_bool_timestamp_and_double_literals() {
+        let keys = [
+            key("b", false, false),
+            key("ts", false, false),
+            key("x", false, false),
+        ];
+        let sql = window_sql(
+            "t",
+            &keys,
+            Some(&[
+                Literal::Bool(true),
+                Literal::Timestamp("2026-12-22 10:00:00".to_string()),
+                Literal::Double("1.2e5".to_string()),
+            ]),
+            None,
+            0,
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM t WHERE (\"b\" > TRUE OR (\"b\" = TRUE AND (\"ts\" > TIMESTAMP '2026-12-22 10:00:00' OR (\"ts\" = TIMESTAMP '2026-12-22 10:00:00' AND \"x\" > 1.2e5)))) AND (\"b\" >= TRUE) ORDER BY \"b\" ASC NULLS LAST, \"ts\" ASC NULLS LAST, \"x\" ASC NULLS LAST LIMIT 10"
+        );
+    }
+
+    #[test]
     fn window_errors_on_bad_lengths_empty_keys_and_invalid_decimal() {
         let keys = [key("k1", false, false), key("k2", false, false)];
         assert_eq!(
@@ -694,6 +883,36 @@ mod tests {
     }
 
     #[test]
+    fn window_rejects_nan_and_infinite_double_boundaries() {
+        let keys = [key("x", false, false)];
+        for invalid in ["NaN", "Inf", "-Infinity", "infinity"] {
+            assert_eq!(
+                window_sql(
+                    "t",
+                    &keys,
+                    Some(&[Literal::Double(invalid.to_string())]),
+                    None,
+                    0,
+                    10,
+                    None
+                ),
+                Err(SeekError::InvalidDouble(invalid.to_string())),
+                "{invalid:?} must be rejected"
+            );
+        }
+        assert!(window_sql(
+            "t",
+            &keys,
+            Some(&[Literal::Double("1.2e5".to_string())]),
+            None,
+            0,
+            10,
+            None
+        )
+        .is_ok());
+    }
+
+    #[test]
     fn decimal_validation_is_ascii_and_bounded() {
         for valid in ["0", "-17.5", "42", "0.0001"] {
             assert!(is_valid_decimal(valid), "{valid:?} must be accepted");
@@ -716,5 +935,20 @@ mod tests {
         }
         assert!(is_valid_decimal(&"1".repeat(40)));
         assert!(!is_valid_decimal(&"1".repeat(41)));
+    }
+
+    #[test]
+    fn double_validation_accepts_scientific_and_rejects_specials() {
+        for valid in ["0", "-1.5", "+2", "1.2e5", "-3E-2", ".5", "1."] {
+            assert!(is_valid_double(valid), "{valid:?} must be accepted");
+        }
+        for invalid in [
+            "NaN", "nan", "+NaN", "Inf", "-inf", "Infinity", "infinity", "", "1e", "e5", "1.2.3",
+            "+", "1 OR 1=1", "１２",
+        ] {
+            assert!(!is_valid_double(invalid), "{invalid:?} must be rejected");
+        }
+        assert!(is_valid_double(&format!("1e{}", "1".repeat(30))));
+        assert!(!is_valid_double(&"1".repeat(41)));
     }
 }

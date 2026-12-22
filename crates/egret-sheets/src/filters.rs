@@ -85,6 +85,12 @@ fn compile_one(
             Ok((format!("{column} {keyword}"), Vec::new()))
         }
         FilterOp::Contains | FilterOp::StartsWith => {
+            if ty != ColumnType::S {
+                return Err(ValidationError::new(
+                    format!("filters[{index}].op"),
+                    "contains/starts_with require a text column",
+                ));
+            }
             if values.len() != 1 {
                 return Err(wrong_count());
             }
@@ -253,6 +259,23 @@ mod tests {
         let clause = compile(&[spec("s", FilterOp::StartsWith, Some(&["MAIL"]))], &cols).unwrap();
         assert_eq!(clause.sql, "\"s\" LIKE ? ESCAPE '\\'");
         assert_eq!(clause.params, vec![Param::Str("MAIL%".into())]);
+    }
+
+    #[test]
+    fn contains_and_starts_with_reject_non_text_columns() {
+        let cols = columns(&[
+            ("n", ColumnType::N),
+            ("d", ColumnType::D),
+            ("ts", ColumnType::Ts),
+            ("b", ColumnType::B),
+        ]);
+        for column in ["n", "d", "ts", "b"] {
+            for op in [FilterOp::Contains, FilterOp::StartsWith] {
+                let err = compile(&[spec(column, op, Some(&["x"]))], &cols).unwrap_err();
+                assert_eq!(err.field, "filters[0].op", "column {column} op {op:?}");
+                assert_eq!(err.code(), "invalid_input");
+            }
+        }
     }
 
     #[test]

@@ -6,16 +6,24 @@
 //! policy fingerprint and the pinned Iceberg snapshot ids. Any change yields a
 //! new key, so a stale index can only be served when *none* of those moved.
 //!
+//! The index is built over the **filtered** row set (the caller passes the
+//! compiled filter SQL and its bound params), so ordinals and the total match what
+//! the viewer sees.
+//!
 //! A build that passes [`BUILD_BUDGET`] lets the request answer `202
-//! {building, progress}` (decision S1-6) while the build keeps running: the task
-//! that started the build owns it, and the budget only bounds the wait.
+//! {building, progress}` (decision S1-6) while the build keeps running. A build
+//! that panics or exceeds [`CacheLimits::build_deadline`] is marked `Failed`
+//! rather than leaving the slot `Building` forever; failures are retried after
+//! [`CacheLimits::failed_backoff`], and the cache is bounded to
+//! [`CacheLimits::max_entries`].
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use egret_query_api::Param;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::time::{sleep, Instant};
@@ -34,6 +42,27 @@ pub const BUILD_BUDGET: Duration = Duration::from_secs(3);
 pub const POLICY_TTL_SECS: i64 = 600;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Operational bounds for the boundary-index cache.
+#[derive(Debug, Clone, Copy)]
+pub struct CacheLimits {
+    /// Maximum cached entries before the oldest ready/failed entry is evicted.
+    pub max_entries: usize,
+    /// How long a failed build is reported before the next request retries it.
+    pub failed_backoff: Duration,
+    /// A build running longer than this is aborted and marked failed.
+    pub build_deadline: Duration,
+}
+
+impl Default for CacheLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 256,
+            failed_backoff: Duration::from_secs(5),
+            build_deadline: Duration::from_secs(300),
+        }
+    }
+}
 
 /// What scopes a cached boundary index to one viewer's visible row order.
 ///
@@ -82,7 +111,8 @@ impl BoundaryIndexKey {
     }
 }
 
-/// One built boundary index: the sort-key values every [`BOUNDARY_STEP`] rows.
+/// One built boundary index: the sort-key values every [`BOUNDARY_STEP`] rows
+/// of the filtered window, and the filtered total.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundaryIndex {
     pub keys: Vec<Vec<Literal>>,
@@ -96,13 +126,15 @@ impl BoundaryIndex {
     }
 }
 
-/// Fetches boundary entries from the engine for a tab's source and sort order.
+/// Fetches boundary entries from the engine for a tab's source, sort and filters.
 #[async_trait::async_trait]
 pub trait BoundaryFetcher: Send + Sync {
-    /// Run `sql`, reporting 0..=100 into `progress`, and return the entries.
+    /// Run `sql` with `params` bound, reporting 0..=100 into `progress`, and
+    /// return the entries plus the filtered total.
     async fn fetch_boundaries(
         &self,
         sql: &str,
+        params: &[Param],
         progress: &AtomicU8,
     ) -> Result<BoundaryIndex, String>;
 }
@@ -133,14 +165,28 @@ impl CacheStatus {
 
 enum Slot {
     Building(Arc<AtomicU8>),
-    Ready(Arc<BoundaryIndex>),
-    Failed(String),
+    Ready {
+        index: Arc<BoundaryIndex>,
+        seq: u64,
+    },
+    Failed {
+        message: String,
+        retry_at: Instant,
+        seq: u64,
+    },
 }
 
 /// In-memory boundary-index cache, keyed by [`BoundaryIndexKey::cache_key`].
-#[derive(Default)]
 pub struct BoundaryIndexCache {
     inner: Mutex<HashMap<String, Slot>>,
+    limits: CacheLimits,
+    next_seq: AtomicU64,
+}
+
+impl Default for BoundaryIndexCache {
+    fn default() -> Self {
+        Self::with_limits(CacheLimits::default())
+    }
 }
 
 enum Begin {
@@ -155,6 +201,21 @@ impl BoundaryIndexCache {
         Self::default()
     }
 
+    pub fn with_limits(limits: CacheLimits) -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            limits,
+            next_seq: AtomicU64::new(0),
+        }
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("boundary index cache poisoned")
+            .len()
+    }
+
     pub fn status(&self, cache_key: &str) -> CacheStatus {
         let map = self.inner.lock().expect("boundary index cache poisoned");
         match map.get(cache_key) {
@@ -162,8 +223,16 @@ impl BoundaryIndexCache {
             Some(Slot::Building(progress)) => CacheStatus::Building {
                 progress: percent(progress),
             },
-            Some(Slot::Ready(index)) => CacheStatus::Ready(Arc::clone(index)),
-            Some(Slot::Failed(message)) => CacheStatus::Failed(message.clone()),
+            Some(Slot::Ready { index, .. }) => CacheStatus::Ready(Arc::clone(index)),
+            Some(Slot::Failed {
+                message, retry_at, ..
+            }) => {
+                if Instant::now() >= *retry_at {
+                    CacheStatus::Missing
+                } else {
+                    CacheStatus::Failed(message.clone())
+                }
+            }
         }
     }
 
@@ -175,28 +244,65 @@ impl BoundaryIndexCache {
             .remove(cache_key);
     }
 
-    /// Claim the build, or report that someone else already has it.
+    fn next_seq(&self) -> u64 {
+        self.next_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Claim the build, or report that someone else already has it. An expired
+    /// failure is treated as absent so the next request retries it.
     fn begin(&self, cache_key: &str) -> Begin {
         let mut map = self.inner.lock().expect("boundary index cache poisoned");
-        match map.get(cache_key) {
-            Some(Slot::Ready(index)) => Begin::Ready(Arc::clone(index)),
+        let now = Instant::now();
+        let decision = match map.get(cache_key) {
+            Some(Slot::Ready { index, .. }) => Begin::Ready(Arc::clone(index)),
             Some(Slot::Building(progress)) => Begin::Building(Arc::clone(progress)),
-            Some(Slot::Failed(message)) => Begin::Failed(message.clone()),
-            None => {
-                let progress = Arc::new(AtomicU8::new(0));
-                map.insert(cache_key.to_string(), Slot::Building(Arc::clone(&progress)));
-                Begin::Started(progress)
-            }
+            Some(Slot::Failed {
+                message, retry_at, ..
+            }) if now < *retry_at => Begin::Failed(message.clone()),
+            _ => Begin::Started(Arc::new(AtomicU8::new(0))),
+        };
+        if let Begin::Started(progress) = &decision {
+            map.insert(cache_key.to_string(), Slot::Building(Arc::clone(progress)));
         }
+        decision
     }
 
     fn complete(&self, cache_key: &str, result: Result<BoundaryIndex, String>) {
         let mut map = self.inner.lock().expect("boundary index cache poisoned");
         let slot = match result {
-            Ok(index) => Slot::Ready(Arc::new(index)),
-            Err(message) => Slot::Failed(message),
+            Ok(index) => Slot::Ready {
+                index: Arc::new(index),
+                seq: self.next_seq(),
+            },
+            Err(message) => Slot::Failed {
+                message,
+                retry_at: Instant::now() + self.limits.failed_backoff,
+                seq: self.next_seq(),
+            },
         };
         map.insert(cache_key.to_string(), slot);
+        self.enforce_capacity(&mut map);
+    }
+
+    /// Evict the oldest completed entries when the cache is over its cap. A
+    /// building entry is never evicted (its task would have nowhere to write).
+    fn enforce_capacity(&self, map: &mut HashMap<String, Slot>) {
+        while map.len() > self.limits.max_entries {
+            let victim = map
+                .iter()
+                .filter_map(|(key, slot)| match slot {
+                    Slot::Ready { seq, .. } | Slot::Failed { seq, .. } => Some((key.clone(), *seq)),
+                    Slot::Building(_) => None,
+                })
+                .min_by_key(|(_, seq)| *seq)
+                .map(|(key, _)| key);
+            match victim {
+                Some(key) => {
+                    map.remove(&key);
+                }
+                None => break,
+            }
+        }
     }
 }
 
@@ -204,12 +310,14 @@ impl BoundaryIndexCache {
 ///
 /// Starts the build when the caller is the first to ask; otherwise waits on the
 /// build already in progress. A build that outlives `budget` keeps running, so
-/// a later request can serve from the cache.
+/// a later request can serve from the cache; one that panics or outlives the
+/// cache's build deadline is marked failed.
 pub async fn ensure_boundary_index(
     cache: Arc<BoundaryIndexCache>,
     fetcher: Arc<dyn BoundaryFetcher>,
     cache_key: String,
     boundary_sql: String,
+    params: Vec<Param>,
     budget: Duration,
 ) -> Result<BuildOutcome, String> {
     let progress = match cache.begin(&cache_key) {
@@ -218,13 +326,23 @@ pub async fn ensure_boundary_index(
         Begin::Building(progress) => progress,
         Begin::Started(progress) => {
             let cache = Arc::clone(&cache);
-            let fetcher = Arc::clone(&fetcher);
             let key = cache_key.clone();
             let build_progress = Arc::clone(&progress);
             tokio::spawn(async move {
-                let result = fetcher
-                    .fetch_boundaries(&boundary_sql, &build_progress)
-                    .await;
+                let deadline = cache.limits.build_deadline;
+                let mut build = tokio::spawn(async move {
+                    fetcher
+                        .fetch_boundaries(&boundary_sql, &params, &build_progress)
+                        .await
+                });
+                let result = match tokio::time::timeout(deadline, &mut build).await {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(join)) => Err(format!("boundary index build failed: {join}")),
+                    Err(_) => {
+                        build.abort();
+                        Err("boundary index build timed out".to_string())
+                    }
+                };
                 cache.complete(&key, result);
             });
             progress
@@ -261,14 +379,27 @@ pub fn tie_breaker(declared_key: &[String], all_columns: &[String]) -> Vec<Strin
 /// Build the total sort order: requested sort columns (deduplicated, in
 /// document order) followed by the tie-breaker columns still missing.
 ///
+/// A declared key that can hold NULL is not a unique key, so it is treated as a
+/// non-key: it stays in the sort order but NULL-safely (`nullable = true`) and
+/// every column is appended as a tie-breaker, otherwise rows sharing a NULL key
+/// could be skipped across windows.
+///
 /// An unknown sort column is a 400 `invalid_input` naming `sort[i].column`.
 pub fn sort_keys(
     sort: &[SortSpec],
     declared_key: &[String],
+    nullable_key_columns: &[String],
     all_columns: &[String],
 ) -> Result<Vec<SortKey>, ValidationError> {
     let known: HashSet<&str> = all_columns.iter().map(String::as_str).collect();
-    let key_columns: HashSet<&str> = declared_key.iter().map(String::as_str).collect();
+    let declared: HashSet<&str> = declared_key.iter().map(String::as_str).collect();
+    let nullable_keys: HashSet<&str> = nullable_key_columns.iter().map(String::as_str).collect();
+    let declared_is_unique = !declared_key.is_empty()
+        && !declared_key
+            .iter()
+            .any(|column| nullable_keys.contains(column.as_str()));
+    let nullable = |column: &str| !(declared.contains(column) && !nullable_keys.contains(column));
+
     let mut keys = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for (index, spec) in sort.iter().enumerate() {
@@ -282,17 +413,21 @@ pub fn sort_keys(
             keys.push(SortKey {
                 column: spec.column.clone(),
                 desc: spec.dir == SortDir::Desc,
-                nullable: !key_columns.contains(spec.column.as_str()),
+                nullable: nullable(&spec.column),
             });
         }
     }
-    for column in tie_breaker(declared_key, all_columns) {
+    let tie = if declared_is_unique {
+        declared_key.to_vec()
+    } else {
+        all_columns.to_vec()
+    };
+    for column in tie {
         if seen.insert(column.clone()) {
-            let nullable = !key_columns.contains(column.as_str());
             keys.push(SortKey {
+                nullable: nullable(&column),
                 column,
                 desc: false,
-                nullable,
             });
         }
     }
@@ -320,6 +455,10 @@ mod tests {
             op: crate::dto::FilterOp::Eq,
             values: Some(vec!["x".to_string()]),
         }
+    }
+
+    fn names(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
     }
 
     fn base_key() -> BoundaryIndexKey {
@@ -391,22 +530,22 @@ mod tests {
 
     #[test]
     fn tie_breaker_prefers_the_declared_key() {
-        let declared = vec!["id".to_string()];
-        let all = vec!["id".to_string(), "a".to_string(), "b".to_string()];
+        let declared = names(&["id"]);
+        let all = names(&["id", "a", "b"]);
         assert_eq!(tie_breaker(&declared, &all), declared);
     }
 
     #[test]
     fn keyless_source_uses_all_columns_as_tie_breaker() {
-        let all = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let all = names(&["a", "b", "c"]);
         assert_eq!(tie_breaker(&[], &all), all);
     }
 
     #[test]
     fn sort_keys_append_the_tie_breaker_without_duplicates() {
-        let all = vec!["shipdate".to_string(), "id".to_string(), "note".to_string()];
-        let declared = vec!["id".to_string()];
-        let keys = sort_keys(&[sort("shipdate", SortDir::Desc)], &declared, &all).unwrap();
+        let all = names(&["shipdate", "id", "note"]);
+        let declared = names(&["id"]);
+        let keys = sort_keys(&[sort("shipdate", SortDir::Desc)], &declared, &[], &all).unwrap();
         assert_eq!(
             keys,
             vec![
@@ -426,8 +565,8 @@ mod tests {
 
     #[test]
     fn sort_keys_keyless_appends_every_missing_column() {
-        let all = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let keys = sort_keys(&[sort("b", SortDir::Asc)], &[], &all).unwrap();
+        let all = names(&["a", "b", "c"]);
+        let keys = sort_keys(&[sort("b", SortDir::Asc)], &[], &[], &all).unwrap();
         let columns: Vec<&str> = keys.iter().map(|k| k.column.as_str()).collect();
         assert_eq!(columns, vec!["b", "a", "c"]);
         assert!(keys.iter().all(|k| k.nullable));
@@ -435,10 +574,23 @@ mod tests {
 
     #[test]
     fn sort_keys_reject_an_unknown_column_as_invalid_input() {
-        let all = vec!["a".to_string()];
-        let err = sort_keys(&[sort("nope", SortDir::Asc)], &[], &all).unwrap_err();
+        let all = names(&["a"]);
+        let err = sort_keys(&[sort("nope", SortDir::Asc)], &[], &[], &all).unwrap_err();
         assert_eq!(err.field, "sort[0].column");
         assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn nullable_declared_key_is_null_safe_and_adds_all_tie_breakers() {
+        let all = names(&["id", "a", "b"]);
+        let declared = names(&["id"]);
+        let keys = sort_keys(&[], &declared, &declared, &all).unwrap();
+        let columns: Vec<&str> = keys.iter().map(|k| k.column.as_str()).collect();
+        assert_eq!(columns, vec!["id", "a", "b"]);
+        assert!(
+            keys[0].nullable,
+            "a nullable declared key must use NULL-safe seek"
+        );
     }
 
     struct FastFetcher;
@@ -448,13 +600,14 @@ mod tests {
         async fn fetch_boundaries(
             &self,
             _sql: &str,
+            _params: &[Param],
             progress: &AtomicU8,
         ) -> Result<BoundaryIndex, String> {
             progress.store(100, Ordering::SeqCst);
             Ok(BoundaryIndex::new(
                 vec![vec![Literal::Int(1)], vec![Literal::Int(2)]],
                 2,
-                1,
+                10_000,
             ))
         }
     }
@@ -478,12 +631,66 @@ mod tests {
         async fn fetch_boundaries(
             &self,
             _sql: &str,
+            _params: &[Param],
             progress: &AtomicU8,
         ) -> Result<BoundaryIndex, String> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             progress.store(40, Ordering::SeqCst);
             self.release.notified().await;
-            Ok(BoundaryIndex::new(vec![vec![Literal::Int(9)]], 1, 1))
+            Ok(BoundaryIndex::new(vec![vec![Literal::Int(9)]], 1, 10_000))
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingFetcher {
+        seen: Mutex<Vec<(String, Vec<Param>)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl BoundaryFetcher for RecordingFetcher {
+        async fn fetch_boundaries(
+            &self,
+            sql: &str,
+            params: &[Param],
+            _progress: &AtomicU8,
+        ) -> Result<BoundaryIndex, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((sql.to_string(), params.to_vec()));
+            Ok(BoundaryIndex::new(Vec::new(), params.len() as u64, 10_000))
+        }
+    }
+
+    struct PanicFetcher {
+        fetches: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl BoundaryFetcher for PanicFetcher {
+        async fn fetch_boundaries(
+            &self,
+            _sql: &str,
+            _params: &[Param],
+            _progress: &AtomicU8,
+        ) -> Result<BoundaryIndex, String> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            panic!("boom");
+        }
+    }
+
+    struct HungFetcher;
+
+    #[async_trait::async_trait]
+    impl BoundaryFetcher for HungFetcher {
+        async fn fetch_boundaries(
+            &self,
+            _sql: &str,
+            _params: &[Param],
+            _progress: &AtomicU8,
+        ) -> Result<BoundaryIndex, String> {
+            std::future::pending::<()>().await;
+            unreachable!("pending never resolves")
         }
     }
 
@@ -495,12 +702,38 @@ mod tests {
             Arc::new(FastFetcher),
             "k".to_string(),
             "sql".to_string(),
+            Vec::new(),
             BUILD_BUDGET,
         )
         .await
         .unwrap();
         assert!(matches!(outcome, BuildOutcome::Ready(_)));
         assert!(cache.status("k").is_ready());
+    }
+
+    #[tokio::test]
+    async fn passes_filter_params_and_counts_the_filtered_rows() {
+        let cache = Arc::new(BoundaryIndexCache::new());
+        let fetcher = Arc::new(RecordingFetcher::default());
+        let params = vec![Param::Str("R".into()), Param::Str("A".into())];
+        let outcome = ensure_boundary_index(
+            cache.clone(),
+            fetcher.clone(),
+            "k".to_string(),
+            "sql WHERE (\"status\" IN (?, ?))".to_string(),
+            params.clone(),
+            BUILD_BUDGET,
+        )
+        .await
+        .unwrap();
+        match outcome {
+            BuildOutcome::Ready(index) => assert_eq!(index.total, 2, "total follows the filter"),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        let seen = fetcher.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0.contains("?"));
+        assert_eq!(seen[0].1, params, "filter params reach the fetcher");
     }
 
     #[tokio::test(start_paused = true)]
@@ -512,6 +745,7 @@ mod tests {
             fetcher.clone(),
             "k".to_string(),
             "sql".to_string(),
+            Vec::new(),
             BUILD_BUDGET,
         )
         .await
@@ -542,6 +776,7 @@ mod tests {
             fetcher.clone(),
             "k".to_string(),
             "sql".to_string(),
+            Vec::new(),
             BUILD_BUDGET,
         );
         let second = ensure_boundary_index(
@@ -549,11 +784,106 @@ mod tests {
             fetcher.clone(),
             "k".to_string(),
             "sql".to_string(),
+            Vec::new(),
             BUILD_BUDGET,
         );
         let (a, b) = tokio::join!(first, second);
         assert!(matches!(a.unwrap(), BuildOutcome::Building { .. }));
         assert!(matches!(b.unwrap(), BuildOutcome::Building { .. }));
         assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicked_build_marks_failed_and_retries_after_backoff() {
+        let cache = Arc::new(BoundaryIndexCache::with_limits(CacheLimits {
+            max_entries: 8,
+            failed_backoff: Duration::from_secs(1),
+            build_deadline: Duration::from_secs(60),
+        }));
+        let fetcher = Arc::new(PanicFetcher {
+            fetches: std::sync::atomic::AtomicU32::new(0),
+        });
+        let first = ensure_boundary_index(
+            cache.clone(),
+            fetcher.clone(),
+            "k".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await;
+        assert!(first.is_err(), "a panicked build must not report ready");
+        assert!(matches!(cache.status("k"), CacheStatus::Failed(_)));
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let second = ensure_boundary_index(
+            cache.clone(),
+            fetcher.clone(),
+            "k".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            BUILD_BUDGET,
+        )
+        .await;
+        assert!(second.is_err());
+        assert_eq!(
+            fetcher.fetches.load(Ordering::SeqCst),
+            2,
+            "the failure is retried after the backoff"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_build_hits_the_build_deadline_and_fails() {
+        let cache = Arc::new(BoundaryIndexCache::with_limits(CacheLimits {
+            max_entries: 8,
+            failed_backoff: Duration::from_secs(60),
+            build_deadline: Duration::from_millis(50),
+        }));
+        let outcome = ensure_boundary_index(
+            cache.clone(),
+            Arc::new(HungFetcher),
+            "k".to_string(),
+            "sql".to_string(),
+            Vec::new(),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, BuildOutcome::Building { .. }));
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..50 {
+            if matches!(cache.status("k"), CacheStatus::Failed(_)) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            matches!(cache.status("k"), CacheStatus::Failed(_)),
+            "a build past the deadline must not stay Building forever"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cache_is_bounded() {
+        let cache = Arc::new(BoundaryIndexCache::with_limits(CacheLimits {
+            max_entries: 2,
+            ..CacheLimits::default()
+        }));
+        for key in ["a", "b", "c"] {
+            let outcome = ensure_boundary_index(
+                cache.clone(),
+                Arc::new(FastFetcher),
+                key.to_string(),
+                "sql".to_string(),
+                Vec::new(),
+                BUILD_BUDGET,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(outcome, BuildOutcome::Ready(_)));
+        }
+        assert_eq!(cache.entry_count(), 2, "oldest entry is evicted");
     }
 }
