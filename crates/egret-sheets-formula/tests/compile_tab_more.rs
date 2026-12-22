@@ -257,3 +257,51 @@ proptest! {
         if t.broken.is_empty() { one_statement(&t); }
     }
 }
+
+#[test]
+fn criteria_not_equal_text_matches_blanks_too() {
+    let t = compile("=COUNTIF(Sales[Region],\"<>East\")");
+    assert!(
+        t.sql.contains("NOT COALESCE("),
+        "a NULL cell is <> East: {}",
+        t.sql
+    );
+}
+
+#[test]
+fn conditional_aggregate_over_a_calculated_column_carries_its_errors() {
+    let s = schema();
+    let defs = [
+        CalcColumnDef {
+            id: "c1".into(),
+            name: "Ratio".into(),
+            formula: "=[@Revenue]/0".into(),
+        },
+        CalcColumnDef {
+            id: "c2".into(),
+            name: "Total".into(),
+            formula: "=SUMIF(Sales[Region],\"East\",Sales[Ratio])".into(),
+        },
+    ];
+    let t = compile_tab(
+        &TabInput {
+            tab_name: "Sales",
+            database: "main",
+            source_sql: "SELECT * FROM s",
+            schema: &s,
+            calculated: &defs,
+            lookups: &[],
+            now: NowContext {
+                local_now: "2026-12-22 10:00:00".into(),
+            },
+        },
+        Dialect::Trino,
+    );
+    assert!(t.broken.is_empty(), "{:?}", t.broken);
+    assert!(t.sql.contains("MIN(s.\"c1__e\")"), "{}", t.sql);
+    assert!(
+        t.sql.contains("j1.\"e\""),
+        "the aggregate's error reaches the column: {}",
+        t.sql
+    );
+}

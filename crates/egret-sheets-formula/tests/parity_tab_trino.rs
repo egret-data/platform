@@ -163,3 +163,10 @@ fn today_uses_now_context() {
 fn row_dependent_criteria_run() {
     assert_eq!(rows("=COUNTIF(Sales[Region],[@Region])").len(), 4);
 }
+
+#[test]
+#[ignore = "needs EGRET_TRINO_CONTAINER"]
+fn countif_not_equal_counts_blank_cells() {
+    // East, east excluded; West and the blank remain.
+    assert_eq!(rows("=COUNTIF(Sales[Region],\"<>East\")")[0], "2|");
+}
